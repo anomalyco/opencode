@@ -391,6 +391,10 @@ export function fromPromise(plugin: Plugin) {
               text: adaptApiMethod(GenerateEndpoints["generate.text"], host.experimental.generate.text),
               image: adaptApiMethod(GenerateEndpoints["generate.image"], host.experimental.generate.image),
               decisions: adaptApiMethod(GenerateEndpoints["generate.decisions"], host.experimental.generate.decisions),
+              transcription: adaptApiMethod(
+                GenerateEndpoints["generate.transcription"],
+                host.experimental.generate.transcription,
+              ),
             },
             artifact: {
               reload: () => run(host.experimental.artifact.reload()),

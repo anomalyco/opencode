@@ -85,14 +85,11 @@ const HOSTED_TOOLS = {
   image_generation_call: { name: "image_generation", input: () => ({}) },
 } as const satisfies ResponsesHostedTools.Definitions
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenResponses.protocol, {
   id: ADAPTER,
-  body: {
-    from: fromRequest,
-  },
-  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(Options.fields), "contextManagement"],
+  nativeKeys: [...Object.keys(Options.fields), "contextManagement"],
+  from: fromRequest,
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
-  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })
 
 const compactFlat = ResponsesCompaction.make(adapter, (request) =>

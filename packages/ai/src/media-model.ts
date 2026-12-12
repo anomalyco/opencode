@@ -1,12 +1,12 @@
 import { internal } from "./api-internal.js"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Api } from "./api.js"
 import type { Model } from "./model.js"
 import { resolve } from "./route/credential.js"
 import { Endpoint, type EndpointPart } from "./route/endpoint.js"
 import { MediaProtocol } from "./route/media-protocol.js"
 import { MediaRoute } from "./route/media.js"
-import { AIError, HttpTimeout, RequestEncoding, type RequestHttpOptions } from "./schema/index.js"
+import { AIError, parseTimeouts, RequestEncoding, type RequestHttpOptions, type RequestTimeout } from "./schema/index.js"
 import { Secret } from "./secret.js"
 
 /**
@@ -70,14 +70,15 @@ export const tryRequest = <A>(make: () => A): Effect.Effect<A, AIError> =>
   })
 
 const Strings = Schema.optional(Schema.Record(Schema.String, Schema.String))
-const Timeout = Schema.optional(HttpTimeout)
+const Timeout = Schema.declare<RequestTimeout>(
+  (value): value is RequestTimeout => value !== undefined && Option.isSome(parseTimeouts(value)),
+  { expected: "RequestTimeout" },
+)
 const Tls = Schema.Struct({ cert: Schema.String, key: Schema.String, passphrase: Schema.optional(Schema.String) })
 
 const RequestHttp: Schema.Codec<RequestHttpOptions> = Schema.Struct({
   headers: Strings,
-  timeout: Schema.optional(
-    Schema.Union([HttpTimeout, Schema.Struct({ total: Timeout, headers: Timeout, chunk: Timeout })]),
-  ),
+  timeout: Schema.optional(Timeout),
   query: Strings,
   body: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   encoding: Schema.optional(RequestEncoding),

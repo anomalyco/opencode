@@ -1,10 +1,13 @@
 //! HTTP transport abstraction, middleware chain, per-phase timeouts, and SSE/WebSocket seams.
 
-pub mod continuation;
+#[cfg(feature = "amazon-bedrock")]
+pub(crate) mod aws_eventstream;
+pub(crate) mod continuation;
 #[cfg(feature = "reqwest-transport")]
-pub mod reqwest_transport;
-pub mod sse;
-pub mod ws_trait;
+pub(crate) mod reqwest_transport;
+pub(crate) mod sse;
+pub(crate) mod websocket;
+pub(crate) mod ws_trait;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -26,12 +29,30 @@ use crate::error::{
 };
 use crate::schema::options::TimeoutConfig;
 
-pub use continuation::{ChannelCheckpoint, Continuation, ContinuationAttempt, MemoryContinuation};
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
+pub(crate) use continuation::ChannelCheckpoint;
+pub(crate) use continuation::Continuation;
+#[cfg(any(test, proto_anthropic_messages))]
+pub(crate) use continuation::ContinuationAttempt;
+#[cfg(all(test, feature = "anthropic"))]
+pub(crate) use continuation::MemoryContinuation;
+#[cfg(feature = "reqwest-transport")]
+pub use reqwest_transport::ReqwestTransport;
+#[cfg(feature = "websocket")]
+pub use websocket::TungsteniteConnector;
+pub(crate) use websocket::{WebSocketChannelDriver, WebSocketChannelExecution};
+pub use websocket::{
+    WebSocketEvent, WebSocketEventType, WebSocketFallback, WebSocketHookContext, WebSocketPool,
+    WebSocketPoolSettings, WebSocketSource,
+};
 pub use ws_trait::{
-    WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions,
+    SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
+    WebSocketHandshake, WebSocketOptions, WebSocketSink, WebSocketStream, WsBoxFuture,
 };
 
+/// Boxed `Send` future returned across async trait boundaries.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// Boxed asynchronous byte stream for HTTP response bodies.
 pub type BodyStream =
     Pin<Box<dyn Stream<Item = std::result::Result<Bytes, TransportError>> + Send>>;
 
@@ -39,12 +60,16 @@ pub type BodyStream =
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct TransportError {
+    /// Human-readable message.
     pub message: String,
+    /// Provider or transport error code, when reported.
     pub code: Option<String>,
+    /// Is timeout.
     pub is_timeout: bool,
 }
 
 impl TransportError {
+    /// Create a new `TransportError`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -53,11 +78,13 @@ impl TransportError {
         }
     }
 
+    /// Return a copy with updated code.
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
         self.code = Some(code.into());
         self
     }
 
+    /// Timeout.
     pub fn timeout(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -67,41 +94,75 @@ impl TransportError {
     }
 }
 
+/// How a [`Transport`] treats `3xx` responses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RedirectMode {
+    /// Follow redirects inside the transport.
+    #[default]
+    Follow,
+    /// Return `3xx` responses as they are, so the caller decides which headers reach the next hop. Custom
+    /// [`Transport`]s must honor it: one that follows redirects anyway sends the request's credentials to every hop.
+    Manual,
+}
+
 /// Prepared outbound HTTP request.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpRequest {
+    /// Method.
     pub method: String,
+    /// Target URL of the request or resource.
     pub url: String,
     /// Lowercase header names.
     pub headers: BTreeMap<String, String>,
+    /// Raw response or request body payload, when available.
     pub body: Option<Bytes>,
+    /// Whether the transport follows redirects or returns them to the caller.
+    pub redirect: RedirectMode,
 }
 
 impl HttpRequest {
+    /// Create a new `HttpRequest`.
     pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
         Self {
             method: method.into(),
             url: url.into(),
             headers: BTreeMap::new(),
             body: None,
+            redirect: RedirectMode::Follow,
         }
     }
 
+    /// Set set header.
     pub fn set_header(&mut self, name: impl Into<String>, value: impl Into<String>) {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
     }
 }
 
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &crate::secret::RedactedUrl(&self.url))
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("body", &self.body)
+            .field("redirect", &self.redirect)
+            .finish()
+    }
+}
+
 /// Streaming HTTP response returned by a [`Transport`].
 pub struct HttpResponse {
+    /// HTTP status code or job state.
     pub status: u16,
     /// Lowercase header names.
     pub headers: BTreeMap<String, String>,
+    /// Raw response or request body payload, when available.
     pub body: BodyStream,
 }
 
 impl HttpResponse {
+    /// Return header.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .get(&name.to_ascii_lowercase())
@@ -128,13 +189,14 @@ impl std::fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }
 
 /// Pluggable HTTP transport seam. Production uses `ReqwestTransport`; tests use `opencode-ai-replay`.
 pub trait Transport: Send + Sync {
+    /// Return send.
     fn send(
         &self,
         request: HttpRequest,
@@ -143,6 +205,7 @@ pub trait Transport: Send + Sync {
 
 /// Composable HTTP middleware applied around every provider request.
 pub trait HttpMiddleware: Send + Sync + 'static {
+    /// Return handle.
     fn handle(
         &self,
         request: HttpRequest,
@@ -159,6 +222,7 @@ pub struct Next {
 }
 
 impl Next {
+    /// Run.
     pub fn run(
         self,
         request: HttpRequest,
@@ -204,25 +268,59 @@ where
 pub type TimedBodyStream = Pin<Box<dyn Stream<Item = Result<Bytes>> + Send>>;
 
 /// Checked HTTP response whose status is `< 400` and whose body enforces chunk/total timeouts.
-pub struct ExecutedResponse {
+pub(crate) struct ExecutedResponse {
     pub url: String,
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: TimedBodyStream,
 }
 
+impl ExecutedResponse {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
+    }
+
+    #[cfg(any_media_modality)]
+    pub fn http_context(&self) -> HttpContext {
+        HttpContext {
+            url: self.url.clone(),
+            status: self.status,
+            headers: self.headers.clone(),
+        }
+    }
+
+    /// Consume the response body into owned bytes, enforcing chunk/total timeouts.
+    pub async fn bytes(mut self) -> Result<Bytes> {
+        let mut buf = Vec::new();
+        while let Some(chunk) = self.body.next().await {
+            buf.extend_from_slice(&chunk?);
+        }
+        Ok(Bytes::from(buf))
+    }
+
+    /// Consume the response body into a UTF-8 string, enforcing chunk/total timeouts.
+    #[cfg(any(test, any_queued_media))]
+    pub async fn text(self) -> Result<String> {
+        let bytes = self.bytes().await?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
 impl std::fmt::Debug for ExecutedResponse {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ExecutedResponse")
+            .field("url", &crate::secret::RedactedUrl(&self.url))
             .field("status", &self.status)
-            .field("headers", &self.headers)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
             .finish_non_exhaustive()
     }
 }
 
 /// Executes every HTTP request through one unified middleware + timeout + error-classification pipeline.
 #[derive(Clone)]
-pub struct RequestExecutor {
+pub(crate) struct RequestExecutor {
     transport: Arc<dyn Transport>,
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
 }
@@ -248,7 +346,9 @@ impl RequestExecutor {
         chain.extend(self.middlewares.iter().cloned());
         chain.extend(call_middlewares.iter().cloned());
 
-        let total_deadline = timeouts.effective_total().map(|d| Instant::now() + d);
+        let total_deadline = timeouts
+            .effective_total()
+            .and_then(|d| Instant::now().checked_add(d));
         let headers_timeout = timeouts.effective_headers();
 
         let send_fut = Next {
@@ -309,7 +409,7 @@ async fn await_with_phase_timeout<T>(
         (None, None) => (None, phase_scope),
     };
 
-    let result = match limit {
+    let result = match limit.filter(|dur| Instant::now().checked_add(*dur).is_some()) {
         Some(dur) => match tokio::time::timeout(dur, fut).await {
             Ok(inner) => inner,
             Err(_) => {
@@ -320,15 +420,15 @@ async fn await_with_phase_timeout<T>(
                     TimeoutScope::Total => "Request timed out",
                     TimeoutScope::Poll => "Poll timed out",
                 };
-                return Err(AiError::new(AiErrorReason::Timeout {
-                    message: format!("{label} after {timeout_ms}ms"),
-                    body: None,
-                    http: None,
-                    scope: Some(scope),
-                    timeout_ms: Some(timeout_ms),
-                    operation: Some(operation),
-                    url: Some(url.to_owned()),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Timeout {
+                        scope: Some(scope),
+                        timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                        operation: Some(operation),
+                        url: Some(url.to_owned()),
+                    },
+                    format!("{label} after {timeout_ms}ms"),
+                ));
             }
         },
         None => fut.await,
@@ -339,28 +439,150 @@ async fn await_with_phase_timeout<T>(
 
 fn map_transport_error(err: TransportError, operation: TransportOperation, url: &str) -> AiError {
     if err.is_timeout {
-        return AiError::new(AiErrorReason::Timeout {
-            message: err.message,
-            body: None,
-            http: None,
-            scope: None,
-            timeout_ms: None,
-            operation: Some(operation),
-            url: Some(url.to_owned()),
-        });
+        return AiError::new(
+            AiErrorReason::Timeout {
+                scope: None,
+                timeout: None,
+                operation: Some(operation),
+                url: Some(url.to_owned()),
+            },
+            err.message,
+        );
     }
-    AiError::new(AiErrorReason::Network {
-        message: err.message,
-        body: None,
-        http: None,
-        code: err.code,
-        transport: TransportType::Http,
-        operation,
-        url: Some(url.to_owned()),
-        phase: None,
-        delivery: None,
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Http,
+            operation,
+            url: Some(url.to_owned()),
+            phase: None,
+            delivery: None,
+            recovery: None,
+        },
+        err.message,
+    )
+    .with_code(err.code)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimedBodyState {
+    Active,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArmedDeadline {
+    scope: TimeoutScope,
+    timeout_ms: u64,
+}
+
+/// Streaming adapter that enforces per-chunk and total deadlines with a single lazily-armed
+/// reusable `tokio::time::Sleep`, avoiding per-chunk timer allocations when data is ready.
+struct TimedBody {
+    inner: BodyStream,
+    chunk_timeout: Option<Duration>,
+    total_deadline: Option<Instant>,
+    url: String,
+    sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    armed: Option<ArmedDeadline>,
+    state: TimedBodyState,
+}
+
+impl TimedBody {
+    fn timeout_error(&self, scope: TimeoutScope, timeout_ms: u64) -> AiError {
+        AiError::new(
+            AiErrorReason::Timeout {
+                scope: Some(scope),
+                timeout: Some(std::time::Duration::from_millis(timeout_ms)),
+                operation: Some(TransportOperation::Read),
+                url: Some(self.url.clone()),
+            },
+            format!("Stream timed out after {timeout_ms}ms"),
+        )
+    }
+
+    fn next_deadline(&self) -> Option<(Instant, TimeoutScope, u64)> {
+        let now = Instant::now();
+        let total = self
+            .total_deadline
+            .map(|d| (d, d.saturating_duration_since(now)));
+        let chunk = self
+            .chunk_timeout
+            .and_then(|c| now.checked_add(c).map(|deadline| (deadline, c)));
+        match (chunk, total) {
+            (Some((_, cd)), Some((td, tr))) if tr <= cd => Some((
+                td,
+                TimeoutScope::Total,
+                tr.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (Some((cd_inst, cd)), _) => Some((
+                cd_inst,
+                TimeoutScope::Chunk,
+                cd.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (None, Some((td, tr))) => Some((
+                td,
+                TimeoutScope::Total,
+                tr.as_millis().min(u128::from(u64::MAX)) as u64,
+            )),
+            (None, None) => None,
+        }
+    }
+}
+
+impl Stream for TimedBody {
+    type Item = Result<Bytes>;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let this = self.as_mut().get_mut();
+        if this.state == TimedBodyState::Done {
+            return std::task::Poll::Ready(None);
+        }
+
+        match this.inner.as_mut().poll_next(cx) {
+            std::task::Poll::Ready(Some(Ok(bytes))) => {
+                this.armed = None;
+                std::task::Poll::Ready(Some(Ok(bytes)))
+            }
+            std::task::Poll::Ready(Some(Err(err))) => {
+                this.state = TimedBodyState::Done;
+                this.armed = None;
+                let mapped = map_transport_error(err, TransportOperation::Read, &this.url);
+                std::task::Poll::Ready(Some(Err(mapped)))
+            }
+            std::task::Poll::Ready(None) => {
+                this.state = TimedBodyState::Done;
+                this.armed = None;
+                std::task::Poll::Ready(None)
+            }
+            std::task::Poll::Pending => {
+                if this.armed.is_none() {
+                    let Some((deadline, scope, timeout_ms)) = this.next_deadline() else {
+                        return std::task::Poll::Pending;
+                    };
+                    match &mut this.sleep {
+                        Some(sleep) => sleep.as_mut().reset(deadline),
+                        None => this.sleep = Some(Box::pin(tokio::time::sleep_until(deadline))),
+                    }
+                    this.armed = Some(ArmedDeadline { scope, timeout_ms });
+                }
+
+                if let (Some(sleep), Some(armed)) = (this.sleep.as_mut(), this.armed)
+                    && sleep.as_mut().poll(cx).is_ready()
+                {
+                    this.state = TimedBodyState::Done;
+                    this.armed = None;
+                    return std::task::Poll::Ready(Some(Err(
+                        this.timeout_error(armed.scope, armed.timeout_ms)
+                    )));
+                }
+
+                std::task::Poll::Pending
+            }
+        }
+    }
 }
 
 fn wrap_timed_body(
@@ -369,47 +591,15 @@ fn wrap_timed_body(
     total_deadline: Option<Instant>,
     url: String,
 ) -> TimedBodyStream {
-    let stream = futures_util::stream::unfold(
-        (body, chunk_timeout, total_deadline, url),
-        |(mut body, chunk_timeout, total_deadline, url)| async move {
-            let next_fut = body.next();
-            let total_remaining =
-                total_deadline.map(|d| d.saturating_duration_since(Instant::now()));
-            let (limit, scope) = match (chunk_timeout, total_remaining) {
-                (Some(c), Some(t)) if t <= c => (Some(t), TimeoutScope::Total),
-                (Some(c), _) => (Some(c), TimeoutScope::Chunk),
-                (None, Some(t)) => (Some(t), TimeoutScope::Total),
-                (None, None) => (None, TimeoutScope::Chunk),
-            };
-            let item = match limit {
-                Some(dur) => match tokio::time::timeout(dur, next_fut).await {
-                    Ok(opt) => opt,
-                    Err(_) => {
-                        let timeout_ms = dur.as_millis().min(u128::from(u64::MAX)) as u64;
-                        let err = AiError::new(AiErrorReason::Timeout {
-                            message: format!("Stream timed out after {timeout_ms}ms"),
-                            body: None,
-                            http: None,
-                            scope: Some(scope),
-                            timeout_ms: Some(timeout_ms),
-                            operation: Some(TransportOperation::Read),
-                            url: Some(url.clone()),
-                        });
-                        return Some((Err(err), (body, chunk_timeout, total_deadline, url)));
-                    }
-                },
-                None => next_fut.await,
-            };
-            match item? {
-                Ok(bytes) => Some((Ok(bytes), (body, chunk_timeout, total_deadline, url))),
-                Err(err) => {
-                    let mapped = map_transport_error(err, TransportOperation::Read, &url);
-                    Some((Err(mapped), (body, chunk_timeout, total_deadline, url)))
-                }
-            }
-        },
-    );
-    Box::pin(stream)
+    Box::pin(TimedBody {
+        inner: body,
+        chunk_timeout,
+        total_deadline,
+        url,
+        sleep: None,
+        armed: None,
+        state: TimedBodyState::Active,
+    })
 }
 
 const MAX_ERROR_BODY_CHARS: usize = 2000;
@@ -443,7 +633,7 @@ async fn failed_response(
         headers,
     });
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status: Some(status),
         raw_body,
@@ -451,7 +641,7 @@ async fn failed_response(
         http,
         retry_after_ms,
         rate_limit,
-    }))
+    })
 }
 
 fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&str>) -> String {
@@ -468,11 +658,9 @@ fn format_provider_message(method: &str, url: &str, status: u16, body: Option<&s
             .unwrap_or_else(|_| url.split(['?', '#']).next().unwrap_or(url).to_owned());
         return format!("{fallback} ({method} {target})");
     }
-    if text.chars().count() > MAX_ERROR_BODY_CHARS {
-        let truncated: String = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
-        format!("{fallback}: {truncated}…")
-    } else {
-        format!("{fallback}: {text}")
+    match text.char_indices().nth(MAX_ERROR_BODY_CHARS) {
+        Some((idx, _)) => format!("{fallback}: {}…", &text[..idx]),
+        None => format!("{fallback}: {text}"),
     }
 }
 
@@ -543,5 +731,72 @@ mod tests {
             }
         ));
         assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn audit_duration_max_total_timeout_does_not_panic() {
+        let exec = RequestExecutor::new(
+            Arc::new(SlowTransport {
+                delay: Duration::from_millis(1),
+            }),
+            vec![],
+        );
+        let timeouts = TimeoutConfig {
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            ..TimeoutConfig::default()
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await;
+        assert!(resp.is_ok());
+    }
+
+    #[tokio::test]
+    async fn duration_max_chunk_and_headers_timeout_do_not_panic() {
+        struct PendingOnceTransport;
+        impl Transport for PendingOnceTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    let body = futures_util::stream::unfold(0u8, |state| async move {
+                        match state {
+                            0 => {
+                                tokio::task::yield_now().await;
+                                Some((Ok(Bytes::from_static(b"ok")), 1))
+                            }
+                            _ => None,
+                        }
+                    });
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(body),
+                    })
+                })
+            }
+        }
+
+        let exec = RequestExecutor::new(Arc::new(PendingOnceTransport), vec![]);
+        let timeouts = TimeoutConfig {
+            headers: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            chunk: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+            total: Some(crate::schema::options::Timeout::Duration(Duration::MAX)),
+        };
+        let resp = exec
+            .execute(
+                HttpRequest::new("GET", "https://example.test/v1"),
+                timeouts,
+                &[],
+            )
+            .await
+            .unwrap();
+        let body = resp.text().await.unwrap();
+        assert_eq!(body, "ok");
     }
 }

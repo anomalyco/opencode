@@ -264,7 +264,7 @@ describe("New navigation settings", () => {
         enabled: true,
         seeded: "yes",
         mode: "tabs",
-        groupBy: "date",
+        groupBy: "month",
         show: "week",
         rowsPerGroup: "3",
         rowActions: ["pin", "bogus", "archive"],

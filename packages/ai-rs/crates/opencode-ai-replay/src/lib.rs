@@ -3,6 +3,7 @@
 //! Cassettes are loaded strictly read-only from `packages/ai/test/fixtures/recordings/` and
 //! hashed with SHA-256 on open so tests can assert recordings are never mutated.
 
+pub mod clock;
 pub mod http_replay;
 pub mod matcher;
 pub mod model;
@@ -15,6 +16,7 @@ use std::path::{Component, Path, PathBuf};
 
 use ring::digest::{SHA256, digest};
 
+pub use clock::{InstantClock, ManualClock};
 pub use http_replay::{CassetteTransport, ReplayOptions};
 pub use matcher::{
     MatchSelection, RequestMatcher, canonical_snapshot, canonicalize_json, default_matcher,
@@ -130,4 +132,36 @@ pub fn load_cassette(name: &str) -> Result<LoadedCassette, String> {
         path: canonical,
         sha256,
     })
+}
+
+/// Drain an [`opencode_ai::EventStream`] returned by [`opencode_ai::Client::stream`], returning
+/// both the folded [`opencode_ai::TextResponse`] from its terminal finish event and every observed
+/// [`opencode_ai::StreamEvent`].
+pub async fn collect_stream_events(
+    mut stream: opencode_ai::EventStream,
+) -> opencode_ai::Result<(opencode_ai::TextResponse, Vec<opencode_ai::StreamEvent>)> {
+    let mut events = Vec::new();
+    let mut response = None;
+    while let Some(ev) = stream.next().await {
+        let ev = ev?;
+        if let opencode_ai::StreamEvent::Finish(ref fin) = ev {
+            response = Some(opencode_ai::TextResponse {
+                message: fin
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| opencode_ai::AssistantMessage::new(Vec::new())),
+                usage: fin.usage.clone(),
+                finish: fin.finish.clone(),
+            });
+        }
+        events.push(ev);
+    }
+    let response = response.ok_or_else(|| {
+        opencode_ai::AiError::invalid_output(
+            "replay",
+            "Stream ended without a terminal Finish event",
+            None,
+        )
+    })?;
+    Ok((response, events))
 }

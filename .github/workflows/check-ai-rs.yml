@@ -1,12 +1,14 @@
 name: check-ai-rs
 
-# Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests run it when they change packages/ai-rs;
-# dev pushes also run it when TS cassettes, bundled catalogs, or http-recorder change so cross-language drift
-# surfaces on dev without blocking unrelated TS pull requests.
+# Checks packages/ai-rs, the Rust port of @opencode/ai. Pull requests run it when they change packages/ai-rs,
+# the TS bundled catalogs, or the catalog generator; dev pushes also run it when TS cassettes or http-recorder
+# change so cross-language drift surfaces on dev without blocking unrelated TS pull requests.
 on:
   pull_request:
     paths:
       - packages/ai-rs/**
+      - packages/ai/src/providers/catalog/**
+      - packages/ai/script/catalog.ts
       - .github/workflows/check-ai-rs.yml
   push:
     branches: [dev]
@@ -14,6 +16,7 @@ on:
       - packages/ai-rs/**
       - packages/ai/test/fixtures/recordings/**
       - packages/ai/src/providers/catalog/**
+      - packages/ai/script/catalog.ts
       - packages/http-recorder/src/**
       - .github/workflows/check-ai-rs.yml
   workflow_dispatch:
@@ -34,6 +37,8 @@ jobs:
         working-directory: packages/ai-rs
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
@@ -44,7 +49,58 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features --no-fail-fast
       - run: cargo test --locked --workspace --all-features --examples --no-fail-fast
+      - run: cargo test --locked -p opencode-ai --no-fail-fast
+      - run: cargo test --locked -p opencode-ai --examples --no-fail-fast
+      - name: Verify rustdoc (all features & minimal)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --locked -p opencode-ai --all-features --no-deps
+          cargo doc --locked -p opencode-ai --no-default-features --no-deps
       - name: Print cassette coverage & verify guards
         run: cargo test --locked -p opencode-ai-replay --test cassette_guards -- --nocapture
       - name: Verify recordings untouched
         run: git diff --exit-code -- ../ai/test/fixtures/recordings
+
+  feature-matrix:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/ai-rs
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: ai-rs-feature-matrix-linux
+          workspaces: packages/ai-rs -> target
+          cache-workspace-crates: true
+      - name: Verify --no-default-features and every individual feature builds alone
+        run: |
+          set -euo pipefail
+          echo "::group::check --no-default-features"
+          cargo check --locked -p opencode-ai --no-default-features --lib
+          echo "::endgroup::"
+          count=0
+          while IFS= read -r feat; do
+            count=$((count + 1))
+            echo "::group::check --no-default-features --features $feat"
+            cargo check --locked -p opencode-ai --no-default-features --features "$feat" --lib
+            echo "::endgroup::"
+          done < <(
+            awk '
+              /^\[features\]/ { in_feat=1; next }
+              /^\[/ { in_feat=0 }
+              in_feat && /^[a-z0-9-]+ *=/ {
+                sub(/ *=.*/, "")
+                if ($0 != "default") print $0
+              }
+            ' crates/opencode-ai/Cargo.toml
+          )
+          echo "Checked $count individual features."
+      - name: Verify crates.io package dry-run
+        run: cargo publish -p opencode-ai --dry-run --locked

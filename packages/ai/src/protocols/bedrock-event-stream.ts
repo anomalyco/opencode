@@ -130,7 +130,6 @@ const consumeFrames = (route: string, eventCodec: EventStreamCodec) => (state: F
  * payload directly.
  */
 export const framing = (route: string): Framing.Definition<Frame> => ({
-  id: "aws-event-stream",
   body: (frame) => frame.rawBody,
   raw: ({ rawBody: _, ...event }) => event,
   frame: (bytes) =>

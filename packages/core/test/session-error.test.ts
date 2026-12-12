@@ -56,6 +56,42 @@ describe("toSessionError", () => {
     )
   })
 
+  test("points a certificate failure at the background service trust store", () => {
+    const selfSigned = llm(
+      new AIError.Network({
+        message: "DEPTH_ZERO_SELF_SIGNED_CERT: self signed certificate",
+        transport: "http",
+        operation: "request",
+        code: "DEPTH_ZERO_SELF_SIGNED_CERT",
+      }),
+    )
+    expect(toSessionError(selfSigned).message).toContain("NODE_EXTRA_CA_CERTS")
+    expect(toSessionError(selfSigned).message).toContain("opencode service restart")
+    expect(
+      toSessionError(
+        llm(
+          new AIError.Network({
+            message: "self signed certificate in certificate chain",
+            transport: "http",
+            operation: "request",
+          }),
+        ),
+      ).message,
+    ).toContain("opencode service restart")
+    expect(
+      toSessionError(
+        llm(
+          new AIError.Network({
+            message: "ECONNRESET",
+            transport: "http",
+            operation: "request",
+            code: "ECONNRESET",
+          }),
+        ),
+      ).message,
+    ).not.toContain("opencode service restart")
+  })
+
   test("separates the free and Go usage limits from paid rate limits, credit limits, and other providers' 429s", async () => {
     const fail = (baseURL: string, body: unknown, headers?: Record<string, string>) =>
       Effect.runPromise(httpFailure({ baseURL, status: 429, headers, body: JSON.stringify(body) }))

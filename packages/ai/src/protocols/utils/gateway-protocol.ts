@@ -53,21 +53,14 @@ export function gatewayProtocol<Body, Event, State>(
   })
   const onHalt = protocol.stream.onHalt
 
-  return Protocol.make({
+  return Protocol.extend(protocol, {
     id: input.id,
-    body: {
-      from: Effect.fnUntraced(function* (request: LLMRequest) {
-        const prepared = yield* input.prepare(request)
-        const body = yield* protocol.body.from(prepared.request)
-        return { ...body, ...prepared.body }
-      }),
-    },
-    supportsEffortUpdates: protocol.supportsEffortUpdates,
-    toolUpdates: protocol.toolUpdates,
-    namespaces: protocol.namespaces,
-    sanitizer: protocol.sanitizer,
-    nativeKeys: [...protocol.nativeKeys, ...input.nativeKeys],
-    nativeField: protocol.nativeField,
+    nativeKeys: input.nativeKeys,
+    from: Effect.fnUntraced(function* (request: LLMRequest, base) {
+      const prepared = yield* input.prepare(request)
+      const body = yield* base(prepared.request)
+      return { ...body, ...prepared.body }
+    }),
     stream: {
       event: protocol.stream.event,
       initial,

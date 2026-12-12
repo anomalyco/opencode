@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -24,14 +24,23 @@ pub struct ReplayOptions {
     pub chunk_size: Option<usize>,
 }
 
+#[derive(Default)]
+struct ReplayState {
+    used: HashSet<usize>,
+    attempted: bool,
+}
+
+fn lock_state(state: &Mutex<ReplayState>) -> MutexGuard<'_, ReplayState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Replay-only HTTP [`Transport`] backed by a recorded `@opencode/http-recorder` cassette.
 #[derive(Clone)]
 pub struct CassetteTransport {
     name: String,
     source: Option<(PathBuf, [u8; 32])>,
     interactions: Arc<Vec<HttpInteraction>>,
-    used: Arc<Mutex<HashSet<usize>>>,
-    attempted: Arc<Mutex<bool>>,
+    state: Arc<Mutex<ReplayState>>,
     redactor: Redactor,
     matcher: RequestMatcher,
     chunk_size: Option<usize>,
@@ -72,8 +81,7 @@ impl CassetteTransport {
             name: name.into(),
             source: None,
             interactions: Arc::new(interactions),
-            used: Arc::new(Mutex::new(HashSet::new())),
-            attempted: Arc::new(Mutex::new(false)),
+            state: Arc::new(Mutex::new(ReplayState::default())),
             redactor: Redactor::new(redact),
             matcher: matcher.unwrap_or_else(|| Arc::new(default_matcher)),
             chunk_size,
@@ -88,9 +96,9 @@ impl CassetteTransport {
         {
             panic!("{err}");
         }
-        let used = self.used.lock().expect("replay lock").len();
-        let attempted = *self.attempted.lock().expect("attempted lock");
-        if used == 0 && attempted {
+        let guard = lock_state(&self.state);
+        let used = guard.used.len();
+        if used == 0 && guard.attempted {
             return;
         }
         assert_eq!(
@@ -104,7 +112,7 @@ impl CassetteTransport {
     }
 
     pub fn used_count(&self) -> usize {
-        self.used.lock().expect("replay lock").len()
+        lock_state(&self.state).used.len()
     }
 
     pub fn total_count(&self) -> usize {
@@ -115,7 +123,6 @@ impl CassetteTransport {
 impl Transport for CassetteTransport {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
         Box::pin(async move {
-            *self.attempted.lock().expect("attempted lock") = true;
             let body_str = request
                 .body
                 .as_ref()
@@ -130,15 +137,16 @@ impl Transport for CassetteTransport {
             let incoming = self.redactor.redact_request(&raw_snapshot);
 
             let response_snapshot = {
-                let mut used = self.used.lock().expect("replay lock");
+                let mut guard = lock_state(&self.state);
+                guard.attempted = true;
                 match select_first_matching(
                     &self.interactions,
                     &incoming,
                     self.matcher.as_ref(),
-                    &used,
+                    &guard.used,
                 ) {
                     MatchSelection::Matched(idx) => {
-                        used.insert(idx);
+                        guard.used.insert(idx);
                         self.interactions[idx].response.clone()
                     }
                     MatchSelection::Unmatched(detail) => {
@@ -150,11 +158,7 @@ impl Transport for CassetteTransport {
                 }
             };
 
-            Ok(response_from_snapshot(
-                &request.method,
-                response_snapshot,
-                self.chunk_size,
-            ))
+            response_from_snapshot(&request.method, response_snapshot, self.chunk_size)
         })
     }
 }
@@ -163,32 +167,32 @@ fn response_from_snapshot(
     method: &str,
     snapshot: ResponseSnapshot,
     chunk_size: Option<usize>,
-) -> HttpResponse {
+) -> Result<HttpResponse, TransportError> {
     let raw_bytes =
         if method.eq_ignore_ascii_case("HEAD") || matches!(snapshot.status, 204 | 205 | 304) {
             Bytes::new()
         } else if snapshot.body_encoding == Some(BodyEncoding::Base64) {
-            Bytes::from(
-                STANDARD
-                    .decode(&snapshot.body)
-                    .expect("valid base64 response body in cassette"),
-            )
+            let decoded = STANDARD.decode(&snapshot.body).map_err(|err| {
+                TransportError::new(format!("Invalid base64 response body in cassette: {err}"))
+            })?;
+            Bytes::from(decoded)
         } else {
             Bytes::from(snapshot.body.into_bytes())
         };
 
+    // Zero-copy Bytes::slice keeps refcounted sub-slices instead of copying every chunk.
     let chunks: Vec<Result<Bytes, TransportError>> = match chunk_size {
-        Some(size) if size > 0 && !raw_bytes.is_empty() => raw_bytes
-            .chunks(size)
-            .map(|c| Ok(Bytes::copy_from_slice(c)))
+        Some(size) if size > 0 && !raw_bytes.is_empty() => (0..raw_bytes.len())
+            .step_by(size)
+            .map(|start| Ok(raw_bytes.slice(start..(start + size).min(raw_bytes.len()))))
             .collect(),
         _ if raw_bytes.is_empty() => Vec::new(),
         _ => vec![Ok(raw_bytes)],
     };
 
-    HttpResponse {
+    Ok(HttpResponse {
         status: snapshot.status,
         headers: snapshot.headers,
         body: Box::pin(futures_util::stream::iter(chunks)),
-    }
+    })
 }

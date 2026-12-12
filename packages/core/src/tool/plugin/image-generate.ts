@@ -40,6 +40,12 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
 
 export const description = [
@@ -327,10 +333,15 @@ export const Plugin = {
                 if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
                 const outputs = result.images.map((image, index) => {
                   const bytes = Buffer.from(image.data, "base64")
-                  const mime = Mime.detectMedia(bytes)
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
                   return {
                     bytes,
-                    file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
+                    file: VideoGeneration.videoPath(stem + ext, index),
                   }
                 })
                 const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {

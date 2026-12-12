@@ -1,3 +1,4 @@
+import { configurationError } from "../provider-error.js"
 import type { AnyAuthClient } from "google-auth-library"
 import { Config, Effect, Option, Struct } from "effect"
 import { Headers } from "effect/http"
@@ -5,6 +6,7 @@ import { AnthropicMessages } from "../protocols/anthropic-messages.js"
 import { Gemini } from "../protocols/gemini.js"
 import { GoogleImages } from "../protocols/google-images.js"
 import { GoogleInteractions } from "../protocols/google-interactions.js"
+import { GoogleInteractionsImages } from "../protocols/google-interactions-images.js"
 import { GoogleSpeech } from "../protocols/google-speech.js"
 import { GoogleTranscription } from "../protocols/google-transcription.js"
 import { GoogleVertexEmbedContent, type VertexOptionsInput } from "../protocols/google-vertex-embed-content.js"
@@ -30,6 +32,11 @@ import type { OpenAINativeOptionsInput } from "./openai-options.js"
 export type { VertexOptionsInput as GoogleVertexEmbeddingOptions } from "../protocols/google-vertex-embed-content.js"
 export type { OptionsInput as GoogleVertexPredictEmbeddingOptions } from "../protocols/google-vertex-predict-embeddings.js"
 export type GoogleInteractionsOptionsInput = GoogleInteractions.OptionsInput
+export type {
+  GoogleInteractionsImageAnnotation,
+  GoogleInteractionsImageOptions,
+  GoogleInteractionsImageResponseFormat,
+} from "../protocols/google-interactions-images.js"
 export type AnthropicOptionsInput = AnthropicMessages.OptionsInput
 export type AnthropicNativeOptionsInput = AnthropicMessages.NativeOptionsInput
 export type AnthropicThinkingInput = AnthropicMessages.ThinkingInput
@@ -69,13 +76,10 @@ const lift = <A>(value: Lazy<A>) => (Effect.isEffect(value) ? value : Effect.suc
 const env = (names: ReadonlyArray<string>) =>
   Effect.forEach(names, (name) => Config.option(Config.String(name)).pipe(Effect.map(Option.getOrUndefined))).pipe(
     Effect.map((values) => values.find((value) => value !== undefined)),
-    Effect.mapError(
-      (error) => new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message: error.message }) }),
-    ),
+    Effect.mapError((error) => configurationError(ID, error.message)),
   )
 
-const fail = (message: string) =>
-  Effect.fail(new AIError({ reason: new AIError.ProviderConfiguration({ provider: ID, message }) }))
+const fail = (message: string) => Effect.fail(configurationError(ID, message))
 
 const host = (location: string) => {
   if (location === "global") return "aiplatform.googleapis.com"
@@ -118,23 +122,19 @@ const tuned = (modelID: string) => modelID.startsWith("endpoints/")
 
 const gemini = {
   ...Gemini.api,
-  protocol: {
-    ...Gemini.protocol,
-    nativeKeys: [...Gemini.nativeKeys, "labels"],
-    body: {
-      ...Gemini.protocol.body,
-      from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest) {
-        const { serviceTier: _, ...body } = yield* Gemini.protocol.body.from(request)
-        const value = request.native?.labels
-        const labels = ProviderShared.isRecord(value)
-          ? Object.fromEntries(
-              Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
-            )
-          : undefined
-        return { ...body, labels }
-      }),
-    },
-  },
+  protocol: Protocol.extend(Gemini.protocol, {
+    nativeKeys: ["labels"],
+    from: Effect.fn("GoogleVertex.fromRequest")(function* (request: LLMRequest, base) {
+      const { serviceTier: _, ...body } = yield* base(request)
+      const value = request.native?.labels
+      const labels = ProviderShared.isRecord(value)
+        ? Object.fromEntries(
+            Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+          )
+        : undefined
+      return { ...body, labels }
+    }),
+  }),
   path: ({ request }: { readonly request: LLMRequest }) => {
     const model = request.model.id
     return `/${tuned(model) ? model : `models/${model}`}:streamGenerateContent?alt=sse`
@@ -151,18 +151,9 @@ const VERSION = "vertex-2023-10-16" as const
 
 const messages = {
   ...AnthropicMessages.api,
-  protocol: Protocol.make({
-    id: AnthropicMessages.protocol.id,
-    nativeKeys: AnthropicMessages.nativeKeys,
-    body: {
-      from: (request) =>
-        AnthropicMessages.protocol.body
-          .from(request)
-          .pipe(Effect.map((body) => ({ ...Struct.omit(body, ["model"]), anthropic_version: VERSION }))),
-    },
-    stream: AnthropicMessages.protocol.stream,
-    supportsEffortUpdates: AnthropicMessages.protocol.supportsEffortUpdates,
-    toolUpdates: AnthropicMessages.protocol.toolUpdates,
+  protocol: Protocol.extend(AnthropicMessages.protocol, {
+    from: (request, base) =>
+      base(request).pipe(Effect.map((body) => ({ ...Struct.omit(body, ["model"]), anthropic_version: VERSION }))),
   }),
   path: ({ request }: { readonly request: LLMRequest }) => `/${request.model.id}:streamRawPredict`,
   transport: AnthropicMessages.transport<
@@ -174,14 +165,8 @@ const messages = {
 // Vertex validates the body strictly and rejects prompt_cache_key, which Mistral's own API accepts.
 const mistral = {
   ...MistralChat.api,
-  protocol: Protocol.make({
-    id: MistralChat.protocol.id,
-    nativeKeys: MistralChat.nativeKeys,
-    body: {
-      from: (request) =>
-        MistralChat.protocol.body.from(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
-    },
-    stream: MistralChat.protocol.stream,
+  protocol: Protocol.extend(MistralChat.protocol, {
+    from: (request, base) => base(request).pipe(Effect.map((body) => Struct.omit(body, ["prompt_cache_key"]))),
   }),
   path: ({ request }: { readonly request: LLMRequest }) => `/${request.model.id}:streamRawPredict`,
   transport: HttpTransport.sseJson.with<Omit<MistralChat.MistralBody, "prompt_cache_key">>().with({
@@ -280,6 +265,17 @@ export const googleVertex = (
     if (apiKey !== undefined) return fail(`Google Vertex ${label} does not support API keys`)
     return baseURL ?? at(url)
   }
+  const interactions =
+    invalid !== undefined
+      ? fail(invalid)
+      : (baseURL ??
+        chain(key, (resolved) =>
+          chain(region, (value) =>
+            resolved === undefined
+              ? at((project) => `https://${host(value)}/v1beta1/projects/${project}/locations/${value}`)
+              : `https://${host(value)}/v1beta1/locations/${value}`,
+          ),
+        ))
   const openapi = (project: string, location: string) =>
     `https://aiplatform.googleapis.com/v1/projects/${project}/locations/${location}/endpoints/openapi`
   return Provider.make({
@@ -291,17 +287,7 @@ export const googleVertex = (
         { ...GoogleInteractions.api, headers: serviceTierHeader }.with<GoogleInteractions.NativeOptionsInput>({
           auth,
           query: { alt: "sse" },
-          baseURL:
-            invalid !== undefined
-              ? fail(invalid)
-              : (baseURL ??
-                chain(key, (resolved) =>
-                  chain(region, (value) =>
-                    resolved === undefined
-                      ? at((project) => `https://${host(value)}/v1beta1/projects/${project}/locations/${value}`)
-                      : `https://${host(value)}/v1beta1/locations/${value}`,
-                  ),
-                )),
+          baseURL: interactions,
         }),
         OpenAIChat.api.with<OpenAINativeOptionsInput>({ baseURL: oauthOnly("Chat", openapi), auth: oauth }),
         OpenResponses.api.with<OpenResponsesNativeOptionsInput>({
@@ -326,7 +312,10 @@ export const googleVertex = (
           auth: oauth,
         }),
       ],
-      image: GoogleImages.api.with({ baseURL: publisher, auth }),
+      image: [
+        GoogleImages.api.with({ baseURL: publisher, auth }),
+        GoogleInteractionsImages.api.with({ baseURL: interactions, auth }),
+      ],
       speech: GoogleSpeech.api.with({ baseURL: publisher, auth }),
       transcription: GoogleTranscription.api.with({ baseURL: publisher, auth }),
       embedding: [

@@ -1,4 +1,4 @@
-import { mergeNativeOptions, type NativeOptions } from "../schema/index.js"
+import { mergeNativeOptions, type Capabilities, type NativeOptions } from "../schema/index.js"
 import type { Options, ResponseIncludable, ServiceTier } from "../protocols/utils/open-responses-options.js"
 import type { ContextManagement, ReasoningContext, ReasoningMode } from "../protocols/openai-responses.js"
 
@@ -37,20 +37,15 @@ const openAINativeOptions = (options: OpenAIOptionsInput | undefined): NativeOpt
   return result
 }
 
-export const gpt5DefaultOptions = (modelID: string): NativeOptions | undefined => {
+export const gpt5DefaultOptions = (modelID: string, capabilities?: Capabilities): NativeOptions | undefined => {
+  if (capabilities?.reasoning?.supported === false) return undefined
   const id = modelID.toLowerCase()
   if (!id.includes("gpt-5") || id.includes("gpt-5-chat") || id.includes("gpt-5-pro")) return undefined
   return openAINativeOptions({
     reasoningEffort: "medium",
     reasoningSummary: "auto",
-    // GPT-5 reasoning models are configured stateless (`store: false`) by
-    // `openAIDefaultOptions` below, so the only way a follow-up turn can
-    // carry reasoning state is via the encrypted reasoning include. Without
-    // this, callers using the default model facade get reasoning summaries
-    // they cannot replay statelessly.
-    include: ["reasoning.encrypted_content"],
   })
 }
 
-export const openAIDefaultOptions = (modelID: string): NativeOptions | undefined =>
-  mergeNativeOptions(openAINativeOptions({ store: false }), gpt5DefaultOptions(modelID))
+export const openAIDefaultOptions = (modelID: string, capabilities?: Capabilities): NativeOptions | undefined =>
+  mergeNativeOptions(openAINativeOptions({ store: false }), gpt5DefaultOptions(modelID, capabilities))

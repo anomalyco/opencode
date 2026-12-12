@@ -246,11 +246,7 @@ impl Inner {
         if terminal.is_none() {
             self.terminal.replace(None);
         }
-        let child =
-            tui.data.read(|state| state.session(&self.session).is_some_and(|session| session.parent_id.is_some()));
-        if child {
-            return false;
-        }
+        // A child view keeps the sidebar where the root would show it, with its own numbers.
         // A drag of the sidebar's handle shows or hides it as it goes.
         if let Some(hidden) = crate::frame::sidebar_collapsed(tui) {
             return !hidden;

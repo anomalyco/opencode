@@ -16,7 +16,7 @@ import { Provider } from "@opencode/core/provider"
 import { Variant } from "@opencode/core/variant"
 import { Money } from "@opencode/schema/money"
 import { Npm } from "@opencode/util/npm"
-import { Effect, Exit, Fiber, Layer } from "effect"
+import { Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
@@ -305,9 +305,27 @@ describe("image and decision generation", () => {
       package: "@opencode/ai/providers/openrouter/decisions",
     }),
     Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("eleven-v4-turbo")),
+      type: "speech",
+      package: "@opencode/ai/providers/opencode/speech",
+    }),
+    Info.make({
       ...Info.default(Provider.ID.make("lmstudio"), ID.make("openjev")),
       type: "decision",
       package: "@opencode/ai/providers/openai-compatible/decisions",
+    }),
+    // Console names the transcription protocol and the host's URL rather than a provider package.
+    Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("grok-voice-transcribe-2.0")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/openai-transcription",
+      settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
+    }),
+    Info.make({
+      ...Info.default(Provider.ID.make("greenpt"), ID.make("green-s")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/deepgram-transcription",
+      settings: { baseURL: "https://api.greenpt.ai" },
     }),
   ].concat(
     decisionCatalog(),
@@ -393,8 +411,39 @@ describe("image and decision generation", () => {
     HttpClient.make((request) =>
       Effect.gen(function* () {
         const text = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : ""
-        requests.push({ url: request.url, headers: request.headers, body: text ? JSON.parse(text) : undefined })
+        const form = request.body._tag === "FormData" ? request.body.formData : undefined
+        requests.push({
+          url: request.url,
+          headers: request.headers,
+          body: form ? Object.fromEntries(form.entries()) : text ? JSON.parse(text) : undefined,
+        })
+        if (request.url === "https://opencode.ai/inference/openai/v1/audio/transcriptions")
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({
+              text: "Spin the wheel.",
+              language: "EN",
+              duration: 1.2,
+              usage: { type: "tokens", input_tokens: 14, output_tokens: 5, total_tokens: 19 },
+            }),
+          )
         if (request.url === "https://images.example/fox") return HttpClientResponse.fromWeb(request, new Response(PNG))
+        if (request.url === "https://opencode.ai/inference/openai/v1/audio/speech")
+          return HttpClientResponse.fromWeb(
+            request,
+            JSON.parse(text).voice === "missing"
+              ? Response.json({ error: { code: "voice_not_found", message: "Voice not found" } }, { status: 404 })
+              : new Response(
+                  [
+                    { type: "speech.audio.delta", audio: "SUQz" },
+                    { type: "speech.audio.delta", audio: "BAU=" },
+                    { type: "speech.audio.done", usage: { characters: 13 } },
+                  ]
+                    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+                    .join(""),
+                  { headers: { "content-type": "text/event-stream" } },
+                ),
+          )
         if (request.url === "https://api.z.ai/api/paas/v4/images/generations")
           return HttpClientResponse.fromWeb(
             request,
@@ -485,6 +534,39 @@ describe("image and decision generation", () => {
         headers: { authorization: "Bearer console-token" },
       })
       expect(requests[0]?.body).toStrictEqual({ model: "gpt-image-2.5-sunburst", prompt: "A black circle" })
+    }),
+  )
+
+  mediaIt.effect("streams speech from OpenCode's speech API as it's made", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const audio = yield* generate.speech({
+        model: ref("opencode", "eleven-v4-turbo"),
+        text: "Hola [laughs]",
+        voice: "A3b5TePKEPlJ2JbL6n1c",
+        speed: 1.1,
+      })
+      expect(audio.mime).toBe("audio/mpeg")
+      const chunks = Array.from(yield* Stream.runCollect(audio.stream))
+      expect(Buffer.concat(chunks).toString("base64")).toBe("SUQzBAU=")
+      expect(requests[0]?.body).toMatchObject({
+        model: "eleven-v4-turbo",
+        input: "Hola [laughs]",
+        voice: "A3b5TePKEPlJ2JbL6n1c",
+        speed: 1.1,
+        stream_format: "sse",
+      })
+    }),
+  )
+
+  mediaIt.effect("fails a speech request the provider refuses before any audio streams", () =>
+    Effect.gen(function* () {
+      const generate = yield* Generate.Service
+      const error = yield* generate
+        .speech({ model: ref("opencode", "eleven-v4-turbo"), text: "Hola", voice: "missing" })
+        .pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", status: 404 })
     }),
   )
 
@@ -671,6 +753,43 @@ describe("image and decision generation", () => {
     }),
   )
 
+  mediaIt.effect("transcribes audio through the catalog's transcription protocol with the Console login", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const result = yield* generate.transcription({
+        model: ref("opencode", "grok-voice-transcribe-2.0"),
+        audio: { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" },
+        language: "en",
+        prompt: "OpenCode",
+      })
+      expect(requests[0]).toMatchObject({
+        url: "https://opencode.ai/inference/openai/v1/audio/transcriptions",
+        headers: { authorization: "Bearer console-token" },
+        body: { model: "grok-voice-transcribe-2.0", file: expect.anything(), language: "en", prompt: "OpenCode" },
+      })
+      expect(JSON.parse(JSON.stringify(result))).toStrictEqual(result)
+      expect(result).toMatchObject({
+        text: "Spin the wheel.",
+        language: "en",
+        duration: 1.2,
+        tokens: { input: 14, output: 5 },
+      })
+    }),
+  )
+
+  mediaIt.effect("rejects a transcription protocol opencode has no entrypoint for", () =>
+    Effect.gen(function* () {
+      requests.length = 0
+      const generate = yield* Generate.Service
+      const error = yield* generate
+        .transcription({ model: ref("greenpt", "green-s"), audio: { data: "AAAA", mime: "audio/wav" } })
+        .pipe(Effect.flip)
+      expect(error).toMatchObject({ _tag: "Generate.UnsupportedModelError", capability: "transcription" })
+      expect(requests).toHaveLength(0)
+    }),
+  )
+
   mediaIt.effect("rejects models of another type and unknown models", () =>
     Effect.gen(function* () {
       const generate = yield* Generate.Service
@@ -690,6 +809,156 @@ describe("image and decision generation", () => {
       expect(text._tag).toBe("Generate.UnsupportedModelError")
       const unknownText = yield* generate.text({ model: ref("openai", "nope"), prompt: "x" }).pipe(Effect.flip)
       expect(unknownText._tag).toBe("Generate.ModelNotFoundError")
+      const audio = { data: "AAAA", mime: "audio/wav" }
+      const chatTranscription = yield* generate
+        .transcription({ model: ref("openai", "gpt-5"), audio })
+        .pipe(Effect.flip)
+      expect(chatTranscription).toMatchObject({ _tag: "Generate.UnsupportedModelError", capability: "transcription" })
+      const transcriber = yield* generate
+        .image({ model: ref("opencode", "grok-voice-transcribe-2.0"), prompt: "x" })
+        .pipe(Effect.flip)
+      expect(transcriber._tag).toBe("Generate.UnsupportedModelError")
+      const unknownTranscription = yield* generate
+        .transcription({ model: ref("openai", "nope"), audio })
+        .pipe(Effect.flip)
+      expect(unknownTranscription._tag).toBe("Generate.ModelNotFoundError")
+    }),
+  )
+})
+
+describe("queued image retry safety", () => {
+  const catalog = [
+    Info.make({
+      ...Info.default(Provider.ID.make("google"), ID.make("gemini-nano-banana-3")),
+      type: "image",
+      package: "@opencode/ai/providers/google/interactions-images",
+    }),
+    Info.make({
+      ...Info.default(Provider.ID.openai, ID.make("gpt-image-1-mini")),
+      type: "image",
+      package: "@opencode/ai/providers/openai/images",
+    }),
+  ]
+  const providers = Layer.mock(Provider.Service, {
+    get: (providerID) =>
+      Effect.succeed(
+        Provider.Info.make({
+          ...Provider.Info.empty(providerID),
+          activation: "enabled",
+          settings: { apiKey: `${providerID}-key` },
+        }),
+      ),
+  })
+  const models = Layer.mock(Model.Service, {
+    get: () => Effect.undefined,
+    available: (types) => Effect.succeed(catalog.filter((model) => (types ?? ["chat"]).includes(model.type ?? "chat"))),
+  })
+  const makeLayer = (handler: (request: { readonly method: string; readonly url: string }) => Response) => {
+    const http = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, handler(request)))),
+    )
+    const resolver = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
+    return Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+    )
+  }
+
+  testEffect(Layer.empty).effect("does not resubmit a queued image job when a later status poll fails with 503", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      let polls = 0
+      const layer = makeLayer((request) => {
+        if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
+          submits++
+          return Response.json({ id: `int_${submits}`, status: "in_progress" })
+        }
+        polls++
+        return Response.json({ error: { message: "Service unavailable" } }, { status: 503 })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
+          prompt: "A lighthouse",
+        })
+      }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+
+      // Advance past internal GET read retries (and any outer retries if the bug is present).
+      for (let step = 0; step < 60; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("30 seconds")
+      }
+      const error = yield* Fiber.join(fiber)
+      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
+      expect(submits).toBe(1)
+      expect(polls).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  testEffect(Layer.empty).effect("retries a queued image initial submit that failed with 503 before being accepted", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      const layer = makeLayer((request) => {
+        if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
+          submits++
+          if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+          return Response.json({ id: "int_ok", status: "in_progress" })
+        }
+        return Response.json({
+          id: "int_ok",
+          status: "completed",
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "image", mime_type: "image/png", data: Buffer.from(PNG).toString("base64") }],
+            },
+          ],
+        })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
+          prompt: "A lighthouse",
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      for (let step = 0; step < 5; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("10 seconds")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(submits).toBe(2)
+      expect(result.images).toHaveLength(1)
+    }),
+  )
+
+  testEffect(Layer.empty).effect("continues retrying transient 503 failures on inline image routes", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      const layer = makeLayer(() => {
+        submits++
+        if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+        return Response.json({ data: [{ b64_json: Buffer.from(PNG).toString("base64") }], output_format: "png" })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.openai, id: ID.make("gpt-image-1-mini") }),
+          prompt: "A circle",
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      for (let step = 0; step < 5; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("10 seconds")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(submits).toBe(2)
+      expect(result.images).toHaveLength(1)
     }),
   )
 })
@@ -754,5 +1023,7 @@ function decisionCatalog() {
 
 const DECISION_RESPONSE =
   '{"model":"typesafe/jev-1.13-20260917","answers":{"department":{"type":"choice","choice":"billing","probabilities":{"billing":1,"sales":0,"technical":0},"confidence":1},"urgency":{"type":"score","score":1.02,"legend":{"0":"Can wait for normal support","1":"Needs prompt attention","2":"Actively blocking revenue"},"probabilities":{"0":0.01,"1":0.96,"2":0.03},"confidence":0.95},"refund":{"type":"noul","noul":0.99}},"usage":{"input_tokens":422,"output_tokens":69,"cost":0.000017724},"id":"gen-dec-1790088886-JRlffOLUwQdx4Lltu2se","provider":"TypeSafe"}'
+
+const WAV = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x41, 0x56, 0x45])
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52])

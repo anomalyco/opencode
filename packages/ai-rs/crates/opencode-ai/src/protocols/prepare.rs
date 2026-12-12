@@ -2,12 +2,16 @@
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
 //! canonical JSON, billing extraction, and partial JSON parsing for streamed tool args.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(any(test, proto_anthropic_messages))]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 
+#[cfg(any(test, proto_anthropic_messages))]
 use serde_json::{Map, Value};
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
+#[cfg(any(test, proto_anthropic_messages))]
 use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
@@ -55,6 +59,7 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
                     name: call.name,
                     namespace: call.namespace,
                     result: ToolResultValue::error(MISSING_TOOL_RESULT),
+                    running: None,
                     provider_executed: None,
                     cache: None,
                     native: None,
@@ -122,11 +127,11 @@ fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) 
         part.namespace = call.namespace.clone();
     }
     match &mut part.result {
-        ToolResultValue::Text { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Text { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
-        ToolResultValue::Error { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Error { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
         ToolResultValue::Content { value } => {
             value.retain(
@@ -152,6 +157,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     }
 }
 
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -210,11 +216,12 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
     }
 
     let protocol_kinds = protocol.tool_update_kinds();
-    let supported: Vec<ToolUpdateKind> = request
-        .model
-        .capabilities()
-        .tool_updates
-        .as_deref()
+    let caps = request.model.capabilities();
+    let supported: Vec<ToolUpdateKind> = caps
+        .tools
+        .as_ref()
+        .and_then(|t| t.updates.as_deref())
+        .or(caps.tool_updates.as_deref())
         .unwrap_or(&[])
         .iter()
         .copied()
@@ -267,6 +274,11 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
         }
         let native = first_turn.is_some_and(|ft| index > ft)
             && kinds.iter().all(|k| supported.contains(k))
+            && change
+                .add
+                .iter()
+                .chain(removed.iter())
+                .all(|t| protocol.tool_update_declarable(t))
             && protocol.tool_update_placeable(&request, index);
         for name in added_names {
             declared.insert(name.to_owned());
@@ -345,6 +357,7 @@ pub fn apply_effort_updates(request: Request, protocol: &dyn LanguageProtocol) -
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn resolve_effort_updates(
     request: &Request,
     current: Option<&str>,
@@ -468,7 +481,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
                 last.cache = Some(hint.clone());
             }
         }
-        Message::User(UserMessage { content }) => {
+        Message::User(UserMessage { content, .. }) => {
             let idx = content
                 .iter()
                 .rposition(|p| matches!(p, UserContentPart::Text(_)))
@@ -487,7 +500,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
                 }
             }
         }
-        Message::Assistant(AssistantMessage { content }) => {
+        Message::Assistant(AssistantMessage { content, .. }) => {
             let is_cacheable = |p: &AssistantContentPart| {
                 !matches!(
                     p,
@@ -559,7 +572,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
                 Some(other) => Some(other.clone()),
                 None => Some(CacheMessagesPolicy::Tail(1)),
             },
-            ttl.clone(),
+            *ttl,
         ),
     };
 
@@ -589,7 +602,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
     }
 
     let hint = match ttl {
-        Some(ttl) => CacheHint::ephemeral_with_ttl(ttl),
+        Some(ttl) => CacheHint::ephemeral().ttl(ttl),
         None => CacheHint::ephemeral(),
     };
     let mut budget = cap.saturating_sub(count_hints(&request));
@@ -650,6 +663,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
 // =============================================================================
 
 /// Cap an explicit thinking budget at half the output limit while respecting `minimum`.
+#[cfg(any(test, proto_anthropic_messages, feature = "amazon-bedrock"))]
 pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
     match max_tokens {
         None => budget,
@@ -660,6 +674,7 @@ pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -
 
 /// XML-escape and wrap a chronological system update for models without native mid-conversation
 /// system messages.
+#[cfg(any(test, any_language_protocol))]
 pub fn wrap_system_update(parts: &[SystemPart]) -> String {
     let joined = parts
         .iter()
@@ -674,6 +689,7 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
 }
 
 /// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
     if let Some(cost) = usage
         .as_object()
@@ -706,6 +722,7 @@ pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCos
 }
 
 /// Deterministic canonical JSON serialization with sorted object keys so equal values hash identically.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
@@ -739,75 +756,8 @@ pub fn canonical_json(value: &Value) -> String {
 
 /// Best-effort incremental parser for partial JSON tool-call argument chunks (returns `{}` when
 /// the accumulated prefix is not yet parseable).
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn parse_partial_json(raw: &str) -> Value {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Value::Object(Map::new());
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-        return v;
-    }
-    // Try closing open strings/brackets/braces for partial streaming previews.
-    let mut repaired = String::with_capacity(trimmed.len() + 8);
-    let mut stack: Vec<char> = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for ch in trimmed.chars() {
-        repaired.push(ch);
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => stack.push('}'),
-            '[' => stack.push(']'),
-            '}' | ']' => {
-                stack.pop();
-            }
-            _ => {}
-        }
-    }
-    if in_string {
-        if escaped {
-            repaired.pop();
-        }
-        repaired.push('"');
-    }
-    // Strip a dangling trailing colon or comma before closing containers.
-    loop {
-        let last_non_ws = repaired.trim_end();
-        if let Some(stripped) = last_non_ws.strip_suffix(',') {
-            repaired = stripped.to_owned();
-        } else {
-            break;
-        }
-    }
-    let mut attempt = repaired.clone();
-    for closer in stack.iter().rev() {
-        attempt.push(*closer);
-    }
-    if let Ok(v) = serde_json::from_str::<Value>(&attempt) {
-        return v;
-    }
-    // If truncated mid-key or right after `:`, strip back to last comma or opening brace.
-    if let Some(cut) = repaired.rfind([',', '{', '[']) {
-        let mut fallback = repaired[..=cut].to_owned();
-        if fallback.ends_with(',') {
-            fallback.pop();
-        }
-        for closer in stack.iter().rev() {
-            fallback.push(*closer);
-        }
-        if let Ok(v) = serde_json::from_str::<Value>(&fallback) {
-            return v;
-        }
-    }
-    Value::Object(Map::new())
+    crate::partial_json::parse_partial_json(raw, crate::partial_json::allow::ALL)
+        .unwrap_or_else(|_| Value::Object(Map::new()))
 }

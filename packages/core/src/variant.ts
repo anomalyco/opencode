@@ -4,6 +4,7 @@ import { ConfigProvider } from "@opencode/schema/config/provider"
 import { AISDKNative } from "./aisdk-native.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 
 export type Support =
   | { readonly type: "effort"; readonly values?: readonly string[] }
@@ -28,7 +29,7 @@ type Overlay = Omit<Variants[number], "id">
 type Protocol = (model: Model.Info, support: Support, supports?: readonly Support[]) => Variants
 
 export function resolve(model: Model.Info, supports: readonly Support[] = [{ type: "effort" }]): Variants {
-  const protocol = model.package === undefined ? undefined : PROTOCOLS.get(model.package)
+  const protocol = model.package === undefined ? undefined : protocolFor(model.package)
   if (!protocol) return []
   const toggle = supports.some((support) => support.type === "toggle")
     ? protocol(model, { type: "toggle" }, supports)
@@ -139,6 +140,18 @@ const googleInteractions: Protocol = (_, support, supports) => {
   if (support.type !== "effort") return []
   return efforts(support.values ?? EFFORTS, (effort) => ({
     settings: { thinkingLevel: effort, thinkingSummaries: "auto" },
+  }))
+}
+
+const googleInteractionsImages: Protocol = (_, support, supports) => {
+  if (support.type === "toggle" && supports?.every((support) => support.type === "toggle"))
+    return toggle(
+      { settings: { generation_config: { thinking_level: "minimal" } } },
+      { settings: { generation_config: { thinking_level: "high" } } },
+    )
+  if (support.type !== "effort") return []
+  return efforts(support.values ?? EFFORTS, (effort) => ({
+    settings: { generation_config: { thinking_level: effort } },
   }))
 }
 
@@ -577,116 +590,70 @@ const gitlab: Protocol = (model, support) => {
   return []
 }
 
-// Every package that reaches a protocol, grouped by the protocol that spells its variants. The same protocol serves
-// a provider's native package, its API-specific routes, and the AI SDK packages that keep models.dev's shape.
-const PROTOCOLS = new Map(
-  (
-    [
-      [
-        openaiResponses,
-        [
-          "@opencode/ai/providers/openai",
-          "@opencode/ai/providers/openai/responses",
-          "@opencode/ai/providers/azure",
-          "@opencode/ai/providers/azure/responses",
-          "@opencode/ai/providers/amazon-bedrock/mantle",
-          "@opencode/ai/providers/amazon-bedrock/mantle/responses",
-          "@opencode/ai/providers/alibaba/responses",
-          "@opencode/ai/providers/meta",
-          "@opencode/ai/providers/meta/responses",
-          "@opencode/ai/providers/minimax/responses",
-          "@opencode/ai/providers/moonshot/responses",
-          "@opencode/ai/providers/zai-coding-plan/responses",
-        ],
-      ],
-      [
-        openResponses,
-        [
-          "@opencode/ai/providers/openai-compatible/responses",
-          "@opencode/ai/providers/openai-compatible-responses",
-          "@opencode/ai/providers/google-vertex/responses",
-          "@opencode/ai/providers/xai",
-          "@opencode/ai/providers/digitalocean/responses",
-          "@opencode/ai/providers/openrouter/responses",
-          "@opencode/ai/providers/venice/responses",
-        ],
-      ],
-      [
-        openaiChat,
-        [
-          "@opencode/ai/providers/openai/chat",
-          "@opencode/ai/providers/azure/chat",
-          "@opencode/ai/providers/amazon-bedrock/mantle/chat",
-          "@opencode/ai/providers/cerebras",
-          "@opencode/ai/providers/cohere/chat",
-          "@opencode/ai/providers/digitalocean",
-          "@opencode/ai/providers/fireworks",
-          "@opencode/ai/providers/groq",
-          "@opencode/ai/providers/meta/chat",
-          "@opencode/ai/providers/minimax/chat",
-          "@opencode/ai/providers/mistral",
-          "@opencode/ai/providers/google-vertex/mistral",
-          "@opencode/ai/providers/togetherai",
-        ],
-      ],
-      [
-        anthropicMessages,
-        [
-          "@opencode/ai/providers/anthropic",
-          "@opencode/ai/providers/anthropic-compatible",
-          "@opencode/ai/providers/amazon-bedrock/mantle/messages",
-          "@opencode/ai/providers/azure/messages",
-          "@opencode/ai/providers/google-vertex/messages",
-          "@opencode/ai/providers/google-vertex-messages",
-          "@opencode/ai/providers/meta/messages",
-        ],
-      ],
-      [
-        gemini,
-        [
-          "@opencode/ai/providers/google",
-          "@opencode/ai/providers/google-vertex",
-          "@opencode/ai/providers/google-vertex/gemini",
-          "@opencode/ai/providers/google/images",
-          "@opencode/ai/providers/google-vertex/images",
-        ],
-      ],
-      [
-        zaiChat,
-        [
-          "@opencode/ai/providers/zai",
-          "@opencode/ai/providers/zai/chat",
-          "@opencode/ai/providers/zai-coding-plan",
-          "@opencode/ai/providers/zai-coding-plan/chat",
-        ],
-      ],
-      [
-        googleInteractions,
-        ["@opencode/ai/providers/google/interactions", "@opencode/ai/providers/google-vertex/interactions"],
-      ],
-      [veniceChat, ["@opencode/ai/providers/venice", Provider.aisdk("venice-ai-sdk-provider")]],
-      [vercelGateway, ["@opencode/ai/providers/vercel-ai-gateway", Provider.aisdk("@ai-sdk/gateway")]],
-      [alibabaChat, ["@opencode/ai/providers/alibaba", "@opencode/ai/providers/alibaba/chat"]],
-      [moonshotChat, ["@opencode/ai/providers/moonshot", "@opencode/ai/providers/moonshot/chat"]],
-      [minimaxMessages, ["@opencode/ai/providers/minimax", "@opencode/ai/providers/minimax/messages"]],
-      [openaiCompatible, ["@opencode/ai/providers/openai-compatible"]],
-      [vertexChat, ["@opencode/ai/providers/google-vertex/chat"]],
-      [basetenChat, ["@opencode/ai/providers/baseten"]],
-      [workersAIChat, ["@opencode/ai/providers/cloudflare-workers-ai"]],
-      [deepinfraChat, ["@opencode/ai/providers/deepinfra"]],
-      [deepseekChat, ["@opencode/ai/providers/deepseek"]],
-      [alibabaMessages, ["@opencode/ai/providers/alibaba/messages"]],
-      [moonshotMessages, ["@opencode/ai/providers/moonshot/messages"]],
-      [zaiMessages, ["@opencode/ai/providers/zai-coding-plan/messages"]],
-      [bedrockConverse, ["@opencode/ai/providers/amazon-bedrock"]],
-      [cohere, ["@opencode/ai/providers/cohere"]],
-      [openrouter, ["@opencode/ai/providers/openrouter"]],
-      [cloudflareAIGateway, ["@opencode/ai/providers/cloudflare-ai-gateway"]],
-      [vercelChat, ["@opencode/ai/providers/vercel-ai-gateway/chat"]],
-      [vercelMessages, ["@opencode/ai/providers/vercel-ai-gateway/messages"]],
-      [vercelResponses, ["@opencode/ai/providers/vercel-ai-gateway/responses"]],
-      [sapAICore, AISDKNative.SAP_AI_CORE_PACKAGES.map(Provider.aisdk)],
-      [gitlab, [Provider.aisdk("gitlab-ai-provider")]],
-    ] satisfies ReadonlyArray<readonly [Protocol, readonly string[]]>
-  ).flatMap(([protocol, names]) => names.map((name): [string, Protocol] => [name, protocol])),
-)
+// Default variant protocol by `@opencode/ai` API name; derived automatically for every bundled entrypoint.
+const API_PROTOCOLS: Readonly<Record<string, Protocol>> = {
+  "chat-completions": openaiChat,
+  responses: openaiResponses,
+  messages: anthropicMessages,
+  "generate-content": gemini,
+  "google-images": gemini,
+  interactions: googleInteractions,
+  "interactions-images": googleInteractionsImages,
+  "mistral-chat": openaiChat,
+  converse: bedrockConverse,
+  "cohere-chat": cohere,
+}
+
+// Provider-specific reasoning dialects that diverge from the standard protocol for that API.
+const PROVIDER_API_PROTOCOLS: Readonly<Record<string, Protocol>> = {
+  "alibaba:chat-completions": alibabaChat,
+  "alibaba:messages": alibabaMessages,
+  "baseten:chat-completions": basetenChat,
+  "cloudflare-ai-gateway:chat-completions": cloudflareAIGateway,
+  "cloudflare-workers-ai:chat-completions": workersAIChat,
+  "deepinfra:chat-completions": deepinfraChat,
+  "deepseek:chat-completions": deepseekChat,
+  "digitalocean:responses": openResponses,
+  "google-vertex:chat-completions": vertexChat,
+  "google-vertex:responses": openResponses,
+  "minimax:messages": minimaxMessages,
+  "moonshotai:chat-completions": moonshotChat,
+  "moonshotai:messages": moonshotMessages,
+  "openai-compatible:chat-completions": openaiCompatible,
+  "openai-compatible:responses": openResponses,
+  "openrouter:chat-completions": openrouter,
+  "openrouter:responses": openResponses,
+  "venice:chat-completions": veniceChat,
+  "venice:responses": openResponses,
+  "vercel-ai-gateway:chat-completions": vercelChat,
+  "vercel-ai-gateway:messages": vercelMessages,
+  "vercel-ai-gateway:responses": vercelResponses,
+  "xai:responses": openResponses,
+  "zai:chat-completions": zaiChat,
+  "zai-coding-plan:chat-completions": zaiChat,
+  "zai-coding-plan:messages": zaiMessages,
+}
+
+// Multi-API root entrypoints whose model-ID dispatch differs from their probed default API.
+const PACKAGE_OVERRIDES: Readonly<Record<string, Protocol | undefined>> = {
+  "@opencode/ai/providers/vercel-ai-gateway": vercelGateway,
+  "@opencode/ai/providers/opencode": undefined,
+}
+
+// AI SDK packages that aren't bundled `@opencode/ai` entrypoints.
+const AISDK_PROTOCOLS = new Map<string, Protocol>([
+  [Provider.aisdk("venice-ai-sdk-provider"), veniceChat],
+  [Provider.aisdk("@ai-sdk/gateway"), vercelGateway],
+  ...AISDKNative.SAP_AI_CORE_PACKAGES.map((name): [string, Protocol] => [Provider.aisdk(name), sapAICore]),
+  [Provider.aisdk("gitlab-ai-provider"), gitlab],
+])
+
+function protocolFor(specifier: string): Protocol | undefined {
+  if (Object.hasOwn(PACKAGE_OVERRIDES, specifier)) return PACKAGE_OVERRIDES[specifier]
+  const spec = ProviderPackages.get(specifier)
+  if (spec) {
+    const key = `${spec.provider}:${spec.api}`
+    return Object.hasOwn(PROVIDER_API_PROTOCOLS, key) ? PROVIDER_API_PROTOCOLS[key] : API_PROTOCOLS[spec.api]
+  }
+  return AISDK_PROTOCOLS.get(specifier)
+}

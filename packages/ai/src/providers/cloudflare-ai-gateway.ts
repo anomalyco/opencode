@@ -116,7 +116,12 @@ export const model: ProviderPackage.Model<
     return provider.model(native ? modelID.replace(/^anthropic\//, "").replaceAll(".", "-") : modelID, {
       api: "messages",
     })
-  return provider.model(modelID.replace(/^workers-ai\//, ""), { api: "chat-completions" })
+  if (modelID.startsWith("workers-ai/"))
+    return provider.model(modelID.slice("workers-ai/".length), {
+      api: "chat-completions",
+      compatibility: CloudflareShared.workersAICompatibility,
+    })
+  return provider.model(modelID, { api: "chat-completions" })
 }
 
 export * as CloudflareAIGateway from "./cloudflare-ai-gateway.js"

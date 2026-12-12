@@ -4,6 +4,7 @@ import type { Status } from "../generation.js"
 import { Media } from "../media.js"
 import type { AuthInput } from "./auth.js"
 import { RequestExecutor } from "./executor.js"
+import { incompleteStreamError } from "./executor-service.js"
 import { AIError, type HttpContext, ProviderID } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
 
@@ -69,8 +70,8 @@ export interface Inline<Request, Response> {
 }
 
 /** The `native` namespace a model's API emits and reads. */
-export const metadataKey = (model: { readonly provider: string; readonly api: { readonly metadataKey?: string } }) =>
-  model.api.metadataKey ?? model.provider
+export const metadataKey = (model: { readonly provider: string; readonly api?: { readonly metadataKey?: string } }) =>
+  model.api?.metadataKey ?? model.provider
 
 export const inline = <Request, Response>(
   route: Identity,
@@ -87,7 +88,11 @@ export interface Started<Token> {
 export interface PollContext<Token> {
   readonly token: Token
   /** The polling model, for protocols one API serves under several providers (metadata keys, asset refs). */
-  readonly model: { readonly id: string; readonly provider: ProviderID }
+  readonly model: {
+    readonly id: string
+    readonly provider: ProviderID
+    readonly api?: { readonly metadataKey?: string }
+  }
   /**
    * What an authenticated download of `url` needs, for result URLs that only download with the API key: the headers a
    * GET would send (deployment headers plus auth) and the caller's scoped middleware. Spread it into `Media.url`. URLs
@@ -96,12 +101,15 @@ export interface PollContext<Token> {
   readonly credentials: (url: string) => Effect.Effect<Pick<Media.AssetOptions, "headers" | "middleware">, AIError>
 }
 
+/** One read of a queued job: its status and the lazy effect that turns that same document into a result or error. */
+export interface JobRead<Response> {
+  readonly status: Status
+  readonly result: Effect.Effect<Response, AIError>
+}
+
 /**
- * Submit, then poll. `start` posts the body to the route endpoint; `status`, `result`, and `cancel` are follow-up
- * calls addressed by the token. Paths are relative to the route base URL unless the provider hands back absolute
- * URLs, in which case they are used verbatim. `result` is always its own GET: providers that
- * return the output inside the status body (xAI) point `result.path` at the status path and decode the
- * same document, so polling a job and reading its result behave identically everywhere.
+ * Submit, then poll. `start` posts the body to the route endpoint; `job` and `cancel` are follow-up calls addressed
+ * by the token. Both status polling and result reads decode the same job document.
  */
 export interface Queued<Request, Response, Token> {
   readonly kind: "queued"
@@ -119,19 +127,12 @@ export interface Queued<Request, Response, Token> {
       context: DecodeContext<Request>,
     ) => Effect.Effect<Started<Token>, AIError>
   }
-  readonly status: {
+  readonly job: {
     readonly path: (token: Token) => string
     readonly decode: (
       response: HttpClientResponse.HttpClientResponse,
       context: PollContext<Token>,
-    ) => Effect.Effect<Status, AIError>
-  }
-  readonly result: {
-    readonly path: (token: Token) => string
-    readonly decode: (
-      response: HttpClientResponse.HttpClientResponse,
-      context: PollContext<Token>,
-    ) => Effect.Effect<Response, AIError>
+    ) => Effect.Effect<JobRead<Response>, AIError>
   }
   readonly cancel?: {
     readonly method: AuthInput["method"]
@@ -280,6 +281,27 @@ export const identity = (input: { readonly id: string; readonly name: string; re
       return (response: HttpClientResponse.HttpClientResponse) =>
         decode(response).pipe(Effect.map((output) => started(output.value)))
     },
+    /** Build the shared `job` reader for a queued protocol whose status and result share one GET document. */
+    job: <Output extends Effect.Success<ReturnType<typeof text>> & { readonly value: unknown }, Response, Token>(spec: {
+      readonly path: (token: Token) => string
+      readonly decode: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<Output, AIError>
+      readonly status: (output: Output) => Effect.Effect<Status, AIError>
+      readonly result: (output: Output, context: PollContext<Token>) => Effect.Effect<Response, AIError>
+      readonly unfinishedDetail?: (value: Output["value"]) => string | undefined
+    }): Queued<never, Response, Token>["job"] => ({
+      path: spec.path,
+      decode: Effect.fn(`${input.id}.decodeJob`)(function* (response, context) {
+        const output = yield* spec.decode(response)
+        const status = yield* spec.status(output)
+        return {
+          status,
+          result:
+            status.status === "completed"
+              ? spec.result(output, context)
+              : Effect.fail(output.unfinished(status, String(context.token), spec.unfinishedDetail?.(output.value))),
+        }
+      }),
+    }),
     /** Schema-decode one JSON stream frame. Decode failures keep the frame as `reason.body`. */
     decodeFrame: <A>(schema: Schema.Codec<A, unknown>) => {
       const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema))
@@ -290,13 +312,7 @@ export const identity = (input: { readonly id: string; readonly name: string; re
     },
     /** A stream-time failure; the frame stays on `reason.body`. */
     frameError,
-    incomplete: () =>
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The provider response ended unexpectedly.",
-          problem: "incomplete-stream",
-        }),
-      }),
+    incomplete: () => incompleteStreamError(),
     unsupported: (operation: string, message: string) =>
       new AIError({ reason: new AIError.Unsupported({ operation, provider, route: input.id, message }) }),
   }

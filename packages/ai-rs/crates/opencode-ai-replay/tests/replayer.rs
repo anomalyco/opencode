@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use opencode_ai::transport::ws_trait::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
+use opencode_ai::transport::{WebSocketConnector, WebSocketFrame, WebSocketHandshake};
 use opencode_ai_replay::{
     CassetteWebSocketConnector, REDACTED, RedactOptions, Redactor, RequestSnapshot, WsDirection,
     default_matcher, load_cassette, request_diff,

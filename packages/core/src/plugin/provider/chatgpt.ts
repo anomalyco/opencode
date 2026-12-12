@@ -54,6 +54,8 @@ const fallbackModels = new Set([
   "gpt-6.2-astra-fast",
   "gpt-6.2-sol",
   "gpt-6.2-sol-fast",
+  "gpt-6.3-astra",
+  "gpt-6.3-astra-fast",
 ])
 const nonRetryableSharingCodes = [
   "subscription_sharing_usage_limit_exceeded",

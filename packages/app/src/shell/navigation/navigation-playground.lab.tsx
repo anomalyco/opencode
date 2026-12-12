@@ -465,6 +465,7 @@ const GROUP_BY_LABELS: Record<GroupBy, string> = {
   status: "Status",
   project: "Project",
   server: "Server",
+  date: "Date",
 }
 
 const DETAIL_LABELS: Record<RowDetails, string> = { compact: "Compact", detailed: "Detailed", custom: "Custom" }

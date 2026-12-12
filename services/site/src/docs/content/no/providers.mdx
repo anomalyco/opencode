@@ -1,6 +1,6 @@
 ---
 title: "Leverandører"
-description: "Koble OpenCode til modellleverandører som OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot og Ollama, eller legg til en egen leverandør."
+description: "Koble OpenCode til modellleverandører som OpenCode Go, ChatGPT, et Google AI Ultra-abonnement, Amazon Bedrock, Google Vertex, GitHub Copilot og Ollama, eller legg til en egen leverandør."
 ---
 
 OpenCode bruker katalogen over leverandører og modeller fra [models.dev](https://models.dev). Hos de fleste leverandører
@@ -18,11 +18,11 @@ Kjør `/connect`, velg en leverandør og oppgi tilgangsopplysningene. Kjør dere
 ## Go
 
 [OpenCode Go](/console/go) er et valgfritt abonnement som gir tilgang til kodingsmodeller OpenCode-teamet har testet.
-Abonner i [Console](https://opencode.ai/console), kopier API-nøkkelen og bruk den til å koble til **OpenCode Go**.
+Abonner i [Console](https://opencode.ai/console), og koble deretter til **OpenCode**-kontoen din.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -44,7 +44,7 @@ For disse påloggingene setter OpenCode som standard en lavere grense for kontek
 Grensene er de samme som standardgrensene i Codex, så du bruker opp kvoten omtrent like raskt som i andre OpenAI-produkter.
 
 | Modell                | Inndatagrense |
-| --------------------- | ----------- |
+| --------------------- | ------------- |
 | GPT-6.1 Sol og nyere  | 500 000       |
 | Eldre modeller        | 272 000       |
 
@@ -76,6 +76,18 @@ eksempel `claude-agent/opus#high`.
 ```
 
 Se [Claude Agent](/claude-agent) for detaljer.
+
+## Google
+
+OpenCode støtter Gemini-modeller fra Google med et Google AI Ultra-abonnement eller en Gemini API-nøkkel. Kjør `/connect`,
+velg Google AI Ultra plan og deretter Sign in with Google (AI Ultra), eller velg Gemini API key og lim inn en nøkkel fra
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Pålogging med Google AI Ultra-abonnementet er en pilot. Abonnementet inkluderer en månedlig kvote som deles mellom alle
+Gemini-modeller, uavhengig av grensene dine i andre Google-apper. Disse forespørslene følger Googles
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services): Google logger prompter, kode,
+verktøykall og svar for å forbedre modellene sine, også gjennom menneskelig gjennomgang. Bruk en Gemini API-nøkkel hvis
+du trenger Googles betalte datavilkår. [Les mer](https://ai.dev/connect) om å bruke abonnementet ditt i andre apper.
 
 ## Egendefinert
 
@@ -184,9 +196,10 @@ Begge feltene kan også angis på en modell eller variant når bare en del av en
 
 ## Tidsavbrudd
 
-For HTTP-forespørsler venter OpenCode opptil fem minutter på svarheaderne og opptil femten minutter mellom delene av et
-strømmet svar. Sett leverandørens `settings.headerTimeout` eller `settings.chunkTimeout` til et antall millisekunder
-for å endre ventetiden, eller til `false` for å slå av grensen. `settings.timeout` begrenser den totale tiden fra
+For HTTP-forespørsler venter OpenCode opptil fem minutter på svarheaderne (ti minutter for Gemini- og DeepSeek-modeller)
+og opptil femten minutter mellom delene av et strømmet svar.
+Sett leverandørens `settings.headerTimeout` eller `settings.chunkTimeout` til et antall millisekunder for å endre
+ventetiden, eller til `false` for å slå av grensen. `settings.timeout` begrenser i tillegg den totale tiden fra
 forespørselen sendes til hele svaret er mottatt. Den har ingen standardverdi. Innstillingene gjelder for hele
 leverandøren, ikke for enkeltmodeller eller varianter. Med WebSocket begrenser `chunkTimeout` i stedet ventetiden
 mellom rammer. Standardverdien er da tretti minutter.
@@ -548,6 +561,45 @@ Kontoen du kobler til, må ha tilgang til Copilot Chat. Hvis GitHub melder at ko
 for Copilot Free eller ber organisasjonen om en Copilot-plass før du kobler til på nytt. OpenCode henter modellisten
 etter pålogging og hver gang du bytter aktiv Copilot-konto.
 
+## Kong AI Gateway
+
+Pek OpenCode mot en Kong-rute som kjører [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) eller AI Proxy
+Advanced-pluginen i standardformatet for OpenAI. Bruk rutens URL slik Kong tilbyr den, uten `/chat/completions`. Kjør
+`/connect`, velg Kong AI Gateway og oppgi rutens URL og nøkkelen din. Du blir ikke spurt om URL-en når den er angitt i
+konfigurasjonen eller med `KONG_BASE_URL`. Du kan også oppgi `KONG_API_KEY` til OpenCode-serveren. Nøkkelen sendes i
+`apikey`-headeren som Kongs [key-auth](https://developer.konghq.com/plugins/key-auth/)-plugin leser som standard. Hvis
+rutens `key_names` angir en annen header, angir du den headeren i `headers` i stedet for å lagre en nøkkel.
+
+Kong har ikke noe endpoint som viser modeller. Når en rute svarer på `GET <route>/models` med en OpenAI-modelliste, slik
+Kongs veiledninger konfigurerer ruter for klienter som trenger dette, legger OpenCode til modellene og oppdaterer dem
+hvert tiende minutt. Ellers oppgir du modell-ID-ene under `models`. En rute som låser AI Proxy til én modell, godtar bare
+denne ID-en. Modeller som models.dev kjenner, for eksempel `gpt-5.2` eller `openai/gpt-5.2`, får grensene, støtten for
+verktøy og bilder og resonneringsinnsatsen derfra. Konfigurerte verdier har forrang.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Kodingsagenter sender store forespørsler. Øk AI Proxy-pluginens `max_request_body_size` på ruten. Standardverdien i
+Kong 3.9 er 8 KB. En større forespørsel mislykkes med "request body doesn't contain valid prompts".
+
+Når OpenCode finner modeller, autentiserer den på samme måte som for chatforespørsler. Hvis ruten ligger bak Kongs
+OpenID Connect-plugin, setter du leverandørens `identity` til en av [identitetene](/enterprise#company-sign-in) dine.
+Da tilbyr `/connect` bare denne påloggingen, og både søk etter modeller og chat sender tokenet fra identiteten. Du kan
+også angi et token i `headers`, for eksempel `"Authorization": "Bearer {env:KONG_TOKEN}"`. Se
+[AI-gatewayer](/enterprise#kong-ai-gateway) for informasjon om Kong Konnects AI Gateway med bedriftspålogging.
+
 ## Ollama
 
 Start Ollama og hent en modell. OpenCode sjekker `http://127.0.0.1:11434`, finner completion-modeller og legger dem til i
@@ -605,6 +657,62 @@ OpenCode finner språkmodeller i LM Studio via `/api/v1/models`. For vLLM sjekke
 modellene den finner. Hvis du bruker en annen OpenAI-kompatibel kjøretid, følger du oppskriften for
 [egendefinert leverandør](#custom) og oppgir modellene selv.
 
+## Portkey
+
+<Callout type="warning">
+  Støtten for Portkey er eksperimentell og kan endres i enhver utgivelse. Den er aktivert i utviklingsbygg. I utgivelser
+  aktiverer du den med `"experimental": { "portkey": true }` eller `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Kjør `/connect`, velg Portkey og oppgi en Portkey API-nøkkel. OpenCode viser modellene i arbeidsområdets
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) med full ID, for eksempel
+`portkey/@openai-prod/gpt-4o`. La gateway-URL-en stå tom for Portkey Cloud, eller oppgi URL-en til en egen eller hybrid
+gateway, med eller uten `/v1`. Du kan også oppgi `PORTKEY_API_KEY` og `PORTKEY_BASE_URL` til OpenCode-serveren eller
+angi dem i konfigurasjonen:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode sender nøkkelen i `x-portkey-api-key` og som et bearer-token. Modellsøket leser `/v1/models` med de samme
+headerne som chatforespørsler, så en nøkkel eller JWT angitt i `headers` fungerer uten `/connect`. Med en config- eller
+`x-portkey-provider`-header [viser](https://portkey.ai/docs/api-reference/inference-api/models/models) Portkey i stedet
+den aktuelle leverandørens egne modeller. Legg til `"x-portkey-fetch-integrated-models": "true"` for å beholde modellene
+fra katalogen. Nøkkelen trenger tilgangsomfanget `models.list` eller `completions.write`. Hvis nøkkelen avvises, viser
+`/connect` at du må oppgi en ny nøkkel.
+
+Portkey Enterprise godtar også en JWT fra identitetsleverandøren din som nøkkel. Definer identiteten under `identities`
+(se [bedriftspålogging](/enterprise#company-sign-in)), oppgi navnet som leverandørens `identity`, og legg tokenet i
+Portkeys header som vist nedenfor. Uten headeren sendes tokenet som bearer-token, som Portkey også leser. Modellsøk og
+chat sender samme token, `/connect` tilbyr bare **Sign in with** denne identiteten, og modellene som ble funnet, skjules
+når identiteten er logget ut.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkeys liste inneholder ingen grenser, egenskaper eller priser. OpenCode henter derfor disse fra samme modell på
+models.dev og utelater embedding-, bilde- og lydmodellene den kjenner til. En modell som models.dev ikke kjenner, beholder
+verktøykall aktivert, godtar bare tekst og bruker standardgrensene. Claude-modeller får Anthropic-bruddpunkter for
+promptcache. Listen oppdateres hvert tiende minutt og når nøkkelen eller konfigurasjonen endres. Den siste listen beholdes
+under et avbrudd. Overstyr en modell under `models`. Verdiene dine har forrang, og resten hentes fra modellsøket.
+
 ## Gatewayer
 
 OpenRouter bruker sin egen kjøretid og katalog. Oppgi `OPENROUTER_API_KEY` til OpenCode-serveren eller koble til en
@@ -658,6 +766,83 @@ i stedet. Konfigurasjonsnøkkelen blir leverandørprefikset, og hver nøkkel i `
 }
 ```
 
+## LiteLLM
+
+For et team legger du proxyens URL i [systemkonfigurasjonen](/config#locations) på hver maskin. Legg til
+[policyer](/policies#providers) hvis LiteLLM skal være den eneste leverandøren:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Hver utvikler kjører deretter `/connect`, velger LiteLLM og velger **Sign in with LiteLLM**. Nettleseren åpner proxyens
+påloggingsside: identitetsleverandøren din hvis LiteLLM er konfigurert med SSO, ellers LiteLLMs brukernavn og passord.
+Etter pålogging velger utvikleren et team og godkjenner. OpenCode viser modellene brukeren og teamet kan bruke, og
+fornyer påloggingen automatisk. Ingen trenger dermed å lime inn en nøkkel eller logge inn hver dag. Når tilkoblingen
+fjernes, logges brukeren også ut av proxyen.
+
+Hvis du i stedet vil at brukerne skal logge inn med bedriftens identitetsleverandør gjennom LiteLLMs JWT-autentisering,
+kan du se [AI-gatewayer](/enterprise#litellm).
+
+Nettleserpålogging krever LiteLLM v1.99.0 eller nyere. Se LiteLLMs dokumentasjon for
+[CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) for informasjon om proxysiden,
+inkludert hvor lenge nøkkelen for en pålogging varer. LiteLLMs
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) er gratis for opptil fem brukere og krever en LiteLLM Enterprise-lisens utover det.
+
+Uten systemkonfigurasjonen spør `/connect` først etter proxyens URL. For én maskin, CI eller en eldre proxy velger du
+**LiteLLM API key** i stedet og oppgir en LiteLLM-nøkkel. En virtuell nøkkel viser bare modellene den kan kalle. Du kan
+også oppgi `LITELLM_API_KEY` (eller `LITELLM_PROXY_API_KEY`) og `LITELLM_BASE_URL` (eller `LITELLM_PROXY_URL`) til
+OpenCode-serveren eller angi dem i konfigurasjonen. URL-en fungerer med og uten `/v1`. Modellsøket autentiseres på samme
+måte som chatforespørsler: med påloggingen eller en lagret nøkkel, leverandørens `env`-variabler eller `settings.apiKey`,
+samt eventuelle `headers` som er angitt for leverandøren.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode leser proxyens `/v1/model/info` og legger til chatmodellene med grenser for kontekst og utdata, verktøykall,
+bilde- og PDF-inndata, resonneringsinnsats og priser. Embedding-, bilde-, lyd- og andre modeller som ikke er chatmodeller,
+utelates. Verktøy og bilder er deaktivert for en modell med mindre LiteLLM oppgir støtte for dem. Claude-modeller får
+Anthropic-bruddpunkter for promptcache. Når et modellnavn har flere utrullinger, bruker OpenCode de laveste grensene
+blant dem. Hvis en nøkkel ikke kan lese modellinformasjon, faller OpenCode tilbake til `/v1/models`, som gir grenser,
+men ingen egenskaper. Hvis det ikke finnes noen cachepris, prises cachede tokens som inndata. Listen oppdateres hvert
+tiende minutt og når nøkkelen eller konfigurasjonen endres. Den siste listen beholdes under et avbrudd.
+
+Overstyr en modell som er funnet, under `models`. Verdiene dine har forrang, og resten hentes fra LiteLLM. LiteLLM
+oppgir ingen type for enkelte bildemodeller. Deaktiver en slik modell hvis den vises som en chatmodell:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Feil
 
 Feilmeldinger for leverandører og modeller forteller som regel hvor det gikk galt. Sjekk miljøet til serverprosessen og
@@ -672,6 +857,7 @@ den nøyaktige modell-ID-en før du bytter pakker.
 | Vertex vises ikke | Angi et prosjekt OpenCode kan finne, i leverandørinnstillingene eller i en støttet prosjektvariabel. ADC alene aktiverer ikke leverandøren. |
 | Bedrock vises ikke | Oppgi en profil eller tilgangsopplysninger fra en annen kilde som AWS støtter. `AWS_REGION` angir bare regionen. |
 | Ollama har ingen modeller | Sjekk at serveren tilbyr `/api/tags` og `/api/show` på stien utledet fra `baseURL`, og at `/api/show` oppgir `completion`-egenskapen. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Logg inn med Google Account-kontoen som har abonnementet, eller sjekk det på [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot har ingen modeller | Bekreft at den aktive OAuth-kontoen har Copilot Chat-tilgang. En mislykket modellsynkronisering logges som `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Installer Claude Code, eller angi `OPENCODE_CLAUDE_PATH` til banen. |
 | `Claude Code is not logged in` | Kjør `claude auth login`, og koble deretter til Claude Agent igjen. Med `configDir` kjører du kommandoen feilen viser for den mappen. |

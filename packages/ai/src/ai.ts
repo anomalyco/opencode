@@ -88,16 +88,19 @@ export type Services = Layer.Success<typeof layerFetch>
  * before status classification, outside scoped ({@link withMiddleware}) and per-call middleware, and inside
  * middleware already on `base`.
  */
-export const layerMiddleware = <E = never, R = never>(
+export function layerMiddleware(fn: HttpMiddleware, base?: undefined): Layer.Layer<Services>
+export function layerMiddleware<L extends Layer.Layer<Services, unknown, unknown>>(fn: HttpMiddleware, base: L): L
+export function layerMiddleware(
   fn: HttpMiddleware,
-  base: Layer.Layer<Services, E, R> = layerFetch,
-): Layer.Layer<Services, E, R> =>
-  Layer.effect(
+  base: Layer.Layer<Services, unknown, unknown> = layerFetch,
+): Layer.Layer<Services, unknown, unknown> {
+  return Layer.effect(
     RequestExecutor.ClientMiddleware,
     Effect.gen(function* () {
       return RequestExecutor.composeMiddleware(yield* RequestExecutor.ClientMiddleware, fn)
     }),
   ).pipe(Layer.provideMerge(base))
+}
 
 /** Runs `fn` on every provider request `self` makes, an Effect or a Stream. */
 export const withMiddleware = RequestExecutor.withMiddleware

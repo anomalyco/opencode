@@ -2,30 +2,38 @@
 //! with exact `packages/http-recorder/src/websocket/recorder.ts` semantics.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use opencode_ai::error::{AiError, Result};
-use opencode_ai::transport::ws_trait::{
+use opencode_ai::transport::{
     WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WsBoxFuture,
 };
 use serde_json::Value;
 
 use crate::matcher::canonicalize_json;
 use crate::model::{
-    BodyEncoding, Cassette, Interaction, WebSocketEvent, WebSocketInteraction, WsDirection,
+    BodyEncoding, Cassette, Interaction, WebSocketConnection, WebSocketEvent, WsDirection,
 };
 use crate::redactor::{RedactOptions, Redactor};
+
+/// A recorded WebSocket interaction whose `connection` metadata has been validated once at load time.
+#[derive(Debug, Clone)]
+struct RecordedWsConnection {
+    connection: WebSocketConnection,
+    events: Vec<WebSocketEvent>,
+}
 
 /// Replay-only WebSocket connector backed by a recorded `@opencode/http-recorder` cassette.
 #[derive(Clone)]
 pub struct CassetteWebSocketConnector {
     name: String,
     source: Option<(PathBuf, [u8; 32])>,
-    interactions: Arc<Vec<WebSocketInteraction>>,
-    next_index: Arc<Mutex<usize>>,
+    interactions: Arc<Vec<RecordedWsConnection>>,
+    next_index: Arc<AtomicUsize>,
     redactor: Redactor,
 }
 
@@ -48,20 +56,25 @@ impl CassetteWebSocketConnector {
         cassette: Cassette,
         redact: RedactOptions,
     ) -> Self {
-        let mut interactions: Vec<WebSocketInteraction> = cassette
+        let mut interactions: Vec<RecordedWsConnection> = cassette
             .interactions
             .into_iter()
             .filter_map(|ix| match ix {
-                Interaction::Websocket(ws) if ws.connection.is_some() => Some(ws),
-                _ => None,
+                Interaction::Websocket(ws) => {
+                    ws.connection.map(|connection| RecordedWsConnection {
+                        connection,
+                        events: ws.events,
+                    })
+                }
+                Interaction::Http(_) => None,
             })
             .collect();
-        interactions.sort_by_key(|ws| ws.connection.as_ref().map_or(0, |c| c.sequence));
+        interactions.sort_by_key(|ws| ws.connection.sequence);
         Self {
             name: name.into(),
             source: None,
             interactions: Arc::new(interactions),
-            next_index: Arc::new(Mutex::new(0)),
+            next_index: Arc::new(AtomicUsize::new(0)),
             redactor: Redactor::new(redact),
         }
     }
@@ -74,7 +87,7 @@ impl CassetteWebSocketConnector {
         {
             panic!("{err}");
         }
-        let used = *self.next_index.lock().expect("ws replay lock");
+        let used = self.next_index.load(Ordering::SeqCst);
         assert_eq!(
             used,
             self.interactions.len(),
@@ -97,65 +110,60 @@ impl WebSocketConnector for CassetteWebSocketConnector {
         handshake: WebSocketHandshake,
     ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
         Box::pin(async move {
-            let (index, interaction) = {
-                let mut cursor = self.next_index.lock().expect("ws replay lock");
-                let idx = *cursor;
-                let Some(ix) = self.interactions.get(idx).cloned() else {
-                    return Err(AiError::invalid_request(format!(
-                        "Missing recorded WebSocket connection {} in {}",
-                        idx + 1,
-                        self.name
-                    )));
-                };
-                *cursor += 1;
-                (idx, ix)
+            let index = self.next_index.fetch_add(1, Ordering::SeqCst);
+            let Some(recorded) = self.interactions.get(index).cloned() else {
+                self.next_index.fetch_sub(1, Ordering::SeqCst);
+                return Err(AiError::invalid_request(format!(
+                    "Missing recorded WebSocket connection {} in {}",
+                    index + 1,
+                    self.name
+                )));
             };
 
-            let conn = interaction
-                .connection
-                .as_ref()
-                .expect("filtered to connection.is_some()");
             let normalized_url = self.redactor.redact_url(&handshake.url);
-            if conn.url != normalized_url {
+            if recorded.connection.url != normalized_url {
                 return Err(AiError::invalid_request(format!(
                     "WebSocket connection {}: expected URL {}, received {}",
                     index + 1,
-                    conn.url,
+                    recorded.connection.url,
                     normalized_url
                 )));
             }
-            if conn.protocols != handshake.protocols {
+            if recorded.connection.protocols != handshake.protocols {
                 return Err(AiError::invalid_request(format!(
                     "WebSocket connection {}: expected protocols {:?}, received {:?}",
                     index + 1,
-                    conn.protocols,
+                    recorded.connection.protocols,
                     handshake.protocols
                 )));
             }
 
             Ok(Box::new(ReplayWebSocketChannel {
-                interaction,
-                position: 0,
-                closed: false,
+                events: recorded.events,
+                state: ChannelState::Open { position: 0 },
                 redactor: self.redactor.clone(),
             }) as Box<dyn WebSocketChannel>)
         })
     }
 }
 
+enum ChannelState {
+    Open { position: usize },
+    Closed { position: usize },
+}
+
 struct ReplayWebSocketChannel {
-    interaction: WebSocketInteraction,
-    position: usize,
-    closed: bool,
+    events: Vec<WebSocketEvent>,
+    state: ChannelState,
     redactor: Redactor,
 }
 
 impl WebSocketChannel for ReplayWebSocketChannel {
     fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            if self.closed {
+            let ChannelState::Open { position } = &mut self.state else {
                 return Err(AiError::invalid_request("WebSocket is closed"));
-            }
+            };
             let actual = match frame {
                 WebSocketFrame::Text(body) => WebSocketEvent::Text {
                     direction: WsDirection::Client,
@@ -167,36 +175,37 @@ impl WebSocketChannel for ReplayWebSocketChannel {
                     body_encoding: BodyEncoding::Base64,
                 },
             };
-            let expected = self.interaction.events.get(self.position);
+            let expected = self.events.get(*position);
             if !expected.is_some_and(|exp| ws_events_match(&actual, exp)) {
                 return Err(AiError::invalid_request(format!(
                     "WebSocket event {}: expected {:?}, received {:?}",
-                    self.position + 1,
+                    *position + 1,
                     expected,
                     actual
                 )));
             }
-            self.position += 1;
+            *position += 1;
             Ok(())
         })
     }
 
     fn recv(&mut self) -> WsBoxFuture<'_, Result<Option<WebSocketFrame>>> {
         Box::pin(async move {
-            if self.closed {
+            let ChannelState::Open { position } = &mut self.state else {
                 return Ok(None);
-            }
-            let Some(event) = self.interaction.events.get(self.position) else {
-                self.closed = true;
+            };
+            let Some(event) = self.events.get(*position) else {
+                let pos = *position;
+                self.state = ChannelState::Closed { position: pos };
                 return Ok(None);
             };
             if event.direction() != WsDirection::Server {
                 return Err(AiError::invalid_request(format!(
                     "WebSocket event {}: caller waited for server frame while cassette expects a client send",
-                    self.position + 1
+                    *position + 1
                 )));
             }
-            self.position += 1;
+            *position += 1;
             let frame = match event {
                 WebSocketEvent::Text { body, .. } => WebSocketFrame::Text(body.clone()),
                 WebSocketEvent::Binary { body, .. } => {
@@ -216,12 +225,15 @@ impl WebSocketChannel for ReplayWebSocketChannel {
 
     fn close(&mut self) -> WsBoxFuture<'_, Result<()>> {
         Box::pin(async move {
-            self.closed = true;
-            if self.position != self.interaction.events.len() {
+            let position = match self.state {
+                ChannelState::Open { position } | ChannelState::Closed { position } => position,
+            };
+            self.state = ChannelState::Closed { position };
+            if position != self.events.len() {
                 return Err(AiError::invalid_request(format!(
                     "WebSocket closed with unconsumed events: used {} of {}",
-                    self.position,
-                    self.interaction.events.len()
+                    position,
+                    self.events.len()
                 )));
             }
             Ok(())
