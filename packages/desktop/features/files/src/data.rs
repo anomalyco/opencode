@@ -149,11 +149,37 @@ fn location(directory: &str) -> String {
     format!("location%5Bdirectory%5D={}", percent_encode(directory))
 }
 
-/// A read's payload: the file's bytes, `Missing` for a 404, else the failure.
+/// Elevated remote read limit for raster images (`128 MiB` native; `64 MiB` wasm32).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REMOTE_IMAGE_BYTES: u64 = 128 << 20;
+#[cfg(target_arch = "wasm32")]
+const MAX_REMOTE_IMAGE_BYTES: u64 = 64 << 20;
+
+/// Explicit byte budget for binary preview types that legitimately exceed the `16 MiB` inline
+/// `/api/fs/read/` code-viewer cap (PDFs up to `MAX_PDF_BYTES`, images up to
+/// `MAX_REMOTE_IMAGE_BYTES`).
+fn file_read_limit(path: &str) -> Option<u64> {
+    if super::pdf::is_pdf(path) {
+        Some(super::pdf::MAX_PDF_BYTES as u64)
+    } else if super::image::is_image(path) {
+        Some(MAX_REMOTE_IMAGE_BYTES)
+    } else {
+        None
+    }
+}
+
+/// A read's payload: the file's bytes, `Missing` for a 404, `PdfTooLarge` when a remote PDF
+/// exceeds `MAX_PDF_BYTES`, else the failure.
 fn read_payload(path: &str, read: Result<Vec<u8>, opencode_kit::wire_error::WireError>) -> FilePayload {
     match read {
         Ok(bytes) => payload(path, bytes),
         Err(e) if e.status() == Some(404) => FilePayload::Missing,
+        Err(opencode_kit::wire_error::WireError {
+            kind: opencode_kit::wire_error::WireKind::TooLarge { limit, length },
+            ..
+        }) if super::pdf::is_pdf(path) => {
+            FilePayload::PdfTooLarge(usize::try_from(length.unwrap_or(limit)).unwrap_or(usize::MAX))
+        }
         Err(e) => FilePayload::Failed(e),
     }
 }
@@ -162,8 +188,13 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
     if is_virtual_skill(path) {
         return fetch_skill_file(server, directory, path);
     }
+    let limit = file_read_limit(path);
     if is_machine_file(path) {
-        return read_payload(path, server.machine_file(path));
+        let res = match limit {
+            Some(max) => server.machine_file_with_limit(path, max),
+            None => server.machine_file(path),
+        };
+        return read_payload(path, res);
     }
     // A file outside the session's folder is read with its own folder as the Location and its
     // name as the path, as Desktop reads it (`/api/fs/read/todo.md?location[directory]=<folder>`).
@@ -173,7 +204,12 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
     } else {
         (directory, path)
     };
-    read_payload(path, server.get_bytes(&format!("/api/fs/read/{}?{}", encode_fs_path(path), location(directory))))
+    let url = format!("/api/fs/read/{}?{}", encode_fs_path(path), location(directory));
+    let res = match limit {
+        Some(max) => server.get_bytes_with_limit(&url, max),
+        None => server.get_bytes(&url),
+    };
+    read_payload(path, res)
 }
 
 /// What the viewer shows of file `path`'s `bytes`: a picture, a table, a page, text, or a

@@ -52,7 +52,7 @@ pub(crate) type Surfaces = Arc<Mutex<HashMap<u64, TabSurface>>>;
 pub(crate) struct Link {
     pub generation: u64,
     pub shared: Arc<Mutex<SharedEngine>>,
-    pub inbox_tx: Sender<EngineMsg>,
+    pub inbox_tx: Sender<(u64, EngineMsg)>,
     pub surfaces: Surfaces,
     pub waker: Option<Waker>,
     /// Its socket, removed once it's gone, so the next connect starts a new engine instead of
@@ -245,6 +245,7 @@ pub(crate) fn wire_stream(
 
     let asked = answers.clone();
     let chunk_budget = link.preview_chunk_budget.clone();
+    let tx_gen = link.generation;
     struct TxDoneGuard {
         done: crate::machine::TxDone,
         shutdown_sent: bool,
@@ -358,7 +359,7 @@ pub(crate) fn wire_stream(
             }
             #[cfg(unix)]
             tx_grant_fds.lock().unwrap_or_else(PoisonError::into_inner).clear();
-            chunk_budget.reset();
+            chunk_budget.reset_generation(tx_gen);
             asked.end();
         });
     if tx_spawn.is_err() {
@@ -565,7 +566,7 @@ pub(crate) fn wire_stream(
                         continue;
                     }
                     EngineMsg::PreviewCredit { req_id, bytes, cancel } => {
-                        link.preview_chunk_budget.on_credit(req_id, bytes as usize, cancel);
+                        link.preview_chunk_budget.on_credit(link.generation, req_id, bytes as usize, cancel);
                         continue;
                     }
                     ref other => match other {
@@ -578,9 +579,11 @@ pub(crate) fn wire_stream(
                                     link.generation,
                                 ),
                             );
-                            link.preview_chunk_budget.set_credit_enabled(*preview_credit);
+                            link.preview_chunk_budget.set_credit_enabled(link.generation, *preview_credit);
                         }
-                        EngineMsg::PreviewFetch { req_id, tab_id, .. } => link.preview_chunk_budget.on_fetch(*req_id, *tab_id),
+                        EngineMsg::PreviewFetch { req_id, tab_id, .. } => {
+                            link.preview_chunk_budget.on_fetch(link.generation, *req_id, *tab_id);
+                        }
                         EngineMsg::TabClosed { tab_id } => {
                             cpu_slots.on_tab_closed(*tab_id);
                             link.preview_chunk_budget.cancel_tab(*tab_id);
@@ -596,7 +599,7 @@ pub(crate) fn wire_stream(
                         _ => {}
                     },
                 }
-                link.inbox_tx.send(msg).ok();
+                link.inbox_tx.send((link.generation, msg)).ok();
                 link.wake();
             }
             #[cfg(target_os = "linux")]
@@ -621,7 +624,7 @@ pub(crate) fn wire_stream(
                 drop(retired);
             }
             cpu_slots.clear_all();
-            link.preview_chunk_budget.reset();
+            link.preview_chunk_budget.reset_generation(link.generation);
             answers.end();
             lost(&link, None);
         })

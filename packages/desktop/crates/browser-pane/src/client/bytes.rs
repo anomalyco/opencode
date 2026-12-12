@@ -253,8 +253,8 @@ impl BrowserHost {
             total = total.saturating_add(u.capacity());
         }
         if let Ok(held) = self.held.try_borrow() {
-            total = total.saturating_add(held.capacity().saturating_mul(size_of::<EngineMsg>()));
-            for msg in held.iter() {
+            total = total.saturating_add(held.capacity().saturating_mul(size_of::<(u64, EngineMsg)>()));
+            for (_, msg) in held.iter() {
                 total = total.saturating_add(engine_msg_heap_bytes(msg));
             }
         }

@@ -5,8 +5,9 @@
 //! Security & resource-control invariants (`notes/review-rd281.md` PR 2 Blocker #3 & 2nd read #3):
 //! - Uses a dedicated per-request `ureq::Agent` (`max_redirects(0)`, `max_idle_connections(0)`,
 //!   `http_status_as_error(false)`, loopback proxy bypass, resolve 5 s, connect 10 s, header 15 s,
-//!   per-read 20 s, global 120 s) registered in the tab's [`PreviewAbort`] handle so closing a tab
-//!   or signing out immediately shuts down every connected socket (`ureq::Agent::shutdown`) AND
+//!   per-read 30 s, no wall-clock global cutoff so large streamed videos are never aborted mid-play)
+//!   registered in the request's [`PreviewAbort`] handle so closing a tab, canceling a Range
+//!   request, or signing out immediately shuts down the socket (`ureq::Agent::shutdown`) AND
 //!   wakes any worker waiting in DNS resolution (`AbortablePreviewResolver`).
 //! - When a tab closes during a slow OS `getaddrinfo` call, the worker wakes in `< 1 ms` and
 //!   returns to `PreviewFetchPool` immediately (releasing its worker, tab, and server slots); the
@@ -41,8 +42,7 @@ pub struct PreviewHttpHead {
 const PREVIEW_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 const PREVIEW_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const PREVIEW_HEADER_TIMEOUT: Duration = Duration::from_secs(15);
-const PREVIEW_PER_READ_TIMEOUT: Duration = Duration::from_secs(20);
-const PREVIEW_GLOBAL_TIMEOUT: Duration = Duration::from_secs(120);
+const PREVIEW_PER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const PREVIEW_CHUNK_BYTES: usize = 64 * 1024;
 /// Separate global & per-host caps on detached OS `getaddrinfo` helper threads so repeated
 /// open/close against a stalling DNS hostname can neither starve `PreviewFetchPool`, exhaust
@@ -323,8 +323,7 @@ impl Server {
             .timeout_resolve(Some(PREVIEW_RESOLVE_TIMEOUT))
             .timeout_connect(Some(PREVIEW_CONNECT_TIMEOUT))
             .timeout_recv_response(Some(PREVIEW_HEADER_TIMEOUT))
-            .timeout_per_read(Some(PREVIEW_PER_READ_TIMEOUT))
-            .timeout_global(Some(PREVIEW_GLOBAL_TIMEOUT));
+            .timeout_per_read(Some(PREVIEW_PER_READ_TIMEOUT));
         let built = if http::loopback(&self.base) {
             cfg.proxy(None).build()
         } else {
@@ -341,7 +340,7 @@ impl Server {
     /// Streams a `GET` or `HEAD` preview response from `path` with optional `Range` header,
     /// calling `on_head` first; if `on_head` returns `true` and `method == "GET"`, streams 64 KiB
     /// chunks into `on_chunk` up to `min(max_bytes, content_length)`. Immediately aborts on
-    /// `abort.abort()` (including mid-DNS), resolve/connect/header/per-read/global timeout.
+    /// `abort.abort()` (including mid-DNS), resolve/connect/header/per-read timeout.
     /// Returns `true` only on clean completion.
     #[inline]
     pub fn preview_stream(

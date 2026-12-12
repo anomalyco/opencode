@@ -31,8 +31,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Maximum JSON header payload accepted in one frame (16 MiB).
 pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum binary payload accepted in one frame (256 MiB: covers 4096x4096 RGBA8 bitmaps and large OOXML files).
-pub const MAX_BIN_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum binary payload accepted in one frame (512 MiB: covers 4096x4096 RGBA8 bitmaps and large OOXML files).
+pub const MAX_BIN_BYTES: usize = 512 * 1024 * 1024;
 
 /// A range of cells, zero-based and inclusive: top, left, bottom, right.
 pub type Range = [u32; 4];

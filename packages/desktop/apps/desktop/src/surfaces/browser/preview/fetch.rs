@@ -31,6 +31,9 @@ impl BoundFetch {
     }
 }
 
+/// Host-side remote workspace preview byte cap (512 MiB floor, honoring any higher policy cap).
+const HOST_MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
 fn reject_head(responder: &PreviewResponder, req_id: u64, status: u16) {
     responder.send_head(req_id, false, status, "application/octet-stream".into(), None, None);
 }
@@ -164,6 +167,7 @@ fn dispatch_preview_fetch(
     err_tx: std::sync::mpsc::Sender<(u64, u64, String)>,
     waker: Option<rune::Waker>,
 ) {
+    let responder = responder.for_generation(req.engine_gen);
     let method_ok = req.method.eq_ignore_ascii_case("GET") || req.method.eq_ignore_ascii_case("HEAD");
     if !method_ok {
         return reject_head(&responder, req.req_id, 405);
@@ -184,7 +188,14 @@ fn dispatch_preview_fetch(
                 };
                 let encoded = encode_rel_path(&decoded_rel);
                 let query = opencode_kit::integration::location_query(Some(&root));
-                (["/api/fs/read/", encoded.as_str(), query.as_str()].concat(), MAX_PREVIEW_FILE_BYTES, false, decoded_rel, false, false)
+                (
+                    ["/api/fs/read/", encoded.as_str(), query.as_str()].concat(),
+                    MAX_PREVIEW_FILE_BYTES.max(HOST_MAX_PREVIEW_FILE_BYTES),
+                    false,
+                    decoded_rel,
+                    false,
+                    false,
+                )
             }
             (PreviewKindTag::Artifact, Some(PreviewSpec::Artifact { artifact_id, path: entry_path })) => {
                 let expected_prefix = ["/api/experimental/artifacts/", artifact_id.as_str(), "/view/"].concat();
@@ -230,7 +241,11 @@ fn dispatch_preview_fetch(
         move || reject_head(&responder_cancel, req_id, 403),
         move || reject_head(&responder_panic, req_id, 500),
         move || {
-            if !bound.is_active() {
+            let req_abort = PreviewAbort::new();
+            let req_abort_cancel = req_abort.clone();
+            responder.on_cancel(req_id, move || req_abort_cancel.abort());
+            if !bound.is_active() || req_abort.is_aborted() {
+                req_abort.abort();
                 return reject_head(&responder, req_id, 403);
             }
             let (mut head_sent, mut accepted, mut is_416) = (false, false, false);
@@ -239,10 +254,10 @@ fn dispatch_preview_fetch(
                 &route,
                 range.as_deref(),
                 max_bytes,
-                &bound.abort,
+                &req_abort,
                 |head| {
                     head_sent = true;
-                    if !bound.is_active() {
+                    if !bound.is_active() || req_abort.is_aborted() {
                         reject_head(&responder, req_id, 403);
                         return false;
                     }
@@ -250,34 +265,41 @@ fn dispatch_preview_fetch(
                         err_tx.send((tab_id, bound.generation, "browser.artifact.missing".into())).ok();
                         if let Some(w) = &waker { w(); }
                     }
-                    let over_cap = head.content_length.is_some_and(|n| n > max_bytes);
-                    let valid_status = if is_artifact || range.is_none() {
-                        head.status == 200
+                    let (valid_status, effective_len) = if is_artifact || range.is_none() {
+                        (head.status == 200, head.content_length)
                     } else {
                         match head.status {
-                            200 => head.content_length.is_some(),
-                            416 => true,
-                            206 => parse_content_range(head.content_range.as_deref()).is_some_and(|(start, end, total)| {
-                                let slice_len = end - start + 1;
-                                total <= max_bytes
-                                    && matches!(
-                                        parse_range(range.as_deref(), total),
-                                        RangeSpec::Partial { start: ws, end: we, .. }
-                                            if start == ws && end <= we && head.content_length.is_none_or(|cl| cl == slice_len)
-                                    )
-                            }),
-                            _ => false,
+                            200 => (head.content_length.is_some(), head.content_length),
+                            416 => (true, head.content_length),
+                            206 => match parse_content_range(head.content_range.as_deref()) {
+                                Some((start, end, total)) => {
+                                    let slice_len = end - start + 1;
+                                    let ok = total <= max_bytes
+                                        && slice_len <= max_bytes
+                                        && matches!(
+                                            parse_range(range.as_deref(), total),
+                                            RangeSpec::Partial { start: ws, end: we, .. }
+                                                if start == ws
+                                                    && end <= we
+                                                    && head.content_length.is_none_or(|cl| cl == slice_len)
+                                        );
+                                    (ok, head.content_length.or(Some(slice_len)))
+                                }
+                                None => (false, head.content_length),
+                            },
+                            _ => (false, head.content_length),
                         }
                     };
+                    let over_cap = effective_len.is_some_and(|n| n > max_bytes);
                     let head_ok = valid_status && !over_cap;
                     is_416 = head_ok && head.status == 416;
                     let mime = sanitize_response_mime(&head.content_type, &mime_hint, prefer_server_mime);
-                    let sent = responder.send_head(req_id, head_ok, head.status, mime, head.content_length, head.content_range.clone());
+                    let sent = responder.send_head(req_id, head_ok, head.status, mime, effective_len, head.content_range.clone());
                     accepted = sent && head_ok && !is_416;
                     accepted
                 },
                 |chunk| {
-                    if !bound.is_active() {
+                    if !bound.is_active() || req_abort.is_aborted() {
                         return false;
                     }
                     let b64 = base64::engine::general_purpose::STANDARD.encode(chunk);
@@ -289,7 +311,7 @@ fn dispatch_preview_fetch(
             } else if is_416 {
                 responder.send_end(req_id, true);
             } else if accepted {
-                responder.send_end(req_id, ok && bound.is_active());
+                responder.send_end(req_id, ok && bound.is_active() && !req_abort.is_aborted());
             } else {
                 responder.finish_request(req_id);
             }

@@ -212,10 +212,10 @@ pub struct BrowserHost {
     /// `SharedEngine::status_seq` at which `last_polled_status` was verified equal and not `RetryFresh`.
     pub(crate) last_polled_seq: std::cell::Cell<u64>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
-    pub(crate) inbox_tx: Sender<EngineMsg>,
-    inbox_rx: Receiver<EngineMsg>,
+    pub(crate) inbox_tx: Sender<(u64, EngineMsg)>,
+    inbox_rx: Receiver<(u64, EngineMsg)>,
     /// Messages quiet read off the inbox, which poll handles first.
-    held: std::cell::RefCell<VecDeque<EngineMsg>>,
+    held: std::cell::RefCell<VecDeque<(u64, EngineMsg)>>,
     pub(crate) waker: Option<Waker>,
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
@@ -599,6 +599,7 @@ impl BrowserHost {
     pub fn shutdown_sidecar(&mut self) {
         self.close_extension_popup_inner(false, false);
         let effect = self.lock_shared().step(EngineEvent::Shutdown);
+        self.preview_chunk_budget.reset_all();
         #[cfg(feature = "engine")]
         if let EngineEffect::Shutdown { outbox, sock, unlink_default, tx_done, sidecar } = effect {
             let target = sock.or_else(|| unlink_default.then(|| self.engine_socket().ok()).flatten());

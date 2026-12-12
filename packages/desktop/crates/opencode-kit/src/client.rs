@@ -27,6 +27,7 @@ mod machine_files;
 pub mod mcp;
 mod media;
 mod mentions;
+pub use media::MAX_MEDIA_BYTES;
 #[cfg(not(target_arch = "wasm32"))]
 pub use media::TempMediaFile;
 mod output_head;

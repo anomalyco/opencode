@@ -86,6 +86,11 @@ impl Server {
         self.get_bytes(&machine_file_route(path))
     }
 
+    /// Machine file `path`'s bytes up to `limit` bytes (for large binary viewers such as PDFs).
+    pub fn machine_file_with_limit(&self, path: &str, limit: u64) -> Result<Vec<u8>, WireError> {
+        self.get_bytes_with_limit(&machine_file_route(path), limit)
+    }
+
     /// Machine folder `path`'s entries: each one's machine path and whether it's a folder.
     pub fn machine_files(&self, path: &str) -> Result<Vec<(String, bool)>, WireError> {
         let v = self.get(&route("list", path))?;

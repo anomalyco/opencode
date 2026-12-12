@@ -22,7 +22,8 @@ use std::time::Duration;
 
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const MAX_CONCURRENT_CONNS: usize = 16;
-const IO_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct PdfEntry {
     safe_name: String,
@@ -122,8 +123,8 @@ fn handle_connection(
     port: u16,
     entries: &RwLock<HashMap<String, PdfEntry>>,
 ) {
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Some(req_bytes) = read_http_head(&mut stream) else {
         return;
     };

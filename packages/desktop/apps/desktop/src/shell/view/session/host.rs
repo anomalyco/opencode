@@ -403,14 +403,14 @@ impl session_view::TimelineHost for App {
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
     }
-    fn load_reply_video(&mut self, session: &str, url: &str, _tx: &mut Tx) -> Option<String> {
-        crate::files::reply::load_video(self, session, url)
+    fn load_reply_video(&mut self, key: &session_view::media::ClipKey, token: u64, url: &str, _tx: &mut Tx) -> session_view::media::ReplyMediaLoad {
+        crate::files::reply::load_video(self, key, token, url)
     }
     fn reply_media_sources(&self, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
         crate::files::reply::media_sources(self, session, files, lookup)
     }
-    fn load_reply_media(&mut self, session: &str, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> Option<String> {
-        crate::files::reply::load_media(self, session, path, folder, lookup)
+    fn load_reply_media(&mut self, kind: session_view::media::ClipKind, key: &session_view::media::ClipKey, token: u64, path: &str, folder: Option<&str>, lookup: bool, _tx: &mut Tx) -> session_view::media::ReplyMediaLoad {
+        crate::files::reply::load_media(self, kind, key, token, path, folder, lookup)
     }
     fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         popup::context::open(self, at, press, tx);

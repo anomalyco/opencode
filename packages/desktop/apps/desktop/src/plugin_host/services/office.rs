@@ -19,9 +19,8 @@ use crate::plugin_host::vm::Vmx;
 const ZIP: &[u8] = &[0x50, 0x4b, 0x03, 0x04];
 /// A Compound File: an encrypted Office file, or one saved in the binary .doc, .xls or .ppt formats.
 const COMPOUND: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
-/// Maximum Office file read size (`256 MiB` native, matching `office_protocol::MAX_BIN_BYTES` and
-/// official `packages/app/src/workspaces/files/artifact.ts` `MAX_MEDIA_BYTES`; `64 MiB` on wasm32
-/// to match `ureq-web`'s bounded browser body budget).
+/// Maximum Office file read size (`512 MiB` native, matching `office_protocol::MAX_BIN_BYTES`;
+/// `64 MiB` on wasm32 to match `ureq-web`'s bounded browser body budget).
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_READ_BYTES: u64 = crate::office::MAX_BYTES as u64;
 #[cfg(target_arch = "wasm32")]
@@ -137,12 +136,16 @@ fn open(
             opened(bytes);
             return;
         }
-        let (loc, rel) = scoped_read(&path, &directory);
-        let url = format!(
-            "/api/fs/read/{}?location%5Bdirectory%5D={}",
-            crate::review::data::encode_fs_path(&rel),
-            crate::switcher::encode(&loc)
-        );
+        let url = if opencode_kit::machine_path::is_machine_path(&path) {
+            opencode_kit::client::machine_file_route(&path)
+        } else {
+            let (loc, rel) = scoped_read(&path, &directory);
+            format!(
+                "/api/fs/read/{}?location%5Bdirectory%5D={}",
+                crate::review::data::encode_fs_path(&rel),
+                crate::switcher::encode(&loc)
+            )
+        };
         app.job(move |srv| {
             let bytes = srv.get_bytes_with_limit(&url, MAX_READ_BYTES).map_err(|e| {
                 let size = match e.kind {

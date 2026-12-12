@@ -13,6 +13,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 use super::{Server, WireError};
 use std::time::Duration;
 
+/// Maximum authenticated media payload size (`512 MiB` native; `64 MiB` wasm32).
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_MEDIA_BYTES: u64 = 512 << 20;
+#[cfg(target_arch = "wasm32")]
+pub const MAX_MEDIA_BYTES: u64 = 64 << 20;
+
+#[cfg(not(target_arch = "wasm32"))]
+const MEDIA_RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(target_arch = "wasm32"))]
+const MEDIA_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(target_arch = "wasm32"))]
+const MEDIA_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(not(target_arch = "wasm32"))]
+const MEDIA_PER_READ_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(not(target_arch = "wasm32"))]
+const MEDIA_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+
 impl Server {
     /// Matches official `anomalyco/opencode` (`packages/app/src/runtime/server/api.ts:45-56`,
     /// `fileStreamUrl`): returns the ranged-read URL for media elements ONLY when the server has
@@ -31,10 +48,14 @@ impl Server {
         self.auth.is_some()
     }
 
-    /// Authenticated media bytes from `path` (up to `64 MiB`), sending credentials strictly via
-    /// the `Authorization` HTTP header (never query parameters) with zero redirects.
+    /// Authenticated media bytes from `path` (up to [`MAX_MEDIA_BYTES`]), sending credentials
+    /// strictly via the `Authorization` HTTP header (never query parameters) with zero redirects.
     pub fn get_media_bytes(&self, path: &str) -> Result<Vec<u8>, WireError> {
-        self.exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], 64 << 20)?
+        #[cfg(not(target_arch = "wasm32"))]
+        let timeout = Duration::from_secs(300);
+        #[cfg(target_arch = "wasm32")]
+        let timeout = Duration::from_secs(60);
+        self.exchange_with_limit("GET", path, None, Some(timeout), &[], MAX_MEDIA_BYTES)?
             .bytes("GET", path)
     }
 }
@@ -67,13 +88,13 @@ impl TempMediaFile {
         self.0.as_ref().to_str()
     }
 
-    /// Writes in-memory audio bytes (up to 32 MiB) into a private owner-only temporary file
-    /// with an allow-listed audio extension (`wav`, `mp3`, `ogg`, `m4a`, `aac`, `flac`,
-    /// `opus`, `aiff`, `weba`). Dropping the returned handle deletes the file automatically.
+    /// Writes in-memory audio bytes (up to [`MAX_MEDIA_BYTES`]) into a private owner-only
+    /// temporary file with an allow-listed audio extension (`wav`, `mp3`, `ogg`, `m4a`, `aac`,
+    /// `flac`, `opus`, `aiff`, `weba`). Dropping the returned handle deletes the file automatically.
     pub fn from_audio_bytes(bytes: &[u8], ext: &str) -> Result<Self, String> {
-        const MAX_AUDIO_BYTES: usize = 32 * 1024 * 1024;
+        const MAX_AUDIO_BYTES: usize = MAX_MEDIA_BYTES as usize;
         if bytes.is_empty() || bytes.len() > MAX_AUDIO_BYTES {
-            return Err("audio bytes empty or exceed 32 MiB limit".to_owned());
+            return Err("audio bytes empty or exceed 512 MiB limit".to_owned());
         }
         let safe_ext = find_allowed_ext(ext, ALLOWED_AUDIO_EXTS)
             .ok_or_else(|| "unsupported audio extension".to_owned())?;
@@ -182,48 +203,169 @@ fn audio_ext_from_content_type(content_type: &str) -> Option<&'static str> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Server {
-    /// Authenticated media bytes and response `Content-Type` from `path` (up to `64 MiB`),
-    /// sending credentials strictly via `Authorization` with zero redirects.
-    fn get_media_with_type(&self, path: &str) -> Result<(Vec<u8>, String), WireError> {
-        let answer = self.exchange_with_limit("GET", path, None, Some(Duration::from_secs(60)), &[], 64 << 20)?;
-        let content_type = answer.content_type.clone();
-        let bytes = answer.bytes("GET", path)?;
-        Ok((bytes, content_type))
+    fn media_stream_agent(&self) -> ureq::Agent {
+        let cfg = net_trust::agent_config_for(&self.base)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_idle_connections(0)
+            .timeout_resolve(Some(MEDIA_RESOLVE_TIMEOUT))
+            .timeout_connect(Some(MEDIA_CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(MEDIA_HEADER_TIMEOUT))
+            .timeout_per_read(Some(MEDIA_PER_READ_TIMEOUT));
+        let built = if super::http::loopback(&self.base) {
+            cfg.proxy(None).build()
+        } else {
+            cfg.build()
+        };
+        net_trust::build_agent(built)
     }
 
-    /// Downloads authenticated media from `path` via `Authorization` header (never `auth_token`
-    /// query parameters) into a private owner-only [`TempMediaFile`] with an allow-listed video
-    /// extension (`ext`, or derived from the HTTP `Content-Type` header for extensionless server
-    /// media endpoints such as `/api/experimental/blob/:id/content` and `/api/experimental/media/:hash`).
+    /// Streams authenticated media chunks directly into a private owner-only [`TempMediaFile`]
+    /// up to [`MAX_MEDIA_BYTES`] without buffering the full payload in RAM, using per-read stall
+    /// timeouts instead of a short global deadline.
+    fn stream_media_temp(
+        &self,
+        path: &str,
+        explicit_ext: Option<&'static str>,
+        ext_from_mime: fn(&str) -> Option<&'static str>,
+        unsupported_err: &'static str,
+    ) -> Result<TempMediaFile, String> {
+        use std::io::Read as _;
+
+        let agent = self.media_stream_agent();
+        let url = format!("{}{path}", self.base);
+        let mut req = agent.get(&url).header("Accept-Encoding", "identity");
+        if let Some(auth) = &self.auth {
+            req = req.header("Authorization", auth);
+        }
+        let mut resp = req
+            .call()
+            .map_err(|e| WireError::new("GET", path, crate::wire_error::transport(e)).to_string())?;
+        let status = resp.status().as_u16();
+        if status == 206 {
+            return Err(format!("GET {path}: unexpected partial content (http status: 206)"));
+        }
+        if status != 200 {
+            return Err(format!("GET {path}: http status: {status}"));
+        }
+        let declared_len = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        if let Some(len) = declared_len
+            && len > MAX_MEDIA_BYTES
+        {
+            return Err(WireError::new(
+                "GET",
+                path,
+                crate::wire_error::WireKind::TooLarge { limit: MAX_MEDIA_BYTES, length: Some(len) },
+            )
+            .to_string());
+        }
+        let safe_ext = {
+            let content_type = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let mime = content_type.split(';').next().unwrap_or("").trim();
+            if mime.is_empty() || mime.eq_ignore_ascii_case("text/html") {
+                return Err(format!("GET {path}: unexpected content type ({mime})"));
+            }
+            match explicit_ext {
+                Some(ext) => ext,
+                None => ext_from_mime(content_type).ok_or_else(|| unsupported_err.to_owned())?,
+            }
+        };
+        let dir = private_media_dir()?;
+        let mut file = tempfile::Builder::new()
+            .prefix("opencode-media-")
+            .suffix(&format!(".{safe_ext}"))
+            .tempfile_in(&dir)
+            .map_err(|e| format!("media cache temp file: {e}"))?;
+        let mut reader = resp.body_mut().as_reader();
+        let mut buf = vec![0u8; MEDIA_STREAM_CHUNK_BYTES];
+        let mut total = 0u64;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total = total.saturating_add(n as u64);
+                    if total > MAX_MEDIA_BYTES {
+                        return Err(WireError::new(
+                            "GET",
+                            path,
+                            crate::wire_error::WireKind::TooLarge {
+                                limit: MAX_MEDIA_BYTES,
+                                length: declared_len,
+                            },
+                        )
+                        .to_string());
+                    }
+                    file.write_all(&buf[..n])
+                        .map_err(|e| format!("media cache write: {e}"))?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    return Err(
+                        WireError::new("GET", path, crate::wire_error::read_failure(e)).to_string(),
+                    );
+                }
+            }
+        }
+        if let Some(len) = declared_len
+            && total != len
+        {
+            return Err(format!("GET {path}: truncated media response ({total} of {len} bytes)"));
+        }
+        file.flush().map_err(|e| format!("media cache write: {e}"))?;
+        // Close the write handle immediately (`into_temp_path`) so Windows Media Foundation can
+        // open the file with `FILE_SHARE_READ` without `ERROR_SHARING_VIOLATION`.
+        Ok(TempMediaFile(Arc::new(file.into_temp_path())))
+    }
+
+    /// Streams authenticated video from `path` via `Authorization` header (never `auth_token`
+    /// query parameters) directly to disk into a private owner-only [`TempMediaFile`] (up to
+    /// [`MAX_MEDIA_BYTES`]) with an allow-listed video extension (`ext`, or derived from the HTTP
+    /// `Content-Type` header for extensionless server media endpoints such as
+    /// `/api/experimental/blob/:id/content` and `/api/experimental/media/:hash`).
     pub fn download_media_temp(&self, path: &str, ext: &str) -> Result<TempMediaFile, String> {
-        if !is_extensionless_media_path(path) && !ext.is_empty() {
-            let safe_ext = find_allowed_ext(ext, ALLOWED_VIDEO_EXTS)
-                .ok_or_else(|| "unsupported video extension".to_owned())?;
-            let bytes = self.get_media_bytes(path).map_err(|e| e.to_string())?;
-            return TempMediaFile::write(&bytes, safe_ext);
-        }
-        let (bytes, content_type) = self.get_media_with_type(path).map_err(|e| e.to_string())?;
-        let safe_ext = video_ext_from_content_type(&content_type)
-            .and_then(|e| find_allowed_ext(e, ALLOWED_VIDEO_EXTS))
-            .ok_or_else(|| "unsupported video extension".to_owned())?;
-        TempMediaFile::write(&bytes, safe_ext)
+        let explicit_ext = if !is_extensionless_media_path(path) && !ext.is_empty() {
+            Some(
+                find_allowed_ext(ext, ALLOWED_VIDEO_EXTS)
+                    .ok_or_else(|| "unsupported video extension".to_owned())?,
+            )
+        } else {
+            None
+        };
+        self.stream_media_temp(
+            path,
+            explicit_ext,
+            |ct| video_ext_from_content_type(ct).and_then(|e| find_allowed_ext(e, ALLOWED_VIDEO_EXTS)),
+            "unsupported video extension",
+        )
     }
 
-    /// Downloads authenticated audio from `path` via `Authorization` header (never `auth_token`
-    /// query parameters) into a private owner-only [`TempMediaFile`] with an allow-listed audio
-    /// extension (`ext`, or derived from the HTTP `Content-Type` header for extensionless server
-    /// media endpoints such as `/api/experimental/blob/:id/content` and `/api/experimental/media/:hash`).
+    /// Streams authenticated audio from `path` via `Authorization` header (never `auth_token`
+    /// query parameters) directly to disk into a private owner-only [`TempMediaFile`] (up to
+    /// [`MAX_MEDIA_BYTES`]) with an allow-listed audio extension (`ext`, or derived from the HTTP
+    /// `Content-Type` header for extensionless server media endpoints such as
+    /// `/api/experimental/blob/:id/content` and `/api/experimental/media/:hash`).
     pub fn download_audio_temp(&self, path: &str, ext: &str) -> Result<TempMediaFile, String> {
-        if !is_extensionless_media_path(path) && !ext.is_empty() {
-            let safe_ext = find_allowed_ext(ext, ALLOWED_AUDIO_EXTS)
-                .ok_or_else(|| "unsupported audio extension".to_owned())?;
-            let bytes = self.get_media_bytes(path).map_err(|e| e.to_string())?;
-            return TempMediaFile::write(&bytes, safe_ext);
-        }
-        let (bytes, content_type) = self.get_media_with_type(path).map_err(|e| e.to_string())?;
-        let safe_ext = audio_ext_from_content_type(&content_type)
-            .and_then(|e| find_allowed_ext(e, ALLOWED_AUDIO_EXTS))
-            .ok_or_else(|| "unsupported audio extension".to_owned())?;
-        TempMediaFile::write(&bytes, safe_ext)
+        let explicit_ext = if !is_extensionless_media_path(path) && !ext.is_empty() {
+            Some(
+                find_allowed_ext(ext, ALLOWED_AUDIO_EXTS)
+                    .ok_or_else(|| "unsupported audio extension".to_owned())?,
+            )
+        } else {
+            None
+        };
+        self.stream_media_temp(
+            path,
+            explicit_ext,
+            |ct| audio_ext_from_content_type(ct).and_then(|e| find_allowed_ext(e, ALLOWED_AUDIO_EXTS)),
+            "unsupported audio extension",
+        )
     }
 }

@@ -206,7 +206,7 @@ impl BrowserHost {
 
     /// Dequeues strictly one message (buffered peek first, then sidecar inbox) via exclusive
     /// `RefCell::get_mut` access so bursts never drain unboundedly or pay `RefCell` borrow traffic.
-    fn dequeue_one(&mut self) -> Option<EngineMsg> {
+    fn dequeue_one(&mut self) -> Option<(u64, EngineMsg)> {
         let held = self.held.get_mut();
         let msg = held.pop_front();
         if held.is_empty() && held.capacity() > HELD_SHRINK_THRESHOLD {
@@ -280,11 +280,11 @@ impl BrowserHost {
                 }
                 break;
             }
-            let Some(msg) = self.dequeue_one() else {
+            let Some((engine_gen, msg)) = self.dequeue_one() else {
                 let _ = step_poll_batch(&mut batch, PollBatchEvent::Empty);
                 break;
             };
-            self.dispatch_engine_msg(msg, &mut flags);
+            self.dispatch_engine_msg(engine_gen, msg, &mut flags);
             let _ = step_poll_batch(&mut batch, PollBatchEvent::Handled);
         }
         self.poll_engine_lifecycle(&mut flags);

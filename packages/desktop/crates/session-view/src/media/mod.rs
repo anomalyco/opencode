@@ -63,18 +63,49 @@ pub(crate) fn format_clock(s: u64) -> String {
     if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
 }
 
-pub(crate) type ClipKey = (String, String, usize);
+pub type ClipKey = (String, String, usize);
 
 /// What a clip is, which decides its player: a video's decodes pictures for the element that
 /// shows it, and loads once one does; an audio clip's has no element and no video track, so it
 /// plays on its own (`rune::Player::audio`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ClipKind {
+pub enum ClipKind {
     Video,
     Audio,
 }
 
+/// Outcome of clicking Play on a transcript video or audio control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyMediaLoad {
+    /// Verified local path or unauthenticated stream URL ready to play immediately.
+    Ready(String),
+    /// Authenticated remote media download started off the UI thread; the host will complete the
+    /// slot via [`crate::images::MediaStore::finish_reply_media_load`] with its generation token.
+    Pending,
+    /// Refused, missing, or unsupported.
+    Failed,
+}
+
+impl crate::images::MediaStore {
+    /// Completes an asynchronous transcript media load for `(kind, key, token, href)`; discards
+    /// stale completions if the slot was closed, switched away from, or superseded.
+    pub fn finish_reply_media_load(
+        &mut self,
+        kind: ClipKind,
+        key: &ClipKey,
+        token: u64,
+        href: String,
+        source: Option<String>,
+    ) -> bool {
+        match kind {
+            ClipKind::Video => self.videos.finish_loading(key, token, href, source),
+            ClipKind::Audio => self.audio.finish_loading(key, token, href, source),
+        }
+    }
+}
+
 enum ClipSlot<C> {
+    Loading { href: String, token: u64 },
     Starting { href: String, source: String },
     Active { href: String, clip: Weak<C> },
 }
@@ -82,11 +113,12 @@ enum ClipSlot<C> {
 pub(crate) struct ClipSlots<C> {
     slots: RefCell<HashMap<ClipKey, ClipSlot<C>>>,
     version: Cell<u64>,
+    next_token: Cell<u64>,
 }
 
 impl<C> Default for ClipSlots<C> {
     fn default() -> Self {
-        Self { slots: RefCell::default(), version: Cell::new(0) }
+        Self { slots: RefCell::default(), version: Cell::new(0), next_token: Cell::new(0) }
     }
 }
 
@@ -99,15 +131,53 @@ impl<C> ClipSlots<C> {
         self.version.set(self.version.get().wrapping_add(1));
     }
 
-    pub(crate) fn activate(&self, key: ClipKey, href: String, source: String) {
-        self.slots.borrow_mut().insert(key, ClipSlot::Starting { href, source });
+    /// Marks `key` as loading and returns its monotonic generation token, or `None` if the same
+    /// `href` is already loading in `key`.
+    pub(crate) fn begin_loading(&self, key: ClipKey, href: String) -> Option<u64> {
+        let mut slots = self.slots.borrow_mut();
+        if matches!(slots.get(&key), Some(ClipSlot::Loading { href: existing, .. }) if *existing == href) {
+            return None;
+        }
+        let token = self.next_token.get().wrapping_add(1).max(1);
+        self.next_token.set(token);
+        slots.insert(key, ClipSlot::Loading { href, token });
+        drop(slots);
         self.invalidate();
+        Some(token)
+    }
+
+    /// Completes a `Loading` slot iff `(key, token, href)` still matches; returns `true` when
+    /// applied and `false` when stale (session switched, closed, or superseded).
+    pub(crate) fn finish_loading(&self, key: &ClipKey, token: u64, href: String, source: Option<String>) -> bool {
+        let mut slots = self.slots.borrow_mut();
+        let matches_loading = matches!(
+            slots.get(key),
+            Some(ClipSlot::Loading { href: existing, token: cur }) if *cur == token && *existing == href
+        );
+        if !matches_loading {
+            return false;
+        }
+        match source {
+            Some(source) => {
+                slots.insert(key.clone(), ClipSlot::Starting { href, source });
+            }
+            None => {
+                slots.remove(key);
+            }
+        }
+        drop(slots);
+        self.invalidate();
+        true
+    }
+
+    pub(crate) fn is_loading(&self, key: &ClipKey, href: &str) -> bool {
+        matches!(self.slots.borrow().get(key), Some(ClipSlot::Loading { href: h, .. }) if h == href)
     }
 
     pub(crate) fn get_active(&self, key: &ClipKey) -> Option<Rc<C>> {
         match self.slots.borrow().get(key)? {
             ClipSlot::Active { clip, .. } => clip.upgrade(),
-            ClipSlot::Starting { .. } => None,
+            ClipSlot::Loading { .. } | ClipSlot::Starting { .. } => None,
         }
     }
 
@@ -126,6 +196,11 @@ impl<C> ClipSlots<C> {
         let key = (sid.to_owned(), gallery_key.to_owned(), index);
         let mut slots = self.slots.borrow_mut();
         let resolved = match slots.get(&key) {
+            Some(ClipSlot::Loading { href, .. }) if href == path => None,
+            Some(ClipSlot::Loading { .. }) => {
+                slots.remove(&key);
+                None
+            }
             Some(ClipSlot::Starting { href, source }) if href == path => {
                 let c = Rc::new(build(start_player(s, source, kind)));
                 slots.insert(key.clone(), ClipSlot::Active { href: path.to_owned(), clip: Rc::downgrade(&c) });
@@ -159,14 +234,14 @@ impl<C> ClipSlots<C> {
         }
     }
 
-    /// True when any clip slot is starting or matches `pred` (O(1) when empty).
+    /// True when any clip slot is loading, starting, or matches `pred` (O(1) when empty).
     pub(crate) fn any_active(&self, mut pred: impl FnMut(&C) -> bool) -> bool {
         let slots = self.slots.borrow();
         if slots.is_empty() {
             return false;
         }
         slots.values().any(|slot| match slot {
-            ClipSlot::Starting { .. } => true,
+            ClipSlot::Loading { .. } | ClipSlot::Starting { .. } => true,
             ClipSlot::Active { clip, .. } => clip.upgrade().is_some_and(|c| pred(&c)),
         })
     }
@@ -179,7 +254,7 @@ impl<C> ClipSlots<C> {
     ) -> bool {
         let mut changed = false;
         self.slots.borrow_mut().retain(|(sid, _, _), slot| match slot {
-            ClipSlot::Starting { .. } => active == Some(sid),
+            ClipSlot::Loading { .. } | ClipSlot::Starting { .. } => active == Some(sid),
             ClipSlot::Active { clip, .. } => {
                 let Some(c) = clip.upgrade() else { return false };
                 let is_active = active == Some(sid);
@@ -246,7 +321,13 @@ pub(crate) fn inline_play_pill(
     glyph: &'static Icon,
     title: String,
     shown_path: String,
+    loading: bool,
 ) -> El {
+    let lead = if loading {
+        rune_kit::Loader::new().size(14.0).color(p.text).build(&crate::palette::kit(p))
+    } else {
+        icon(glyph, 14.0).color(p.text)
+    };
     let mut pill = row()
         .key(key)
         .self_start()
@@ -266,7 +347,7 @@ pub(crate) fn inline_play_pill(
         .focusable(true)
         .label(label)
         .help(help)
-        .child(icon(glyph, 14.0).color(p.text))
+        .child(lead)
         .child(text(title).font(UI).color(p.text))
         .child(
             text(format!("\u{b7} {shown_path}"))

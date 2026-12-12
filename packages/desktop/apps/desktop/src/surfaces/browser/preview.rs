@@ -9,8 +9,8 @@
 //!   `Connecting`, never falling back to `file://`, and never sending `OpenTab("about:blank")`).
 //! - Answer `EngineMsg::PreviewFetch` on a bounded worker pool (8 workers, 64 global slots,
 //!   16/tab RAII permit, `catch_unwind`) using strictly the tab's bound owning session `Server`
-//!   handle (`max_redirects(0)`, `Accept-Encoding: identity`, 15 s header / 30 s read / 120 s
-//!   global timeouts, immediate socket shutdown via `PreviewAbort`, bounded chunk back-pressure,
+//!   handle (`max_redirects(0)`, `Accept-Encoding: identity`, 15 s header / 30 s per-read
+//!   streaming timeouts, immediate per-request & per-tab socket shutdown via `PreviewAbort`, bounded chunk back-pressure,
 //!   exact status/length/range checks, single-encoded remote paths, and generation-guarded errors).
 
 mod fetch;

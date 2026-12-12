@@ -13,11 +13,11 @@ use rune_theme_opencode::icons as ic;
 
 use crate::FilesHost;
 
-/// Maximum inline PDF payload accepted for preview (64 MiB native / 16 MiB wasm32).
+/// Maximum inline PDF payload accepted for preview (512 MiB native / 64 MiB wasm32).
 #[cfg(not(target_arch = "wasm32"))]
-pub const MAX_PDF_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_PDF_BYTES: usize = 512 * 1024 * 1024;
 #[cfg(target_arch = "wasm32")]
-pub const MAX_PDF_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PDF_BYTES: usize = 64 * 1024 * 1024;
 
 /// Loaded PDF metadata and bounded bytes (or `None` when the file exceeded [`MAX_PDF_BYTES`]).
 #[derive(Clone, Debug)]

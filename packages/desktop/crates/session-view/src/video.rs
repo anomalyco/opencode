@@ -15,7 +15,7 @@ use pulldown_cmark::{Event, Parser, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
 use crate::media::{
-    ClipFace, ClipKind, ClipSlots, PLAY_ICON, failed_clip_button, inline_play_pill,
+    ClipFace, ClipKind, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
     parse::{format_reference_defs, has_visible_markdown, md_options, middle_truncate},
 };
 use crate::{TimelineHost, palette::Pal};
@@ -102,6 +102,10 @@ impl Clips {
         self.slots.pause_prefix(session, key_prefix, |c| &c.player);
     }
 
+    pub(crate) fn finish_loading(&self, key: &crate::media::ClipKey, token: u64, href: String, source: Option<String>) -> bool {
+        self.slots.finish_loading(key, token, href, source)
+    }
+
     /// Renders a click-to-load video tile fitted inside a media bento frame (`opencode#68464`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn view_in_gallery<S: TimelineHost>(
@@ -122,10 +126,16 @@ impl Clips {
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, index, path, name, clip).size(size.0, size.1);
         }
+        let loading = self.slots.is_loading(&key, path);
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 48);
         let click_path = path.to_owned();
         let click_folder = folder_hint.map(str::to_owned);
+        let badge = if loading {
+            rune_kit::Loader::new().size(16.0).color(p.text).build(&crate::palette::kit(p))
+        } else {
+            icon(&PLAY_ICON, 16.0).color(p.text)
+        };
         col()
             .key(format!("gallery-clip-play-{index}"))
             .size(size.0, size.1)
@@ -146,7 +156,7 @@ impl Clips {
                     .radius(18.0)
                     .fill(p.layer3)
                     .center()
-                    .child(icon(&PLAY_ICON, 16.0).color(p.text)),
+                    .child(badge),
             )
             .child(
                 text(name.to_owned())
@@ -164,9 +174,20 @@ impl Clips {
                     .truncate_fade(),
             )
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                if let Some(verified) = s.load_reply_media(&key.0, &click_path, click_folder.as_deref(), lookup, tx) {
-                    s.media_store_mut().videos.slots.activate(key.clone(), click_path.clone(), verified);
-                    tx.instant();
+                let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_path.clone()) else {
+                    tx.live_only();
+                    return;
+                };
+                match s.load_reply_media(ClipKind::Video, &key, token, &click_path, click_folder.as_deref(), lookup, tx) {
+                    ReplyMediaLoad::Ready(verified) => {
+                        s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), Some(verified));
+                        tx.instant();
+                    }
+                    ReplyMediaLoad::Pending => tx.instant(),
+                    ReplyMediaLoad::Failed => {
+                        s.media_store_mut().videos.slots.finish_loading(&key, token, click_path.clone(), None);
+                        tx.instant();
+                    }
                 }
             })
     }
@@ -215,6 +236,7 @@ impl Clips {
         if let Some(clip) = resolved {
             return self.render_clip::<S>(p, *at, href, name, clip);
         }
+        let loading = self.slots.is_loading(&key, href);
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 56);
         let click_href = href.clone();
@@ -228,11 +250,23 @@ impl Clips {
             &PLAY_ICON,
             play.to_owned(),
             shown_path,
+            loading,
         )
         .on_press(move |s: &mut S, tx: &mut Tx| {
-            if let Some(verified) = s.load_reply_video(&key.0, &click_href, tx) {
-                s.media_store_mut().videos.slots.activate(key.clone(), click_href.clone(), verified);
-                if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
+            let Some(token) = s.media_store_mut().videos.slots.begin_loading(key.clone(), click_href.clone()) else {
+                tx.live_only();
+                return;
+            };
+            match s.load_reply_video(&key, token, &click_href, tx) {
+                ReplyMediaLoad::Ready(verified) => {
+                    s.media_store_mut().videos.slots.finish_loading(&key, token, click_href.clone(), Some(verified));
+                    if s.smooth_timeline() && !s.reduced_motion() { tx.animated(); } else { tx.instant(); }
+                }
+                ReplyMediaLoad::Pending => tx.instant(),
+                ReplyMediaLoad::Failed => {
+                    s.media_store_mut().videos.slots.finish_loading(&key, token, click_href.clone(), None);
+                    tx.instant();
+                }
             }
         })
     }

@@ -357,7 +357,6 @@ impl SharedEngine {
         }
     }
 
-    #[cfg(feature = "engine")]
     pub(crate) fn is_current(&self, generation: u64) -> bool {
         self.generation == generation
     }

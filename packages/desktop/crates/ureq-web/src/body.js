@@ -4,8 +4,8 @@ export async function boundedBody(response, url) {
   const path = new URL(url, location.href).pathname;
   const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
   const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
-  const office = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx)$/i.test(path);
-  const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : office ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
+  const large = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx|pdf)$/i.test(path);
+  const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : large ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
   const length = Number(response.headers.get('content-length'));
   const budget = response.status >= 300 ? limit : length > limit ? (message ? 8192 : 0) : limit + 1;
   const chunks = [];
