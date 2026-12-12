@@ -1,9 +1,11 @@
 //! Apply picker catalog transitions to the host and project the active directory's lists.
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use rune::Tx;
 use rune::machine::{Attempt, Effects};
+use rune::time::Instant;
 use serde_json::Value;
 
 use super::wire::{extract_list, resolve_reply};
@@ -112,6 +114,7 @@ fn step_and_run(host: &mut dyn ConnectHost, list: PickerList, event: CatalogEven
 /// from `fetch_boot_staged` or legacy raw JSON values) to each catalog's server-default (`""`)
 /// fallback slot and schedules retries for any list that didn't arrive.
 pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
+    let now = Instant::now();
     for (list, reply) in PickerList::ALL.into_iter().zip(replies) {
         let (stored, canon, catalog, fresh) = match resolve_reply(list, reply) {
             Some(p) => (Some(p.stored), p.canon, p.catalog, p.fresh),
@@ -121,7 +124,7 @@ pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
             install_catalog_preparsed(host, list, "", canon.as_deref(), catalog);
         }
         let payload = stored.map(|s| (s, canon.as_deref()));
-        step_and_run(host, list, CatalogEvent::BootReply(payload), fresh.as_ref(), None);
+        step_and_run(host, list, CatalogEvent::BootReply { reply: payload, now }, fresh.as_ref(), None);
     }
 }
 
@@ -139,6 +142,65 @@ pub fn refresh_lists(host: &mut dyn ConnectHost, lists: &[PickerList]) {
 /// boot), including the active directory's location-scoped reads.
 pub fn refresh(host: &mut dyn ConnectHost) {
     refresh_lists(host, &PickerList::POLL_ALL);
+}
+
+/// Refreshes the active directory's catalog slots in `lists` when they are missing, or when
+/// their last completed load or failure is at least `max_age` old. In-flight (`Loading` /
+/// `Debouncing`) slots stay untouched and existing cached lists remain visible while reloading.
+pub fn refresh_if_stale(host: &mut dyn ConnectHost, lists: &[PickerList], max_age: Duration) -> bool {
+    if !host.server_connected() {
+        return false;
+    }
+    let dir = projection_dir(host).into_owned();
+    let now = Instant::now();
+    let mut started = false;
+    for &list in lists {
+        if !host.picker_reads().catalog(list).needs_stale_refresh(&dir, max_age, now) {
+            continue;
+        }
+        started = true;
+        step_and_run(host, list, CatalogEvent::RefreshIfStale { dir: &dir, max_age, now }, None, None);
+    }
+    started
+}
+
+/// Triggers an immediate off-UI refresh of `Providers` and `Models` for the active directory when
+/// `model_key` is absent from its currently loaded and projected catalog. Throttled strictly by
+/// last recovery attempt per `(dir, model_key)` (never suppressed by a recent initial `loaded_at`)
+/// while respecting in-flight reads and `Failed` slot cooldowns.
+pub fn recover_missing_model(host: &mut dyn ConnectHost, model_key: &str, cooldown: Duration) -> bool {
+    if !host.server_connected() || model_key.is_empty() {
+        return false;
+    }
+    let dir = projection_dir(host).into_owned();
+    let now = Instant::now();
+    let lists = [PickerList::Providers, PickerList::Models];
+    {
+        let reads = host.picker_reads();
+        if !reads.catalog(PickerList::Models).is_exact_loaded_and_projected(&dir)
+            || !reads.can_recover_missing(&dir, model_key, cooldown, now)
+        {
+            return false;
+        }
+        let any_ready = lists.iter().any(|&list| {
+            let cat = reads.catalog(list);
+            !cat.is_in_flight(&dir) && !cat.is_recently_failed(&dir, cooldown, now)
+        });
+        if !any_ready {
+            return false;
+        }
+    }
+    host.picker_reads_mut().record_missing_recovery(&dir, model_key, cooldown, now);
+    let mut started = false;
+    for list in lists {
+        let cat = host.picker_reads().catalog(list);
+        if cat.is_in_flight(&dir) || cat.is_recently_failed(&dir, cooldown, now) {
+            continue;
+        }
+        started = true;
+        step_and_run(host, list, CatalogEvent::RefreshDir { dir: &dir }, None, None);
+    }
+    started
 }
 
 /// Handles an SSE `*.updated` / `credential.*` event: invalidates unaffected cached directories
@@ -269,12 +331,14 @@ pub(crate) fn seed(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&st
     let Some(raw) = extract_list(Some(reply)) else { return };
     let stored = StoredList::intern(list, raw);
     let canon = canonical_dir(Some(reply));
-    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon }, Some(raw), None);
+    let now = Instant::now();
+    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon, now }, Some(raw), None);
 }
 
 /// Records an off-UI pre-interned catalog into `dir`'s slot with zero UI-thread JSON work.
 pub(crate) fn seed_preparsed(host: &mut dyn ConnectHost, list: PickerList, dir: Option<&str>, stored: StoredList, canon: Option<&str>) {
-    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon }, None, None);
+    let now = Instant::now();
+    step_and_run(host, list, CatalogEvent::Seed { dir: dir.unwrap_or_default(), stored, canon, now }, None, None);
 }
 
 /// Dispatches any coalesced catalog reads whose deadline has elapsed and schedules the next wake.
@@ -299,9 +363,10 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     };
     let payload = stored_opt.map(|s| (s, canon.as_deref()));
     let connected = host.server_connected();
+    let now = Instant::now();
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now },
     );
     let landed = match &effects {
         Effects::None => false,

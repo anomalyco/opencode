@@ -16,6 +16,13 @@ use opencode_kit::model::ModelRef;
 
 pub use session_view::pickers::*;
 
+/// Background staleness threshold for refreshing provider/model catalogs on picker open or when
+/// viewing a synced session whose model is absent from the currently loaded catalog.
+const CATALOG_STALE_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+/// Short cooldown when opening the model picker with an empty catalog or unavailable model so
+/// rapid double-clicks do not spam duplicate catalog requests.
+const PICKER_MISSING_RETRY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl PickerHost for App {
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
@@ -100,26 +107,57 @@ impl PickerHost for App {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir().to_owned()).filter(|d| !d.is_empty()),
         };
-        if self.live() && self.integrations(dir.as_deref()).is_none() {
-            self.sync_catalogs(dir);
+        // Project cached lists and fetch any unloaded slots without bypassing failed-slot cooldowns.
+        crate::connect::picker_reads::ensure_active(
+            self,
+            &[
+                crate::connect::PickerList::Providers,
+                crate::connect::PickerList::Config,
+                crate::connect::PickerList::Models,
+            ],
+            false,
+            tx,
+        );
+        if !self.live() {
+            return;
         }
-        // A valid list can still be incomplete while a provider starts. Opening the picker is
-        // a chance to ask again, without polling a genuinely empty server at rest.
+        // A valid list can still be incomplete while a provider starts or after upstream catalog
+        // additions in a long-running desktop session. Route all picker-open refreshes (including
+        // missing Integrations) through `picker_reads` so in-flight and failure cooldowns apply
+        // uniformly without duplicate fetches or empty-picker flicker.
         let selected = self.selection().model;
-        if self.live() && (self.composer_ext.pickers.catalog.models.is_empty() || (!selected.id.is_empty()
-            && !self.composer_ext.pickers.catalog.models.iter().any(|m| m.id() == selected.id && m.provider() == selected.provider))) {
-            crate::connect::picker_reads::refresh(self);
-        } else {
-            crate::connect::picker_reads::ensure_active(
+        let missing_selected = !selected.id.is_empty() && !self.composer_ext.pickers.is_model_available(&selected);
+        if self.composer_ext.pickers.catalog.models.is_empty() || missing_selected {
+            crate::connect::picker_reads::refresh_if_stale(
                 self,
                 &[
                     crate::connect::PickerList::Providers,
                     crate::connect::PickerList::Config,
                     crate::connect::PickerList::Models,
+                    crate::connect::PickerList::Agents,
+                    crate::connect::PickerList::Integrations,
                 ],
-                true,
-                tx,
+                PICKER_MISSING_RETRY_COOLDOWN,
             );
+        } else {
+            crate::connect::picker_reads::refresh_if_stale(
+                self,
+                &[
+                    crate::connect::PickerList::Providers,
+                    crate::connect::PickerList::Models,
+                ],
+                CATALOG_STALE_REFRESH,
+            );
+            let server = crate::servers::runtime::active(self).clone();
+            let need_integrations = !crate::connect::ConnectHost::catalogs(self)
+                .has_exact_integrations(&server, dir.as_deref());
+            if need_integrations {
+                crate::connect::picker_reads::refresh_if_stale(
+                    self,
+                    &[crate::connect::PickerList::Integrations],
+                    PICKER_MISSING_RETRY_COOLDOWN,
+                );
+            }
         }
     }
     fn picker_agent_opening(&mut self, tx: &mut Tx) {
@@ -305,6 +343,51 @@ impl App {
         if self.composer_ext.pickers.reconcile_selection(sid, event, &durable_agent, visible) {
             saved::save(self, sid);
         }
+        if visible && event.kind == SelectedKind::Model && event.has_durable {
+            self.refresh_catalog_if_model_ref_unavailable(&event.durable.model);
+        }
+    }
+
+    /// Triggers a per-model throttled background refresh of `/api/provider` and `/api/model`
+    /// when `model` is absent from the active directory's loaded and projected catalog (for example
+    /// a synced thread using a newly available model in a long-running desktop session).
+    pub(crate) fn refresh_catalog_if_model_ref_unavailable(&mut self, model: &ModelRef) {
+        if !self.live()
+            || !self.composer_ext.pickers.models_loaded()
+            || model.id.is_empty()
+            || self.composer_ext.pickers.is_model_available(model)
+        {
+            return;
+        }
+        crate::connect::picker_reads::recover_missing_model(self, &model.key(), CATALOG_STALE_REFRESH);
+    }
+
+    /// Triggers a per-model throttled background catalog refresh when session `sid`'s durable
+    /// model is absent from the active directory's loaded and projected catalog.
+    pub(crate) fn refresh_catalog_if_model_unavailable(&mut self, sid: &str) {
+        if !self.live() || !self.composer_ext.pickers.models_loaded() {
+            return;
+        }
+        let Some(model) = self
+            .session_untracked(sid)
+            .and_then(|i| i.model.as_deref())
+            .filter(|m| !m.id.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        self.refresh_catalog_if_model_ref_unavailable(&model);
+    }
+
+    /// Runs missing-model recovery for the active routed session after `sync_active_stamped` has
+    /// projected the destination directory's catalog.
+    pub(crate) fn recover_active_session_missing_model(&mut self) {
+        let active_srv = self.checkout.active_untracked();
+        let sid = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, server } if server == active_srv => id.clone(),
+            _ => return,
+        };
+        self.refresh_catalog_if_model_unavailable(&sid);
     }
 
     /// Notes the pick prompt `id` goes out with. A queued prompt is left out: it only records a

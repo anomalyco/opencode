@@ -397,6 +397,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::rewind::read_sessions(s);
             if visible_meta {
                 s.note_tab_titles();
+                if matches!(&*s.route, Route::Session { id, server } if id.as_str() == sid.as_str() && server == crate::servers::runtime::active(s)) {
+                    s.refresh_catalog_if_model_unavailable(&sid);
+                }
             }
             let Some((root, tab_before)) = root_and_tab else {
                 return link_changed || promoted || recent_changed;

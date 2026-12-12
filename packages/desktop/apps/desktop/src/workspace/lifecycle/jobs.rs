@@ -497,6 +497,7 @@ impl App {
             };
             if !deferring_picker {
                 any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
+                self.recover_active_session_missing_model();
                 stamp.picker_reads_rev = self.jobs.server.picker_reads.rev();
                 self.jobs.server.last_picker_stamp.set(Some(stamp));
             }
