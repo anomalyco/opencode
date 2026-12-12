@@ -28,6 +28,7 @@ import { CliRenderEvents, type CliRenderer, type CliRendererExternalOutputEvent 
 import { render } from "@opentui/solid"
 import { batch, createComponent, createSignal, type Accessor, type Setter } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
+import "../ui/textarea"
 import { Keymap } from "../context/keymap"
 import { Locale } from "../util/locale"
 import { RUN_SUBAGENT_PANEL_ROWS, footerPanelLayout } from "./footer.command"
