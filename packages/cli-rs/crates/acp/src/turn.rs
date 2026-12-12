@@ -235,14 +235,21 @@ impl Turns {
         self.sessions.restore_mcp(&attached).await?;
         let prepared = prompt::prepare(&self.catalogs.get(&attached.cwd).await?, content).await?;
         let capabilities = *lock(&self.capabilities);
+        // `session_command` cannot carry the client's inbox id, so a command turn cannot match its
+        // delivery by id; a `None` start lets any delivery start it instead.
+        let start = match (prepared.command.as_ref(), prepared.start.kind) {
+            (Some(_), StartKind::Input) => None,
+            _ => Some(prepared.start.clone()),
+        };
         let turn = self
             .open(
                 &attached,
                 TurnContext {
                     session_id: attached.id.clone(),
                     cwd: attached.cwd.clone(),
-                    start: Some(prepared.start.clone()),
+                    start,
                     child_updates: capabilities.child_session_updates,
+                    subagents: capabilities.subagents,
                     compaction: capabilities.compaction,
                 },
             )
@@ -272,6 +279,8 @@ impl Turns {
             state.children = inherited.children.clone();
             state.open_children = inherited.open_children.clone();
             state.shells = inherited.shells.clone();
+            state.reports = inherited.reports.clone();
+            state.subagent_tools = inherited.subagent_tools.clone();
         }
         let scope = self.scope.child_token();
         let (event_sender, events) = mpsc::unbounded_channel();
@@ -353,9 +362,6 @@ impl Turns {
         let mut joined = result.clone();
         let work = async {
             self.submit(attached, prepared).await?;
-            if prepared.command.is_some() {
-                return Ok(Terminal::Succeeded);
-            }
             join(&mut joined).await
         };
         tokio::select! {
@@ -517,7 +523,7 @@ impl Turns {
         }
         // Children and background shells outlive a cancelled turn, so their asks and the turns they wake still
         // reach the client.
-        let next = Arc::new(Mutex::new(TurnState { started: false, ..state }));
+        let next = Arc::new(Mutex::new(TurnState { started: false, report_turn: false, ..state }));
         let (stop, ended) = (CancellationToken::new(), CancellationToken::new());
         let follower = Some((stop.clone(), ended.clone()));
         let background = Background { attached: Arc::downgrade(attached), state: next.clone(), follower };
@@ -619,6 +625,16 @@ impl Turns {
         loop {
             let (terminal, _) = self.advance(turn).await?;
             if let Some(terminal) = terminal {
+                // A report's parent turn closes its own fold; the command still queued behind it owns this
+                // turn's response, so wait for its delivery instead of resolving on the report.
+                if lock(&turn.state).report_turn {
+                    let mut state = lock(&turn.state);
+                    state.started = false;
+                    state.report_turn = false;
+                    state.step_error = None;
+                    state.execution_error = None;
+                    continue;
+                }
                 asks_settled(&turn.subscription).await;
                 return Ok(terminal);
             }
@@ -642,6 +658,11 @@ impl Turns {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
                 self.connection.session_update(&turn.ctx.session_id, &update)
             }
+            Output::SessionUpdateTo { session, mut update, diff } => {
+                permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
+                self.connection.session_update(&session, &update)
+            }
+            Output::SubagentUpdate { session, update } => self.connection.session_update(&session, &update),
             Output::ChildUpdate { mut update, diff } => {
                 if let child::Event::Update(update) = &mut update.event {
                     permission::add_completed_diffs(update, diff.as_ref(), &turn.ctx.cwd).await;

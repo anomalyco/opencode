@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_acp::paths::resolve_from;
@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::wire::{
-    Hook, PromptCall, Wire, WireOptions, assert_matches, delivered, durable_event, ephemeral_event, events, failed,
-    file_diff, interrupted, json_response, lock, make_session, reasoning_delta, review_command, start_session,
-    start_wire, step_ended, succeeded, text_delta, tokens, tool_called, tool_failed, tool_progress, tool_started,
-    tool_succeeded, trimmed, turn, usage,
+    CommandCall, Hook, PromptCall, Wire, WireOptions, assert_matches, delivered, durable_event, ephemeral_event,
+    events, failed, file_diff, interrupted, json_response, lock, make_session, reasoning_delta, review_command,
+    start_session, start_wire, step_ended, subagent_report, succeeded, text_delta, tokens, tool_called, tool_failed,
+    tool_progress, tool_started, tool_succeeded, trimmed, turn, usage,
 };
 
 fn lost() -> Value {
@@ -222,6 +222,106 @@ async fn routes_slash_commands_and_compact_through_their_session_endpoints() {
 
 fn file_url(path: &std::path::Path) -> String {
     url::Url::from_file_path(path).unwrap().to_string()
+}
+
+/// A command submission carries no inbox id, so its turn cannot match a delivery by id; the prompt must wait
+/// for the turn's own delivery and terminal event instead of resolving on submission. A client that sees the
+/// prompt resolve before the turn runs closes its turn state and drops every update the turn streams after.
+#[tokio::test]
+async fn a_command_prompt_waits_for_its_turn_instead_of_resolving_on_submission() {
+    let calls: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::default());
+    let captured = calls.clone();
+    let acp = start_session(
+        WireOptions {
+            on_command: Some(Arc::new(move |call: CommandCall| {
+                lock(&captured).push(json!({
+                    "sessionID": call.session_id,
+                    "name": call.name,
+                    "text": call.text,
+                    "count": call.count,
+                }));
+                Box::pin(async move { Vec::new() })
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    let prompt = tokio::spawn(acp.begin_prompt("/review"));
+    acp.until("command submission", || {
+        acp.server.state().submissions.iter().any(|item| item["kind"] == "command").then_some(())
+    })
+    .await;
+    assert_matches(
+        &lock(&calls).remove(0),
+        &json!({ "sessionID": acp.session_id, "name": "review", "text": "", "count": 1 }),
+    );
+    // The submission is acknowledged, but the turn has not run; resolving here is the bug this test guards.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!prompt.is_finished());
+
+    let session = acp.session_id.as_str();
+    acp.server.send(&turn(
+        session,
+        "msg_command",
+        vec![text_delta(session, "msg_reply", "reviewed", 0), step_ended(session, "msg_reply", "stop", tokens(1))],
+    ));
+    let response = prompt.await.unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+    assert_eq!(
+        acp.turn_updates().iter().map(summary).collect::<Vec<_>>(),
+        vec![json!(["agent_message_chunk", "msg_reply", null])]
+    );
+}
+
+/// A background child's report can be queued ahead of a command: the report's parent turn streams, but the
+/// command's own delivery starts the turn that resolves the prompt — the report must not answer for the command.
+#[tokio::test]
+async fn a_pending_subagent_report_does_not_resolve_a_command_prompt() {
+    let acp = start_session(
+        WireOptions { on_command: Some(Arc::new(|_| Box::pin(async { Vec::new() }))), ..WireOptions::default() },
+        json!({}),
+    )
+    .await;
+    let prompt = tokio::spawn(acp.begin_prompt("/review"));
+    acp.until("command submission", || {
+        acp.server.state().submissions.iter().any(|item| item["kind"] == "command").then_some(())
+    })
+    .await;
+
+    let session = acp.session_id.as_str();
+    let mut report = vec![subagent_report(session, "msg_report", "ses_child")];
+    report.extend(turn(
+        session,
+        "msg_report",
+        vec![
+            text_delta(session, "msg_report_reply", "found it", 0),
+            step_ended(session, "msg_report_reply", "stop", tokens(1)),
+        ],
+    ));
+    acp.server.send(&report);
+    acp.until("report turn streamed", || {
+        acp.turn_updates().iter().any(|item| item["update"]["sessionUpdate"] == "agent_message_chunk").then_some(())
+    })
+    .await;
+    // The report's parent turn has ended; resolving here is the hijack this test guards.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!prompt.is_finished());
+
+    acp.server.send(&turn(
+        session,
+        "msg_command",
+        vec![text_delta(session, "msg_reply", "reviewed", 0), step_ended(session, "msg_reply", "stop", tokens(1))],
+    ));
+    let response = prompt.await.unwrap().unwrap();
+    assert_eq!(response["stopReason"], "end_turn");
+    assert_eq!(
+        acp.turn_updates().iter().map(summary).collect::<Vec<_>>(),
+        vec![
+            json!(["agent_message_chunk", "msg_report_reply", null]),
+            json!(["agent_message_chunk", "msg_reply", null]),
+        ]
+    );
 }
 
 #[tokio::test]

@@ -3,9 +3,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event, ephemeral_event,
-    events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded, text_delta, tokens,
-    tool_called, tool_started, tool_succeeded, turn,
+    Reply, Wire, WireOptions, assert_matches, background_shell, background_subagent, child_created, delivered,
+    durable_event, ephemeral_event, events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded,
+    text_delta, tokens, tool_called, tool_progress, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -128,6 +128,347 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
         ]),
     )
     .await;
+}
+
+/// The `subagent_update` notifications the client received, each with the session it was announced on.
+fn subagent_updates(acp: &Wire) -> Vec<Value> {
+    acp.turn_updates().into_iter().filter(|item| item["update"]["sessionUpdate"] == "subagent_update").collect()
+}
+
+/// The child lifecycle of `child_work` as `subagent_update` notifications: every child announced on its immediate
+/// parent with its title, running while it works, idle with its stop reason when it ends, and the background
+/// child's states after the parent's turn has already ended.
+fn child_subagent_sequence(root: &str) -> Value {
+    json!([
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore code",
+                "state": { "state": "running" },
+            },
+        },
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore code",
+                "state": { "state": "running" },
+            },
+        },
+        {
+            "sessionId": "ses_child",
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_grandchild", "title": "Deeper",
+                "state": { "state": "running" },
+            },
+        },
+        {
+            "sessionId": "ses_child",
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_grandchild", "title": "Deeper",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            },
+        },
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_background", "title": "Research",
+                "state": { "state": "running" },
+            },
+        },
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore code",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            },
+        },
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_background", "title": "Research",
+                "state": { "state": "running" },
+            },
+        },
+        {
+            "sessionId": root,
+            "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "ses_background", "title": "Research",
+                "state": { "state": "idle", "stopReason": "end_turn" },
+            },
+        },
+    ])
+}
+
+/// The `child_work` turn, its background batch and the settling second prompt.
+async fn run_child_work(acp: &Wire) {
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_background" })),
+        permission_asked(
+            "ses_background",
+            "perm_background",
+            json!({ "action": "read", "metadata": { "path": "/workspace/notes.md" } }),
+        ),
+        text_delta("ses_background", "msg_background", "late", 0),
+        succeeded("ses_background"),
+        permission_asked("ses_background", "perm_after_end", json!({ "action": "read" })),
+    ]);
+    acp.until("child permission replies", || (acp.server.state().replies.len() == 2).then_some(())).await;
+    assert_eq!(acp.prompt(&acp.session_id, "again").await.unwrap()["stopReason"], "end_turn");
+}
+
+// A background delegation's tool call stays in progress while the child runs and completes when the
+// child settles, so the client's card spins for the child's whole lifetime instead of reading done.
+#[tokio::test]
+async fn a_background_delegation_spins_until_the_child_settles() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                let mut events = vec![child_created("ses_bg", session, "Research")];
+                events.extend(background_subagent(session, "ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    let delegation: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(delegation),
+        &json!([
+            { "sessionUpdate": "tool_call", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "status": "in_progress",
+              "_meta": { "subagent_session_info": { "session_id": "ses_bg", "message_start_index": 0 } } },
+        ]),
+    );
+
+    acp.server.send(&[durable_event("session.execution.succeeded", json!({ "sessionID": "ses_bg" }))]);
+    acp.until("child idle", || (subagent_updates(&acp).len() == 2).then_some(())).await;
+    let delegation: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(delegation.last().unwrap()),
+        &json!({ "sessionUpdate": "tool_call_update", "status": "completed" }),
+    );
+}
+
+// A subagent that goes idle with open background work of its own only sleeps between rounds: the
+// delegation card keeps spinning until the last wake source closes and the child settles for good.
+#[tokio::test]
+async fn a_delegation_spins_through_the_rounds_a_wake_source_keeps_open() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                let mut events = vec![
+                    child_created("ses_bg", session, "Review"),
+                    durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+                ];
+                events.extend(background_subagent(session, "ses_bg"));
+                // The child's own background child: still open when the child first goes idle.
+                events.push(child_created("ses_deep", "ses_bg", "Deeper"));
+                events.push(durable_event("session.execution.started", json!({ "sessionID": "ses_deep" })));
+                events.push(succeeded("ses_bg"));
+                turn(session, &call.id, events)
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "subagents": {} }),
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    let statuses = || -> Vec<String> {
+        acp.turn_updates()
+            .into_iter()
+            .filter(|item| item["update"]["toolCallId"] == "call_ses_bg")
+            .map(|item| item["update"]["status"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let idles = || {
+        subagent_updates(&acp)
+            .into_iter()
+            .filter(|item| item["update"]["sessionId"] == "ses_bg" && item["update"]["state"]["state"] == "idle")
+            .count()
+    };
+    acp.until("child idle", || (idles() == 1).then_some(())).await;
+    assert_eq!(statuses().last(), Some(&"in_progress".to_owned()));
+
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_bg" })),
+        succeeded("ses_deep"),
+        succeeded("ses_bg"),
+    ]);
+    acp.until("child idle for good", || (idles() == 2).then_some(())).await;
+    assert_eq!(statuses().last(), Some(&"completed".to_owned()));
+}
+
+// #67598: a client advertising the standard `subagents` capability sees each child session as `subagent_update`
+// notifications on its immediate parent, while the child's own content goes to the child session, not the parent.
+#[tokio::test]
+async fn sends_child_sessions_as_standard_subagent_updates() {
+    let acp = start_session(child_work(), json!({ "subagents": {} })).await;
+    run_child_work(&acp).await;
+
+    assert_matches(&json!(subagent_updates(&acp)), &child_subagent_sequence(&acp.session_id));
+    assert_matches(&json!(lock(&acp.child_updates).clone()), &json!([]));
+    // Child content goes to the child session unprefixed (RFD), not projected onto the parent.
+    let parent_child_content: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| {
+            item["sessionId"] == acp.session_id
+                && item["update"]["sessionUpdate"] != "subagent_update"
+                && item["update"]["sessionUpdate"] != "agent_message_chunk"
+        })
+        .map(|item| item["update"].clone())
+        .collect();
+    assert!(
+        parent_child_content.is_empty(),
+        "child tool calls must not be duplicated onto the parent: {parent_child_content:?}"
+    );
+
+    let child_session: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["sessionId"] == "ses_grandchild")
+        .map(|item| item["update"].clone())
+        .collect();
+    assert_matches(
+        &json!(child_session),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_read", "title": "read" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_read", "status": "in_progress" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_read", "status": "completed" },
+        ]),
+    );
+}
+
+#[tokio::test]
+async fn sends_no_subagent_updates_without_the_subagents_capability() {
+    let acp = start_session(child_work(), json!({})).await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    assert!(subagent_updates(&acp).is_empty());
+    assert_matches(&json!(lock(&acp.child_updates).clone()), &json!([]));
+    // The child's tool calls still reach the parent through the projection.
+    assert_eq!(acp.turn_updates().len(), 3);
+}
+
+// The RFD forbids `subagent_update` unless the client advertised `subagents`, so `_meta` clients keep the extension.
+#[tokio::test]
+async fn keeps_the_extension_for_meta_opt_in_clients() {
+    let acp = start_session(child_work(), json!({ "_meta": { "opencode/child-session-updates": true } })).await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+
+    assert!(subagent_updates(&acp).is_empty());
+    let children = lock(&acp.child_updates).clone();
+    assert!(!children.is_empty());
+    assert_matches(
+        &children[0],
+        &json!({ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }),
+    );
+}
+
+#[tokio::test]
+async fn sends_both_forms_to_clients_advertising_both_capabilities() {
+    let acp =
+        start_session(child_work(), json!({ "subagents": {}, "_meta": { "opencode/child-session-updates": true } }))
+            .await;
+    run_child_work(&acp).await;
+
+    assert_matches(&json!(subagent_updates(&acp)), &child_subagent_sequence(&acp.session_id));
+    let children = lock(&acp.child_updates).clone();
+    assert!(!children.is_empty());
+    assert_matches(
+        &children[0],
+        &json!({ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }),
+    );
+}
+
+// Zed anchors its subagent card on `_meta.subagent_session_info` carried by the parent's `subagent` tool call,
+// so the running and completed updates link the child as soon as the tool's metadata names it.
+async fn subagent_link_updates(client: Value) -> Vec<Value> {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.count > 1 {
+                    return turn(session, &call.id, Vec::new());
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        tool_started(session, "call_subagent", "subagent"),
+                        tool_called(session, "call_subagent", json!({ "description": "Map the auth flow" })),
+                        tool_progress(session, "call_subagent", json!({ "sessionID": "ses_child" })),
+                        child_created("ses_child", session, "Explore code"),
+                        tool_succeeded(
+                            session,
+                            "call_subagent",
+                            json!({ "sessionID": "ses_child", "status": "running" }),
+                            "background",
+                        ),
+                        succeeded(session),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        client,
+    )
+    .await;
+    assert_eq!(acp.prompt(&acp.session_id, "hello").await.unwrap()["stopReason"], "end_turn");
+    acp.turn_updates()
+        .into_iter()
+        .map(|item| item["update"].clone())
+        .filter(|update| update["toolCallId"] == "call_subagent")
+        .collect()
+}
+
+#[tokio::test]
+async fn links_the_subagent_tool_call_with_the_child_session() {
+    let updates = subagent_link_updates(json!({ "subagents": {} })).await;
+    assert_eq!(updates.len(), 4);
+    // The pending and first running updates precede the metadata, so they carry no link yet.
+    assert!(updates[0].get("_meta").is_none());
+    assert!(updates[1].get("_meta").is_none());
+    for update in &updates[2..] {
+        assert_matches(
+            update,
+            &json!({ "_meta": { "subagent_session_info": { "session_id": "ses_child", "message_start_index": 0 } } }),
+        );
+    }
+}
+
+#[tokio::test]
+async fn sends_no_subagent_link_without_the_subagents_capability() {
+    for client in [json!({}), json!({ "_meta": { "opencode/child-session-updates": true } })] {
+        let updates = subagent_link_updates(client).await;
+        assert_eq!(updates.len(), 4);
+        assert!(updates.iter().all(|update| update.get("_meta").is_none()));
+    }
 }
 
 #[tokio::test]

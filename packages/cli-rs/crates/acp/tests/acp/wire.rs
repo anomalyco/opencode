@@ -137,6 +137,16 @@ pub fn background_shell(session_id: &str, shell_id: &str) -> Vec<Value> {
     ]
 }
 
+/// The delegation tool call of a subagent spawned in the background: the tool returns while the child runs.
+pub fn background_subagent(session_id: &str, child_id: &str) -> Vec<Value> {
+    let call = format!("call_{child_id}");
+    vec![
+        tool_started(session_id, &call, "subagent"),
+        tool_called(session_id, &call, json!({ "agent": "general", "description": "Research", "prompt": "look" })),
+        tool_succeeded(session_id, &call, json!({ "sessionID": child_id, "status": "running" }), "backgrounded"),
+    ]
+}
+
 /// A finished shell's notice. A background job's carries its job ID; a user's shell command's has none.
 pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool) -> Value {
     let mut metadata = json!({ "source": "shell", "shellID": shell_id });
@@ -150,6 +160,24 @@ pub fn shell_notice(session_id: &str, inbox_id: &str, shell_id: &str, job: bool)
             "item": {
                 "type": "synthetic",
                 "payload": { "text": format!("<shell id=\"{shell_id}\" state=\"completed\">"), "metadata": metadata },
+                "delivery": "steer",
+            },
+        }),
+    )
+}
+
+/// A subagent's completion report: a synthetic item whose metadata names the source, queued on the parent.
+pub fn subagent_report(session_id: &str, inbox_id: &str, child_id: &str) -> Value {
+    durable_event(
+        "session.inbox.enqueued",
+        json!({
+            "sessionID": session_id, "inboxID": inbox_id,
+            "item": {
+                "type": "synthetic",
+                "payload": {
+                    "text": format!("<background-result kind=\"subagent\" sessionID=\"{child_id}\" state=\"completed\">"),
+                    "metadata": { "source": "subagent", "childID": child_id },
+                },
                 "delivery": "steer",
             },
         }),
@@ -322,9 +350,20 @@ pub struct PromptCall {
     pub aborted: CancellationToken,
 }
 
+/// `session_command`: the server expands the command and enqueues it under an id the client never chose.
+pub struct CommandCall {
+    pub session_id: String,
+    pub name: String,
+    /// The slash command's arguments; the server owns the expansion.
+    pub text: String,
+    /// Command submissions so far, this one included.
+    pub count: usize,
+}
+
 #[derive(Clone, Default)]
 pub struct WireOptions {
     pub on_prompt: Option<Hook<PromptCall>>,
+    pub on_command: Option<Hook<CommandCall>>,
     pub on_interrupt: Option<Hook<String>>,
     pub on_form_cancel: Option<Hook<(String, String)>>,
     pub on_form_reply: Option<Hook<Value>>,
@@ -601,9 +640,28 @@ impl Server {
                 enqueued(&session_id, &inbox, "user", json!({ "text": body["text"] }))
             }
             ("POST", ["api", "session", id, "command"]) => {
-                let mut submission = json!({ "kind": "command", "sessionID": id });
+                let session_id = (*id).to_owned();
+                let mut submission = json!({ "kind": "command", "sessionID": session_id });
                 merge(&mut submission, &body);
-                self.state().submissions.push(submission);
+                let count = {
+                    let mut state = self.state();
+                    state.submissions.push(submission);
+                    state.submissions.iter().filter(|item| item["kind"] == "command").count()
+                };
+                self.changed();
+                let events = match &self.options.on_command {
+                    Some(hook) => {
+                        hook(CommandCall {
+                            session_id: session_id.clone(),
+                            name: body["name"].as_str().unwrap_or_default().to_owned(),
+                            text: body["text"].as_str().unwrap_or_default().to_owned(),
+                            count,
+                        })
+                        .await
+                    }
+                    None => turn(&session_id, &format!("msg_command_{count}"), Vec::new()),
+                };
+                self.send(&events);
                 no_content()
             }
             ("POST", ["api", "session", id, "compact"]) => {

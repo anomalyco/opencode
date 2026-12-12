@@ -52,6 +52,7 @@ fn acp_stream() {
         cwd: "/project".to_owned(),
         start: Some(TurnStart { kind: StartKind::Input, id: "msg_user".to_owned() }),
         child_updates: false,
+        subagents: false,
         compaction: false,
     };
     let (connection, writer) = Connection::new();
