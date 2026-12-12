@@ -6,9 +6,9 @@ use rune::Tx;
 use super::list::CATALOG;
 use super::state::{
     PresetView, Row, RowKind, active_row, current_preset, effective_view, is_favorite_model,
-    listed_models, model_account, own_id, presets_list, rows, valid_presets,
+    listed_models, own_id, presets_list, rows, valid_presets,
 };
-use super::{Preset, move_preset, ordered_speeds, same_models, same_preset, toggle_speed};
+use super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
 use crate::pickers::{Effort, Kind, PickerHost, menu};
 
 /// Initializes highlight and settles saved presets when opening the preset menu.
@@ -367,30 +367,12 @@ pub fn remove_active_preset<S: PickerHost>(s: &mut S) {
 }
 
 pub fn reorder_active_preset<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) {
-    let plan = {
-        let Some(row) = active_row(s) else { return };
-        let RowKind::Preset(index) = row.kind else { return };
-        if row.is_catalog_row() {
-            return;
-        }
-        let single = s.picker_presets_single_list();
-        let valid = valid_presets(s);
-        let Some(pos) = valid.iter().position(|e| e.index == index) else { return };
-        let target_pos = pos as i32 + delta;
-        if target_pos < 0 || target_pos as usize >= valid.len() {
-            return;
-        }
-        let target = &valid[target_pos as usize];
-        let pk = s.pickers();
-        // Under account headings a favorite moves only within its account; the one list has none.
-        if !single && model_account(pk, target.model) != model_account(pk, row.model) {
-            return;
-        }
-        let target_index = target.index;
-        (move_preset(&presets_list(s), index, target_index), target_index)
-    };
-    s.pickers_mut().presets_store.save(plan.0);
-    highlight_row(s, format!("preset:{}", plan.1), tx);
+    let Some(row) = active_row(s) else { return };
+    if let RowKind::Preset(index) = row.kind
+        && !row.is_catalog_row()
+    {
+        super::reorder::nudge(s, index, delta, tx);
+    }
 }
 
 /// Pointer click on a row: closes if already active & current, else applies and stays open for tuning.

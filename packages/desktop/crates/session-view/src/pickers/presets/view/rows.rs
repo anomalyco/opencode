@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use opencode_kit::model::effort_label;
-use rune::{Color, El, Span, TextStyle, Tx, el, icon, rich, row, text};
+use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
@@ -13,6 +13,7 @@ use super::{ROW_TEXT, SMALL, keys_label, maker_icon, mod_label, promo_pill, spee
 use crate::palette::Pal;
 use crate::pickers::PickerHost;
 use crate::pickers::presets::actions::{choose_row, toggle_favorite_row};
+use crate::pickers::presets::reorder::{self, Placement, ROW_H};
 use crate::pickers::presets::state::{PresetView, Row, RowKind};
 use crate::pickers::presets::{Offer, STAR, STAR_FILLED, Speed, bolts_of};
 
@@ -31,6 +32,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     is_cur: bool,
     query: &str,
     show_effort: bool,
+    drag: Option<(usize, Placement)>,
     offered: &[Speed],
     offer: Option<&Offer>,
 ) -> El {
@@ -44,6 +46,9 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
     (r.id.as_str(), kind_tag, r.model.key.as_ref(), r.model.name.as_ref(), pk.catalog.models.family(&r.model.key)).hash(&mut h);
     (&r.preset, number, host, view as u8, single, is_active, is_cur, show_effort).hash(&mut h);
+    drag.map(|(index, placement)| {
+        (index, std::mem::discriminant(&placement), placement.offset().to_bits(), crate::style::hover_none())
+    }).hash(&mut h);
     (
         mark.as_ref().map(|m| (m.start, m.end)),
         offer.map(|o| (o.free, o.off.to_bits(), o.until.as_deref())),
@@ -56,7 +61,7 @@ pub(super) fn memo_preset_row<S: PickerHost>(
     }
     // `rune::memo` assigns its ID as the root element's key, preserving `model-presets-row-*` lookups.
     rune::memo(format!("model-presets-row-{}", r.id), h.finish(), || {
-        preset_row::<S>(p, pk, r, number, host, view, single, is_active, is_cur, mark, show_effort, offered, offer)
+        preset_row::<S>(p, pk, r, number, host, view, single, is_active, is_cur, mark, show_effort, drag, offered, offer)
     })
 }
 
@@ -73,16 +78,28 @@ fn preset_row<S: PickerHost>(
     is_cur: bool,
     mark: Option<Range<usize>>,
     show_effort: bool,
+    drag: Option<(usize, Placement)>,
     offered: &[Speed],
     offer: Option<&Offer>,
 ) -> El {
     let is_preset = matches!(r.kind, RowKind::Preset(_));
     let key_str = number.map(|n| keys_label(&[mod_label(), &n.to_string()])).unwrap_or_default();
-    let key_slot = row()
-        .key("preset-key")
-        .w(26.0)
-        .center()
-        .child(text(key_str).font(KEY_SLOT).color(p.faint));
+    let shortcut = text(key_str).font(KEY_SLOT).color(p.faint);
+    let key_slot = row().key("preset-key").size(26.0, ROW_H).center();
+    let key_slot = if drag.is_some() {
+        // Reveal the queue's six-dot grip on hover, in the shortcut's existing space.
+        let dot = || el().size(2.0, 2.0).radius(1.0).fill(p.icon_muted);
+        let column = || col().gap(2.25).child(dot()).child(dot()).child(dot());
+        let grip = row().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().gap(2.0)
+            .child(column()).child(column());
+        if crate::style::hover_none() || matches!(drag, Some((_, Placement::Lifted(_)))) {
+            key_slot.child(grip)
+        } else {
+            key_slot.child(shortcut.group_opacity(1.0, 0.0)).child(grip.group_opacity(0.0, 1.0))
+        }
+    } else {
+        key_slot.child(shortcut)
+    };
 
     let name_el = matched_name(p, &r.model.name, mark);
     // Beside who serves it, the name keeps its own width and the host takes the room left, so the
@@ -157,32 +174,49 @@ fn preset_row<S: PickerHost>(
 
     let row_id = r.id.clone();
     let mut line = row()
-        .role("option")
-        .checked(is_cur)
         .w_full()
-        .h(30.0)
+        .h(ROW_H)
         .pl(8.0)
         .pr(10.0)
         .gap(10.0)
         .center_y()
         .radius(5.0)
-        .hover_group()
-        .preserve_focus_on_press(true)
         .fill(if is_active { p.pressed } else { Color::TRANSPARENT })
         .child(key_slot)
         .child(maker_icon(p, pk, r.model))
         .child(name_group)
         .children(host_el)
         .child(star_btn)
-        .child(check_slot)
+        .child(check_slot);
+    if !is_active && !matches!(drag, Some((_, Placement::Lifted(_)))) {
+        line = if drag.is_some() { line.group_fill(p.hover) } else { line.hover(p.hover) };
+    }
+    if let Some((index, placement)) = drag {
+        // Only the grip captures a drag. The rest of the row still pans on touch and clicks
+        // normally. Keep its hit area in the stationary slot so local travel includes scrolling.
+        let handle = el()
+            .key(format!("preset-grip-{index}"))
+            .size(38.0, ROW_H)
+            .preserve_focus_on_press(true)
+            .on_drag(move |s: &mut S, d, tx| reorder::pointer(s, index, d, tx));
+        let mut slot = row().w_full().h(ROW_H);
+        if matches!(placement, Placement::Lifted(_)) {
+            slot = slot.raise();
+            // The normal pressed fill is translucent; keep passing labels behind the row.
+            line = line.fill(p.layer3).box_shadow(Pal::ring_in(p.border));
+        }
+        line = slot
+            .child(line.absolute(0.0, 0.0).offset(0.0, placement.offset()).offset_motion(rune::Anim::INSTANT))
+            .child(handle);
+    }
+    line.role("option")
+        .hover_group()
+        .checked(is_cur)
+        .preserve_focus_on_press(true)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
             choose_row(s, &row_id, tx);
-        });
-    if !is_active {
-        line = line.hover(p.hover);
-    }
-    line
+        })
 }
 
 /// First case-insensitive match of `query` in `name`, using a zero-alloc ASCII byte scan

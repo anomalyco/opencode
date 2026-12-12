@@ -266,6 +266,7 @@ fn search_header<S: PickerHost>(
         .on_edit(|s: &mut S| &mut s.pickers_mut().search)
         .on_input_change(|s: &mut S, tx: &mut Tx| {
             let pm = &mut s.pickers_mut().preset_menu;
+            pm.drag.cancel();
             pm.active.clear();
             pm.speeds_open = None;
             tx.scroll_to_y("model-presets-scroll", 0.0);

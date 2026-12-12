@@ -23,6 +23,7 @@ pub enum PresetView {
 #[derive(Clone, Debug, Default)]
 pub struct PresetMenuState {
     pub view: PresetView,
+    pub(super) drag: super::reorder::State,
     pub active: String,
     pub tweak: HashMap<String, Preset>,
     pub speeds_open: Option<usize>,
@@ -34,6 +35,7 @@ pub struct PresetMenuState {
 impl PresetMenuState {
     pub fn reset(&mut self) {
         self.view = PresetView::Presets;
+        self.drag = Default::default();
         self.active.clear();
         self.tweak.clear();
         self.speeds_open = None;

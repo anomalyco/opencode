@@ -46,6 +46,14 @@ fn digit_key(ev: &KeyEvent, tx: &Tx) -> Option<usize> {
 
 /// Handles a key press while the experimental model preset menu is open.
 pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // The grip leaves focus in search. Don't let a shortcut change the list or the preset
+    // under a held pointer. Rune normally handles Escape itself via a cancelled drag.
+    if s.pickers().preset_menu.drag.engaged() {
+        if ev.key == Key::Escape {
+            s.pickers_mut().preset_menu.drag.cancel();
+        }
+        return true;
+    }
     if s.pickers().search.is_composing() {
         return false;
     }

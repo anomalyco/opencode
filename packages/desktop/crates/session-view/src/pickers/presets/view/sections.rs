@@ -7,14 +7,26 @@ use super::rows::memo_preset_row;
 use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label};
 use crate::palette::Pal;
 use crate::pickers::PickerHost;
+use crate::pickers::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
 use crate::pickers::presets::state::{Entry, PresetView, Row, RowKind, row_offer};
 use crate::pickers::presets::{BOLT, CLOCK, Preset, STAR, same_preset, speed_name, speed_query, tune};
 use crate::popover as pop;
 
-const PRESET_ROW_H: f32 = 30.0;
 const PRESET_BANNER_EST_H: f32 = 34.0;
 /// A space between two words of [`SMALL`] text laid out as separate elements.
 const NOTE_WORD_GAP: f32 = 3.0;
+
+/// Only adjacent saved favorites can trade places. A heading ends the run, as do Recent
+/// and the current, unstarred model. Catalog copies also carry `RowKind::Preset`.
+fn favorite(entry: &Entry<'_>) -> Option<usize> {
+    if let Entry::Row { row, .. } = entry
+        && let RowKind::Preset(index) = row.kind
+        && !row.is_catalog_row()
+    {
+        return Some(index);
+    }
+    None
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn list_section<S: PickerHost>(
@@ -77,7 +89,17 @@ pub(super) fn list_section<S: PickerHost>(
                 Entry::Row { row: r, number, host } => {
                     let is_active = active.is_some_and(|a| a.id == r.id);
                     let is_cur = same_preset(Some(&r.preset), current);
-                    if is_active || is_cur || window.contains(y, PRESET_ROW_H) {
+                    let drag = if view == PresetView::Presets
+                        && !r.is_catalog_row()
+                        && (idx > 0 && favorite(&entry_list[idx - 1]).is_some()
+                            || entry_list.get(idx + 1).and_then(favorite).is_some())
+                    {
+                        favorite(entry).map(|i| (i, pk.preset_menu.drag.placement(i)))
+                    } else {
+                        None
+                    };
+                    // Keep the pressed slot mounted while edge scrolling past it.
+                    if is_active || is_cur || matches!(drag, Some((_, Placement::Lifted(_)))) || window.contains(y, PRESET_ROW_H) {
                         body = flush_gap(body, &mut skipped);
                         let offered = if r.preset.speed.is_some() { pk.speeds_for(&r.model.key) } else { Vec::new() };
                         let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
@@ -95,6 +117,7 @@ pub(super) fn list_section<S: PickerHost>(
                             is_cur,
                             highlight_q,
                             show_effort,
+                            drag,
                             &offered,
                             offer.as_ref(),
                         ));
@@ -213,7 +236,13 @@ pub(super) fn list_section<S: PickerHost>(
     }
 
     // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
-    let viewport = col().w_full().max_h(max_h).shrink().min_h(0.0).on_scroll_offset(|_| {});
+    let viewport = col()
+        .w_full()
+        .max_h(max_h)
+        .shrink()
+        .min_h(0.0)
+        .on_scroll_offset(|_| {})
+        .scroll_drag_auto_scroll(rune::DragAutoScroll::new(EDGE, 360.0).on_pointer_drag(pk.preset_menu.drag.can_scroll()));
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
