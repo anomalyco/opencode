@@ -142,6 +142,24 @@ impl Hold {
     pub(crate) fn is_empty(&self) -> bool {
         self.drip.borrow().is_empty()
     }
+
+    /// Narrow per-session drip progress stamp (`0` in O(1) for every idle or inactive tab).
+    pub fn session_stamp(&self, session: &str) -> u64 {
+        let drip = self.drip.borrow();
+        let Some(msgs) = drip.get(session).filter(|m| !m.is_empty()) else {
+            return 0;
+        };
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut sum = 0u64;
+        for (msg, parts) in msgs {
+            for (&part, d) in parts {
+                let mut h = DefaultHasher::new();
+                (msg.as_str(), part, d.shown, d.shown < d.last_len).hash(&mut h);
+                sum = sum.wrapping_add(h.finish());
+            }
+        }
+        sum.max(1)
+    }
 }
 
 /// Per-frame outcome of [`poll_outcome`], separating background drip retirement from watched tail motion.

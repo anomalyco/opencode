@@ -429,6 +429,7 @@ fn build_seeded(preset: Preset) -> PanelSnapshot {
         },
         worst: worst_detail,
         caches,
+        drawn_frame_count: frames.len(),
         frames,
     };
     PanelSnapshot { window, process: ProcessMetrics::from_history(&ph, 24) }

@@ -141,6 +141,8 @@ fn stage_name(s: FrameStage) -> &'static str {
         FrameStage::Present => "present",
         FrameStage::TextWarm => "textWarm",
         FrameStage::SystemFontFallback => "systemFontFallback",
+        FrameStage::Input => "input",
+        FrameStage::Motion => "motion",
         _ => "other",
     }
 }

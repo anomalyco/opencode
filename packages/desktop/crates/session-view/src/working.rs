@@ -16,6 +16,7 @@ mod heading;
 mod steady;
 mod sweep;
 pub use fade::{Fade, Fades};
+use fade::{WakeEvent, WakeState, apply_wake};
 pub use handoff::{Handoff, LandingOwner, row_owner};
 use handoff::{SETTLE_CAP, TurnInfoCache, read_turn_info};
 pub(crate) use steady::{Steady, Timing};
@@ -27,7 +28,7 @@ pub use heading::{
 pub use sweep::{Band, Run, band, colors, shimmer, width};
 use sweep::{band_of, finish_pass, finishing, pass_phase, sheen, sheen_slide};
 
-use rune::{El, WakeKey, text};
+use rune::{El, text};
 
 use crate::TimelineHost;
 use crate::run_state::{LiveActivity, SessionRunState};
@@ -35,59 +36,6 @@ use crate::knobs::WORKING_INTENSITY;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED};
 
-
-/// Domain-prefixed even `WakeKey` allocator (LSB `0`, disjoint from `cold_pack`'s odd keys and
-/// static ASCII keys) so multiple `Working` instances in one runtime never collide.
-static NEXT_WORKING_WAKE_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0xD200_0000_0000_0002);
-
-fn next_wake_key() -> WakeKey { WakeKey::new(NEXT_WORKING_WAKE_KEY.fetch_add(2, std::sync::atomic::Ordering::Relaxed)) }
-
-/// Explicit timer-arm state on the app clock (replaces stale timers and skips `TxCold`
-/// allocations on idle frames when already disarmed). `fade_check` preserves a speculative
-/// post-render fade-settlement deadline until `now >= fade_check` across pre-view polls.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum WakeState { #[default] Disarmed, Armed { key: WakeKey, due: f64, fade_check: Option<f64> } }
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum WakeEvent { Sync { now: f64, due: Option<f64>, fade_due: Option<f64> } }
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum WakeEffect { None, WakeAt(WakeKey, f64), Cancel(WakeKey) }
-
-impl WakeState {
-    fn step(&mut self, WakeEvent::Sync { now, due, fade_due }: WakeEvent) -> WakeEffect {
-        let prev_fade = match *self { Self::Armed { fade_check: Some(u), .. } if now + 1e-6 < u => Some(u), _ => None };
-        let fade_check = match (prev_fade, fade_due) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
-        let target = [due, fade_check].into_iter().flatten().reduce(f64::min);
-        match (*self, target) {
-            (Self::Disarmed, None) => WakeEffect::None,
-            (Self::Armed { key, .. }, None) => { *self = Self::Disarmed; WakeEffect::Cancel(key) }
-            (Self::Armed { key, due: armed, .. }, Some(next)) if armed > now + 1e-6 && (armed - next.max(now)).abs() <= 1e-6 => {
-                *self = Self::Armed { key, due: armed, fade_check };
-                WakeEffect::None
-            }
-            (Self::Armed { key, .. }, Some(next)) => {
-                let due = next.max(now);
-                *self = Self::Armed { key, due, fade_check };
-                WakeEffect::WakeAt(key, due)
-            }
-            (Self::Disarmed, Some(next)) => {
-                let (key, due) = (next_wake_key(), next.max(now));
-                *self = Self::Armed { key, due, fade_check };
-                WakeEffect::WakeAt(key, due)
-            }
-        }
-    }
-}
-
-fn apply_wake(cell: &std::cell::Cell<WakeState>, event: WakeEvent, tx: &mut rune::Tx) {
-    let mut state = cell.get();
-    let effect = state.step(event);
-    cell.set(state);
-    match effect {
-        WakeEffect::None => {}
-        WakeEffect::WakeAt(key, due) => tx.wake_at_key(key, due),
-        WakeEffect::Cancel(key) => tx.cancel_wake(key),
-    }
-}
 
 #[derive(Default)]
 pub struct Working {
@@ -119,9 +67,10 @@ pub struct Working {
     wake: std::cell::Cell<WakeState>,
     /// Last retry `(attempt, at_ms, countdown_secs)` drawn on this window's open session (`turn_errors::poll`).
     pub(crate) retry_shown: Option<(u32, i64, i64)>,
-    /// Monotonic counter incremented whenever the active session's `Working` state transitions
-    /// (`sync`, `relabel`, `on_growth_settled`).
+    /// Monotonic counter incremented on global `relabel` transitions.
     transitions: u64,
+    /// Per-session transition counters so background streaming never invalidates another tab's tail.
+    session_transitions: FxHashMap<String, u64>,
     /// Non-invalidating cache of the active turn's `(run_key, reply_id)`, keyed by
     /// `(transcript_source_id, session, transcript_version, revert)`.
     turn_cache: std::cell::RefCell<Option<TurnInfoCache>>,
@@ -186,8 +135,78 @@ impl Working {
     }
 
     /// Monotonic generation of `Working` state transitions.
-    pub fn transition_gen(&self) -> u64 {
-        self.transitions
+    pub fn transition_gen(&self) -> u64 { self.transitions }
+
+    #[inline]
+    fn bump_session(&mut self, sid: &str) {
+        if let Some(v) = self.session_transitions.get_mut(sid) {
+            *v = v.wrapping_add(1);
+        } else {
+            self.session_transitions.insert(sid.to_owned(), 1);
+        }
+    }
+
+    /// Per-session transition generation isolated from unrelated streaming sessions.
+    #[inline]
+    pub fn transition_gen_for(&self, session: &str) -> u64 {
+        self.transitions.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ self.session_transitions.get(session).copied().unwrap_or(0)
+    }
+
+    #[inline]
+    pub fn has_session_state(&self, session: &str) -> bool {
+        self.session_transitions.contains_key(session) || self.since.contains_key(session)
+    }
+
+    pub fn forget_session(&mut self, session: &str) {
+        self.session_transitions.remove(session);
+        self.since.remove(session);
+        if self.session_transitions.is_empty() {
+            self.session_transitions.shrink_to_fit();
+        }
+    }
+
+    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool {
+        self.session_transitions.keys().any(|s| !keep(s))
+    }
+
+    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) {
+        let before = self.session_transitions.len();
+        self.session_transitions.retain(|s, _| keep(s));
+        if self.session_transitions.is_empty() {
+            self.session_transitions.shrink_to_fit();
+        } else if self.session_transitions.len() < before
+            && self.session_transitions.capacity() > self.session_transitions.len().max(4).saturating_mul(2)
+        {
+            self.session_transitions.shrink_to(self.session_transitions.len());
+        }
+    }
+
+    /// Narrow per-session stamp covering every `Working` field visible to `session`'s timeline.
+    pub fn session_stamp(&self, session: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        let is_shown = self.shown.as_ref().is_some_and(|(s, _)| s == session);
+        let handoff = match &self.handoff {
+            Handoff::Active { session: s, run_key } if s == session => (1u8, run_key.as_str(), ""),
+            Handoff::Settling { owner, .. } if owner.session == session => (2u8, owner.run_key.as_str(), owner.row_key.as_str()),
+            Handoff::Settled { session: s, run_key } if s == session => (3u8, run_key.as_str(), ""),
+            _ => (0u8, "", ""),
+        };
+        (
+            self.since.get(session).map(|t| t.to_bits()),
+            self.label,
+            self.transition_gen_for(session),
+            is_shown.then(|| self.shown.as_ref().map(|(_, w)| *w)),
+            is_shown.then(|| matches!(self.relabeled, Relabel::Finishing { .. })),
+            is_shown.then_some(self.retry_shown),
+            self.last_activity.as_ref().filter(|(s, _)| s == session).map(|(_, a)| *a),
+            handoff,
+            self.steady.borrow().session_stamp(session),
+            self.fades.session_stamp(session),
+        )
+            .hash(&mut h);
+        h.finish()
     }
 
     pub fn label(&self) -> &'static str {
@@ -291,8 +310,8 @@ fn settle_now<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) -> bool {
         let w = s.working_state_mut();
         w.poll_clock.set(clock);
         if let Handoff::Settling { owner, .. } = std::mem::take(&mut w.handoff) {
+            w.bump_session(&owner.session);
             w.handoff = Handoff::Settled { session: owner.session, run_key: owner.run_key };
-            w.transitions = w.transitions.wrapping_add(1);
             true
         } else {
             false
@@ -477,8 +496,9 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     };
     let Some(update) = update else {
         if labels_settled {
+            let active = active_sid.map(str::to_owned);
             let w = s.working_state_mut();
-            w.transitions = w.transitions.wrapping_add(1);
+            if let Some(sid) = active.as_deref() { w.bump_session(sid); } else { w.transitions = w.transitions.wrapping_add(1); }
         }
         arm(s, clock, tx);
         return landing_acked || labels_settled;
@@ -513,8 +533,10 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     if !update.ended_sessions.is_empty() || !update.started_sessions.is_empty() {
         for id in &update.ended_sessions {
             working.since.remove(id);
+            working.bump_session(id);
         }
         for id in update.started_sessions {
+            working.bump_session(&id);
             working.since.entry(id).or_insert(clock);
         }
         changed = true;
@@ -534,7 +556,7 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
     active_changed |= active_sid.as_deref().and_then(|id| working.since.get(id).copied()) != prev_active_since;
     working.poll_clock.set(clock);
     if active_changed {
-        working.transitions = working.transitions.wrapping_add(1);
+        if let Some(sid) = active_sid.as_deref() { working.bump_session(sid); } else { working.transitions = working.transitions.wrapping_add(1); }
     }
     *s.working_state_mut() = working;
     // The lane this builds may start a fade out (`Fade::show`): arm the soonest end on the keyed

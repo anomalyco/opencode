@@ -19,7 +19,7 @@ pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, co
 }
 
 pub(super) use stamps::session_chrome_stamp;
-use stamps::{running_shells_stamp, subagent_children_stamp, transcript_refs_stamp};
+use stamps::{running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
 
 #[inline]
 fn stack_region_key<'a>(buf: &'a mut [u8; 160], overflow: &'a mut String, prefix: &str, id: &str) -> &'a str {
@@ -48,9 +48,9 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
     }
     // A narrow window hides the header under its view switcher (`screen.tsx`'s `hideHeader`).
     if s.narrow() {
-        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, "conversation", true, false));
+        return crate::narrow::session::page(s, p, id, || session_body(s, p, id, "conversation", false));
     }
-    session_body(s, p, id, "session", false, true)
+    session_body(s, p, id, "session", true)
 }
 
 /// The session page: the timeline with its header stuck over it (`with_header`), and what sits
@@ -70,7 +70,7 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// composer keystrokes (see also `header.rs` and `composer.rs`). Keystroke isolation therefore
 /// combines `timeline-area` reuse, O(1) `Tracked::version(&s.composer)` hashing, zero-dirty
 /// `ADD_MENU`/`SUGGEST` guards, and a nested `composer-toolbar-items` `region_with`.
-pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, min_h_zero: bool, with_header: bool) -> El {
+pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, with_header: bool) -> El {
     // The column's width and window render tier are thread-locals lower views read too: set
     // every build, even when the region is reused or held.
     let content_w = session_view::TimelineHost::content_width(s);
@@ -106,6 +106,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let children_stamp = displayed.map(|shown| (subagent_children_stamp(s, shown, sessions_lineage), transcript_refs_stamp(s, shown)));
     let id_children_stamp = (displayed != Some(id)).then(|| subagent_children_stamp(s, id, sessions_lineage));
     let shown_stamp = displayed.map(|shown| s.shown_transcript_stamp(shown));
+    let shown_fx = displayed.map(|shown| timeline_fx_stamp(s, shown));
+    let shown_far = displayed.is_some_and(|shown| rune::Tracked::untracked(&s.timeline_fx.ends).is_far_untracked(shown));
     let shown_extras = displayed.map(|shown| {
         (
             {
@@ -164,14 +166,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
     let web_gen = (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation());
     let timeline_pose = pose::timeline_owns_pose(s).is_some();
     let timeline_area_inputs = (
-        (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose),
+        (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose, shown_far),
         palette_key,
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
-        (s.own_transcript_version(id), shown_stamp, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
+        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
@@ -227,7 +229,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                         settled_software,
                         session_surfaces_ver,
                         session_tip_ver,
-                        shown_stamp,
+                        (shown_stamp, shown_fx),
                         (
                             speech_listening,
                             session_view::timeline::projection_wanted(),
@@ -275,7 +277,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                             tx.live_only();
                         })
                 }
-                None => col().key("timeline-area").grow(1.0).w_full(),
+                None => col().key("timeline-area").grow(1.0).shrink().min_h(0.0).w_full(),
             };
             // Only held content belongs to the tab we left. In particular a completed size
             // refusal contains real, selectable output and a working Copy preview action.
@@ -344,11 +346,15 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             .children(narrow_find)
             .child(timeline_stack)
     });
-    let mut page = col().key(page_key).transition(rune::Transition::none()).grow(1.0).w_full();
-    if min_h_zero {
-        page = page.min_h(0.0);
-    }
-    let page = page
+    // Unconditional `.shrink().min_h(0.0)` keeps the flex spine above `scroll-{id}` definite under
+    // Flexbox §4.5 so Rune's bounded `CommitKind::Remount` validates 100% of timeline scrollports.
+    let page = col()
+        .key(page_key)
+        .transition(rune::Transition::none())
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .w_full()
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
             if nav.page.get() != Some(r) {
@@ -359,11 +365,14 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         .child(content)
         .child(composer_dock_with(s, p, composer_hash));
     if *s.diag.debug {
-        let mut wrap = col().key("session-debug-wrap").grow(1.0).w_full();
-        if min_h_zero {
-            wrap = wrap.min_h(0.0);
-        }
-        wrap.child(page).child(status_bar(s, p, s.session_untracked(id)))
+        col()
+            .key("session-debug-wrap")
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .w_full()
+            .child(page)
+            .child(status_bar(s, p, s.session_untracked(id)))
     } else {
         page
     }
@@ -486,7 +495,7 @@ const PILL_WAIT: f32 = 0.3;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
-    session_body(s, p, id, "session", true, false)
+    session_body(s, p, id, "session", false)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

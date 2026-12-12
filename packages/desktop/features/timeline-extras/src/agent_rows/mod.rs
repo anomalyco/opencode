@@ -150,6 +150,39 @@ impl Live {
         }
     }
 
+    /// Last 1 Hz polled wall clock while any running subagent tile is visible (`None` when idle).
+    #[inline]
+    pub fn polled_ms(&self) -> Option<i64> { self.polled }
+
+    /// True when subagent `id` currently has a `LiveRun::Running` observation.
+    #[inline]
+    pub fn is_child_running(&self, id: &str) -> bool {
+        matches!(self.runs.get(id), Some(LiveRun::Running { .. }))
+    }
+
+    /// Narrow stamp of live subagent step logs, start/end records, and run state for `id`.
+    pub fn child_stamp(&self, id: &str) -> u64 {
+        let steps = self.steps.get(id);
+        let began = self.began.get(id);
+        let run = self.runs.get(id);
+        let ends = self.ends.get(id);
+        if steps.is_none() && began.is_none() && run.is_none() && ends.is_none() {
+            return 0;
+        }
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.back().map(|(at, s)| (*at, s.as_str())))),
+            began.copied(),
+            run.map(|r| match r {
+                LiveRun::Running { started_at } => (1u8, *started_at, false, None),
+                LiveRun::Ended { ended_at, outcome } => (2u8, *ended_at, outcome.is_failed(), outcome.error()),
+            }),
+            ends.map(|e| (e.len(), e.back().copied())),
+        )
+            .hash(&mut h);
+        h.finish().max(1)
+    }
+
     fn ended_run(&self, id: &str) -> Option<(i64, &RunOutcome)> {
         match self.runs.get(id) {
             Some(LiveRun::Ended { ended_at, outcome }) => Some((*ended_at, outcome)),

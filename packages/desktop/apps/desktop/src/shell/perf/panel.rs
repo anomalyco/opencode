@@ -217,6 +217,54 @@ pub fn snapshot_for_window(app: &App) -> Rc<PerfSnapshot> {
     Rc::new(PerfSnapshot::empty())
 }
 
+/// Like [`snapshot_for_window`], materializing full `WindowMetrics::frames` via
+/// [`rune_perf_monitor::ui::project_snapshot_with_origin`] when the monitor is in
+/// `Capture::Live` (whose UI snapshot omits `frames` for zero-clone live publishing) so
+/// `Export Logs` emits complete `frames`, `recentFrames`, `spanMs`, and breach `spikes`.
+pub fn snapshot_for_export(app: &App) -> Rc<PerfSnapshot> {
+    if let Some(slot) = app.kernel.slots.try_untracked(&PERF)
+        && let Some(published) = slot.state.snapshot()
+    {
+        let observed = slot.mode == PanelMode::Seeded
+            || (slot.state.is_visible() && !slot.state.is_frozen());
+        let panel = if slot.mode != PanelMode::Seeded
+            && published.window.capture == rune_perf_monitor::Capture::Live
+            && published.window.frames.is_empty()
+        {
+            let now = rune::time::Instant::now();
+            slot.state
+                .window_snapshot(now)
+                .map(|ws| {
+                    Rc::new(rune_perf_monitor::ui::project_snapshot_with_origin(
+                        ws.monitor(),
+                        now,
+                        ws.origin(),
+                        published.window.revision,
+                        ws.ceil_ms(),
+                        published.process.clone(),
+                    ))
+                })
+                .unwrap_or(published)
+        } else {
+            published
+        };
+        let pose = if slot.mode == PanelMode::Seeded {
+            rune::present::PoseTelemetry::default()
+        } else {
+            slot.pose_telemetry.snapshot(slot.state.is_frozen())
+        };
+        let fast_paths = slot.state.fast_paths();
+        return Rc::new(PerfSnapshot::from_panel(
+            panel,
+            observed,
+            pose,
+            fast_paths,
+            slot.current_allocator(),
+        ));
+    }
+    Rc::new(PerfSnapshot::empty())
+}
+
 /// Snapshot publication revision for `Diagnostics.Perf()` / `Diagnostics.PerfSummary()`.
 pub fn pub_version(app: &App) -> u64 {
     let Some(slot) = app.kernel.slots.try_untracked(&PERF) else {

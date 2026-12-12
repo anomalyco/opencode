@@ -288,7 +288,7 @@ impl Packing {
 impl Transcript {
     /// Creates a hot transcript with no cold chunks.
     pub fn new(session: String, messages: Vec<Message>) -> Self {
-        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty }
+        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty, structural_rev: super::transcript::next_transcript_rev() }
     }
     #[inline] pub fn has_cold(&self) -> bool { self.cold.is_tiered() }
     #[inline] pub fn cold_chunks(&self) -> &[ColdChunk] { self.cold.chunks() }
@@ -433,6 +433,7 @@ impl Transcript {
         self.cold.step(PackEvent::PushChunk(chunk));
         self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
         self.messages.drain(..count);
+        self.bump_structural_rev();
         super::transcript::shrink_messages_slack(&mut self.messages, cushion);
         true
     }
@@ -483,7 +484,7 @@ impl Transcript {
     }
 
     /// Drops all cold chunks (used when a bridge replacement discards strictly older history).
-    pub fn clear_cold(&mut self) { self.cold.step(PackEvent::Clear); }
+    pub fn clear_cold(&mut self) { self.cold.step(PackEvent::Clear); self.bump_structural_rev(); }
 
     /// Handles `session.compaction.*` against cold chunks:
     /// - For `.started`, reports `(skip = true, unpacked = false)` when already present in cold.
@@ -546,6 +547,7 @@ impl Transcript {
         if added == 0 { return 0; }
         restored.append(&mut self.messages);
         self.messages = restored;
+        self.bump_structural_rev();
         // Release chunks AFTER `self.messages` holds the restored `Message::User` entries.
         let released = self.cold.step(event);
         drop(released);

@@ -318,6 +318,12 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         s.kernel.slots.get_mut(&crate::review::REVIEW).remove_session(sid);
         forget_files_session_all(s, sid);
         s.turn_diffs.forget(sid);
+        if Tracked::untracked(&s.timeline_fx.working).has_session_state(sid) {
+            s.timeline_fx.working.forget_session(sid);
+        }
+        if Tracked::untracked(&s.timeline_fx.expanded).has_session_scope(sid) {
+            s.timeline_fx.expanded.forget_session(sid);
+        }
         crate::panels::width::forget_session_compact(s, sid);
         if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
             forget_tls.push(sid.clone());
@@ -392,6 +398,12 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     if full_rest || acc.removed_any {
         s.turn_diffs.retain(&|id| acc.kept_ids.contains(id));
         s.timeline_fx.ends.retain_bounded(&|id| acc.kept_ids.contains(id), 50);
+        if Tracked::untracked(&s.timeline_fx.working).has_prunable_sessions(&|id| acc.kept_ids.contains(id)) {
+            s.timeline_fx.working.retain_sessions(&|id| acc.kept_ids.contains(id));
+        }
+        if Tracked::untracked(&s.timeline_fx.expanded).has_prunable_sessions(&|id| acc.kept_ids.contains(id)) {
+            s.timeline_fx.expanded.retain_sessions(&|id| acc.kept_ids.contains(id));
+        }
     }
     trim::trim_turn_diffs(s, mode);
     opencode_code_view::sweep_syntax_pool(full_rest);

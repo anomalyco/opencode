@@ -205,8 +205,9 @@ impl Ends {
         self.far_sessions.borrow().contains(id)
     }
 
-    /// Non-subscribing read of [`Self::far`] for per-frame polls (`line_reveal`).
-    pub(crate) fn is_far_untracked(&self, id: &str) -> bool { self.far_sessions.borrow().contains(id) }
+    /// Non-subscribing read of [`Self::far`] for per-frame polls (`line_reveal`) and
+    /// per-session memo keys.
+    pub fn is_far_untracked(&self, id: &str) -> bool { self.far_sessions.borrow().contains(id) }
 
     /// Updates `far` while `id` is already detached without taking `&mut self`, avoiding a write
     /// bump on the outer `Tracked<Ends>`. Returns `None` only when `at_end` must also flip.
@@ -593,6 +594,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .key(format!("timeline-fade-{id}"))
         .grow(1.0)
         .shrink()
+        .min_h(0.0)
         .w_full()
         .fill(p.bg_base)
         .clip_soft(0.0)
@@ -625,7 +627,7 @@ pub fn over_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, p
 /// a single cached region element so frame-1 crowding and lift estimates keep reserving space for
 /// every mounted pill.
 pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fade: El, pill_count: usize, pills: Vec<El>, top: f32) -> El {
-    let shown = s.ends().far(id);
+    let shown = s.ends().is_far_untracked(id);
     // Timeline knobs: 0.15 s in, 0.11 s out, rising 4 pt as it shows (`translate-y-1`).
     let (enter, leave) = (crate::knobs::jump(s.knobs(), true), crate::knobs::jump(s.knobs(), false));
     let init_rise = rise(s);
@@ -736,6 +738,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
         .key("timeline-area")
         .grow(1.0)
         .shrink()
+        .min_h(0.0)
         .w_full()
         // Its own bottom fade, a fixed one around the scroll's (which a wider one outranks):
         // under the timeline's last row at its end there's only padding.

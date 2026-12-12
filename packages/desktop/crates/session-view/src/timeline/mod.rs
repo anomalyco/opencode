@@ -26,6 +26,7 @@ mod row_height;
 mod span;
 mod tls;
 mod turn_cache;
+mod turn_of;
 pub mod tail;
 pub mod user_markdown;
 mod wrap;
@@ -39,6 +40,8 @@ pub use projection::{
     wanted as projection_wanted,
 };
 pub use turn_cache::turn_rows;
+pub use turn_of::turn_of;
+pub(crate) use turn_of::{forget_turn_of, rest_turn_of, turn_of_cache_bytes};
 pub(crate) use row_height::{math_version_tracked, note_math_changed};
 pub(crate) use tls::{forget_sessions, rest_trim, retain_sessions};
 pub use tls::tls_cache_bytes;
@@ -251,72 +254,6 @@ pub fn turn_words((turn, turns): (usize, usize), more: bool, text: &str) -> Stri
     }
     opencode_i18n::t!("rune.a11y.turn", turn = turn, turns = turns, text = first)
 }
-
-/// Prompt `message`'s place among the transcript's prompts, 1-based, and how many there are,
-/// for its turn heading. Counted once per transcript as it stands (its session, length and last
-/// message), not per row build.
-type TurnOfKey = (String, usize, Option<String>);
-type TurnOfCache = (Option<TurnOfKey>, Vec<usize>);
-
-thread_local! {
-    static TURN_OF: std::cell::RefCell<TurnOfCache> = const { std::cell::RefCell::new((None, Vec::new())) };
-}
-
-pub(super) fn rest_turn_of(kept: &[(u64, String)]) {
-    TURN_OF.with(|c| {
-        let Ok(mut g) = c.try_borrow_mut() else { return };
-        let keep = g.0.as_ref().is_some_and(|(sid, _, _)| kept.iter().any(|(_, id)| id == sid));
-        if !keep {
-            g.0 = None;
-            g.1.clear();
-            g.1.shrink_to_fit();
-        } else if g.1.capacity() > g.1.len().max(16).saturating_mul(2) {
-            let len = g.1.len();
-            g.1.shrink_to(len);
-        }
-    });
-}
-
-pub(super) fn forget_turn_of(ids: &[String]) {
-    TURN_OF.with(|c| {
-        let Ok(mut g) = c.try_borrow_mut() else { return };
-        if g.0.as_ref().is_some_and(|(sid, _, _)| ids.iter().any(|id| id == sid)) {
-            g.0 = None;
-            g.1.clear();
-            g.1.shrink_to_fit();
-        }
-    });
-}
-
-pub(super) fn turn_of_cache_bytes() -> usize {
-    TURN_OF.with(|c| {
-        c.try_borrow().map_or(0, |g| {
-            let key = g.0.as_ref().map_or(0, |(s, _, l)| {
-                s.capacity().saturating_add(l.as_ref().map_or(0, String::capacity))
-            });
-            key.saturating_add(g.1.capacity().saturating_mul(std::mem::size_of::<usize>()))
-        })
-    })
-}
-
-fn with_prompt_indices<R>(t: &Transcript, f: impl FnOnce(&[usize]) -> R) -> R {
-    let last = t.messages.last().map(|m| m.id());
-    TURN_OF.with(|c| {
-        let mut c = c.borrow_mut();
-        let same = c.0.as_ref().is_some_and(|(s, n, l)| *s == t.session && *n == t.messages.len() && l.as_deref() == last);
-        if !same {
-            c.1.clear();
-            c.1.extend(t.messages.iter().enumerate().filter(|(_, m)| matches!(m, Message::User { .. })).map(|(i, _)| i));
-            c.0 = Some((t.session.clone(), t.messages.len(), last.map(str::to_owned)));
-        }
-        f(&c.1)
-    })
-}
-
-pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
-    with_prompt_indices(t, |ps| (ps.partition_point(|&i| i < message) + 1, ps.len()))
-}
-
 
 /// Desktop's `tailSize`, the room under the timeline's last row (`virtualizer.tsx:156-160`, its
 /// `paddingEnd`): 36 pt Working lane, 14 pt gap, 32 pt activity pill (44 on touch) and 10 pt

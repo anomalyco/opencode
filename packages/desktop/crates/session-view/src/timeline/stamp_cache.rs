@@ -214,7 +214,7 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
     } else {
         0usize.hash(&mut h);
     }
-    crate::copied::stamp(s).hash(&mut h);
+    s.copied_state().session_stamp(session).hash(&mut h);
     (crate::diagram::shown_id(), s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()).hash(&mut h);
     let m = s.media_store();
     (
@@ -222,11 +222,10 @@ fn compute_dynamic_hash<S: TimelineHost>(s: &S, session: &str) -> u64 {
         m.videos.version(),
         m.audio.version(),
         m.media_ui.version(),
+        m.media.version(),
         m.viewing.as_ref().map(|v| v.id.as_str()),
     )
         .hash(&mut h);
-    #[cfg(target_arch = "wasm32")]
-    m.media.version().hash(&mut h);
     super::row_height::math_version_tracked().hash(&mut h);
     s.session_directory(session).hash(&mut h);
     (
@@ -765,7 +764,7 @@ pub(super) fn turn_tail_ver_hash<S: TimelineHost>(
     let footer_info = (footer_ver != 0).then(|| super::tail::turn_footer_info(t, reply.unwrap_or(anchor), tail_state.status().is_none())).flatten();
     let k = s.knobs();
     let tail_geom = ([tail.to_bits(), copy_y.to_bits(), footer.to_bits(), crate::knobs::actions_tail(k).duration.to_bits()], crate::knobs::working_knobs_stamp(k));
-    let working_ver = (s.working_state().since(session).map(f64::to_bits), s.working_state().label(), is_active.then(|| s.working_state().transition_gen()));
+    let working_ver = (s.working_state().since(session).map(f64::to_bits), s.working_state().label(), is_active.then(|| s.working_state().transition_gen_for(session)));
     let turn_media_ver = (shown && !interrupted && s.transcript_media()).then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
     let ver = (
         ctx.turn(base), &**run, copy_id,

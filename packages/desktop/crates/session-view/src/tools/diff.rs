@@ -394,8 +394,8 @@ impl Look {
             .expanded(expanded)
             .focus_default(p)
             .on_press(move |s: &mut S, tx: &mut Tx| {
-                tx.instant();
-                if expanded { s.expanded_mut().remove(&gap_key); } else { s.expanded_mut().insert(gap_key.clone()); }
+                tx.instant(); let sid = s.active_session_id().map(str::to_owned);
+                if expanded { s.expanded_mut().remove_for(sid.as_deref(), &gap_key); } else { s.expanded_mut().insert_for(sid.as_deref(), gap_key.clone()); }
             })
             .child(row().key("n").w(self.numbers).h(ROW).center().child(icon(glyph, 14.0).color(p.faint)))
             .child(text(shown).key("words").font(UI.lh(ROW)).color(p.faint).pl(2.0 * self.ch).pr(self.ch))

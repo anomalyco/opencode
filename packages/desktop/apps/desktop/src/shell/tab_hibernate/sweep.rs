@@ -245,6 +245,14 @@ pub(super) fn run_all_servers(
                 .cloned()
                 .collect();
             if !forget_tls.is_empty() {
+                for sid in &forget_tls {
+                    if Tracked::untracked(&s.timeline_fx.working).has_session_state(sid) {
+                        s.timeline_fx.working.forget_session(sid);
+                    }
+                    if Tracked::untracked(&s.timeline_fx.expanded).has_session_scope(sid) {
+                        s.timeline_fx.expanded.forget_session(sid);
+                    }
+                }
                 session_view::forget_sessions(&forget_tls);
             }
         }

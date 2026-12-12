@@ -226,6 +226,7 @@ impl App {
                 t.clear_cold();
             }
             t.messages.retain(|m| m.id() > last.id());
+            t.bump_structural_rev();
         }
         let first_id = messages.first().map(|m| m.id().to_owned());
         self.merge_joined(&newest, Some(messages), tx);

@@ -332,6 +332,31 @@ impl TurnDiffs {
         if count == 0 { 0 } else { sum.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ count }
     }
 
+    /// Order-independent stamp of all `Loading` / `Ready` / `Failed` turn-diff entries for
+    /// `session` (`0` when none), isolating unrelated sessions' memo keys.
+    pub fn session_stamp(&self, session: &str) -> u64 {
+        if self.states.is_empty() {
+            return 0;
+        }
+        let mut sum = 0u64;
+        let mut count = 0u64;
+        for (k, st) in &self.states {
+            if &*k.0 == session {
+                let mut h = DefaultHasher::new();
+                match st {
+                    State::Loading => (0u8, &*k.1, 0usize, 0usize, 0usize).hash(&mut h),
+                    State::Ready { diffs, bytes, .. } => {
+                        (1u8, &*k.1, diffs.as_ptr().addr(), diffs.len(), *bytes).hash(&mut h);
+                    }
+                    State::Failed { .. } => (2u8, &*k.1, 0usize, 0usize, 0usize).hash(&mut h),
+                }
+                sum = sum.wrapping_add(h.finish());
+                count += 1;
+            }
+        }
+        if count == 0 { 0 } else { sum.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ count }
+    }
+
     /// Read-only lookup of a patch-bearing [`TurnDiffFile`] matching `path` inside turn
     /// `(session, from)` without touching `wanted` or triggering a network fetch.
     pub fn file_in_turn(

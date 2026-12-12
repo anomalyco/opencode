@@ -58,7 +58,8 @@ pub fn on_key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     }
     let open = is_open(s);
     if s.expanded().iter().any(|k| k.starts_with("execute-details:")) {
-        s.expanded_mut().retain(|k| !k.starts_with("execute-details:"));
+        let sid = s.active_session_id().map(str::to_owned);
+        s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
     }
     open
 }
@@ -172,7 +173,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let size = crate::dialog::DialogSize::Large;
     let (w, max_dialog_h) = (size.width(win_w), size.height(win_h));
     let (sp, hairline) = (SheetPal::new(p), border_width(0.5));
-    let close = move |s: &mut S| s.expanded_mut().retain(|k| !k.starts_with("execute-details:"));
+    let close = move |s: &mut S| { let sid = s.active_session_id().map(str::to_owned); s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:")); };
 
     let (formatted_out, json_bytes) = if d.error.is_none() && !d.output.is_empty() && d.output.len() <= MAX_JSON_FORMAT_BYTES {
         format_execute_output(&d.output)

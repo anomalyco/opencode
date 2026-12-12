@@ -129,6 +129,7 @@ pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64))
         if kids.is_empty() {
             return 0;
         }
+        let agent_rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
         let mut h = std::hash::DefaultHasher::new();
         kids.len().hash(&mut h);
         for &i in kids {
@@ -143,6 +144,8 @@ pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64))
                     info.idle,
                     info.created,
                     info.updated,
+                    agent_rows.child_stamp(&info.id),
+                    agent_rows.is_child_running(&info.id).then(|| agent_rows.polled_ms()),
                 )
                     .hash(&mut h);
             }
@@ -219,7 +222,8 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         }
     }
     fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
-        sid.hash(h);
+        let agent_rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+        (sid, agent_rows.child_stamp(sid), agent_rows.is_child_running(sid).then(|| agent_rows.polled_ms())).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             (
                 true,
@@ -472,4 +476,139 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         }
         h.finish()
     })
+}
+
+/// Narrow per-session stamp covering every untracked `TimelineHost` state read inside
+/// `timeline-fade-{shown}` and its memoized virtual rows (`expanded`, `copied`, `working`,
+/// `line_hold`, `diagram`, `media_store`, `ends` `at_end`/`due`, `stops`, `starts`, liveness,
+/// `pending`, `inboxes`, `turn_diffs`, `opening` partial output, `CODE_WRAP`, `FIND`, `REWIND`,
+/// `QUOTE`, `AGENT_HOVER`, `tool_open`, `background`, `unsent`, and `QUESTION` secret drafts).
+///
+/// Computed outside `session-content-*`, `timeline-area`, and `timeline-fade-*` so toggling a
+/// disclosure, copying, streaming, or scrolling in Tab B changes zero bits for resident Tab A
+/// while any change in the displayed session immediately invalidates its own region.
+pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+
+    let expanded = rune::Tracked::untracked(&s.timeline_fx.expanded).session_stamp(shown);
+    let copied = rune::Tracked::untracked(&s.timeline_fx.copied).session_stamp(shown);
+    let working = rune::Tracked::untracked(&s.timeline_fx.working).session_stamp(shown);
+    let line_hold = rune::Tracked::untracked(&s.timeline_fx.line_hold).session_stamp(shown);
+    let diagram_open = rune::Tracked::untracked(&s.timeline_fx.diagram).open_id();
+    let media_id = rune::Tracked::id(&s.composer_ext.attach.store);
+    let media_content = rune::Tracked::untracked(&s.composer_ext.attach.store).content_stamp();
+    let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
+    let (at_end, due) = (ends.at_end(shown), ends.due(shown));
+
+    let stops = rune::Tracked::untracked(&s.stops);
+    let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
+    let start_label = rune::Tracked::untracked(&s.queue.starts).status(shown);
+
+    let (live, executing, waiting, awaited, pending_stamp, has_secret_form) = {
+        let _paused = rune::tracked::Paused::new();
+        let family = s.pending_for(shown);
+        let mut ph = DefaultHasher::new();
+        family.len().hash(&mut ph);
+        let mut secret = false;
+        for p in &family {
+            (p.id(), p.session(), std::mem::discriminant(*p)).hash(&mut ph);
+            if matches!(p, opencode_kit::model::Pending::Form { .. }) {
+                secret = true;
+            }
+        }
+        (
+            session_view::TimelineHost::is_session_live(s, shown),
+            session_view::TimelineHost::is_session_executing(s, shown),
+            session_view::TimelineHost::session_waiting(s, shown),
+            session_view::TimelineHost::subagents_awaited(s, shown),
+            if family.is_empty() { 0 } else { ph.finish() },
+            secret,
+        )
+    };
+
+    let inbox_stamp = match rune::Tracked::untracked(&s.inboxes).get(shown) {
+        None => 0u64,
+        Some(ib) => {
+            let mut ih = DefaultHasher::new();
+            (ib.synced, ib.compaction.as_deref(), ib.items.len()).hash(&mut ih);
+            for item in &ib.items {
+                (&item.id, &item.text, std::mem::discriminant(&item.delivery), item.files.len()).hash(&mut ih);
+            }
+            for n in ib.waiting_notices() {
+                (n.id.as_str(), std::mem::discriminant(&n.kind)).hash(&mut ih);
+            }
+            ih.finish()
+        }
+    };
+
+    let turn_diffs = rune::Tracked::untracked(&s.turn_diffs).session_stamp(shown);
+    let partial_len = rune::Tracked::untracked(&s.opening)
+        .as_ref()
+        .filter(|o| o.id == shown)
+        .and_then(|o| o.partial())
+        .map(str::len);
+    let code_wrap = if s.kernel.slots.untracked(&crate::app::CODE_WRAP).is_empty() {
+        0
+    } else {
+        s.kernel.slots.version(&crate::app::CODE_WRAP)
+    };
+    let find_ver = match &s.kernel.slots.untracked(&crate::find::FIND).state {
+        crate::find::State::Open(open) if open.session == shown => s.kernel.slots.version(&crate::find::FIND),
+        _ => 0,
+    };
+    let tool_open_stamp = rune::Tracked::untracked(&s.workspace_panes.tool_open)
+        .as_ref()
+        .filter(|o| o.session == shown)
+        .map(|o| {
+            let _paused = rune::tracked::Paused::new();
+            (o.step.as_str(), o.tab.as_str(), s.tool_step_showing(&o.step))
+        });
+    let rewind_menu = s
+        .kernel
+        .slots
+        .untracked(&crate::rewind::REWIND)
+        .menu
+        .as_ref()
+        .filter(|(sid, _)| sid == shown)
+        .map(|(_, mid)| mid.as_str());
+    let quote_more = if s.kernel.slots.untracked(&crate::quote::QUOTE).more.is_empty() {
+        0
+    } else {
+        s.kernel.slots.version(&crate::quote::QUOTE)
+    };
+    let agent_hover = s
+        .kernel
+        .slots
+        .untracked(&crate::app::AGENT_HOVER)
+        .is_some()
+        .then(|| s.kernel.slots.version(&crate::app::AGENT_HOVER));
+    let bg_hint = session_view::TimelineHost::turn_tail_extra_version(s, shown);
+    let unsent = {
+        let log = rune::Tracked::untracked(&s.unsent);
+        if log.has_unresolved_for_session(shown) || log.latest_for_session(shown).is_some() {
+            rune::Tracked::version(&s.unsent)
+        } else {
+            0
+        }
+    };
+    let secret_ver = if has_secret_form {
+        s.kernel.slots.version(&crate::question::QUESTION)
+    } else {
+        0
+    };
+    let agent_rows_live = live.then(|| {
+        let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
+        (ar.polled_ms(), ar.called.len())
+    });
+
+    (
+        (expanded, copied, working, line_hold, diagram_open),
+        (media_id, media_content, at_end, due),
+        (stopped, stop_pending, start_label, live, executing, waiting, awaited, pending_stamp),
+        (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
+        (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
+    )
+        .hash(&mut h);
+    h.finish()
 }

@@ -345,6 +345,14 @@ impl MediaStore {
     #[cfg(target_arch = "wasm32")]
     pub fn resume_visible(&self) -> bool { self.slot.resume_visible(&self.media) }
 
+    /// Version fingerprint of rendered media content, unaffected by cache trims.
+    pub fn content_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (self.markdown.version(), self.videos.version(), self.audio.version(), self.media_ui.version(), self.media.version(), self.viewing.as_ref().map(|v| v.id.as_str())).hash(&mut h);
+        h.finish()
+    }
+
     pub fn adopt(&self, prepared: &[PreparedImage]) {
         if prepared.is_empty() { return; }
         #[cfg(target_arch = "wasm32")]

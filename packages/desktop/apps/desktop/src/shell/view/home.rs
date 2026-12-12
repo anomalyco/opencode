@@ -632,7 +632,10 @@ fn no_server_home(s: &App, p: &Pal) -> El {
                     tx.copy(SERVE_CMD);
                     s.mark_copied(copy_key, tx);
                 })
-                .child(crate::copied::glyph(s, copy_key, 14.0, p.icon_muted)),
+                .child({
+                    let _ = &*s.timeline_fx.copied;
+                    crate::copied::glyph(s, copy_key, 14.0, p.icon_muted)
+                }),
         );
 
     let mut retry = row()

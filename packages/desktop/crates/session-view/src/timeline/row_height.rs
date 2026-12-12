@@ -140,11 +140,9 @@ pub(super) fn math_row_version_tracked(key: &str) -> u64 {
 /// of a busy turn has no supplied known heights, so Rune measures it while keeping the prefix. Edits
 /// before that span and new turn boundaries advance `Projection::heights_generation`.
 ///
-/// `Tracked` cells read by `shape` (`expanded`, `code_wrap_overrides`, `working_state`,
-/// `diagrams`, `media_store`, `user_status_version`, `user_glow_at`,
-/// and `MATH_GEN`) are captured per-scan by Rune's `tracked_reads` inside
-/// `sync_known_heights_checked` (including across warm `RecentVirtuals` restores), avoiding both
-/// `timeline-fade` over-invalidation and `O(disclosures)` scans on streaming deltas.
+/// Includes per-session stamps for untracked `TimelineHost` accessors (`expanded`, `working_state`,
+/// `line_hold`, `code_wrap_overrides`) so warm `RecentVirtuals` height scans stay reactive without
+/// subscribing to global `Tracked` cells across unrelated tabs.
 pub(super) fn heights_version<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -160,7 +158,7 @@ pub(super) fn heights_version<S: TimelineHost>(
         (layout, marks.resting_stamp(), [crate::style::narrow(), s.fold_user_messages(), s.assistive()]),
         (opencode_kit::model::prompt_extras_generation(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation()),
         (media.markdown.version(), media.videos.version(), math_version(), rune::text::font_epoch(), s.session_directory(session)),
-        // A clip's tile shows once its file is known to be there, which makes its row taller.
+        (s.expanded().session_stamp(session), s.working_state().settling_activity(session).is_some(), s.line_hold().session_stamp(session), s.code_wrap_overrides().filter(|m| !m.is_empty()).map_or(0u64, |m| m.iter().fold(m.len() as u64, |a, p| { let mut x = DefaultHasher::new(); p.hash(&mut x); a.wrapping_add(x.finish()) }))),
         s.transcript_media().then(|| s.reply_media_version(session)),
     )
         .hash(&mut h);

@@ -39,9 +39,26 @@ pub struct Transcript {
     pub cold: super::Packing,
     /// Tiny bounded sidecar tracking verified append-only epochs for streaming `Part::Text` and `Part::Reasoning` slots.
     pub(super) append_proofs: TextAppendTracker,
+    /// Monotonic structural revision bumped on creation, page merge/replace, cold pack/unpack, and message list mutations.
+    pub(super) structural_rev: u64,
+}
+
+static NEXT_TRANSCRIPT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+pub(super) fn next_transcript_rev() -> u64 {
+    NEXT_TRANSCRIPT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Transcript {
+    /// Structural revision of this transcript's message list (`0` is never returned).
+    #[inline]
+    pub fn structural_rev(&self) -> u64 { self.structural_rev }
+
+    /// Advances [`Self::structural_rev`] after direct in-place mutations to `self.messages`.
+    #[inline]
+    pub fn bump_structural_rev(&mut self) { self.structural_rev = next_transcript_rev(); }
+
     /// Verified append-only lineage proof for `Part::Text` at `(message, part)`.
     pub fn text_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
@@ -169,6 +186,7 @@ impl Transcript {
             fresh.shrink_to_fit();
             self.append_proofs.step(AppendEvent::ClearAll);
             self.messages = fresh;
+            self.bump_structural_rev();
             return 0;
         }
         let mut changed = if unpacked { 0 } else { usize::MAX };
@@ -266,6 +284,9 @@ impl Transcript {
                 prev_idx = Some(at);
                 changed = changed.min(at);
             }
+        }
+        if changed != usize::MAX {
+            self.bump_structural_rev();
         }
         shrink_messages_slack(&mut self.messages, 8);
         changed
@@ -469,6 +490,7 @@ impl Transcript {
                 let before = self.messages.len();
                 clear_streaming_transcript(&self.messages);
                 self.append_proofs.step(AppendEvent::ClearAll);
+                self.bump_structural_rev();
                 let ending = !(ty == "session.execution.interrupted" && d["reason"] == "shutdown");
                 let mut low = (ending && self.apply_idle(d)).then_some(before);
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
@@ -640,6 +662,7 @@ impl Transcript {
                 };
                 clear_streaming_transcript(&self.messages[at..]);
                 self.append_proofs.step(AppendEvent::InvalidateMessages(&self.messages[at..]));
+                self.bump_structural_rev();
                 self.messages.truncate(at);
                 shrink_messages_slack(&mut self.messages, 8);
                 Some(0)

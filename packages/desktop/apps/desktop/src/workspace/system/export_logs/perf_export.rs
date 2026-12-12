@@ -54,7 +54,7 @@ const ALL_POSE_REJECT_REASONS: [PoseRejectReason; PoseRejectReason::COUNT] = [
 ///
 /// The returned `Value` still runs through [`super::redact::Redactor::redact_json`] off the UI
 /// thread before being written into the archive.
-pub(super) fn build_perf_json(app: &App, iso: &str) -> Value {
+pub(super) fn build_perf_json_with(app: &App, iso: &str, snap: &perf::snapshot::PerfSnapshot) -> Value {
     let usage = procwatch::usage();
     let heap = procwatch::alloc::heap();
     let uptime_secs = finite(launch_origin().elapsed().as_secs_f64());
@@ -75,7 +75,6 @@ pub(super) fn build_perf_json(app: &App, iso: &str) -> Value {
     let plugins = Tracked::untracked(&app.plugins);
     let tab_count = Tracked::untracked(&app.tabs).len();
 
-    let snap = perf::snapshot_for_window(app);
     let pub_version = perf::pub_version(app);
     let panel_open = perf::active_edge(app).is_some();
     let has_window_metrics = snap.window.observed || snap.window.has_frames();
@@ -327,7 +326,9 @@ pub(super) fn stage_name(s: FrameStage) -> &'static str {
         FrameStage::Present => 14,
         FrameStage::TextWarm => 15,
         FrameStage::SystemFontFallback => 16,
-        _ => 17,
+        FrameStage::Input => 17,
+        FrameStage::Motion => 18,
+        _ => STAGE_NAMES.len() - 1,
     };
     STAGE_NAMES[idx]
 }
@@ -525,7 +526,7 @@ fn window_metrics_json(
         "caches": caches_json(w.caches),
         "poseTelemetry": pose_telemetry_json(pose),
         "fastPaths": fast_paths.map(fast_paths_json),
-        "totalFrameSamples": w.frames.len(),
+        "totalFrameSamples": w.frame_count(),
         "recentFrames": recent_frames,
     })
 }

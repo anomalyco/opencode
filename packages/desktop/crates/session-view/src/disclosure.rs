@@ -11,6 +11,8 @@
 //! #1809). Desktop's deferred body mounts (`DisclosureMount`) have no counterpart: Rune builds a
 //! body in the frame it opens.
 
+mod scope;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -71,7 +73,7 @@ impl Disclosure {
     #[inline]
     pub fn is_open(self) -> bool { self.open() }
 
-    fn due(&self) -> Option<f64> {
+    pub(super) fn due(&self) -> Option<f64> {
         match self {
             Self::OpeningTail { until, .. } | Self::SettlingTail { until } | Self::Shutting { until, .. } => Some(*until),
             Self::Open | Self::Shut => None,
@@ -113,64 +115,22 @@ fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
 
 /// Every disclosure the reader toggled, by key; one not listed follows its default.
 #[derive(Clone, Debug, Default)]
-pub struct Disclosures(HashMap<String, Disclosure>, crate::fold::FoldMaskMap);
-
-fn clear_replaced(prev: Option<Disclosure>, key: &str) -> Effects<Effect> {
-    match prev {
-        Some(Disclosure::OpeningTail { session, .. }) => Effects::one(Effect::ClearTail { session, group: key.to_owned() }),
-        _ => Effects::none(),
-    }
-}
+pub struct Disclosures(HashMap<String, Disclosure>, crate::fold::FoldMaskMap, scope::SessionScope);
 
 impl Disclosures {
+    /// Narrow O(1) mutation stamp for `session` isolating unrelated resident tabs.
+    #[inline]
+    pub fn session_stamp(&self, session: &str) -> (u64, u64) { self.2.stamp(session) }
+    #[inline]
+    pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session) }
+    pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session); }
+    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool { self.2.has_prunable(keep) }
+    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) { self.2.retain_sessions(keep); }
     /// One transition of disclosure `key`.
-    pub fn step(&mut self, key: &str, event: Event<'_>) -> Effects<Effect> {
-        match event {
-            Event::Open => clear_replaced(self.0.insert(key.to_owned(), Disclosure::Open), key),
-            Event::OpenTail { session, until, skip } => {
-                let prev = self.0.insert(key.to_owned(), Disclosure::OpeningTail { session: Arc::from(session), until, skip });
-                let mut fx = clear_replaced(prev, key);
-                fx.push(Effect::WakeAt(until));
-                fx
-            }
-            Event::Shut { default_open: true } => clear_replaced(self.0.insert(key.to_owned(), Disclosure::Shut), key),
-            Event::Shut { default_open: false } | Event::Forget => clear_replaced(self.0.remove(key), key),
-            Event::Fold { until, default_open } => {
-                let skip = match self.0.get(key) {
-                    Some(Disclosure::OpeningTail { skip, .. } | Disclosure::Shutting { skip, .. }) => *skip,
-                    _ => 0,
-                };
-                let mut fx = clear_replaced(self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip }), key);
-                fx.push(Effect::WakeAt(until));
-                fx
-            }
-            Event::Tick { now } => {
-                let mut effects = Effects::none();
-                // Single pass: settle staged opens, clear 1-commit settles, and drop finished folds.
-                self.0.retain(|k, d| match d {
-                    Disclosure::OpeningTail { session, until, skip } if *until <= now + 1e-9 => {
-                        let (session, rise, skip) = (Arc::clone(session), until.to_bits(), *skip);
-                        if skip > 0 {
-                            *d = Disclosure::SettlingTail { until: now + 1e-3 };
-                            effects.push(Effect::SettleTail { session, group: k.clone(), rise });
-                        } else {
-                            *d = Disclosure::Open;
-                            effects.push(Effect::ClearTail { session, group: k.clone() });
-                        }
-                        true
-                    }
-                    Disclosure::SettlingTail { until } if *until <= now + 1e-9 => { *d = Disclosure::Open; true }
-                    Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => {
-                        if *default_open { *d = Disclosure::Shut; true } else { false }
-                    }
-                    _ => true,
-                });
-                if let Some(due) = self.next_due() {
-                    effects.push(Effect::WakeAt(due));
-                }
-                effects
-            }
-        }
+    pub fn step(&mut self, key: &str, event: Event<'_>) -> Effects<Effect> { self.step_for(None, key, event) }
+    /// Like [`Self::step`], attributing the change to `owner` for per-session memo isolation.
+    pub fn step_for(&mut self, owner: Option<&str>, key: &str, event: Event<'_>) -> Effects<Effect> {
+        scope::step_map(&mut self.0, &mut self.2, owner, key, event)
     }
 
     pub fn get(&self, key: &str) -> Option<Disclosure> { self.0.get(key).cloned() }
@@ -297,17 +257,18 @@ impl Disclosures {
     }
 
     /// Opens `key`; true when it wasn't open.
-    pub fn insert(&mut self, key: String) -> bool {
+    pub fn insert(&mut self, key: String) -> bool { self.insert_for(None, key) }
+    pub fn insert_for(&mut self, owner: Option<&str>, key: String) -> bool {
         let was = self.contains(&key);
-        self.step(&key, Event::Open);
+        self.step_for(owner, &key, Event::Open);
         self.set_fold_mask(&key, false, false);
         !was
     }
-
     /// `key` follows its default again; true when it was open.
-    pub fn remove(&mut self, key: &str) -> bool {
+    pub fn remove(&mut self, key: &str) -> bool { self.remove_for(None, key) }
+    pub fn remove_for(&mut self, owner: Option<&str>, key: &str) -> bool {
         let was = self.contains(key);
-        self.step(key, Event::Forget);
+        self.step_for(owner, key, Event::Forget);
         self.set_fold_mask(key, true, false);
         was
     }
@@ -330,24 +291,29 @@ impl Disclosures {
 
     /// Takes back what [`Disclosures::touched`] kept; what the reader toggled since stays.
     pub fn restore(&mut self, touched: impl IntoIterator<Item = (String, bool)>) {
+        let mut any = false;
         for (k, open) in touched {
             if let std::collections::hash_map::Entry::Vacant(v) = self.0.entry(k) {
                 let key = v.key().clone();
                 v.insert(if open { Disclosure::Open } else { Disclosure::Shut });
                 self.set_fold_mask(&key, !open, false);
+                any = true;
             }
         }
+        if any { self.2.note_global(); }
     }
-
     /// Keeps the toggled disclosures whose key passes `keep`.
-    pub fn retain(&mut self, mut keep: impl FnMut(&String) -> bool) {
-        self.0.retain(|k, _| keep(k));
+    pub fn retain(&mut self, keep: impl FnMut(&String) -> bool) { self.retain_for(None, keep); }
+    pub fn retain_for(&mut self, owner: Option<&str>, mut keep: impl FnMut(&String) -> bool) {
+        let mut removed = Vec::new();
+        self.0.retain(|k, _| if keep(k) { true } else { removed.push(k.clone()); false });
+        if !removed.is_empty() { self.2.retain_removed(owner, &removed); }
         self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(keep);
     }
-
     pub fn clear(&mut self) {
         self.0.clear();
         self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        self.2.clear();
     }
 
     /// When the next fold finishes shutting or staged opening.
@@ -413,7 +379,8 @@ fn apply_effects<S: TimelineHost>(s: &mut S, mut tx: Option<&mut Tx>, effects: E
 /// Opens `key` if the reader hadn't, else lets it follow its default (shut); true when it is now open.
 pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     let opening = !s.expanded().contains(key);
-    let fx = s.expanded_mut().step(key, if opening { Event::Open } else { Event::Forget });
+    let sid = s.active_session_id().map(str::to_owned);
+    let fx = s.expanded_mut().step_for(sid.as_deref(), key, if opening { Event::Open } else { Event::Forget });
     apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !opening, false);
     opening
@@ -430,7 +397,8 @@ pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { shut_or_ope
 
 /// Opens `key`, or shuts it for good when `default_open` says it would show open untouched.
 fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open: bool) {
-    let fx = s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open } });
+    let sid = s.active_session_id().map(str::to_owned);
+    let fx = s.expanded_mut().step_for(sid.as_deref(), key, if open { Event::Open } else { Event::Shut { default_open } });
     apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !open, false);
 }
@@ -690,7 +658,8 @@ pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mu
 fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: bool) -> bool {
     let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
     // The fold's own wake comes from `poll`, which runs after every event.
-    let fx = s.expanded_mut().step(key, event);
+    let sid = s.active_session_id().map(str::to_owned);
+    let fx = s.expanded_mut().step_for(sid.as_deref(), key, event);
     apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !opening, true);
     opening
@@ -754,7 +723,7 @@ pub(crate) fn press_group_lazy<S: TimelineHost>(
         let owner = session.map(str::to_owned).or_else(|| s.active_session_id().map(str::to_owned));
         if let (Some(skip), Some(sid)) = (skip.filter(|&n| n > 0), owner.as_deref()) {
             let until = s.clock() + open_tail_secs(s.knobs());
-            let fx = s.expanded_mut().step(key, Event::OpenTail { session: sid, until, skip });
+            let fx = s.expanded_mut().step_for(Some(sid), key, Event::OpenTail { session: sid, until, skip });
             apply_effects(s, Some(tx), fx);
             // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
             tx.color_motion(Spring::NONE);

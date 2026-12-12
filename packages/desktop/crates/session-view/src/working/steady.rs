@@ -207,6 +207,22 @@ impl Steady {
         }
     }
 
+    /// Narrow per-session stamp of visible status activity + heading (`0` when idle or other session).
+    pub(crate) fn session_stamp(&self, session: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        match self {
+            Steady::Showing { session: s, shown, heading, .. }
+            | Steady::Settling { session: s, shown, heading, .. }
+                if s == session =>
+            {
+                let mut h = DefaultHasher::new();
+                (*shown, heading.as_deref()).hash(&mut h);
+                h.finish()
+            }
+            _ => 0,
+        }
+    }
+
     /// When the activity waiting to show may, on the app clock.
     pub fn due(&self, timing: Timing) -> Option<f64> {
         match self {
