@@ -909,7 +909,10 @@ impl CheckpointCollector {
         raw_frame: &str,
         http: Option<&HttpContext>,
     ) -> Result<()> {
-        let item_id = self.resolve_id(item, output_index);
+        let item_id = self.resolve_id(
+            item,
+            crate::protocols::open_responses::item_resolution_index(is_added, item, output_index),
+        );
         let prev_slot_id = output_index.and_then(|i| self.output_items.get(&i).cloned());
         if let Some(idx) = output_index
             && prev_slot_id.as_deref() != Some(item_id.as_str())

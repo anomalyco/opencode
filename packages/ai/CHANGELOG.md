@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Open Responses output slots:** an `output_item.added` item with its own id keeps that id when a gateway reuses an earlier item's `output_index`, so a reasoning item is no longer stored and replayed under a preceding function call's id (which providers reject with `invalid_encrypted_content`).
 - **Auth header errors and redaction:** validate credential header values with Fetch `Headers` before sending so malformed values fail with a sanitized `Authentication` error (`Invalid header value for "<name>"`) without echoing the raw value or `TypeError` cause, and include `api-key` and `x-goog-api-key` in Effect's `Headers.CurrentRedactedNames` during request execution.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.
 - **Anthropic error classification:** read `error.details.error_code` and classify `contract_spend_limit_reached` and `enforced_spend_limit_reached` as `QuotaExceeded` instead of retryable `RateLimit`.
