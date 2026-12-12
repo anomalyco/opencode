@@ -13,6 +13,7 @@ import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { Flag } from "../../flag.js"
 import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Mime } from "../../mime.js"
@@ -24,6 +25,7 @@ import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
+import { startedHint } from "../wait-guidance.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
@@ -40,7 +42,18 @@ const EXTENSIONS: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
+
+const FORMAT_LIST = (() => {
+  const unique = [...new Set(Object.values(EXTENSIONS))]
+  return unique.length <= 1 ? (unique[0] ?? "") : `${unique.slice(0, -1).join(", ")} or ${unique[unique.length - 1]}`
+})()
 
 export const description = [
   "Generates a new image, or edits existing ones.",
@@ -84,6 +97,7 @@ export const Plugin = {
     const http = yield* HttpClient.HttpClient
     const config = yield* Config.Service
     const jobs = yield* Job.Service
+    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -214,6 +228,11 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+        if (!(yield* jobs.deliver(input.id))) {
+          yield* jobs.completeBackground(input.notificationID)
+          return
+        }
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,
@@ -327,10 +346,15 @@ export const Plugin = {
                 if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
                 const outputs = result.images.map((image, index) => {
                   const bytes = Buffer.from(image.data, "base64")
-                  const mime = Mime.detectMedia(bytes)
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
                   return {
                     bytes,
-                    file: VideoGeneration.videoPath(stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png"), index),
+                    file: VideoGeneration.videoPath(stem + ext, index),
                   }
                 })
                 const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
@@ -414,10 +438,10 @@ export const Plugin = {
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
                 output: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                  "Work on other tasks, or briefly tell the user what you started and end your response.",
+                  startedHint(flags.current().full_codemode.enabled),
                 ].join("\n"),
                 metadata: { path: stem, model: ref, jobID: id },
               }
