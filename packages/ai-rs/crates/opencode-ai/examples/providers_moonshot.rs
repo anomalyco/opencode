@@ -9,10 +9,10 @@ mod example {
         // #region moonshot
         // Without `.api_key(...)`, Moonshot reads `MOONSHOT_API_KEY`, then `MOONSHOTAI_API_KEY`.
         // Default language API is Chat Completions; Messages and Responses are also served.
-        let provider = moonshot::provider().api_key(Secret::new("fixture"));
+        let provider = moonshot::Moonshot::from_env().api_key(Secret::new("fixture"));
         let chat = provider.model("kimi-k3");
-        let _messages = moonshot::messages_model(&provider, "kimi-k3");
-        let _responses = moonshot::responses_model(&provider, "kimi-k3");
+        let _messages = provider.messages("kimi-k3");
+        let _responses = provider.responses("kimi-k3");
 
         let answer = client
             .text(
@@ -20,7 +20,7 @@ mod example {
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;

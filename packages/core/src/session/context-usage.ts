@@ -159,7 +159,8 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
   const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
-  const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
+  const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
+  const modelName = info?.name ?? model?.id
   const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
 
   let values = rawValues
@@ -182,7 +183,10 @@ const resolvePrompt = Effect.fnUntraced(function* (
       ? ["execute"]
       : []
   const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
-  const baseText = sel?.agent.info.system || !model ? rawBase : OptimizePlugin.apply(rawBase, model.id, toolNames)
+  const baseText =
+    sel?.agent.info.system || !model
+      ? rawBase
+      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase

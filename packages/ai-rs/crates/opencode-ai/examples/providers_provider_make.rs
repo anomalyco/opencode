@@ -3,10 +3,7 @@
 
 use opencode_ai::{AuthSource, Client, Provider, Request, Result, apis};
 
-pub async fn run(
-    client: &Client,
-    api_key: Option<&str>,
-) -> Result<(Vec<String>, &'static [&'static str])> {
+pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<String>> {
     // #region provider-make
     // A provider from plain data, serving the built-in Chat Completions API against any compatible host.
     let mut local = Provider::builder("my-openai")
@@ -17,8 +14,7 @@ pub async fn run(
     if let Some(key) = api_key {
         local = local.api_key(key);
     }
-    let model = local.model("gpt-4.1-mini");
-    let native_keys = model.api().native_keys(); // typed `native` keys; any other key passes through
+    let model = local.try_model("gpt-4.1-mini")?;
 
     // `api.with` copies an API with what one host changes.
     let mut proxied = Provider::builder("proxy")
@@ -37,25 +33,22 @@ pub async fn run(
             .await?,
         client
             .text(Request::prompt(
-                proxied.model("gpt-4.1-mini"),
+                proxied.try_model("gpt-4.1-mini")?,
                 "Reply with the single word: two.",
             ))
             .await?,
     ];
     // #endregion
-    Ok((answers, native_keys))
+    Ok(answers)
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     #[cfg(feature = "reqwest-transport")]
     {
-        let client = Client::default_http();
-        let (answers, native_keys) = run(&client, None).await?;
-        println!(
-            "answers={answers:?} native_keys_count={}",
-            native_keys.len()
-        );
+        let client = Client::default();
+        let answers = run(&client, None).await?;
+        println!("answers={answers:?}");
     }
     Ok(())
 }
@@ -76,11 +69,10 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (answers, native_keys) = super::run(&client, Some("fixture")).await.unwrap();
+        let answers = super::run(&client, Some("fixture")).await.unwrap();
         assert_eq!(answers.len(), 2);
         assert!(answers[0].to_ascii_lowercase().contains("one"));
         assert!(answers[1].to_ascii_lowercase().contains("two"));
-        assert!(!native_keys.is_empty());
         transport.assert_exhausted();
     }
 }

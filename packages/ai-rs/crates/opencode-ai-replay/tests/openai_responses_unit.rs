@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::openai::{
     self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
     ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
@@ -20,10 +19,11 @@ use opencode_ai::providers::openai_compatible;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
-    FinishReason, Freeform, HttpOptions, Message, MessagePhase, ModelDefinition, NativeMetadata,
-    ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent, TextPart,
-    ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
+    ModelDefinition, NativeMetadata, ReasoningCapabilities, ReasoningEffort, ReasoningPart,
+    Request, StreamEvent, TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition,
+    ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -73,11 +73,11 @@ fn schema_obj(v: Value) -> Map<String, Value> {
 }
 
 fn openai_model(id: &str) -> opencode_ai::Model {
-    openai::provider().api_key("test").model(id)
+    openai::OpenAi::from_env().api_key("test").model(id)
 }
 
 fn open_responses_model(provider: &str, id: &str) -> opencode_ai::Model {
-    openai_compatible::provider_with_id(provider, "https://compat.example/v1")
+    openai_compatible::OpenAiCompatible::with_id(provider, "https://compat.example/v1")
         .api_key("test")
         .model_with(id, ModelDefinition::api("responses"))
         .unwrap()
@@ -117,7 +117,7 @@ async fn error_frames_untyped_envelopes_and_classification() {
         .await
         .unwrap_err();
     assert!(err.message().contains("upstream overloaded"));
-    assert!(err.reason().body().is_some());
+    assert!(err.body().is_some());
 
     // Bare `{ "type": "error" }` classifies as Provider Internal rather than crashing.
     let client = client_sse(vec![json!({ "type": "error" })]);
@@ -356,7 +356,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
     bad_native.insert("openai".into(), bad_fields);
     let bad_msg = Message::Assistant(
         AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("hi"))])
-            .with_native(bad_native),
+            .native(bad_native),
     );
     let err = client
         .compile_request(&Request::messages(openai_model("gpt-5.4"), [bad_msg]))
@@ -374,7 +374,7 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
 
     let msg = Message::assistant_parts([
         AssistantContentPart::ToolCall(ToolCallPart::new("c1", "lookup", json!({}))),
-        AssistantContentPart::Text(TextPart::new("working...").with_native(comment_native)),
+        AssistantContentPart::Text(TextPart::new("working...").native(comment_native)),
     ]);
 
     let openai_compiled = client
@@ -404,10 +404,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let client = Client::builder().build().unwrap();
 
     // 1. Auth + organization + project headers.
-    let provider = openai::with_project(
-        openai::with_organization(openai::provider().api_key("sk-test"), "org_123"),
-        "proj_456",
-    );
+    let provider = openai::OpenAi::from_env()
+        .api_key("sk-test")
+        .organization("org_123")
+        .project("proj_456");
     let model = provider.model("gpt-4.1-mini");
     let compiled = client
         .compile_request(&Request::prompt(model.clone(), "hello"))
@@ -448,10 +448,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let req = Request::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
         .cache(CachePolicy::Custom(opencode_ai::CachePolicyObject {
-            ttl: Some("24h".into()),
+            ttl: Some(std::time::Duration::from_secs(86_400)),
             ..Default::default()
         }))
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
                 .reasoning_mode(ReasoningMode::Pro)
@@ -464,11 +464,13 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
                 .stream_options(StreamOptions {
                     include_obfuscation: Some(true),
                 })
-                .extra("future_openai_flag", json!({ "v": 1 })),
+                .top_logprobs(99),
         )
-        // Malformed topLogprobs (>20) is dropped leniently without breaking valid siblings!
-        .native_entry("topLogprobs", 99)
-        .http(HttpOptions::default().body(overlay));
+        .http(
+            HttpOptions::default()
+                .body(Value::Object(overlay))
+                .body(json!({ "future_openai_flag": { "v": 1 } })),
+        );
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(
         compiled.body["prompt_cache_key"].as_str().unwrap().len(),
@@ -492,7 +494,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         .compile_request(
             &Request::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
                 opencode_ai::CachePolicyObject {
-                    ttl: Some("1h".into()),
+                    ttl: Some(std::time::Duration::from_secs(3_600)),
                     ..Default::default()
                 },
             )),
@@ -568,7 +570,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             Message::user("second"),
         ],
     )
-    .native_entry("reasoningEffort", "high");
+    .reasoning_effort(opencode_ai::ReasoningEffort::High);
     let compiled_eff = client.compile_request(&effort_req).unwrap();
     assert_eq!(compiled_eff.body["reasoning"]["effort"], "low");
     assert!(
@@ -580,9 +582,12 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 
     // Suppressed in pro mode.
-    let pro_eff = client
-        .compile_request(&effort_req.native_entry("reasoningMode", "pro"))
-        .unwrap();
+    let pro_eff =
+        client
+            .compile_request(&effort_req.provider_options(
+                OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro),
+            ))
+            .unwrap();
     assert!(
         !pro_eff.body["input"]
             .as_array()
@@ -633,7 +638,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             "A",
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
-        .native(
+        .provider_options(
             OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
                 tool_names: vec!["a".into()],
                 mode: Some("required".into()),
@@ -646,6 +651,203 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 }
 
+// =============================================================================
+// openai-responses.test.ts (hosted `video_read`)
+// =============================================================================
+
+fn video_message() -> Message {
+    Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-abc123").media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new("When does the color change?")),
+    ])
+}
+
+fn video_message_input() -> Value {
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": [
+            { "type": "input_video_reference", "execution": "server", "file_id": "file-abc123" },
+            { "type": "input_text", "text": "When does the color change?" }
+        ]
+    })
+}
+
+#[test]
+fn lowers_hosted_video_read_tool_and_uploaded_video_reference() {
+    let client = Client::builder().build().unwrap();
+    let model = openai_model("gpt-4.1-mini");
+    let compiled = client
+        .compile_request(
+            &Request::messages(model.clone(), [video_message()]).tools([openai::video_read()]),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["tools"],
+        json!([{ "type": "video_read", "execution": "server" }])
+    );
+    assert_eq!(compiled.body["input"], json!([video_message_input()]));
+
+    let client_mode = ToolDefinition::hosted(
+        "video_read",
+        "Read videos.",
+        "openai",
+        json!({ "type": "video_read", "execution": "client" }),
+    );
+    let err = client
+        .compile_request(&Request::prompt(model, "Watch this.").tools([client_mode]))
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(
+        err.message()
+            .contains("video_read tool supports only server execution")
+    );
+}
+
+#[tokio::test]
+async fn keeps_hosted_video_read_items_and_replays_them_unchanged() {
+    let items = vec![
+        json!({
+            "type": "video_metadata_call",
+            "id": "vmc_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "file_id": "file-abc123"
+        }),
+        json!({
+            "type": "video_metadata_call_output",
+            "id": "vmco_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "output": { "duration_seconds": 3, "has_audio": true, "height": 120, "source_fps": 10, "width": 160 }
+        }),
+        json!({
+            "type": "video_read_call",
+            "id": "vrc_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "file_id": "file-abc123",
+            "status": "completed",
+            "start_seconds": 0,
+            "end_seconds": 3,
+            "modalities": ["frames", "audio"],
+            "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+            "compression": 0.05
+        }),
+        json!({
+            "type": "video_read_call_output",
+            "id": "vrco_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "status": "completed",
+            "output": {
+                "frames": [{ "timestamp_seconds": 0, "image_url": "data:image/png;base64,AQID" }],
+                "audio": { "start_seconds": 0, "audio_url": "data:audio/pcm;base64,AAAA" }
+            }
+        }),
+    ];
+    let message = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{ "type": "output_text", "text": "Red, then blue at 1.5s." }]
+    });
+    let events = items
+        .iter()
+        .chain([&message])
+        .map(|item| json!({ "type": "response.output_item.done", "item": item }))
+        .chain([json!({
+            "type": "response.completed",
+            "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } }
+        })])
+        .collect();
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(events)
+        .generate(Request::messages(model.clone(), [video_message()]).tools([openai::video_read()]))
+        .await
+        .unwrap();
+
+    let calls: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                Some((call.id.as_str(), call.name.as_str(), &call.input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "vmc_1",
+                "video_read",
+                &json!({ "call_id": "call_meta", "execution": "server", "file_id": "file-abc123" })
+            ),
+            ("vmco_1", "video_read", &json!({ "call_id": "call_meta" })),
+            (
+                "vrc_1",
+                "video_read",
+                &json!({
+                    "call_id": "call_read",
+                    "execution": "server",
+                    "file_id": "file-abc123",
+                    "status": "completed",
+                    "start_seconds": 0,
+                    "end_seconds": 3,
+                    "modalities": ["frames", "audio"],
+                    "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+                    "compression": 0.05
+                })
+            ),
+            ("vrco_1", "video_read", &json!({ "call_id": "call_read" })),
+        ]
+    );
+    let results: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolResult(ToolResultPart {
+                result: ToolResultValue::Json { value },
+                provider_executed: Some(true),
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, items);
+
+    let compiled = Client::builder()
+        .build()
+        .unwrap()
+        .compile_request(
+            &Request::messages(
+                model,
+                [
+                    video_message(),
+                    Message::assistant(response.message),
+                    Message::user("And the sound?"),
+                ],
+            )
+            .tools([openai::video_read()]),
+        )
+        .unwrap();
+    let expected: Vec<Value> = [video_message_input()]
+        .into_iter()
+        .chain(items)
+        .chain([
+            message,
+            json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "And the sound?" }] }),
+        ])
+        .collect();
+    assert_eq!(compiled.body["input"], Value::Array(expected));
+}
 // =============================================================================
 // openai-compatible-responses.test.ts (Copilot item IDs, content filters, billing)
 // =============================================================================
@@ -705,7 +907,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
         }),
         ..Default::default()
     };
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with(
             "gpt-5.4-mini",
@@ -727,7 +929,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .with_freeform(Freeform::Text);
+    .freeform(Freeform::Text);
 
     let client = Client::builder().build().unwrap();
     let compiled = client
@@ -794,7 +996,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     assert_eq!(input[2]["type"], "custom_tool_call_output");
 
     // 4. Switching to a model without freeform capabilities replays as `function_call` and drops `ctc_1` item id!
-    let plain_model = openai::provider()
+    let plain_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("responses"))
         .unwrap();
@@ -837,7 +1039,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .with_freeform(Freeform::Text)]),
+            .freeform(Freeform::Text)]),
         )
         .await
         .unwrap();

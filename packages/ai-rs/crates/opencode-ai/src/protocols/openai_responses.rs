@@ -28,6 +28,7 @@ use crate::error::{
 };
 use crate::protocols::compaction::OpenAiResponsesCompaction;
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
+use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
     adds_tools, apply_openai_request_ttl, effort_update, flatten_tools, json_number_f64,
     mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates, subtract_tokens,
@@ -64,26 +65,6 @@ const DEFAULT_EFFORT: &str = "medium";
 const WS_CHECKPOINT_PROTOCOL: &str = "open-responses.websocket.v1";
 const WS_CHECKPOINT_VERSION: u64 = 1;
 
-pub const OPENAI_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "reasoningMode",
-    "reasoningContext",
-    "contextManagement",
-];
-
 const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
     ToolUpdateKind::Remove,
@@ -94,15 +75,20 @@ const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
 // Public Typed Options (open pass-through via `extra`)
 // =============================================================================
 
+/// Reasoning mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningMode {
+    /// Standard variant.
     Standard,
+    /// Pro variant.
     Pro,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningMode {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Standard => "standard",
@@ -134,16 +120,22 @@ impl<'de> Deserialize<'de> for ReasoningMode {
     }
 }
 
+/// Reasoning context.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReasoningContext {
+    /// Auto variant.
     Auto,
+    /// Current turn variant.
     CurrentTurn,
+    /// All turns variant.
     AllTurns,
+    /// Other variant.
     Other(String),
 }
 
 impl ReasoningContext {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Auto => "auto",
@@ -177,16 +169,22 @@ impl<'de> Deserialize<'de> for ReasoningContext {
     }
 }
 
+/// Text verbosity.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TextVerbosity {
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
+    /// Other variant.
     Other(String),
 }
 
 impl TextVerbosity {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Low => "low",
@@ -220,76 +218,30 @@ impl<'de> Deserialize<'de> for TextVerbosity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum ServiceTier {
-    Auto,
-    Default,
-    Flex,
-    Priority,
-    Scale,
-    Fast,
-    Ultrafast,
-    Other(String),
-}
+pub use crate::schema::options::ServiceTier;
 
-impl ServiceTier {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Auto => "auto",
-            Self::Default => "default",
-            Self::Flex => "flex",
-            Self::Priority => "priority",
-            Self::Scale => "scale",
-            Self::Fast => "fast",
-            Self::Ultrafast => "ultrafast",
-            Self::Other(s) => s,
-        }
-    }
-}
-
-impl From<&str> for ServiceTier {
-    fn from(s: &str) -> Self {
-        match s {
-            "auto" => Self::Auto,
-            "default" => Self::Default,
-            "flex" => Self::Flex,
-            "priority" => Self::Priority,
-            "scale" => Self::Scale,
-            "fast" => Self::Fast,
-            "ultrafast" => Self::Ultrafast,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-}
-
-impl Serialize for ServiceTier {
-    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for ServiceTier {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        String::deserialize(d).map(|s| Self::from(s.as_str()))
-    }
-}
-
+/// Truncation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Truncation {
+    /// Auto variant.
     Auto,
+    /// Disabled variant.
     Disabled,
 }
 
+/// Allowed tools.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowedTools {
+    /// Tool names.
     #[serde(rename = "toolNames")]
     pub tool_names: Vec<String>,
+    /// Mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
 
+/// Typed provider options for stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamOptions {
     #[serde(
@@ -297,12 +249,14 @@ pub struct StreamOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Include obfuscation.
     pub include_obfuscation: Option<bool>,
 }
 
 /// In-band automatic compaction entry (`contextManagement` native option).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextManagementEntry {
+    /// Discriminator identifying the item kind.
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(
@@ -310,10 +264,12 @@ pub struct ContextManagementEntry {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Compact threshold.
     pub compact_threshold: Option<u64>,
 }
 
 impl ContextManagementEntry {
+    /// Compaction.
     pub fn compaction(compact_threshold: Option<u64>) -> Self {
         Self {
             kind: "compaction".into(),
@@ -322,11 +278,14 @@ impl ContextManagementEntry {
     }
 }
 
-/// Typed OpenAI Responses native options with unknown pass-through via `extra`.
+/// Typed OpenAI Responses options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiResponsesOptions {
+    /// Store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, String>>,
     #[serde(
@@ -334,43 +293,51 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Safety identifier.
     pub safety_identifier: Option<String>,
     #[serde(
         rename = "streamOptions",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream options.
     pub stream_options: Option<StreamOptions>,
     #[serde(
         rename = "topLogprobs",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Top logprobs.
     pub top_logprobs: Option<u64>,
     #[serde(
         rename = "reasoningEffort",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning effort.
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(
         rename = "reasoningSummary",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning summary.
     pub reasoning_summary: Option<String>,
     #[serde(
         rename = "reasoningMode",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning mode.
     pub reasoning_mode: Option<ReasoningMode>,
     #[serde(
         rename = "reasoningContext",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Reasoning context.
     pub reasoning_context: Option<ReasoningContext>,
+    /// Include.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
     #[serde(
@@ -378,13 +345,16 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Text verbosity.
     pub text_verbosity: Option<TextVerbosity>,
     #[serde(
         rename = "serviceTier",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Service tier.
     pub service_tier: Option<ServiceTier>,
+    /// Truncation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncation: Option<Truncation>,
     #[serde(
@@ -392,103 +362,119 @@ pub struct OpenAiResponsesOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Allowed tools.
     pub allowed_tools: Option<AllowedTools>,
     #[serde(
         rename = "maxToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Max tool calls.
     pub max_tool_calls: Option<u64>,
     #[serde(
         rename = "parallelToolCalls",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Parallel tool calls.
     pub parallel_tool_calls: Option<bool>,
     #[serde(
         rename = "contextManagement",
         default,
         skip_serializing_if = "Option::is_none"
     )]
+    /// Context management.
     pub context_management: Option<Vec<ContextManagementEntry>>,
-    /// Unknown provider-native options pass through unchanged to the wire body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl OpenAiResponsesOptions {
+    /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
         self
     }
 
+    /// Number of top token log-probabilities to return per position.
+    pub fn top_logprobs(mut self, top_logprobs: u64) -> Self {
+        self.top_logprobs = Some(top_logprobs);
+        self
+    }
+
+    /// Set reasoning effort.
     pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
         self.reasoning_effort = Some(effort.into());
         self
     }
 
+    /// Set reasoning summary.
     pub fn reasoning_summary(mut self, summary: impl Into<String>) -> Self {
         self.reasoning_summary = Some(summary.into());
         self
     }
 
+    /// Set reasoning mode.
     pub fn reasoning_mode(mut self, mode: ReasoningMode) -> Self {
         self.reasoning_mode = Some(mode);
         self
     }
 
+    /// Set reasoning context.
     pub fn reasoning_context(mut self, ctx: ReasoningContext) -> Self {
         self.reasoning_context = Some(ctx);
         self
     }
 
+    /// Set include.
     pub fn include(mut self, items: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.include = Some(items.into_iter().map(Into::into).collect());
         self
     }
 
+    /// Set text verbosity.
     pub fn text_verbosity(mut self, verbosity: TextVerbosity) -> Self {
         self.text_verbosity = Some(verbosity);
         self
     }
 
-    pub fn service_tier(mut self, tier: ServiceTier) -> Self {
-        self.service_tier = Some(tier);
+    /// Set OpenAI Responses service tier.
+    pub fn service_tier(mut self, tier: impl Into<ServiceTier>) -> Self {
+        self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set truncation.
     pub fn truncation(mut self, truncation: Truncation) -> Self {
         self.truncation = Some(truncation);
         self
     }
 
+    /// Set allowed tools.
     pub fn allowed_tools(mut self, allowed: AllowedTools) -> Self {
         self.allowed_tools = Some(allowed);
         self
     }
 
+    /// Set max tool calls.
     pub fn max_tool_calls(mut self, max: u64) -> Self {
         self.max_tool_calls = Some(max);
         self
     }
 
+    /// Set parallel tool calls.
     pub fn parallel_tool_calls(mut self, parallel: bool) -> Self {
         self.parallel_tool_calls = Some(parallel);
         self
     }
 
+    /// Set stream options.
     pub fn stream_options(mut self, stream_options: StreamOptions) -> Self {
         self.stream_options = Some(stream_options);
         self
     }
 
+    /// Set context management.
     pub fn context_management(mut self, entries: Vec<ContextManagementEntry>) -> Self {
         self.context_management = Some(entries);
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -521,10 +507,6 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENAI_RESPONSES_NATIVE_KEYS
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {
@@ -828,10 +810,7 @@ fn lower_function_tool(protocol_name: &str, tool: &ToolDefinition) -> Result<Val
         "description".into(),
         Value::String(tool.description.clone()),
     );
-    obj.insert(
-        "parameters".into(),
-        Value::Object(tool.input_schema.clone()),
-    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
     obj.insert("strict".into(), Value::Bool(false));
     if tool.is_async == Some(true) {
         obj.insert("async".into(), Value::Bool(true));
@@ -957,6 +936,20 @@ fn validate_openai_image_tool(native: &Map<String, Value>) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
+fn native_video_read_tool_input(tool: &ToolDefinition) -> Option<&Map<String, Value>> {
+    let openai = tool.native.as_ref()?.get("openai")?.as_object()?;
+    (openai.get("type").and_then(Value::as_str) == Some("video_read")).then_some(openai)
+}
+
+fn validate_openai_video_read_tool(native: &Map<String, Value>) -> Result<Value> {
+    if native.get("execution").and_then(Value::as_str) != Some("server") {
+        return Err(AiError::invalid_request(
+            "OpenAI Responses video_read tool supports only server execution",
+        ));
+    }
+    Ok(json!({ "type": "video_read", "execution": "server" }))
+}
+
 fn native_image_tool_input(tool: &ToolDefinition) -> Option<&Map<String, Value>> {
     let openai = tool.native.as_ref()?.get("openai")?.as_object()?;
     if openai.get("type").and_then(Value::as_str) == Some("image_generation") {
@@ -972,6 +965,9 @@ pub(crate) fn lower_openai_tool_entry(
 ) -> Result<Value> {
     match entry {
         ToolEntry::Tool(def) => {
+            if let Some(video) = native_video_read_tool_input(def) {
+                return validate_openai_video_read_tool(video);
+            }
             if let Some(img) = native_image_tool_input(def) {
                 return validate_openai_image_tool(img);
             }
@@ -1110,7 +1106,26 @@ fn part_phase(native: Option<&NativeMetadata>, key: &str) -> Option<Option<Messa
         .map(Some)
 }
 
-fn lower_media(part: &MediaPart, key: &str, protocol_name: &str) -> Result<Value> {
+fn lower_media(
+    part: &MediaPart,
+    key: &str,
+    protocol_name: &str,
+    video_ref_provider: Option<&str>,
+) -> Result<Value> {
+    // A video uploaded through the Files API goes as a reference the `video_read` tool reads.
+    if part
+        .media
+        .media_type
+        .to_ascii_lowercase()
+        .starts_with("video/")
+        && let Some(file_id) = video_ref_provider.and_then(|p| part.media.provider_ref_id(p))
+    {
+        return Ok(json!({
+            "type": "input_video_reference",
+            "execution": "server",
+            "file_id": file_id,
+        }));
+    }
     let detail = if let Some(raw) = part
         .native
         .as_ref()
@@ -1128,6 +1143,24 @@ fn lower_media(part: &MediaPart, key: &str, protocol_name: &str) -> Result<Value
     };
 
     let mime = part.media.media_type.to_ascii_lowercase();
+    // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
+    if mime.starts_with("audio/")
+        && let Some(inline) = part.media.inline()
+    {
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("input_audio".into()));
+        obj.insert("audio_url".into(), Value::String(inline.data_url));
+        if mime == "audio/pcm" {
+            let mut format = Map::new();
+            format.insert("type".into(), Value::String("audio/pcm".into()));
+            if let Some(rate) = part.media.info().and_then(|info| info.sample_rate) {
+                format.insert("sample_rate".into(), json!(rate));
+            }
+            obj.insert("format".into(), Value::Object(format));
+        }
+        return Ok(Value::Object(obj));
+    }
+
     let is_url = matches!(part.media.source, MediaSource::Url { .. });
     let location = part.media.wire_url().ok_or_else(|| {
         AiError::invalid_request(format!(
@@ -1186,12 +1219,12 @@ fn tool_file_to_media_part(
         if let Some(parsed) = MediaAsset::parse_data_url(u) {
             parsed
         } else {
-            MediaAsset::url(u, mime)
+            MediaAsset::from_url(u).media_type(mime)
         }
     } else if let Some(d) = data {
-        MediaAsset::base64(d, mime)
+        MediaAsset::from_base64(d, mime)
     } else {
-        MediaAsset::base64("", mime)
+        MediaAsset::from_base64("", mime)
     };
     let mut part = MediaPart::new(asset);
     if let Some(f) = filename {
@@ -1204,6 +1237,7 @@ fn lower_tool_result_content_item(
     item: &ToolResultContentPart,
     key: &str,
     protocol_name: &str,
+    video_ref_provider: Option<&str>,
 ) -> Result<Value> {
     match item {
         ToolResultContentPart::Text { text } => Ok(json!({
@@ -1218,7 +1252,7 @@ fn lower_tool_result_content_item(
         } => {
             let media_part =
                 tool_file_to_media_part(uri.as_deref(), data.as_deref(), mime, filename.as_deref());
-            lower_media(&media_part, key, protocol_name)
+            lower_media(&media_part, key, protocol_name, video_ref_provider)
         }
     }
 }
@@ -1227,12 +1261,18 @@ fn lower_tool_result_output(
     part: &ToolResultPart,
     key: &str,
     protocol_name: &str,
+    video_ref_provider: Option<&str>,
 ) -> Result<Value> {
     match &part.result {
         ToolResultValue::Content { value } => {
             let mut items = Vec::with_capacity(value.len());
             for item in value {
-                items.push(lower_tool_result_content_item(item, key, protocol_name)?);
+                items.push(lower_tool_result_content_item(
+                    item,
+                    key,
+                    protocol_name,
+                    video_ref_provider,
+                )?);
             }
             Ok(Value::Array(items))
         }
@@ -1295,23 +1335,14 @@ fn is_openai_hosted_tool_item(value: &Value) -> bool {
     if obj.get("id").and_then(Value::as_str).is_none() {
         return false;
     }
-    matches!(
-        ty,
-        "computer_call" | "web_search_preview_call" | "image_generation_call"
-    )
-}
-
-fn rejects_pending_commentary(request: &Request) -> bool {
-    if request.model.provider() == "meta" {
-        return true;
+    match ty {
+        "computer_call" | "web_search_preview_call" | "image_generation_call" => true,
+        "video_metadata_call"
+        | "video_metadata_call_output"
+        | "video_read_call"
+        | "video_read_call_output" => obj.get("call_id").and_then(Value::as_str).is_some(),
+        _ => false,
     }
-    let tail = request
-        .model
-        .id()
-        .rsplit('/')
-        .next()
-        .unwrap_or(request.model.id());
-    tail.to_ascii_lowercase().starts_with("muse-")
 }
 
 struct ToolChangeLoweringState<'a> {
@@ -1405,7 +1436,8 @@ pub(crate) fn lower_conversation(
     }
 
     let key = request.model.metadata_key();
-    let pending_commentary_rejected = rejects_pending_commentary(request);
+    let video_ref_provider = is_openai.then(|| request.model.provider().as_ref());
+    let pending_commentary_rejected = crate::protocols::shared::served_by_meta(request);
     let async_enabled = is_openai && request.model.capabilities().async_tools();
     let running_calls: HashSet<&str> = request
         .messages
@@ -1477,7 +1509,7 @@ pub(crate) fn lower_conversation(
                             content.push(json!({ "type": "input_text", "text": t.text }));
                         }
                         UserContentPart::Media(m) => {
-                            content.push(lower_media(m, key, protocol_name)?);
+                            content.push(lower_media(m, key, protocol_name, video_ref_provider)?);
                         }
                     }
                 }
@@ -1577,8 +1609,7 @@ pub(crate) fn lower_conversation(
                                 .provider
                                 .as_deref()
                                 .is_some_and(|p| p == request.model.provider());
-                            let Some(encrypted) =
-                                cp.encrypted.as_deref().filter(|_| provider_matches)
+                            let Some(encrypted) = cp.encrypted_data().filter(|_| provider_matches)
                             else {
                                 return Err(AiError::invalid_request(
                                     "Compaction state must be replayed to its originating provider and API",
@@ -1677,6 +1708,7 @@ pub(crate) fn lower_conversation(
                                             item,
                                             key,
                                             protocol_name,
+                                            video_ref_provider,
                                         )?);
                                     }
                                     items
@@ -1697,7 +1729,7 @@ pub(crate) fn lower_conversation(
                             input.push(json!({
                                 "type": "message",
                                 "role": "user",
-                                "content": [lower_media(m, key, protocol_name)?],
+                                "content": [lower_media(m, key, protocol_name, video_ref_provider)?],
                             }));
                         }
                         AssistantContentPart::ToolResult(_) | AssistantContentPart::Effort(_) => {
@@ -1715,7 +1747,8 @@ pub(crate) fn lower_conversation(
                         continue;
                     }
                     let is_custom = part.namespace.is_none() && custom.contains_key(&part.name);
-                    let output = lower_tool_result_output(part, key, protocol_name)?;
+                    let output =
+                        lower_tool_result_output(part, key, protocol_name, video_ref_provider)?;
                     input.push(json!({
                         "type": if is_custom { "custom_tool_call_output" } else { "function_call_output" },
                         "call_id": part.id,
@@ -1868,7 +1901,7 @@ pub(crate) fn insert_generation_fields(
         request
             .tool_choice
             .as_ref()
-            .and_then(ToolChoice::disable_parallel_tool_use)
+            .and_then(ToolChoice::parallel_tool_use_disabled)
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -1916,7 +1949,11 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
 
     let conversation = lower_conversation(&updated_req, true, !head_items.is_empty(), &custom)?;
     let mut input = head_items;
-    input.extend(conversation);
+    if crate::protocols::shared::served_by_meta(request) {
+        input.extend(crate::protocols::shared::attach_tool_media(conversation));
+    } else {
+        input.extend(conversation);
+    }
 
     let mut body = Map::new();
     body.insert(
@@ -1925,13 +1962,12 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
     );
     body.insert("input".into(), Value::Array(input));
     insert_generation_fields(&mut body, &updated_req, &options, true, true);
-    apply_openai_request_ttl(
-        updated_req
-            .cache
-            .as_ref()
-            .and_then(crate::schema::options::CachePolicy::ttl),
-        &mut body,
-    );
+    let ttl = updated_req
+        .cache
+        .as_ref()
+        .and_then(crate::schema::options::CachePolicy::ttl)
+        .map(crate::schema::options::format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut body);
 
     if let Some(edits) = management {
         body.insert("context_management".into(), Value::Array(edits));
@@ -1967,7 +2003,7 @@ enum SummaryStatus {
 struct ReasoningStreamItem {
     encrypted_content: Option<String>,
     summary_parts: BTreeMap<u64, SummaryStatus>,
-    delta_indexes: HashSet<u64>,
+    text: ReasoningText,
 }
 
 struct PendingTool {
@@ -2237,8 +2273,8 @@ impl ResponsesParser {
         if index == 0 {
             return;
         }
-        let (encrypted, to_close): (Option<String>, Vec<u64>) = {
-            let Some(item) = self.reasoning_items.get(item_id) else {
+        let (encrypted, to_close, mut correction) = {
+            let Some(item) = self.reasoning_items.get_mut(item_id) else {
                 return;
             };
             if item.summary_parts.contains_key(&index) {
@@ -2250,13 +2286,18 @@ impl ResponsesParser {
                 .filter(|(_, st)| **st != SummaryStatus::Concluded)
                 .map(|(k, _)| *k)
                 .collect();
-            (item.encrypted_content.clone(), open)
+            (item.encrypted_content.clone(), open, item.text.split())
         };
         for prev_idx in &to_close {
             let mut m = Map::new();
             m.insert("itemId".into(), Value::String(item_id.to_owned()));
             let meta = self.native_meta(m);
-            self.reasoning_end(events, &format!("{item_id}:{prev_idx}"), Some(meta), None);
+            self.reasoning_end(
+                events,
+                &format!("{item_id}:{prev_idx}"),
+                Some(meta),
+                correction.take(),
+            );
         }
         let mut m = Map::new();
         m.insert("itemId".into(), Value::String(item_id.to_owned()));
@@ -2276,51 +2317,29 @@ impl ResponsesParser {
         }
     }
 
-    fn on_reasoning_delta(
+    fn on_reasoning_text(
         &mut self,
-        events: &mut Vec<StreamEvent>,
         item_id: &str,
-        delta: &str,
-        summary_index: u64,
-    ) {
-        if delta.is_empty() {
-            return;
-        }
-        let concluded = match self.reasoning_items.get(item_id) {
-            Some(item) => item.summary_parts.get(&summary_index) == Some(&SummaryStatus::Concluded),
-            None => return,
-        };
-        if concluded {
-            return;
-        }
-        self.start_reasoning_summary_part(events, item_id, summary_index);
-        if !self.reasoning_items.contains_key(item_id) {
-            return;
-        }
-        self.reasoning_delta(events, &format!("{item_id}:{summary_index}"), delta);
-        if let Some(item) = self.reasoning_items.get_mut(item_id) {
-            item.delta_indexes.insert(summary_index);
-        }
-    }
-
-    fn on_reasoning_done(
-        &mut self,
+        channel: Channel,
+        text: &str,
+        done: bool,
         events: &mut Vec<StreamEvent>,
-        item_id: &str,
-        text: Option<&str>,
-        summary_index: u64,
     ) {
-        let Some(text) = text else {
-            return;
-        };
-        let already_streamed = match self.reasoning_items.get(item_id) {
-            Some(item) => item.delta_indexes.contains(&summary_index),
-            None => return,
-        };
-        if already_streamed {
+        let index = channel.fragment();
+        if text.is_empty() && !(done && matches!(channel, Channel::Raw(_))) {
             return;
         }
-        self.on_reasoning_delta(events, item_id, text, summary_index);
+        self.start_reasoning_summary_part(events, item_id, index);
+        let Some(item) = self.reasoning_items.get_mut(item_id) else {
+            return;
+        };
+        if item.summary_parts.get(&index) == Some(&SummaryStatus::Concluded)
+            || !item.text.push(channel, text, done)
+            || text.is_empty()
+        {
+            return;
+        }
+        self.reasoning_delta(events, &format!("{item_id}:{index}"), text);
     }
 
     fn call_metadata(&self, item_id: &str, is_custom: bool, is_async: bool) -> NativeMetadata {
@@ -2419,7 +2438,7 @@ impl ResponsesParser {
                     ReasoningStreamItem {
                         encrypted_content: encrypted,
                         summary_parts,
-                        delta_indexes: HashSet::new(),
+                        text: ReasoningText::default(),
                     },
                 );
             }
@@ -2645,8 +2664,44 @@ impl ResponsesParser {
                 item.get("action").cloned().unwrap_or_else(|| json!({})),
             ),
             "image_generation_call" if self.is_openai => ("image_generation", json!({})),
+            // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and
+            // audio included, because a stateless follow-up must replay them unchanged after the video reference.
+            "video_metadata_call" | "video_read_call" if self.is_openai => (
+                "video_read",
+                Value::Object(
+                    item.iter()
+                        .filter(|(k, _)| *k != "id" && *k != "type")
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
+                ),
+            ),
+            "video_metadata_call_output" | "video_read_call_output" if self.is_openai => (
+                "video_read",
+                json!({ "call_id": item.get("call_id").cloned().unwrap_or(Value::Null) }),
+            ),
             _ => return Ok(false),
         };
+
+        if item_type == "image_generation_call" {
+            if let Some(raw_res) = item.get("result")
+                && !raw_res.is_null()
+                && !raw_res.is_string()
+            {
+                return Err(self.event_err(
+                    "OpenAI Responses returned a malformed image_generation_call item",
+                    None,
+                ));
+            }
+            if let Some(raw_fmt) = item.get("output_format")
+                && !raw_fmt.is_null()
+                && !raw_fmt.is_string()
+            {
+                return Err(self.event_err(
+                    "OpenAI Responses returned a malformed image_generation_call item",
+                    None,
+                ));
+            }
+        }
 
         let result_value = if item_type == "image_generation_call"
             && let Some(b64) = item
@@ -2670,7 +2725,7 @@ impl ResponsesParser {
                 }],
             }
         } else if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
-            ToolResultValue::Error { value: err.clone() }
+            ToolResultValue::error_from_value(err.clone())
         } else {
             let mut full = item.clone();
             full.insert("id".into(), Value::String(item_id.to_owned()));
@@ -2896,7 +2951,11 @@ impl ResponsesParser {
                 } else {
                     None
                 };
-                let item_text = summary_joined.or(content_joined);
+                let item_text =
+                    summary_joined.or_else(|| match self.reasoning_items.get(&item_id) {
+                        Some(item) => item.text.finish(content_joined),
+                        None => content_joined,
+                    });
 
                 if let Some(rs_item) = self.reasoning_items.remove(&item_id) {
                     let count = rs_item.summary_parts.len();
@@ -2907,9 +2966,12 @@ impl ResponsesParser {
                         let final_text = if count == 1 {
                             item_text.clone()
                         } else {
-                            summary_entries.get(idx as usize).and_then(Clone::clone)
-                        }
-                        .filter(|s| !s.is_empty());
+                            summary_entries
+                                .get(idx as usize)
+                                .and_then(Clone::clone)
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| rs_item.text.finish(None))
+                        };
                         self.reasoning_end(
                             events,
                             &format!("{item_id}:{idx}"),
@@ -2981,9 +3043,13 @@ impl ResponsesParser {
         // Close any still-open reasoning and text blocks.
         let open_rs = std::mem::take(&mut self.open_reasoning);
         for id in open_rs {
+            let text = id
+                .rsplit_once(':')
+                .and_then(|(key, _)| self.reasoning_items.get(key))
+                .and_then(|item| item.text.finish(None));
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id,
-                text: None,
+                text,
                 native: None,
             }));
         }
@@ -3094,6 +3160,8 @@ impl ResponsesParser {
             output_index: Option<u64>,
             #[serde(default)]
             summary_index: Option<u64>,
+            #[serde(default)]
+            content_index: Option<u64>,
             #[serde(default, borrow)]
             delta: Option<Cow<'a, str>>,
         }
@@ -3138,26 +3206,16 @@ impl ResponsesParser {
                     self.on_output_text_delta(&mut events, &item_id, delta);
                 }
             }
-            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta" => {
                 if let Some(delta) = frame.delta.as_deref() {
-                    self.on_reasoning_delta(
-                        &mut events,
-                        &item_id,
-                        delta,
-                        frame.summary_index.unwrap_or(0),
-                    );
-                }
-            }
-            "response.reasoning_text.delta" => {
-                if self.is_openai
-                    && let Some(delta) = frame.delta.as_deref()
-                {
-                    self.on_reasoning_delta(
-                        &mut events,
-                        &item_id,
-                        delta,
-                        frame.summary_index.unwrap_or(0),
-                    );
+                    let channel = if event_type == "response.reasoning_text.delta" {
+                        Channel::Raw(frame.content_index.unwrap_or(0))
+                    } else {
+                        Channel::Summary(frame.summary_index.unwrap_or(0))
+                    };
+                    self.on_reasoning_text(&item_id, channel, delta, false, &mut events);
                 }
             }
             "response.function_call_arguments.delta" => {
@@ -3310,37 +3368,10 @@ impl ResponsesParser {
                 }
                 self.on_output_text_done(&mut events, &item_id, Some(refusal));
             }
-            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
-                let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
-                    self.event_err(
-                        format!("{event_type} is missing item_id"),
-                        Some(raw_frame.to_owned()),
-                    )
-                })?;
-                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
-                    let idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    self.on_reasoning_delta(&mut events, &item_id, delta, idx);
-                }
-            }
-            "response.reasoning_text.delta" if self.is_openai => {
-                let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
-                    self.event_err(
-                        "response.reasoning_text.delta is missing item_id",
-                        Some(raw_frame.to_owned()),
-                    )
-                })?;
-                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
-                    let idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    self.on_reasoning_delta(&mut events, &item_id, delta, idx);
-                }
-            }
-            "response.reasoning.done"
+            "response.reasoning.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning.done"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_text.done" => {
                 let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
@@ -3349,12 +3380,14 @@ impl ResponsesParser {
                         Some(raw_frame.to_owned()),
                     )
                 })?;
-                let text = obj.get("text").and_then(Value::as_str);
-                let idx = obj
-                    .get("summary_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                self.on_reasoning_done(&mut events, &item_id, text, idx);
+                let done = event_type.ends_with(".done");
+                if let Some(text) = obj
+                    .get(if done { "text" } else { "delta" })
+                    .and_then(Value::as_str)
+                {
+                    let channel = Channel::from_event(&event_type, &obj);
+                    self.on_reasoning_text(&item_id, channel, text, done, &mut events);
+                }
             }
             "response.reasoning_summary_part.added" => {
                 let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
@@ -3618,17 +3651,18 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         && status.is_none();
 
     if is_bare_error {
-        return AiError::new(AiErrorReason::Provider {
+        return AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
             message,
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        });
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None));
     }
 
-    AiError::new(classify_provider_failure(ProviderFailureInput {
+    classify_provider_failure(ProviderFailureInput {
         message,
         status,
         raw_body: Some(body.to_owned()),
@@ -3636,7 +3670,7 @@ pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &
         http: None,
         retry_after_ms: None,
         rate_limit: None,
-    }))
+    })
 }
 
 fn decode_sse_stream(
@@ -3679,14 +3713,13 @@ fn decode_sse_stream(
                     None => {
                         ended = true;
                         if !parser.is_finished() {
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (sse, parser, pending, ended)));
                         }
                         return None;
@@ -3699,7 +3732,7 @@ fn decode_sse_stream(
     EventStream::new(stream)
 }
 
-fn decode_ws_frame_stream(
+pub(crate) fn decode_ws_frame_stream(
     request: &Request,
     execution: WebSocketChannelExecution,
     is_openai: bool,
@@ -3755,14 +3788,13 @@ fn decode_ws_frame_stream(
                         ended = true;
                         if !parser.is_finished() {
                             commit.take();
-                            let err = AiError::new(AiErrorReason::Provider {
-                                message: "The provider response ended unexpectedly.".into(),
-                                body: None,
-                                http: None,
-                                code: None,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            });
+                            let err = AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                "The provider response ended unexpectedly.",
+                            );
                             return Some((Err(err), (frames, parser, pending, commit, ended)));
                         }
                         if let Some(c) = commit.take() {
@@ -4119,22 +4151,23 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
 
 fn rejected_observation(error: AiError, recovery: NetworkRecovery) -> ChannelObservation {
     let message = error.message().to_owned();
-    let body = error.reason().body().map(str::to_owned);
-    let http = error.reason().http().cloned();
+    let body = error.body().map(str::to_owned);
+    let http = error.http().cloned();
     ChannelObservation::Rejected {
         recovery,
-        error: AiError::new(AiErrorReason::Network {
+        error: AiError::new(
+            AiErrorReason::Network {
+                transport: TransportType::Websocket,
+                operation: TransportOperation::Read,
+                url: None,
+                phase: Some(NetworkPhase::Receive),
+                delivery: Some(NetworkDelivery::Rejected),
+                recovery: Some(recovery),
+            },
             message,
-            body,
-            http,
-            code: None,
-            transport: TransportType::Websocket,
-            operation: TransportOperation::Read,
-            url: None,
-            phase: Some(NetworkPhase::Receive),
-            delivery: Some(NetworkDelivery::Rejected),
-            recovery: Some(recovery),
-        }),
+        )
+        .with_body(body)
+        .with_http(http),
     }
 }
 
@@ -4422,5 +4455,36 @@ mod ws_driver_unit_tests {
         let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
         let c6 = d6.create(Some(&cp)).unwrap();
         assert_eq!(c6.mode, ChannelMode::Full);
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod audio_unit_tests {
+    use serde_json::json;
+
+    use crate::schema::media::{MediaAsset, MediaInfo};
+    use crate::schema::messages::MediaPart;
+
+    #[test]
+    fn lowers_inline_audio_as_input_audio() {
+        let wav = MediaPart::new(MediaAsset::from_base64("UklGRg==", "audio/wav"));
+        assert_eq!(
+            super::lower_media(&wav, "openai", "OpenAI Responses", None).unwrap(),
+            json!({ "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" })
+        );
+        let pcm = MediaPart::new(MediaAsset::from_base64("AAECAw==", "audio/pcm").with_info(
+            MediaInfo {
+                sample_rate: Some(16000),
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            super::lower_media(&pcm, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_audio",
+                "audio_url": "data:audio/pcm;base64,AAECAw==",
+                "format": { "type": "audio/pcm", "sample_rate": 16000 }
+            })
+        );
     }
 }

@@ -8,14 +8,14 @@ mod example {
     pub async fn run(client: &Client) -> Result<String> {
         // #region zai
         // Standard Z.AI reads `ZAI_API_KEY` and defaults to Chat Completions.
-        let standard = zai::provider().api_key(Secret::new("fixture"));
+        let standard = zai::Zai::from_env().api_key(Secret::new("fixture"));
         let model = standard.model("glm-5.3");
 
         // Z.AI Coding Plan uses dedicated coding endpoints and also serves Messages and Responses.
-        let coding = zai_coding_plan::provider().api_key(Secret::new("fixture"));
+        let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key(Secret::new("fixture"));
         let _coding_chat = coding.model("glm-5.3");
-        let _coding_messages = zai_coding_plan::messages_model(&coding, "glm-5.3");
-        let _coding_responses = zai_coding_plan::responses_model(&coding, "glm-5.3");
+        let _coding_messages = coding.messages("glm-5.3");
+        let _coding_responses = coding.responses("glm-5.3");
 
         let answer = client
             .text(
@@ -23,7 +23,7 @@ mod example {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;

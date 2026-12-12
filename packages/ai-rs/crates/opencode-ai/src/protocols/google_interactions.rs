@@ -52,15 +52,6 @@ const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "previousInteractionId",
-    "store",
-    "thinkingLevel",
-    "thinkingSummaries",
-    "serviceTier",
-    "safetySettings",
-];
-
 const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -74,62 +65,67 @@ const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
-/// Typed provider-native options for Google Interactions; unknown keys pass through unchanged.
+/// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsOptions {
     #[serde(
         rename = "previousInteractionId",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Previous interaction ID.
     pub previous_interaction_id: Option<String>,
+    /// Store.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<bool>,
+    /// Thinking level.
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
+    /// Thinking summaries.
     #[serde(rename = "thinkingSummaries", skip_serializing_if = "Option::is_none")]
     pub thinking_summaries: Option<String>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Safety settings.
     #[serde(rename = "safetySettings", skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
-    /// Unknown provider-native keys pass through unchanged to the top-level request body.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl GoogleInteractionsOptions {
+    /// Set previous interaction ID.
     pub fn previous_interaction_id(mut self, id: impl Into<String>) -> Self {
         self.previous_interaction_id = Some(id.into());
         self
     }
 
+    /// Set store.
     pub fn store(mut self, store: bool) -> Self {
         self.store = Some(store);
         self
     }
 
+    /// Set thinking level.
     pub fn thinking_level(mut self, level: impl Into<String>) -> Self {
         self.thinking_level = Some(level.into());
         self
     }
 
+    /// Set thinking summaries.
     pub fn thinking_summaries(mut self, summaries: impl Into<String>) -> Self {
         self.thinking_summaries = Some(summaries.into());
         self
     }
 
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Google Interactions service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set safety settings.
     pub fn safety_settings(mut self, settings: impl IntoIterator<Item = SafetySetting>) -> Self {
         self.safety_settings = Some(settings.into_iter().collect());
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -158,10 +154,6 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 
     fn path(&self) -> &'static str {
         "/interactions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
@@ -632,7 +624,7 @@ pub(crate) fn execute_interactions_stream(
                         .hop
                         .dropped
                         .as_ref()
-                        .and_then(|e| e.reason().http().cloned())
+                        .and_then(|e| e.http().cloned())
                         .or_else(|| {
                             if new_token {
                                 None
@@ -647,14 +639,15 @@ pub(crate) fn execute_interactions_stream(
                     if reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
                         if let Some(msg) = last_error_message {
                             let code = reported_code(None, last_error_http.as_ref());
-                            return Err(AiError::new(AiErrorReason::Provider {
-                                message: msg,
-                                body: None,
-                                http: last_error_http,
-                                code,
-                                problem: ProviderProblem::IncompleteStream,
-                                retry_after_ms: None,
-                            }));
+                            return Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                msg,
+                            )
+                            .with_http(last_error_http)
+                            .with_code(code));
                         }
                         return Ok(false);
                     }
@@ -712,13 +705,13 @@ pub(crate) fn execute_interactions_stream(
                     return Err(err);
                 }
                 if drv.hop.terminal && needs_continuation && drv.hop.token.is_none() {
-                    return Err(AiError::new(AiErrorReason::InvalidOutput {
-                        message: "Google Interactions continued without a token".into(),
-                        body: None,
-                        http: Some(drv.parser.http.clone()),
-                        code: None,
-                        route: Some(drv.parser.route.clone()),
-                    }));
+                    return Err(AiError::new(
+                        AiErrorReason::InvalidOutput {
+                            route: Some(drv.parser.route.clone()),
+                        },
+                        "Google Interactions continued without a token",
+                    )
+                    .with_http(Some(drv.parser.http.clone())));
                 }
                 Ok(false)
             }
@@ -1580,37 +1573,42 @@ fn parse_delta(value: &Value) -> std::result::Result<WireDelta, ()> {
 
 fn invalid_stream_event(route: &str, body: Option<String>, http: Option<HttpContext>) -> AiError {
     let code = reported_code(body.as_deref(), http.as_ref());
-    AiError::new(AiErrorReason::InvalidOutput {
-        message: format!("Invalid {route} stream event"),
-        body,
-        http,
-        code,
-        route: Some(ADAPTER.to_owned()),
-    })
+    AiError::new(
+        AiErrorReason::InvalidOutput {
+            route: Some(ADAPTER.to_owned()),
+        },
+        format!("Invalid {route} stream event"),
+    )
+    .with_body(body)
+    .with_http(http)
+    .with_code(code)
 }
 
 fn incomplete_stream_error(body: Option<String>, http: Option<HttpContext>) -> AiError {
     let code = reported_code(body.as_deref(), http.as_ref());
-    AiError::new(AiErrorReason::Provider {
-        message: "The provider response ended unexpectedly.".into(),
-        body,
-        http,
-        code,
-        problem: ProviderProblem::IncompleteStream,
-        retry_after_ms: None,
-    })
+    AiError::new(
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            retry_after: None,
+        },
+        "The provider response ended unexpectedly.",
+    )
+    .with_body(body)
+    .with_http(http)
+    .with_code(code)
 }
 
-fn failure_reason(
+fn failure_error(
     route: &str,
     code_str: Option<&str>,
     message: String,
     data: Option<Value>,
     raw_body: String,
     http: Option<HttpContext>,
-) -> AiErrorReason {
+) -> AiError {
     let normalized = code_str.map(|c| c.trim().to_ascii_uppercase().replace('-', "_"));
     if let Some(norm) = normalized.as_deref() {
+        let reported = reported_code(Some(&raw_body), http.as_ref());
         if matches!(
             norm,
             "MALFORMED_FUNCTION_CALL"
@@ -1618,34 +1616,36 @@ fn failure_reason(
                 | "UNEXPECTED_TOOL_CALL"
                 | "MALFORMED_RESPONSE"
         ) {
-            return AiErrorReason::Provider {
+            return AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
                 message,
-                code: reported_code(Some(&raw_body), http.as_ref()),
-                body: Some(raw_body),
-                http,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            };
+            )
+            .with_code(reported)
+            .with_body(Some(raw_body))
+            .with_http(http);
         }
         if matches!(
             norm,
             "MISSING_THOUGHT_SIGNATURE" | "TOO_MANY_TOOL_CALLS" | "NO_IMAGE"
         ) {
-            return AiErrorReason::InvalidOutput {
+            return AiError::new(
+                AiErrorReason::InvalidOutput {
+                    route: Some(route.to_owned()),
+                },
                 message,
-                code: reported_code(Some(&raw_body), http.as_ref()),
-                body: Some(raw_body),
-                http,
-                route: Some(route.to_owned()),
-            };
+            )
+            .with_code(reported)
+            .with_body(Some(raw_body))
+            .with_http(http);
         }
         if norm == "CONTENT_BLOCKED" || is_gemini_content_filtered(norm) {
-            return AiErrorReason::ContentFilter {
-                message,
-                code: reported_code(Some(&raw_body), http.as_ref()),
-                body: Some(raw_body),
-                http,
-            };
+            return AiError::new(AiErrorReason::ContentFilter, message)
+                .with_code(reported)
+                .with_body(Some(raw_body))
+                .with_http(http);
         }
     }
     classify_provider_failure(ProviderFailureInput {
@@ -2021,14 +2021,14 @@ impl ParserState {
                     .map(str::to_owned)
                     .or_else(|| provider_error_message(raw_str))
                     .unwrap_or_else(|| "Google Interactions stream error".to_owned());
-                Err(AiError::new(failure_reason(
+                Err(failure_error(
                     &self.route,
                     code,
                     msg,
                     err_val.clone(),
                     raw_str.to_owned(),
                     Some(self.http.clone()),
-                )))
+                ))
             }
             WireEvent::InteractionCompleted(interaction) => {
                 if interaction.status == CONTINUATION {
@@ -2057,14 +2057,14 @@ impl ParserState {
                     let data = coded
                         .map(|e| e.raw.clone())
                         .unwrap_or_else(|| interaction.raw.clone());
-                    return Err(AiError::new(failure_reason(
+                    return Err(failure_error(
                         &self.route,
                         coded.and_then(|e| e.code.as_deref()),
                         msg,
                         Some(data),
                         raw_str.to_owned(),
                         Some(self.http.clone()),
-                    )));
+                    ));
                 }
                 if !matches!(
                     interaction.status.as_str(),

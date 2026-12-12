@@ -6,11 +6,12 @@ import { GoogleInteractionsImages } from "../protocols/google-interactions-image
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
 import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
-import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
+import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIDecisions, type OptionsInput as OpenAIDecisionOptions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAIResponses } from "../protocols/openai-responses.js"
+import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
 import { SeedanceVideo } from "../protocols/seedance-video.js"
 import { SystemOne } from "../protocols/system-one.js"
@@ -47,7 +48,7 @@ export const opencode = Provider.make({
   catalog,
   apis: {
     language: [
-      OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
+      OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
       AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
       OpenAIResponses.api.with<OpenAINativeOptionsInput>({
         metadataKey: "openai",
@@ -70,6 +71,8 @@ export const opencode = Provider.make({
       SeedanceVideo.api.with({ baseURL: "https://opencode.ai/inference/byteplus/api/v3" }),
     ],
     transcription: OpenAITranscription.api,
+    // Every speech model, whoever makes it, speaks OpenAI's speech API at OpenCode's inference.
+    speech: OpenAISpeech.api,
     embedding: OpenAIEmbeddings.api.with<OpenAIEmbeddingOptions>({}),
     decision: [
       // TypeSafe's image opt-in header; text-only requests are unchanged with it.

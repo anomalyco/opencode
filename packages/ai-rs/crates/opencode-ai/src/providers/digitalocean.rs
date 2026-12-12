@@ -1,4 +1,4 @@
-//! DigitalOcean Gradient AI inference provider (`digitalocean::provider()`).
+//! DigitalOcean Gradient AI inference provider ([`DigitalOcean`]).
 //!
 //! Serves DigitalOcean Chat Completions (`"chat-completions"` with explicit cache markers and
 //! affinity) as default and stateless Open Responses (`"responses"`) via `api: "responses"`.
@@ -29,10 +29,6 @@ impl LanguageProtocol for DigitalOceanChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        openai_chat::NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -91,6 +87,35 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed DigitalOcean Gradient AI provider handle serving Chat Completions, Responses,
+    /// images, embeddings, and decisions.
+    pub struct DigitalOcean;
+}
+impl_provider_default_from_env!(DigitalOcean);
+impl_provider_language!(DigitalOcean);
+impl_provider_named_api!(
+    DigitalOcean,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a DigitalOcean Chat Completions model."
+);
+impl_provider_named_api!(
+    DigitalOcean,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a DigitalOcean stateless Open Responses model."
+);
+impl_provider_image!(DigitalOcean);
+impl_provider_embedding!(DigitalOcean);
+impl_provider_decision!(DigitalOcean);
+
+impl DigitalOcean {
+    /// Build the DigitalOcean provider reading `DIGITALOCEAN_ACCESS_TOKEN`,
+    /// `DIGITALOCEAN_API_KEY`, or `DO_INFERENCE_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

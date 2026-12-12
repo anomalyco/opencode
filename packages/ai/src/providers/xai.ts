@@ -1,6 +1,7 @@
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { XAIImages } from "../protocols/xai-images.js"
 import { XAIResponses } from "../protocols/xai-responses.js"
+import { XAISpeech } from "../protocols/xai-speech.js"
 import { XAIVideo } from "../protocols/xai-video.js"
 import { Provider } from "../provider.js"
 import type { LLMRequest } from "../schema/index.js"
@@ -11,6 +12,7 @@ export type XAINativeOptionsInput = OpenAIOptionsInput &
   XAIResponses.OptionsInput & { readonly contextManagement?: never }
 
 export type { XAIImageOptions } from "../protocols/xai-images.js"
+export type { XAISpeechCodec, XAISpeechOptions } from "../protocols/xai-speech.js"
 export type { XAIVideoOptions } from "../protocols/xai-video.js"
 
 export const xai = Provider.make({
@@ -28,6 +30,7 @@ export const xai = Provider.make({
     ],
     image: XAIImages.api,
     video: XAIVideo.api,
+    speech: XAISpeech.api,
   },
 })
 

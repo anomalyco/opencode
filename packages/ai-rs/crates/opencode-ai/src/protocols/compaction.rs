@@ -13,13 +13,13 @@ use crate::api::CompactionProtocol;
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 use crate::protocols::openai_responses::{
-    OPENAI_RESPONSES_ADAPTER, OPENAI_RESPONSES_NATIVE_KEYS, OpenResponsesContinuationDriver, PATH,
-    WEBSOCKET_PROTOCOL_HEADER, WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body,
-    lower_conversation, lower_openai_tool_entry, map_usage, provider_failure,
-    resolve_freeform_tools, resolve_options, to_ws_response_create,
+    OPENAI_RESPONSES_ADAPTER, OpenResponsesContinuationDriver, PATH, WEBSOCKET_PROTOCOL_HEADER,
+    WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body, lower_conversation,
+    lower_openai_tool_entry, map_usage, provider_failure, resolve_freeform_tools, resolve_options,
+    to_ws_response_create,
 };
 use crate::protocols::shared::{
-    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates, with_native,
+    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
 };
 use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
 use crate::schema::media::MediaAsset;
@@ -37,7 +37,7 @@ use crate::transport::{
     BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
 };
 
-/// Allowed top-level wire keys on `POST /responses/compact` before unknown `native` pass-through.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -151,7 +151,7 @@ async fn execute_endpoint_compaction(
         request
             .tool_choice
             .as_ref()
-            .and_then(|tc| tc.disable_parallel_tool_use())
+            .and_then(|tc| tc.parallel_tool_use_disabled())
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -165,25 +165,20 @@ async fn execute_endpoint_compaction(
     }
 
     let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = merged_http.body.clone() {
+    let http_overlay = merged_http.body_object()?.cloned();
+    if let Some(overlay) = http_overlay.clone() {
         deep_merge_json(&mut candidate, overlay);
     }
 
-    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`),
-    // validate key types, then apply unknown `native` pass-through.
-    let mut compact_body = Map::new();
+    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`)
+    // and validate key types.
+    let mut final_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
-            compact_body.insert(key.to_owned(), val);
+            final_body.insert(key.to_owned(), val);
         }
     }
-    validate_compact_request_body(&compact_body)?;
-    let final_body = with_native(
-        compact_body,
-        &request.native,
-        OPENAI_RESPONSES_NATIVE_KEYS,
-        None,
-    );
+    validate_compact_request_body(&final_body)?;
 
     let base_path = request
         .model
@@ -211,10 +206,11 @@ async fn execute_endpoint_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -244,13 +240,15 @@ async fn execute_endpoint_compaction(
 
     let invalid = |msg: &str| {
         let code = reported_code(Some(&text), Some(&http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: Some(text.clone()),
-            http: Some(http_ctx.clone()),
-            code,
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(request.model.api().name().to_owned()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(Some(text.clone()))
+        .with_http(Some(http_ctx.clone()))
+        .with_code(code)
     };
 
     let parsed: Value =
@@ -340,7 +338,7 @@ async fn execute_endpoint_compaction(
                     let mut native = BTreeMap::new();
                     native.insert(key.to_owned(), fields);
                     parts.push(AssistantContentPart::Reasoning(
-                        ReasoningPart::new(text_val).with_native(native),
+                        ReasoningPart::new(text_val).native(native),
                     ));
                 }
                 replacement.push(Message::assistant_parts(parts));
@@ -481,9 +479,7 @@ async fn execute_endpoint_compaction(
                                 _ => return Err(invalid("Invalid compaction response")),
                             }
                         }
-                        replacement.push(Message::User(
-                            UserMessage::new(parts).with_native(msg_native),
-                        ));
+                        replacement.push(Message::User(UserMessage::new(parts).native(msg_native)));
                     }
                     "assistant" => {
                         let mut parts = Vec::with_capacity(content_arr.len());
@@ -502,7 +498,7 @@ async fn execute_endpoint_compaction(
                             }
                         }
                         replacement.push(Message::Assistant(
-                            AssistantMessage::new(parts).with_native(msg_native),
+                            AssistantMessage::new(parts).native(msg_native),
                         ));
                     }
                     _ => return Err(invalid("Invalid compaction response")),
@@ -539,9 +535,9 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
         return asset;
     }
     if value.starts_with("http://") || value.starts_with("https://") {
-        MediaAsset::url(value, fallback_type)
+        MediaAsset::from_url(value).media_type(fallback_type)
     } else {
-        MediaAsset::base64(value, fallback_type)
+        MediaAsset::from_base64(value, fallback_type)
     }
 }
 
@@ -556,7 +552,7 @@ async fn execute_trigger_compaction(
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
 ) -> Result<CompactionCheckpointResponse> {
     let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = &merged_http.body {
+    if let Some(overlay) = merged_http.body_object()? {
         if overlay.contains_key("input")
             || overlay.contains_key("previous_response_id")
             || overlay.contains_key("conversation")
@@ -586,8 +582,8 @@ async fn execute_trigger_compaction(
     if let Some(Value::Array(input)) = encoded.get_mut("input") {
         input.push(json!({ "type": "compaction_trigger" }));
     }
-    let mut body = with_native(encoded, &request.native, OPENAI_RESPONSES_NATIVE_KEYS, None);
-    if let Some(overlay) = merged_http.body.clone() {
+    let mut body = encoded;
+    if let Some(overlay) = merged_http.body_object()?.cloned() {
         deep_merge_json(&mut body, overlay);
     }
 
@@ -612,10 +608,11 @@ async fn execute_trigger_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -727,13 +724,15 @@ impl CheckpointCollector {
     }
 
     fn invalid(&self, msg: &str, body: Option<&str>, http: Option<&HttpContext>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: body.map(str::to_owned),
-            http: http.cloned(),
-            code: reported_code(body, http),
-            route: Some(self.route.clone()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.clone()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(body.map(str::to_owned))
+        .with_http(http.cloned())
+        .with_code(reported_code(body, http))
     }
 
     fn eof_error(&self, http: Option<&HttpContext>) -> AiError {
@@ -814,7 +813,7 @@ impl CheckpointCollector {
         };
 
         if let Some(existing) = self.checkpoints.get(&item_id) {
-            if existing.encrypted.as_deref() != Some(encrypted) {
+            if existing.encrypted_data() != Some(encrypted) {
                 return Err(self.invalid(
                     "Compaction output changed after completion",
                     Some(raw_frame),

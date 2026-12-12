@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [features]
-default = ["embedding", "decision", "baseten", "typesafe-ai"]
+default = ["opencode-ai/full", "opencode-ai/testing", "embedding", "decision", "baseten", "typesafe-ai"]
 baseten = ["opencode-ai/baseten"]
 decision = ["opencode-ai/decision"]
 embedding = ["opencode-ai/embedding"]

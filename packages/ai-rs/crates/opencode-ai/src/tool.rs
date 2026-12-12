@@ -1,10 +1,12 @@
-//! Typed and raw tool construction, schema derivation (`schemars`), and concurrent tool dispatch.
+//! Typed and raw tool construction, schema derivation (`schemars`), stateful [`ToolHandler`], and
+//! concurrent tool dispatch.
 //!
 //! Port of `packages/ai/src/tool.ts` and `packages/ai/src/tool-runtime.ts`.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -29,11 +31,14 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Returned to the model as a `ToolResultValue::Error` so it can adjust or recover.
 #[derive(Debug)]
 pub struct ToolFailure {
+    /// Human-readable message.
     pub message: String,
+    /// Cause.
     pub cause: Option<Box<dyn StdError + Send + Sync + 'static>>,
 }
 
 impl ToolFailure {
+    /// Create a new `ToolFailure`.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -41,6 +46,7 @@ impl ToolFailure {
         }
     }
 
+    /// Return a copy with updated cause.
     pub fn with_cause(
         message: impl Into<String>,
         cause: impl StdError + Send + Sync + 'static,
@@ -81,17 +87,56 @@ impl From<String> for ToolFailure {
 /// Execution context passed to a tool's `execute` handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolExecuteContext {
+    /// Unique identifier.
     pub id: String,
+    /// Item or tool name.
     pub name: String,
+    /// Optional tool namespace prefix.
     pub namespace: Option<String>,
 }
 
 /// Input passed to a typed tool's `to_model_output` projection.
 #[derive(Debug, Clone)]
 pub struct ToolModelOutputInput<I, O> {
+    /// Unique identifier.
     pub id: String,
+    /// Input payload or arguments.
     pub input: I,
+    /// Output payload.
     pub output: O,
+}
+
+/// Stateful tool trait for tools holding shared resources (DB pools, HTTP clients, workspace state)
+/// without cloning `Arc`s inside nested closures.
+///
+/// Convert any `ToolHandler` into a [`Tool`] via [`Tool::from_handler`].
+pub trait ToolHandler: Send + Sync + 'static {
+    /// Typed JSON input decoded from tool call arguments.
+    type Input: DeserializeOwned + JsonSchema + Send + 'static;
+    /// Serializable output value returned to the model.
+    type Output: Serialize + Send + 'static;
+
+    /// Tool name exposed to the model.
+    fn name(&self) -> &str;
+    /// Human-readable description guiding when the model should call this tool.
+    fn description(&self) -> &str;
+
+    /// Execute one tool invocation with decoded input and call metadata.
+    fn execute(
+        &self,
+        input: Self::Input,
+        ctx: ToolExecuteContext,
+    ) -> impl Future<Output = std::result::Result<Self::Output, ToolFailure>> + Send;
+
+    /// Optional output JSON Schema advertised on the tool definition.
+    fn output_schema(&self) -> Option<Value> {
+        None
+    }
+
+    /// Whether this tool runs asynchronously (`async: true` on supporting hosts).
+    fn is_async(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// Outcome of dispatching a single tool call.
@@ -147,8 +192,8 @@ pub(crate) fn json_schema_for<T: JsonSchema>() -> Map<String, Value> {
     map
 }
 
-fn validate_freeform(schema: &Map<String, Value>, freeform: &Freeform) -> Result<()> {
-    let probe = ToolDefinition::new("", "", schema.clone()).with_freeform(freeform.clone());
+fn validate_freeform(schema: &Value, freeform: &Freeform) -> Result<()> {
+    let probe = ToolDefinition::new("", "", schema.clone()).freeform(freeform.clone());
     if probe.freeform_field().is_some() {
         return Ok(());
     }
@@ -200,36 +245,48 @@ impl fmt::Debug for Tool {
 }
 
 impl Tool {
-    /// Construct an executable typed tool deriving input and output JSON Schemas via [`JsonSchema`].
+    /// Start building a typed tool deriving its input JSON Schema from `I`.
     ///
-    /// Invalid JSON arguments from the model become an error `ToolResultValue` so the model can
-    /// self-correct. Returning `Err(ToolFailure)` also becomes an error `ToolResultValue`.
-    pub fn typed<I, O, F, Fut>(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        execute: F,
-    ) -> Self
+    /// Chain [`.execute(...)`](TypedToolBuilder::execute) for an executable tool,
+    /// [`.execute_with(...)`](TypedToolBuilder::execute_with) when adding a custom
+    /// `to_model_output` projection or runtime output validator, or
+    /// [`.build()`](TypedToolBuilder::build) for a declaration-only tool.
+    pub fn typed<I>(name: impl Into<String>, description: impl Into<String>) -> TypedToolBuilder<I>
     where
         I: DeserializeOwned + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
-        F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = std::result::Result<O, ToolFailure>> + Send + 'static,
     {
-        let mut definition = ToolDefinition::new(name, description, json_schema_for::<I>());
-        definition.output_schema = Some(json_schema_for::<O>());
+        TypedToolBuilder {
+            definition: ToolDefinition::new(
+                name,
+                description,
+                Value::Object(json_schema_for::<I>()),
+            ),
+            _marker: PhantomData,
+        }
+    }
+
+    /// Build an executable typed [`Tool`] from a stateful [`ToolHandler`] implementation.
+    pub fn from_handler<H: ToolHandler>(handler: H) -> Self {
+        let mut definition = ToolDefinition::new(
+            handler.name(),
+            handler.description(),
+            Value::Object(json_schema_for::<H::Input>()),
+        );
+        definition.output_schema = handler.output_schema();
+        definition.is_async = handler.is_async();
         let tool_name = definition.name.clone();
-        let execute = Arc::new(execute);
+        let handler = Arc::new(handler);
         let executor: ToolExecFn = Arc::new(move |raw_input, ctx| {
-            let execute = execute.clone();
+            let handler = handler.clone();
             let tool_name = tool_name.clone();
             Box::pin(async move {
-                let decoded: I = match serde_json::from_value(raw_input) {
+                let decoded: H::Input = match serde_json::from_value(raw_input) {
                     Ok(v) => v,
                     Err(err) => {
                         return Ok(ToolResultValue::error(format!("Invalid tool input: {err}")));
                     }
                 };
-                match execute(decoded, ctx).await {
+                match handler.execute(decoded, ctx).await {
                     Ok(output) => {
                         let encoded = serde_json::to_value(&output).map_err(|err| {
                             AiError::invalid_output(
@@ -254,43 +311,11 @@ impl Tool {
         }
     }
 
-    /// Start building a typed tool with optional `execute`, `to_model_output`, `freeform`, or `async`.
-    pub fn typed_builder<I, O>(
-        name: impl Into<String>,
-        description: impl Into<String>,
-    ) -> TypedToolBuilder<I, O>
-    where
-        I: DeserializeOwned + JsonSchema + Clone + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
-    {
-        let mut definition = ToolDefinition::new(name, description, json_schema_for::<I>());
-        definition.output_schema = Some(json_schema_for::<O>());
-        TypedToolBuilder {
-            definition,
-            execute: None,
-            output_validator: None,
-            to_model_output: None,
-        }
-    }
-
-    /// Construct a declaration-only typed tool (no `execute` handler).
-    pub fn typed_decl<I: JsonSchema>(
-        name: impl Into<String>,
-        description: impl Into<String>,
-    ) -> Self {
-        Self {
-            definition: ToolDefinition::new(name, description, json_schema_for::<I>()),
-            executor: None,
-            raw_handler: None,
-            raw_to_model_output: None,
-        }
-    }
-
     /// Construct a declaration-only raw JSON Schema tool (for MCP tools or dynamic schemas).
     pub fn raw(
         name: impl Into<String>,
         description: impl Into<String>,
-        input_schema: Map<String, Value>,
+        input_schema: impl Into<Value>,
     ) -> Self {
         Self {
             definition: ToolDefinition::new(name, description, input_schema),
@@ -301,7 +326,7 @@ impl Tool {
     }
 
     /// Attach a raw JSON execution handler to a raw tool.
-    pub fn with_execute<F, Fut>(mut self, execute: F) -> Self
+    pub fn execute<F, Fut>(mut self, execute: F) -> Self
     where
         F: Fn(Value, ToolExecuteContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<Value, ToolFailure>> + Send + 'static,
@@ -312,13 +337,13 @@ impl Tool {
     }
 
     /// Attach an output schema to this tool's definition.
-    pub fn with_output_schema(mut self, output_schema: Map<String, Value>) -> Self {
-        self.definition.output_schema = Some(output_schema);
+    pub fn output_schema(mut self, output_schema: impl Into<Value>) -> Self {
+        self.definition.output_schema = Some(output_schema.into());
         self
     }
 
     /// Attach a custom `to_model_output` projection on a raw tool.
-    pub fn with_to_model_output(
+    pub fn to_model_output(
         mut self,
         project: impl Fn(&str, &Value, &Value) -> Vec<ToolResultContentPart> + Send + Sync + 'static,
     ) -> Self {
@@ -331,30 +356,34 @@ impl Tool {
 
     /// Configure [`Freeform`] wire encoding, validating that the tool's input schema has a
     /// matching required string parameter.
-    pub fn with_freeform(mut self, freeform: Freeform) -> Result<Self> {
+    pub fn freeform(mut self, freeform: Freeform) -> Result<Self> {
         validate_freeform(&self.definition.input_schema, &freeform)?;
         self.definition.freeform = Some(freeform);
         Ok(self)
     }
 
     /// Mark this tool as async (`async: true` on supporting OpenAI Responses models).
-    pub fn with_async(mut self, is_async: bool) -> Self {
+    pub fn is_async(mut self, is_async: bool) -> Self {
         self.definition.is_async = Some(is_async);
         self
     }
 
+    /// Return name.
     pub fn name(&self) -> &str {
         &self.definition.name
     }
 
+    /// Return description.
     pub fn description(&self) -> &str {
         &self.definition.description
     }
 
+    /// Return definition.
     pub fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
 
+    /// Return whether executable.
     pub fn is_executable(&self) -> bool {
         self.executor.is_some()
     }
@@ -409,29 +438,109 @@ type TypedOutputValidator<O> = Arc<dyn Fn(&O) -> Result<()> + Send + Sync>;
 type TypedModelOutputFn<I, O> =
     Arc<dyn Fn(ToolModelOutputInput<I, O>) -> Vec<ToolResultContentPart> + Send + Sync>;
 
-/// Builder for a typed [`Tool`] supporting custom `to_model_output`, `freeform`, `async`, and
-/// optional runtime output validation.
-pub struct TypedToolBuilder<I, O> {
+/// Fluent builder returned by [`Tool::typed`].
+pub struct TypedToolBuilder<I> {
     definition: ToolDefinition,
-    execute: Option<TypedExecFn<I, O>>,
+    _marker: PhantomData<fn(I)>,
+}
+
+impl<I> TypedToolBuilder<I>
+where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+{
+    /// Derive and attach an output JSON Schema from `O`.
+    pub fn output_schema<O: JsonSchema>(mut self) -> Self {
+        self.definition.output_schema = Some(Value::Object(json_schema_for::<O>()));
+        self
+    }
+
+    /// Configure [`Freeform`] wire encoding, validating that the input schema has a single
+    /// required string parameter.
+    pub fn freeform(mut self, freeform: Freeform) -> Result<Self> {
+        validate_freeform(&self.definition.input_schema, &freeform)?;
+        self.definition.freeform = Some(freeform);
+        Ok(self)
+    }
+
+    /// Mark this tool as async (`async: true` on supporting OpenAI Responses models).
+    pub fn is_async(mut self, is_async: bool) -> Self {
+        self.definition.is_async = Some(is_async);
+        self
+    }
+
+    /// Attach an async execution handler and return a ready-to-use [`Tool`].
+    ///
+    /// Invalid JSON arguments from the model become an error `ToolResultValue` so the model can
+    /// self-correct. Returning `Err(ToolFailure)` also becomes an error `ToolResultValue`.
+    pub fn execute<O, F, Fut>(self, execute: F) -> Tool
+    where
+        O: Serialize + Send + 'static,
+        F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<O, ToolFailure>> + Send + 'static,
+    {
+        self.execute_with(execute).build()
+    }
+
+    /// Attach an async execution handler and return a [`TypedToolExecutor`] so you can chain
+    /// [`.output_validator(...)`](TypedToolExecutor::output_validator) or
+    /// [`.to_model_output(...)`](TypedToolExecutor::to_model_output) before [`.build()`](TypedToolExecutor::build).
+    pub fn execute_with<O, F, Fut>(self, execute: F) -> TypedToolExecutor<I, O>
+    where
+        O: Serialize + Send + 'static,
+        F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = std::result::Result<O, ToolFailure>> + Send + 'static,
+    {
+        TypedToolExecutor {
+            definition: self.definition,
+            execute: Arc::new(move |input, ctx| Box::pin(execute(input, ctx))),
+            output_validator: None,
+            to_model_output: None,
+        }
+    }
+
+    /// Finish building a declaration-only [`Tool`] with no `execute` handler.
+    pub fn build(self) -> Tool {
+        Tool {
+            definition: self.definition,
+            executor: None,
+            raw_handler: None,
+            raw_to_model_output: None,
+        }
+    }
+}
+
+impl<I> From<TypedToolBuilder<I>> for Tool
+where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+{
+    fn from(builder: TypedToolBuilder<I>) -> Self {
+        builder.build()
+    }
+}
+
+/// Configurable executable typed tool returned by [`TypedToolBuilder::execute_with`].
+pub struct TypedToolExecutor<I, O> {
+    definition: ToolDefinition,
+    execute: TypedExecFn<I, O>,
     output_validator: Option<TypedOutputValidator<O>>,
     to_model_output: Option<TypedModelOutputFn<I, O>>,
 }
 
-impl<I, O> TypedToolBuilder<I, O>
+impl<I, O> TypedToolExecutor<I, O>
 where
-    I: DeserializeOwned + JsonSchema + Clone + Send + 'static,
-    O: Serialize + JsonSchema + Send + 'static,
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+    O: Serialize + Send + 'static,
 {
-    pub fn execute<F, Fut>(mut self, execute: F) -> Self
+    /// Derive and attach an output JSON Schema from `O`.
+    pub fn output_schema(mut self) -> Self
     where
-        F: Fn(I, ToolExecuteContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = std::result::Result<O, ToolFailure>> + Send + 'static,
+        O: JsonSchema,
     {
-        self.execute = Some(Arc::new(move |input, ctx| Box::pin(execute(input, ctx))));
+        self.definition.output_schema = Some(Value::Object(json_schema_for::<O>()));
         self
     }
 
+    /// Attach a runtime output validator that fails with `InvalidOutput` on error.
     pub fn output_validator(
         mut self,
         validator: impl Fn(&O) -> Result<()> + Send + Sync + 'static,
@@ -440,102 +549,104 @@ where
         self
     }
 
+    /// Project the executed tool output into model-visible content parts (requires `I: Clone`).
     pub fn to_model_output(
         mut self,
         project: impl Fn(ToolModelOutputInput<I, O>) -> Vec<ToolResultContentPart>
         + Send
         + Sync
         + 'static,
-    ) -> Self {
+    ) -> Self
+    where
+        I: Clone,
+    {
         self.to_model_output = Some(Arc::new(project));
         self
     }
 
-    pub fn freeform(mut self, freeform: Freeform) -> Self {
-        self.definition.freeform = Some(freeform);
-        self
-    }
-
-    pub fn is_async(mut self, is_async: bool) -> Self {
-        self.definition.is_async = Some(is_async);
-        self
-    }
-
-    pub fn build(self) -> Result<Tool> {
-        if let Some(ff) = &self.definition.freeform {
-            validate_freeform(&self.definition.input_schema, ff)?;
-        }
+    /// Finish building the executable [`Tool`].
+    pub fn build(self) -> Tool {
         let tool_name = self.definition.name.clone();
-        let executor = self.execute.map(|execute| -> ToolExecFn {
-            let validator = self.output_validator;
-            let projector = self.to_model_output;
-            Arc::new(move |raw_input, ctx| {
-                let execute = execute.clone();
-                let validator = validator.clone();
-                let projector = projector.clone();
-                let tool_name = tool_name.clone();
-                Box::pin(async move {
-                    let id = ctx.id.clone();
-                    let decoded: I = match serde_json::from_value(raw_input) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            return Ok(ToolResultValue::error(format!(
-                                "Invalid tool input: {err}"
-                            )));
-                        }
-                    };
-                    let input_for_proj = projector.as_ref().map(|_| decoded.clone());
-                    match execute(decoded, ctx).await {
-                        Ok(output) => {
-                            if let Some(validate) = &validator
-                                && let Err(err) = validate(&output)
-                            {
-                                return Err(AiError::invalid_output(
-                                    "tool-runtime",
-                                    format!(
-                                        "Tool {tool_name} returned a value that doesn't match its output schema: {}",
-                                        err.message()
-                                    ),
-                                    None,
-                                ));
-                            }
-                            if let (Some(project), Some(input)) = (&projector, input_for_proj) {
-                                let content = project(ToolModelOutputInput {
-                                    id,
-                                    input,
-                                    output,
-                                });
-                                return Ok(project_content(content));
-                            }
-                            let encoded = serde_json::to_value(&output).map_err(|err| {
-                                AiError::invalid_output(
-                                    "tool-runtime",
-                                    format!(
-                                        "Tool {tool_name} returned a value that doesn't match its output schema: {err}"
-                                    ),
-                                    None,
-                                )
-                            })?;
-                            Ok(ToolResultValue::default_for(encoded))
-                        }
-                        Err(failure) => Ok(ToolResultValue::error(failure.message)),
+        let execute = self.execute;
+        let validator = self.output_validator;
+        let projector = self.to_model_output;
+        let executor: ToolExecFn = Arc::new(move |raw_input, ctx| {
+            let execute = execute.clone();
+            let validator = validator.clone();
+            let projector = projector.clone();
+            let tool_name = tool_name.clone();
+            Box::pin(async move {
+                let id = ctx.id.clone();
+                let raw_copy = if projector.is_some() {
+                    Some(raw_input.clone())
+                } else {
+                    None
+                };
+                let decoded: I = match serde_json::from_value(raw_input) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        return Ok(ToolResultValue::error(format!("Invalid tool input: {err}")));
                     }
-                })
+                };
+                match execute(decoded, ctx).await {
+                    Ok(output) => {
+                        if let Some(validate) = &validator
+                            && let Err(err) = validate(&output)
+                        {
+                            return Err(AiError::invalid_output(
+                                "tool-runtime",
+                                format!(
+                                    "Tool {tool_name} returned a value that doesn't match its output schema: {}",
+                                    err.message()
+                                ),
+                                None,
+                            ));
+                        }
+                        if let (Some(project), Some(raw)) = (&projector, raw_copy)
+                            && let Ok(input) = serde_json::from_value::<I>(raw)
+                        {
+                            let content = project(ToolModelOutputInput { id, input, output });
+                            return Ok(project_content(content));
+                        }
+                        let encoded = serde_json::to_value(&output).map_err(|err| {
+                            AiError::invalid_output(
+                                "tool-runtime",
+                                format!(
+                                    "Tool {tool_name} returned a value that doesn't match its output schema: {err}"
+                                ),
+                                None,
+                            )
+                        })?;
+                        Ok(ToolResultValue::default_for(encoded))
+                    }
+                    Err(failure) => Ok(ToolResultValue::error(failure.message)),
+                }
             })
         });
 
-        Ok(Tool {
+        Tool {
             definition: self.definition,
-            executor,
+            executor: Some(executor),
             raw_handler: None,
             raw_to_model_output: None,
-        })
+        }
+    }
+}
+
+impl<I, O> From<TypedToolExecutor<I, O>> for Tool
+where
+    I: DeserializeOwned + JsonSchema + Send + 'static,
+    O: Serialize + Send + 'static,
+{
+    fn from(exec: TypedToolExecutor<I, O>) -> Self {
+        exec.build()
     }
 }
 
 /// Conversion into a wire [`ToolEntry`] plus an optional executable [`Tool`] handler, enabling
 /// `Request::tools([...])` to accept `Tool`, `&Tool`, `ToolDefinition`, `ToolNamespace`, or `ToolEntry`.
 pub trait IntoRequestTool {
+    /// Into request tool.
     fn into_request_tool(self) -> (ToolEntry, Option<Tool>);
 }
 

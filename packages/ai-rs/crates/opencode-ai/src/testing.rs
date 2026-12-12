@@ -1,8 +1,8 @@
 //! Test doubles and request compilation helpers mirroring `@opencode/ai/testing`.
 //!
-//! - [`TestLLM`]: scripted language and compaction test double with request capture, FIFO queue,
+//! - [`TestLlm`]: scripted language and compaction test double with request capture, FIFO queue,
 //!   constant or request-dependent fallbacks, arrival waits, and scoped concurrency gates.
-//! - [`TestAI`]: partial `Client` stub that serves only the operations a test provides and fails
+//! - [`TestClient`]: partial `Client` stub that serves only the operations a test provides and fails
 //!   every other operation with [`AiErrorReason::Unsupported`](crate::AiErrorReason::Unsupported).
 //! - [`compile_request`]: compile a language [`Request`] through its route into the exact wire
 //!   [`CompiledRequest`] without sending it.
@@ -56,7 +56,7 @@ pub fn compile_request(request: &Request) -> Result<CompiledRequest> {
 }
 
 // =============================================================================
-// TestAI — partial Client stub
+// TestClient — partial Client stub
 // =============================================================================
 
 type StreamFn = Arc<dyn Fn(Request) -> BoxFuture<'static, Result<EventStream>> + Send + Sync>;
@@ -137,7 +137,7 @@ type EmbeddingGenerateFn =
 type DecisionGenerateFn =
     Arc<dyn Fn(DecisionRequest) -> BoxFuture<'static, Result<DecisionResponse>> + Send + Sync>;
 
-/// Stub handlers for image operations in [`TestAI`].
+/// Stub handlers for image operations in [`TestClient`].
 #[cfg(feature = "image")]
 #[derive(Clone, Default)]
 pub struct TestImageOps {
@@ -217,7 +217,7 @@ impl TestImageOps {
     }
 }
 
-/// Stub handlers for video operations in [`TestAI`].
+/// Stub handlers for video operations in [`TestClient`].
 #[cfg(feature = "video")]
 #[derive(Clone, Default)]
 pub struct TestVideoOps {
@@ -297,7 +297,7 @@ impl TestVideoOps {
     }
 }
 
-/// Stub handlers for speech operations in [`TestAI`].
+/// Stub handlers for speech operations in [`TestClient`].
 #[cfg(feature = "speech")]
 #[derive(Clone, Default)]
 pub struct TestSpeechOps {
@@ -333,7 +333,7 @@ impl TestSpeechOps {
     }
 }
 
-/// Stub handlers for transcription operations in [`TestAI`].
+/// Stub handlers for transcription operations in [`TestClient`].
 #[cfg(feature = "transcription")]
 #[derive(Clone, Default)]
 pub struct TestTranscriptionOps {
@@ -442,28 +442,28 @@ impl TestBackend {
     }
 }
 
-/// Entrypoint for building a partial test [`Client`] stub, mirroring `TestAI` in `@opencode/ai/testing`.
-pub struct TestAI;
+/// Entrypoint for building a partial test [`Client`] stub, mirroring `TestClient` in `@opencode/ai/testing`.
+pub struct TestClient;
 
-impl TestAI {
+impl TestClient {
     /// Start configuring a partial [`Client`] stub.
     ///
-    /// Stubbing [`TestAIBuilder::stream`] automatically backs [`Client::generate`],
-    /// [`Client::text`], and [`Client::loop_stream`] too. Any unstubbed operation fails with
+    /// Stubbing [`TestClientBuilder::stream`] automatically backs [`Client::generate`],
+    /// [`Client::text`], and [`Client::agent_loop`] too. Any unstubbed operation fails with
     /// [`AiErrorReason::Unsupported`](crate::AiErrorReason::Unsupported).
-    pub fn builder() -> TestAIBuilder {
-        TestAIBuilder::default()
+    pub fn builder() -> TestClientBuilder {
+        TestClientBuilder::default()
     }
 }
 
-/// Hand-written builder for a [`TestAI`]-backed [`Client`].
+/// Hand-written builder for a [`TestClient`]-backed [`Client`].
 #[derive(Default)]
-pub struct TestAIBuilder {
+pub struct TestClientBuilder {
     backend: TestBackend,
 }
 
-impl TestAIBuilder {
-    /// Stub `stream` (automatically backs `generate`, `text`, and `loop_stream` unless `generate` is also set).
+impl TestClientBuilder {
+    /// Stub `stream` (automatically backs `generate`, `text`, and `agent_loop` unless `generate` is also set).
     pub fn stream<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(Request) -> Fut + Send + Sync + 'static,
@@ -560,10 +560,10 @@ impl TestAIBuilder {
 }
 
 // =============================================================================
-// TestLLM — scripted language & compaction test double
+// TestLlm — scripted language & compaction test double
 // =============================================================================
 
-/// Scripted reply queued on or served by a [`TestLLM`].
+/// Scripted reply queued on or served by a [`TestLlm`].
 pub enum TestResponse {
     /// A fixed list of [`StreamEvent`]s (reusable across repeated fallback calls).
     Events(Vec<StreamEvent>),
@@ -592,7 +592,7 @@ impl TestResponse {
         Self::Stream(Arc::new(Mutex::new(Some(stream))))
     }
 
-    /// Wrap a repeatable stream factory as a scripted response (usable in [`TestLLM::always`]).
+    /// Wrap a repeatable stream factory as a scripted response (usable in [`TestLlm::always`]).
     pub fn stream_fn(f: impl Fn() -> EventStream + Send + Sync + 'static) -> Self {
         Self::StreamFn(Arc::new(f))
     }
@@ -631,12 +631,12 @@ impl TestResponse {
                 .take()
                 .ok_or_else(|| {
                     AiError::invalid_request(
-                        "TestLLM one-shot EventStream response was already consumed; use TestResponse::stream_fn for repeatable fallbacks",
+                        "TestLlm one-shot EventStream response was already consumed; use TestResponse::stream_fn for repeatable fallbacks",
                     )
                 }),
             Self::StreamFn(f) => Ok(f()),
             Self::Compaction(_) | Self::CompactionCheckpoint(_) => Err(AiError::invalid_request(
-                "TestLLM generation requires an event response",
+                "TestLlm generation requires an event response",
             )),
         }
     }
@@ -645,7 +645,7 @@ impl TestResponse {
         match self {
             Self::Compaction(resp) => Ok(resp),
             _ => Err(AiError::invalid_request(
-                "TestLLM compaction requires a CompactionResponse",
+                "TestLlm compaction requires a CompactionResponse",
             )),
         }
     }
@@ -654,7 +654,7 @@ impl TestResponse {
         match self {
             Self::CompactionCheckpoint(resp) => Ok(resp),
             _ => Err(AiError::invalid_request(
-                "TestLLM trigger compaction requires a CompactionCheckpointResponse",
+                "TestLlm trigger compaction requires a CompactionCheckpointResponse",
             )),
         }
     }
@@ -700,12 +700,44 @@ impl Stream for HangAfterStream {
 }
 
 fn clone_ai_error(err: &AiError) -> AiError {
-    AiError::new(err.reason().clone()).with_partial(err.partial().cloned())
+    AiError::new(err.reason().clone(), err.message())
+        .with_body(err.body().map(str::to_owned))
+        .with_http(err.http().cloned())
+        .with_code(err.code().map(str::to_owned))
+        .with_partial(err.partial().cloned())
 }
 type TransformRequestFn = Arc<dyn Fn(Request) -> Request + Send + Sync>;
 type ResponderFn = Arc<dyn Fn(&Request) -> TestResponse + Send + Sync>;
 
-/// Options for configuring a [`TestLLM`].
+/// Fluent builder returned by [`TestLlm::builder`].
+#[derive(Default)]
+pub struct TestLlmBuilder {
+    options: TestLlmOptions,
+}
+
+impl TestLlmBuilder {
+    /// Set a fallback response returned whenever the response queue is empty.
+    pub fn fallback(mut self, response: TestResponse) -> Self {
+        self.options = self.options.fallback(response);
+        self
+    }
+
+    /// Register a request transform invoked before recording or serving each request.
+    pub fn transform_request(
+        mut self,
+        transform: impl Fn(Request) -> Request + Send + Sync + 'static,
+    ) -> Self {
+        self.options = self.options.transform_request(transform);
+        self
+    }
+
+    /// Build the configured [`TestLlm`].
+    pub fn build(self) -> TestLlm {
+        TestLlm::with_options(self.options)
+    }
+}
+
+/// Options for configuring a [`TestLlm`].
 #[derive(Default)]
 pub struct TestLlmOptions {
     transform_request: Option<TransformRequestFn>,
@@ -718,8 +750,8 @@ impl TestLlmOptions {
         Self::default()
     }
 
-    /// Transform requests recorded by [`TestLLM::requests`] without altering the request passed to
-    /// a [`TestLLM::serve`] responder.
+    /// Transform requests recorded by [`TestLlm::requests`] without altering the request passed to
+    /// a [`TestLlm::serve`] responder.
     pub fn transform_request(
         mut self,
         f: impl Fn(Request) -> Request + Send + Sync + 'static,
@@ -773,7 +805,7 @@ impl GateInner {
     }
 }
 
-/// Scoped concurrency gate obtained from [`TestLLM::gate`].
+/// Scoped concurrency gate obtained from [`TestLlm::gate`].
 ///
 /// Requests arriving while this gate is active signal [`TestGate::started`] and park until
 /// [`TestGate::release`] is called or the gate is dropped.
@@ -853,7 +885,7 @@ impl TestLlmInner {
             (Some(resp), _) => Ok(resp),
             (None, Some(responder)) => Ok(responder(&request)),
             (None, None) => Err(AiError::invalid_request(format!(
-                "TestLLM has no response for request {count}"
+                "TestLlm has no response for request {count}"
             ))),
         };
 
@@ -869,29 +901,34 @@ impl TestLlmInner {
     }
 }
 
-/// Scripted language and compaction test double mirroring `TestLLM` in `@opencode/ai/testing`.
+/// Scripted language and compaction test double mirroring `TestLlm` in `@opencode/ai/testing`.
 ///
-/// Obtain a [`Client`] backed by this double via [`TestLLM::client`] and pass it to code under
-/// test; queue responses with [`TestLLM::push`], [`TestLLM::always`], or [`TestLLM::serve`],
-/// and inspect observed calls with [`TestLLM::requests`] and [`TestLLM::wait`].
+/// Obtain a [`Client`] backed by this double via [`TestLlm::client`] and pass it to code under
+/// test; queue responses with [`TestLlm::push`], [`TestLlm::always`], or [`TestLlm::serve`],
+/// and inspect observed calls with [`TestLlm::requests`] and [`TestLlm::wait`].
 #[derive(Clone)]
-pub struct TestLLM {
+pub struct TestLlm {
     inner: Arc<TestLlmInner>,
 }
 
-impl Default for TestLLM {
+impl Default for TestLlm {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl TestLLM {
-    /// Create a new [`TestLLM`] with an empty queue and no fallback.
+impl TestLlm {
+    /// Create a new [`TestLlm`] with an empty queue and no fallback.
     pub fn new() -> Self {
         Self::with_options(TestLlmOptions::default())
     }
 
-    /// Create a new [`TestLLM`] with custom [`TestLlmOptions`].
+    /// Start building a [`TestLlm`] with optional fallback responder or request transform.
+    pub fn builder() -> TestLlmBuilder {
+        TestLlmBuilder::default()
+    }
+
+    /// Create a new [`TestLlm`] with custom [`TestLlmOptions`].
     pub fn with_options(options: TestLlmOptions) -> Self {
         let fallback: Option<ResponderFn> = options.fallback.map(|resp| {
             let shared = Arc::new(resp);
@@ -911,13 +948,13 @@ impl TestLLM {
         }
     }
 
-    /// Build a [`Client`] wired to this [`TestLLM`] (text and compaction operations; media
+    /// Build a [`Client`] wired to this [`TestLlm`] (text and compaction operations; media
     /// groups fail as not implemented).
     pub fn client(&self) -> Client {
         let inner_stream = self.inner.clone();
         let inner_compact = self.inner.clone();
         let inner_checkpoint = self.inner.clone();
-        TestAI::builder()
+        TestClient::builder()
             .stream(move |request| {
                 let inner = inner_stream.clone();
                 async move { inner.take(request).await?.into_event_stream() }
@@ -1016,22 +1053,22 @@ impl TestLLM {
         }
     }
 
-    /// Stream events directly through this [`TestLLM`].
+    /// Stream events directly through this [`TestLlm`].
     pub async fn stream(&self, request: Request) -> Result<EventStream> {
         self.client().stream(request).await
     }
 
-    /// Generate a folded [`TextResponse`] directly through this [`TestLLM`].
+    /// Generate a folded [`TextResponse`] directly through this [`TestLlm`].
     pub async fn generate(&self, request: Request) -> Result<TextResponse> {
         self.client().generate(request).await
     }
 
-    /// Run explicit endpoint compaction directly through this [`TestLLM`].
+    /// Run explicit endpoint compaction directly through this [`TestLlm`].
     pub async fn compact(&self, request: Request) -> Result<CompactionResponse> {
         self.client().compact(request).await
     }
 
-    /// Run trigger checkpoint compaction directly through this [`TestLLM`].
+    /// Run trigger checkpoint compaction directly through this [`TestLlm`].
     pub async fn compact_checkpoint(
         &self,
         request: Request,
@@ -1040,7 +1077,7 @@ impl TestLLM {
     }
 
     // -------------------------------------------------------------------------
-    // Fixture constructors (mirroring TestLLM.* in packages/ai/src/testing.ts)
+    // Fixture constructors (mirroring TestLlm.* in packages/ai/src/testing.ts)
     // -------------------------------------------------------------------------
 
     /// Build a scripted event list ending with a terminal [`StreamEvent::Finish`].
@@ -1075,8 +1112,14 @@ impl TestLLM {
         )
     }
 
-    /// Build a scripted text reply (`text-start`, `text-delta`, `text-end`, `finish: stop`).
-    pub fn text(value: impl Into<String>, id: impl Into<String>) -> TestResponse {
+    /// Build a scripted text reply (`text-start`, `text-delta`, `text-end`, `finish: stop`)
+    /// with default block ID `"t1"`.
+    pub fn text(value: impl Into<String>) -> TestResponse {
+        Self::text_with_id(value, "t1")
+    }
+
+    /// Build a scripted text reply with an explicit text block ID.
+    pub fn text_with_id(value: impl Into<String>, id: impl Into<String>) -> TestResponse {
         Self::stop(text_events(value.into(), id.into()))
     }
 

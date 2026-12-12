@@ -94,8 +94,8 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
         .build()
         .unwrap();
 
-    let responses_model = openai::provider().api_key("test").model("gpt-5.4");
-    let chat_model = openai::provider()
+    let responses_model = openai::OpenAi::from_env().api_key("test").model("gpt-5.4");
+    let chat_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
         .unwrap();
@@ -105,8 +105,9 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
         }))
         .build()
         .unwrap()
-        .model("m");
-    let open_resp_model = openai_compatible::provider("https://compat.example/v1")
+        .try_model("m")
+        .unwrap();
+    let open_resp_model = openai_compatible::OpenAiCompatible::new("https://compat.example/v1")
         .model_with("m", ModelDefinition::api("responses"))
         .unwrap();
 
@@ -148,18 +149,27 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
 #[tokio::test]
 async fn compaction_part_serialization_representation_and_fold_isolation() {
     let encrypted = CompactionPart::encrypted("openai", Some("cmp_1".into()), "opaque");
-    assert!(encrypted.has_valid_representation());
+    assert_eq!(encrypted.encrypted_data(), Some("opaque"));
     let summary = CompactionPart::summary("anthropic", None, Some("sum".into()));
-    assert!(summary.has_valid_representation());
-    let invalid = CompactionPart {
-        provider: Some("openai".into()),
-        id: None,
-        text: None,
-        summary: Some("both".into()),
-        encrypted: Some("both".into()),
-        native: None,
-    };
-    assert!(!invalid.has_valid_representation());
+    assert_eq!(summary.summary_text(), Some(Some("sum")));
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "openai",
+            "summary": "both",
+            "encrypted": "both"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "anthropic"
+        }))
+        .is_err()
+    );
+    let failed_summary = CompactionPart::summary("anthropic", None, None);
+    let roundtrip: CompactionPart =
+        serde_json::from_value(serde_json::to_value(&failed_summary).unwrap()).unwrap();
+    assert_eq!(roundtrip, failed_summary);
 
     let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
         Ok(StreamEvent::Compaction(encrypted.clone())),
@@ -176,7 +186,7 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
     assert_eq!(res.message.content.len(), 1);
     assert!(matches!(
         &res.message.content[0],
-        AssistantContentPart::Compaction(c) if c.encrypted.as_deref() == Some("opaque")
+        AssistantContentPart::Compaction(c) if c.encrypted_data() == Some("opaque")
     ));
 
     // CompactionResponse serializes `replacement` without a `messages` alias.
@@ -223,12 +233,14 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
     let opts = OpenAiResponsesOptions::default()
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").native(opts.clone()))
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
         .await
         .unwrap();
     // Round-trip message through JSON serialization.
@@ -245,7 +257,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
                     Message::user("continue"),
                 ],
             )
-            .native(opts),
+            .provider_options(opts),
         )
         .await
         .unwrap();
@@ -264,7 +276,9 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
 
 #[tokio::test]
 async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incomplete() {
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
 
     // 1. Terminal compaction recovered when `output_item.done` was absent, and mints ID if missing.
     let client = Client::builder()
@@ -285,7 +299,7 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .unwrap();
     match &res.message.content[0] {
         AssistantContentPart::Compaction(cp) => {
-            assert_eq!(cp.encrypted.as_deref(), Some("enc_1"));
+            assert_eq!(cp.encrypted_data(), Some("enc_1"));
             assert!(cp.id.as_deref().is_some_and(|id| id.starts_with("cmp_")));
         }
         other => panic!("expected compaction, got {other:?}"),
@@ -380,8 +394,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown native key passes through.
-            assert_eq!(body["custom_native_flag"], true);
+            // Unknown keys are also filtered out of /compact's strict contract.
+            assert!(body.get("custom_native_flag").is_none());
             json_response(
                 200,
                 json!({
@@ -399,7 +413,7 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .header("x-default", "configured")
         .header("x-override", "configured")
@@ -410,21 +424,20 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         )
         .unwrap();
 
-    let mut overlay = Map::new();
-    overlay.insert("model".into(), json!("overlaid"));
-    overlay.insert("instructions".into(), json!("request instructions"));
-    overlay.insert("previous_response_id".into(), json!("resp_previous"));
-    overlay.insert("store".into(), json!(false));
-    overlay.insert("stream".into(), json!(true));
-
     let req = Request::prompt(model, "hello")
         .system("system instructions")
-        .native_entry("custom_native_flag", true)
         .http(
             HttpOptions::default()
                 .header("x-override", "request")
                 .query_param("trace", "request")
-                .body(overlay),
+                .body(json!({
+                    "model": "overlaid",
+                    "instructions": "request instructions",
+                    "previous_response_id": "resp_previous",
+                    "store": false,
+                    "stream": true,
+                    "custom_native_flag": true
+                })),
         );
 
     let opts = RunOptions::new().middleware(middleware_fn(move |req, next| {
@@ -437,10 +450,11 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
     }));
 
     client
-        .generate_with(req.clone(), opts.clone())
+        .generate(req.clone())
+        .run_options(opts.clone())
         .await
         .unwrap();
-    let compacted = client.compact_with(req, opts).await.unwrap();
+    let compacted = client.compact(req).run_options(opts).await.unwrap();
     // Echoed developer message must be stripped from `replacement`.
     assert_eq!(compacted.replacement.len(), 2);
     assert_eq!(
@@ -516,7 +530,9 @@ async fn explicit_compaction_retains_messages_reasoning_media_detail_and_strict_
     });
 
     let client = Client::builder().transport(transport).build().unwrap();
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
 
     let compacted = client
         .compact(Request::prompt(model.clone(), "hello"))
@@ -592,7 +608,7 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
         }),
     ];
 
-    let model = openai::provider().api_key("test").model("gpt-5.4");
+    let model = openai::OpenAi::from_env().api_key("test").model("gpt-5.4");
     for payload in bad_payloads {
         let p = payload.clone();
         let client = Client::builder()
@@ -604,14 +620,9 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
             .await
             .unwrap_err();
         assert!(
-            matches!(
-                err.reason(),
-                AiErrorReason::InvalidOutput {
-                    http: Some(h),
-                    body: Some(_),
-                    ..
-                } if h.status == 200
-            ),
+            matches!(err.reason(), AiErrorReason::InvalidOutput { .. })
+                && err.status() == Some(200)
+                && err.body().is_some(),
             "expected InvalidOutput with HTTP context for {payload}, got {err:?}"
         );
     }
@@ -630,21 +641,14 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
         .build()
         .unwrap();
 
-    let mut bad_native = Map::new();
-    bad_native.insert("unsupported".into(), json!({}));
-    let bad_tool = ToolDefinition::new("bad", "bad", Map::new()).with_native(bad_native);
+    let bad_tool = ToolDefinition::hosted("bad", "bad", "unsupported", json!({}));
     let err = client
         .compact(Request::prompt(model.clone(), "hi").tools([bad_tool]))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
-    // Unrelated invalid `contextManagement` fails generation, succeeds on `/compact`.
-    let req = Request::prompt(model, "hi").native_entry("contextManagement", "invalid");
-    assert!(matches!(
-        client.generate(req.clone()).await.unwrap_err().reason(),
-        AiErrorReason::InvalidRequest { .. }
-    ));
+    let req = Request::prompt(model, "hi");
     let ok = client.compact(req).await.unwrap();
     assert_eq!(ok.replacement.len(), 1);
 }
@@ -684,7 +688,9 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let schema: Map<String, Value> =
         serde_json::from_value(json!({ "type": "object", "properties": {} })).unwrap();
     let mut overlay = Map::new();
@@ -700,8 +706,11 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .max_tokens(20_000)
         .tools([ToolDefinition::new("lookup", "Lookup", schema)])
         .tool_choice(ToolChoice::tool("lookup"))
-        .native_entry("store", true)
-        .native_entry("textVerbosity", "low")
+        .provider_options(
+            OpenAiResponsesOptions::default()
+                .store(true)
+                .text_verbosity(opencode_ai::providers::openai::TextVerbosity::Low),
+        )
         .http(
             HttpOptions::default()
                 .header("x-beta-features", "remote_compaction_v2")
@@ -712,7 +721,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
     let res = client.compact_checkpoint(req).await.unwrap();
     assert_eq!(res.response_id, "resp_1");
     assert_eq!(res.checkpoint.id.as_deref(), Some("cmp_1"));
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert_eq!(
         res.usage.as_ref().and_then(|u| u.cache_read_input_tokens),
         Some(40)
@@ -764,7 +773,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .compact_checkpoint(Request::prompt(model.clone(), "hi"))
         .await
         .unwrap();
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert!(res.checkpoint.id.is_some());
 
     // Rejects bad terminal states: clean EOF, incomplete, missing response ID, mismatched response ID,
@@ -921,16 +930,16 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("test").model("gpt-5.3-codex");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.3-codex");
     let ws = RunOptions::new().websocket(WebSocketOptions::session("cmp-sess"));
     let opts = OpenAiResponsesOptions::default()
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate_with(
-            Request::prompt(model.clone(), "hello").native(opts.clone()),
-            ws.clone(),
-        )
+        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
+        .run_options(ws.clone())
         .await
         .unwrap();
     assert!(matches!(
@@ -939,7 +948,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
     ));
 
     let trigger_res = client
-        .compact_checkpoint_with(
+        .compact_checkpoint(
             Request::messages(
                 model.clone(),
                 [
@@ -948,15 +957,15 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("continue"),
                 ],
             )
-            .native(opts.clone()),
-            ws.clone(),
+            .provider_options(opts.clone()),
         )
+        .run_options(ws.clone())
         .await
         .unwrap();
     assert_eq!(trigger_res.response_id, "resp_2");
 
     let third = client
-        .generate_with(
+        .generate(
             Request::messages(
                 model,
                 [
@@ -966,9 +975,9 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("after"),
                 ],
             )
-            .native(opts),
-            ws,
+            .provider_options(opts),
         )
+        .run_options(ws)
         .await
         .unwrap();
     assert_eq!(third.message.text(), "done");
@@ -1002,7 +1011,7 @@ fn message_phase_is_strict() {
     assert!(serde_json::from_str::<MessagePhase>("\"unknown\"").is_err());
 
     let _ = (
-        MediaPart::new(MediaAsset::url("https://example.com/a.png", "image/png")),
+        MediaPart::new(MediaAsset::from_url("https://example.com/a.png").media_type("image/png")),
         UserContentPart::Text(TextPart::new("x")),
         ToolResultPart::new("id", "name", ToolResultValue::text("ok")),
     );

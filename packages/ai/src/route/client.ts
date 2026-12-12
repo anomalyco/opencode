@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./executor-service.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
 import { Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
@@ -7,7 +8,7 @@ import { RequestExecutor } from "./executor.js"
 import { Protocol } from "./protocol.js"
 import type { HttpMiddleware, TransportRuntime, WebSocketChannelExecutor } from "./transport/index.js"
 import { WebSocketPool } from "./transport/websocket-pool.js"
-import { applyCachePolicy } from "../cache-policy.js"
+import { applyCachePolicy, requestTTL } from "../cache-policy.js"
 import { costFacts, estimateCost } from "../cost.js"
 import { applyAsyncTools } from "../async-tools.js"
 import { applyEffortUpdates } from "../effort-updates.js"
@@ -190,14 +191,6 @@ const resolveRequestOptions = (request: LLMRequest): LLMRequest => {
   }
 }
 
-const incompleteStreamError = (route: string) =>
-  new AIError({
-    reason: new AIError.Provider({
-      message: "The provider response ended unexpectedly.",
-      problem: "incomplete-stream",
-    }),
-  })
-
 const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEvent, AIError>) =>
   Stream.suspend(() => {
     let terminal = false
@@ -211,7 +204,7 @@ const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEve
         if (event.type === "finish") terminal = true
         return Effect.succeed(event)
       }),
-      Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError(route))))),
+      Stream.onEnd(Effect.suspend(() => (terminal ? Effect.void : Effect.fail(incompleteStreamError())))),
     )
   })
 
@@ -310,18 +303,21 @@ export const streamPrepared = (
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
           const parsed = events.pipe(
-            Stream.mapEffect(({ event, frame }) =>
-              protocol.stream.step(state, event).pipe(
-                Effect.map(([next, output]) => {
-                  state = next
-                  return request.includeRaw && isProviderFrame(frame)
-                    ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
-                    : output
-                }),
-                Effect.mapError(frameError(frame, event)),
-              ),
+            Stream.mapAccumEffect(
+              () => state,
+              (current, { event, frame }) =>
+                protocol.stream.step(current, event).pipe(
+                  Effect.map(([next, output]) => {
+                    state = next
+                    const emitted =
+                      request.includeRaw && isProviderFrame(frame)
+                        ? [StreamEvent.raw({ data: execution.raw?.(frame) ?? rawFrame(frame) }), ...output]
+                        : output
+                    return [next, emitted] as const
+                  }),
+                  Effect.mapError(frameError(frame, event)),
+                ),
             ),
-            Stream.flatMap(Stream.fromIterable),
           )
           const onHalt = protocol.stream.onHalt
           return onHalt
@@ -435,15 +431,18 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
         ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
-      return cost === undefined ? stream : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body)))
+      const cacheTTL = requestTTL(compiled.request)
+      return cost === undefined
+        ? stream
+        : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL)))
     }),
   )
 
 // A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
-const priced = (event: StreamEvent, cost: Cost, body: unknown): StreamEvent => {
+const priced = (event: StreamEvent, cost: Cost, body: unknown, cacheTTL?: string): StreamEvent => {
   if ((event.type !== "step-finish" && event.type !== "finish") || event.usage === undefined) return event
   if (event.usage.cost !== undefined) return event
-  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body))
+  const usd = estimateCost(cost, event.usage, costFacts(event.usage, body, undefined, cacheTTL))
   return { ...event, usage: new Usage({ ...event.usage, cost: { usd, source: "estimate" } }) }
 }
 
@@ -451,11 +450,15 @@ export const generateWith = (stream: TextOperations["stream"]) =>
   Effect.fn("LLM.generate")(function* (request: LLMRequest, options?: StreamOptions) {
     let state = ResponseFold.empty()
     yield* stream(request, options).pipe(
-      Stream.runForEach((event) => Effect.sync(() => (state = ResponseFold.reduce(state, event)))),
+      Stream.runForEachArray((events) =>
+        Effect.sync(() => {
+          for (const event of events) state = ResponseFold.reduce(state, event)
+        }),
+      ),
       Effect.mapError((error) => withPartial(error, ResponseFold.partial(state))),
     )
     if (state.finish) return ResponseFold.result(state.message, state.usage, state.finish)
-    return yield* withPartial(incompleteStreamError(label(request.model)), ResponseFold.partial(state))
+    return yield* withPartial(incompleteStreamError(), ResponseFold.partial(state))
   })
 
 export const textOperations = (executor: RequestExecutor.Interface): TextOperations => {

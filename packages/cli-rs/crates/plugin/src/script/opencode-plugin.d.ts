@@ -1490,11 +1490,8 @@ declare module "opencode:plugin" {
       compaction_jobs?: boolean
       session_tools?: boolean
       sqlite_fts?: boolean
-      litellm?: boolean
       portkey?: boolean
-      kong?: boolean
       browser_stream_tunnel?: boolean
-      identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
@@ -2185,6 +2182,15 @@ declare module "opencode:plugin" {
     }>
   }
 
+  export type GenerateTranscriptionResult = {
+    text: string
+    language?: string
+    duration?: number
+    cost?: MoneyUSD
+    tokens?: GenerateUsage
+    native?: GenerateNative
+  }
+
   /** Token counts, when the provider reports them */
   export type GenerateUsage = {
     input?: number
@@ -2751,7 +2757,7 @@ declare module "opencode:plugin" {
     faster: boolean
   }
 
-  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
+  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
   export type ModelUpdated = _Event1<"model.updated", unknown>
 
@@ -5051,12 +5057,27 @@ declare module "opencode:plugin" {
           aspect?: GenerateImageAspect
           resolution?: GenerateImageResolution
         }) => Promise<GenerateImageResult>
+        speech: (input: {
+          model: ModelRef
+          text: string
+          voice?: string
+          format?: string
+          speed?: number
+          language?: string
+          instructions?: string
+        }) => Promise<string>
         text: (input: {
           prompt: string
           model?: ModelRef | null
         }) => Promise<{
           text: string
         }>
+        transcription: (input: {
+          model: ModelRef
+          audio: GenerateFile
+          language?: string
+          prompt?: string
+        }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {
             model: ModelRef
@@ -5579,7 +5600,7 @@ declare module "opencode:plugin" {
       }>
       list: (input?: {
         location?: { directory?: string }
-        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription") | string>
+        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech") | string>
       }) => Promise<{
         location: LocationPublicRef
         data: ModelInfo[]

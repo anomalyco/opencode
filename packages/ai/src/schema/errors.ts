@@ -387,12 +387,14 @@ export const withContext = (
   context: { readonly body?: string | undefined; readonly http?: HttpContext | undefined },
 ): AIErrorReason => {
   const next = { ...reason, message: reason.message, cause: reason.cause, ...context }
+  const code =
+    "code" in AIErrorReason.cases[reason._tag].fields &&
+    reason._tag !== "Network" &&
+    (!("code" in reason) || reason.code === undefined)
+      ? reportedCode(next.body, next.http)
+      : undefined
   // Spreading a reason drops its getters, which `make` rebuilds.
-  return AIErrorReason.make(
-    ("code" in reason && reason._tag !== "Network" && reason.code === undefined
-      ? { ...next, code: reportedCode(next.body, next.http) }
-      : next) as AIErrorReason,
-  )
+  return AIErrorReason.make((code === undefined ? next : { ...next, code }) as AIErrorReason)
 }
 
 /** Return `error` with `partial` attached, or unchanged when there is no partial output. */

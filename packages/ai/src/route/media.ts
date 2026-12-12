@@ -1,9 +1,10 @@
 import { Duration, Effect, Schedule, Schema, Stream } from "effect"
-import { Headers, HttpClientRequest, type HttpClientResponse } from "effect/http"
+import { Headers, HttpClientRequest } from "effect/http"
 import { Auth, type AuthInput } from "./auth.js"
 import { Endpoint } from "./endpoint.js"
 import type { Interface } from "./executor-service.js"
 import { RequestExecutor } from "./executor.js"
+import { Send } from "./send.js"
 import { MediaProtocol } from "./media-protocol.js"
 import type { Route as GenerationRoute, Started } from "../generation.js"
 import {
@@ -16,6 +17,7 @@ import {
   type ModelOptions,
   type RequestTimeout,
 } from "../schema/index.js"
+import { jsonPostEffect } from "../protocols/shared.js"
 import { encodeJson } from "../utils/json.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 
@@ -170,39 +172,29 @@ export const queued = <Request extends MediaRequest, Response, Token>(
     exchange: Exchange,
     execute: Execute,
   ): GenerationRoute<Response> => {
+    const context: MediaProtocol.PollContext<Token> = {
+      token,
+      model,
+      credentials: (url) =>
+        Effect.gen(function* () {
+          const headers = yield* transport.headers(url, exchange)
+          if (headers === undefined) return {}
+          return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
+        }),
+    }
     // Only the GET exchange retries: a decoded terminal failure (`output.failed`) can be a `Provider` failure too, and
     // re-reading it would spin until the caller's deadline.
-    const get = (path: string) =>
-      transport.call("GET", path, exchange, execute).pipe(
+    const read = () =>
+      transport.call("GET", protocol.job.path(token), exchange, execute).pipe(
         Effect.retry({ schedule: READ_RETRY, while: (error) => error.isRetryable }),
-        Effect.map((sent) => sent.response),
+        Effect.flatMap((sent) => protocol.job.decode(sent.response, context)),
       )
-    const poll = <A>(operation: {
-      readonly path: (token: Token) => string
-      readonly decode: (
-        response: HttpClientResponse.HttpClientResponse,
-        context: MediaProtocol.PollContext<Token>,
-      ) => Effect.Effect<A, AIError>
-    }) =>
-      get(operation.path(token)).pipe(
-        Effect.flatMap((response) =>
-          operation.decode(response, {
-            token,
-            model,
-            credentials: (url) =>
-              Effect.gen(function* () {
-                const headers = yield* transport.headers(url, exchange)
-                if (headers === undefined) return {}
-                return { headers, middleware: yield* RequestExecutor.CurrentMiddleware }
-              }),
-          }),
-        ),
-      )
-    const status = poll(protocol.status)
+    const status = read().pipe(Effect.map((job) => job.status))
+    const result = read().pipe(Effect.flatMap((job) => job.result))
     const cancel = protocol.cancel
     return {
       status,
-      result: poll(protocol.result),
+      result,
       cancel:
         cancel === undefined
           ? undefined
@@ -302,10 +294,7 @@ const makeTransport = <Request extends MediaRequest>(
   const authorize = Auth.toEffect(input.auth)
   // The base URL is read when a request is sent, so settings errors and the environment surface then.
   const endpoint = Endpoint.resolve(input.endpoint)
-  const baseURL = (path: string) =>
-    endpoint.pipe(
-      Effect.flatMap((resolved) => Endpoint.parse(`${Endpoint.trimBaseUrl(resolved.baseURL ?? "")}${path}`)),
-    )
+  const baseURL = (path: string) => endpoint.pipe(Effect.flatMap((resolved) => Endpoint.join(resolved.baseURL, path)))
   const send = Effect.fn("MediaRoute.send")(function* (
     call: {
       readonly method: AuthInput["method"]
@@ -327,13 +316,15 @@ const makeTransport = <Request extends MediaRequest>(
       body: encoded.text,
       headers: encoded.headers,
     })
-    const response = yield* RequestExecutor.withTimeout(
-      RequestExecutor.withTls(execute, call.request.http?.tls),
-      call.timeout,
-    )(
-      encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers))),
-      RequestExecutor.withFetch(fetch),
-    )
+    const httpRequest =
+      call.body?.type === "json" && call.method === "POST"
+        ? yield* jsonPostEffect({ url, body: encoded.text, headers, encoding: call.request.http?.encoding })
+        : encoded.apply(HttpClientRequest.make(call.method)(url).pipe(HttpClientRequest.setHeaders(headers)))
+    const response = yield* Send.run(execute, httpRequest, {
+      tls: call.request.http?.tls,
+      timeout: call.timeout,
+      fetch,
+    })
     return { response }
   })
   return {
@@ -365,9 +356,19 @@ const makeTransport = <Request extends MediaRequest>(
           ? request
           : yield* protocol.prepare(request, (path, body) =>
               baseURL(path).pipe(
-                Effect.flatMap((url) =>
+                Effect.flatMap((base) =>
                   send(
-                    { method: "POST", url, headers, request: { ...request, http }, body, timeout },
+                    {
+                      method: "POST",
+                      url: Endpoint.applyQuery(
+                        Endpoint.applyQuery(base, body.type === "multipart" ? undefined : body.query),
+                        http?.query,
+                      ),
+                      headers,
+                      request: { ...request, http },
+                      body,
+                      timeout,
+                    },
                     request.http?.fetch,
                     execute,
                   ),
@@ -381,8 +382,8 @@ const makeTransport = <Request extends MediaRequest>(
         model: request.model,
       }
       const body = yield* protocol.from(resolved)
-      const url = withQuery(
-        withQuery(
+      const url = Endpoint.applyQuery(
+        Endpoint.applyQuery(
           yield* Endpoint.render(yield* endpoint, { request: resolved, body }),
           body.type === "multipart" ? undefined : body.query,
         ),
@@ -418,8 +419,7 @@ const makeTransport = <Request extends MediaRequest>(
       // Provider-issued absolute URLs are used as-is; everything else resolves against the base.
       (/^https?:\/\//.test(path) ? providerURL(path) : baseURL(path)).pipe(
         Effect.flatMap((base) => {
-          const url = withQuery(base, exchange.http?.query)
-          for (const [key, value] of Object.entries(input.endpoint.query ?? {})) url.searchParams.set(key, value)
+          const url = Endpoint.applyQuery(Endpoint.applyQuery(base, input.endpoint.query), exchange.http?.query)
           const headers = Headers.fromInput(exchange.http?.headers)
           return send(
             { method, url, headers, request: { http: exchange.http }, timeout: exchange.http?.timeout },
@@ -440,14 +440,6 @@ const providerURL = (path: string) => {
         }),
       )
     : Effect.succeed(url)
-}
-
-const withQuery = (url: URL, query: MediaProtocol.Query | undefined) => {
-  for (const [key, value] of Object.entries(query ?? {})) {
-    url.searchParams.delete(key)
-    for (const item of typeof value === "string" ? [value] : value) url.searchParams.append(key, item)
-  }
-  return url
 }
 
 const encode = (body: MediaProtocol.Body | undefined, headers: Headers.Headers) => {

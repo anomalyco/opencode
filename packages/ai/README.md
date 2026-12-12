@@ -93,15 +93,16 @@ and the usage summed across steps. `until` is checked
 after each step that has tool calls, with every step's response (`{ message, usage?, finish }`); returning `true` ends the loop without running
 them. Tools are an array, sent in the order given so the provider can reuse its cached prompt prefix. Each tool has a
 `name`, and two tools with the same name at the same level (including within a namespace) fail `ai.request` immediately
-with `InvalidRequest`. When returning results manually via `Message.tool(...)`, string results default to text and
-other values to JSON unless `resultType` is set. Tool arguments that are not valid JSON go back to the model
-as an error result so it can retry. A step that hits the output token limit ends the loop without running its tool
-calls, which may be cut off. `toolChoice` takes a mode (`"auto"`, `"none"` or `"required"`) or
-`{ type: "tool", name: "weather" }` to force one of the request's tools; a string is always a mode. With `tool(...)`
-values the name is checked at compile time, and a name that none of the request's tools has fails before sending. A
-forced `toolChoice` applies to the first step only; later steps use `auto`. `tool` takes
-a plain `async` execute; a throw or rejection goes back to the model as an error result, and `signal` aborts when the
-loop is interrupted, which ends the loop with the abort rather than an error result.
+with `InvalidRequest`. When returning results manually via `Message.tool(...)` (which accepts one result or an
+array of results), string results default to text and other values to JSON unless `resultType` is set. Tool arguments
+that are not valid JSON go back to the model as an error result so it can retry. A step that hits the output token
+limit ends the loop without running its tool calls, which may be cut off. `toolChoice` takes a mode (`"auto"`,
+`"none"` or `"required"`) or `{ type: "tool", name: "weather" }` to force one of the request's tools; a string is
+always a mode. With `tool(...)` values the name is checked at compile time, and a name that none of the request's
+tools has fails before sending. A forced `toolChoice` applies to the first step only; later steps use `auto`. `tool`
+takes a plain `async` `execute(input, context)`; a throw or rejection goes back to the model as an error result, and
+`context.signal` aborts when the loop or `ToolRuntime.dispatch` is interrupted, which ends the loop with the abort
+rather than an error result.
 `input` is an Effect Schema or a [Standard Schema](https://standardschema.dev) (Zod, Valibot, ArkType, ...) that
 validates and types the arguments, or a raw JSON Schema object, such as an MCP tool's, whose arguments arrive as
 `unknown`. An optional `output` describes the result: an Effect Schema or Standard Schema next to a typed `input`,
@@ -421,7 +422,7 @@ continue from. The package does not automatically select or persist continuation
 
 Raw usage is preserved in `usage.native.google`. `inputTokens` follows Google's top-level accounting;
 `contextTokens` uses its full `raw_prompt_token` count when supplied. These can differ substantially with server-side
-continuation. Explicit caches and hosted tools are not supported by the language Interactions protocol. For Interactions-based image and video generation, use `google-interactions-images` and `google-interactions-video`.
+continuation. Explicit caches and hosted tools are not supported by the language Interactions protocol. For Interactions-based image and video generation, use `interactions-images` and `google-interactions-video`.
 
 A provider also builds a model for each other kind it serves: `provider.image(id)`, `video`, `speech`,
 `transcription`, `decision` and `embedding`, each on that kind's first API, with `{ api }` naming another when it has
@@ -484,8 +485,21 @@ export const program = Effect.gen(function* () {
 })
 ```
 
-The Promise API takes the same hook with standard fetch types as `middleware` on any call's options; a handle the call
-returns keeps it. Response bodies stream through unread, and `request.signal` aborts when the call does.
+The Promise API takes the same hook with standard fetch types as client-wide `middleware` on `AI.make` or per-call
+`middleware` on any call's options; a handle the call returns keeps it. Response bodies stream through unread, and
+`request.signal` aborts when the call does.
+
+<!-- example: http/middleware#client -->
+```ts
+// `fetch` sends every request and download; client-wide `middleware` runs on each one with web Request/Response.
+const ai = AI.make({
+  fetch,
+  middleware: async (request, next) => {
+    request.headers.set("x-team", "search")
+    return next(request)
+  },
+})
+```
 
 <!-- example: http/middleware#per-call -->
 
@@ -537,7 +551,7 @@ provider.model("claude-opus-5-5") // messages, from its bundled entry
 provider.model("claude-opus-4-7", { api: "messages" })
 provider.model("gpt-5.5", { api: "responses" })
 provider.model("gemini-3.5-flash", { api: "generate-content" }) // or "interactions"
-provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "google-interactions-images", "xai-images"
+provider.image("gpt-image-2", { api: "openai-images" }) // or "google-images", "interactions-images", "xai-images"
 provider.video("grok-imagine-video-1.5", { api: "xai-video" }) // or "google-interactions-video", "minimax-video", "seedance-video"
 provider.embedding("bge-m3")
 provider.transcription("gpt-transcribe")
@@ -549,7 +563,7 @@ provider.decision("jev-1.14") // or { api: "openai-decisions" }
 | `chat-completions`, `responses`, `mistral-chat`                                                                | `https://opencode.ai/inference/openai/v1`       |
 | `openai-images`, `openai-embeddings`, `openai-transcription`, `openai-decisions`                               | `https://opencode.ai/inference/openai/v1`       |
 | `messages`                                                                                                     | `https://opencode.ai/inference/anthropic/v1`    |
-| `generate-content`, `interactions`, `google-images`, `google-interactions-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
+| `generate-content`, `interactions`, `google-images`, `interactions-images`, `google-interactions-video` | `https://opencode.ai/inference/google/v1beta`   |
 | `xai-images`, `xai-video`                                                                                      | `https://opencode.ai/inference/xai/v1`          |
 | `minimax-video`                                                                                                | `https://opencode.ai/inference/minimax`         |
 | `seedance-video`                                                                                               | `https://opencode.ai/inference/byteplus/api/v3` |
@@ -677,9 +691,9 @@ Embedding models turn each value into a vector, returned in value order.
 <!-- example: media/embeddings#embeddings -->
 
 ```ts
-// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 import { openai } from "@opencode/ai/providers"
 
+// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 const response = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],
@@ -1126,6 +1140,7 @@ table before swapping only the `model`:
 | MiniMax               | ✓   | preset or w × h⁴   | preset or w × h⁴    | 1 (portrait subject) | `aspect_ratio`, `width`, `height`, `seed`                              |
 | Vercel AI Gateway     | ✓   | as OpenAI³         | as OpenAI³          | per model            | as OpenAI                                                              |
 | OpenRouter            | ✓   | ✓ (`aspect_ratio`) | tier⁵               | per model⁵           | `size`, `outputFormat` (no `mask`)                                     |
+| DeepInfra             | ✓   | nearest size       | nearest size        | ✓                    | `size`, `outputFormat`, `mask`                                         |
 | Cloudflare Workers AI | 1   | width × height²    | width × height²     | ✗                    | `width`, `height`, `seed`                                              |
 
 ✓ lowers natively; ✗ fails whenever the field is set (including `n: 1`); `1` means `n > 1` fails. "width × height"
@@ -1147,6 +1162,26 @@ APIs read it the same way: `ai.bytes(asset)`, `ai.base64(asset)` and `ai.dataUrl
 cache, `ai.chunks(asset)` yields its bytes as they download, `ai.materialize(asset)` pulls a `url` asset into owned
 bytes before the provider URL expires, and `ai.write(asset, path)` saves it. Construct assets with `Media.bytes`,
 `Media.base64`, `Media.url`, `Media.ref(provider, id)`, `Media.fromDataUrl`, or `ai.file(path)`.
+
+<!-- example: media/inputs#assets -->
+```ts
+// One asset type for messages, tool results and media requests. Sniffed from magic bytes, else from the extension.
+const photo = await ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
+const bytes = await ai.bytes(photo)
+
+const same = [
+  Media.bytes(bytes, "image/jpeg"),
+  Media.base64(await ai.base64(photo), "image/jpeg"),
+  Media.fromDataUrl(await ai.dataUrl(photo)),
+]
+const remote = Media.url("https://example.com/receipt.png", { mediaType: "image/png" }) // downloads lazily
+const stored = Media.ref("openai", "file_123") // a provider's file handle, sent only to that provider
+
+let streamed = 0
+for await (const chunk of ai.chunks(photo)) streamed += chunk.byteLength
+const owned = await ai.materialize(photo) // pulls a url asset into bytes before it expires; inline assets stay as is
+await ai.write(owned, path.join(tmpdir(), "photo-copy.jpg"))
+```
 
 File inputs (message `media` parts, image `images`, decision `media` parts, transcription `audio`) also take plain data: a `Uint8Array`,
 `ArrayBuffer`, `URL`, or a string holding a data URL, an http(s) URL or base64. Bytes and base64 are sniffed from
@@ -1267,15 +1302,21 @@ their mapped aliases, and `http.body` is the final deep overlay. The selected mo
 
 ### Google Interactions images
 
-Select `{ api: "google-interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
+Select `{ api: "interactions-images" }` on `google()` (or `googleVertex()` for Vertex AI's
 `/v1beta1/.../interactions` endpoint, or `@opencode/ai/providers/google/interactions-images`) to run Google image
 models on the Interactions API (`/v1beta/interactions`), including Interactions-only models such as
-`paper-volcano-eap` and GA models such as `gemini-nano-banana-3`:
+`paper-volcano-eap` and GA models such as `gemini-nano-banana-3`. Providers with bundled catalogs (see
+[Bundled models](#bundled-models)) select a model's catalog-recommended image API automatically when `{ api }` is
+omitted. Requests send `background: true` and `store: true` by default so long 4K/8K or multi-layer generations
+return headers immediately without hitting HTTP header timeouts: `ai.image.generate` and `ai.image.stream` poll
+automatically (configurable with `{ poll: { interval, timeout } }`), and `start` / `status` / `result` / `cancel`
+manage the background interaction directly. Chain stateful multi-turn edits with `native.previous_interaction_id`
+(from `first.native?.google?.interactionId`), or pass `native.mask` / `native.imageAnnotations` for inpainting:
 
 <!-- example: media/google-interactions-image#google-interactions-image -->
 
 ```ts
-const model = google().image("gemini-nano-banana-3", { api: "google-interactions-images" })
+const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
 
 // Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations never hit HTTP header timeouts.
 const first = await ai.image.generate(
@@ -1405,7 +1446,7 @@ The hosted result is represented as a provider-executed tool call and a tool res
 calls as video: `start` submits it and returns `{ id }` at once, the provider's job ID as a string you can store and
 read back from another process, and `status`, `result` and `cancel` take the model and that `id`. `status` is one read;
 `result` fails with a `JobIncomplete` reason while the job is still running; `cancel` fails with an
-`Unsupported` reason when the provider has no cancel endpoint. Google Interactions images (`google().image(id, { api: "google-interactions-images" })`) is queued and supports all
+`Unsupported` reason when the provider has no cancel endpoint. Google Interactions images (`google().image(id, { api: "interactions-images" })`) is queued and supports all
 four job operations including `cancel`; inline and streamed image routes fail with an `Unsupported` reason before
 sending anything.
 
@@ -1575,7 +1616,8 @@ const bytes = await ai.bytes(videos[0])
 
 Speech (text-to-speech) is one request whose response is parsed incrementally, so every route supports both
 `ai.speech.generate` (the whole file) and `ai.speech.stream` (audio chunks as they arrive). Models come from the speech
-APIs of the `openai`, `google`, `googleVertex`, `elevenlabs`, `cartesia`, `deepgram`, and `openaiCompatible` providers.
+APIs of the `openai`, `google`, `googleVertex`, `elevenlabs`, `cartesia`, `deepgram`, `xai`, and `openaiCompatible` providers,
+and of `opencode`, whose speech models all speak OpenAI's speech API at OpenCode's inference.
 Common fields (`voice`, `format`, `speed`, `language`, `instructions`, `timestamps`) lower natively or fail with a
 typed `AIError` before any network call; `speed` must be a positive finite number (`> 0`), and provider-native controls
 live under `native`, inferred from the selected model. Streams emit `audio-delta` events (interleaved with `timestamps`
@@ -1628,6 +1670,11 @@ Provider notes:
 - **Deepgram** Aura's voice is the model id (`aura-2-thalia-en`), so `voice` and `language` fail typed. `format`
   and `native` lower to query parameters (`encoding`, `container`, `sample_rate`, `bit_rate`); `pcm` is
   `linear16` without a container. Auth is `Authorization: Token <DEEPGRAM_API_KEY>`.
+- **xAI** speaks through `POST /v1/tts`, which takes no model. `voice` is the `voice_id` (`eve` when unset) and
+  `language` is required by xAI, so it defaults to `auto`. `format` is the `output_format` codec (`mp3`, `wav`, `pcm`,
+  `mulaw`, `alaw`), at 24 kHz unless `native.sampleRate` names another; `native.bitRate` sets MP3's. Inline speech
+  tags such as `[laugh]` pass through in the text. `timestamps: true` returns character-level timing from the JSON
+  document xAI answers with then. `instructions` is not supported, and no usage is reported.
 
 The promise client mirrors the Effect API; `ai.speech.stream` is an `AsyncIterable`.
 
@@ -1889,7 +1936,24 @@ export const program = Effect.gen(function* () {
 `TestAI.make(implementation)` returns the same service value without a layer.
 
 Other modalities and the Promise client have no scripted test double. Test them with a `fetch` that answers the HTTP
-requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API.
+requests: `AI.layerWith(http)` for the Effect API, `AI.make({ fetch })` for the Promise API:
+
+<!-- example: testing/fake-fetch#fake-fetch -->
+```ts
+const sent: Array<string> = []
+const fake = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  sent.push(String(await new Request(input, init).text()))
+  const events = [
+    { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, content_index: 0, delta: "Hello!" },
+    { type: "response.completed", response: { id: "resp_1", status: "completed", output: [], usage: null } },
+  ]
+  const body = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")
+  return new Response(body, { headers: { "content-type": "text/event-stream" } })
+}) as typeof globalThis.fetch
+
+const ai = AI.make({ fetch: fake })
+const answer = await ai.text({ model: openai({ apiKey: "test" }).model("gpt-4.1-mini"), prompt: "Hi" })
+```
 
 ## WebSocket mode
 
@@ -2010,7 +2074,7 @@ From the Promise API, `await ai.compact(request)` takes the same request and opt
 
 The selected model carries explicit-compaction capability through request construction and updates. Calls using unsupported routes fail type checking. When the model is selected dynamically, narrow the request with `ai.canCompact(request)` before calling `ai.compact`; a model or route switch does not inherit the old capability. Runtime validation still rejects unsupported calls from untyped consumers. Capability describes the route's API, not whether every model or custom deployment supports the operation.
 
-Generation-only body overlays such as `stream` and `store` are not sent to the compact endpoint. Supported compact controls such as service tier and prompt-cache settings preserve request defaults and HTTP-overlay precedence. Retained image and file detail settings survive serialization and replay.
+Generation-only `http.body` overlays such as `stream` and `store` are stripped by the compact body schema and not sent to the compact endpoint, while unknown `native` keys pass through to `/responses/compact` as written. Supported compact controls such as service tier and prompt-cache settings preserve request defaults and HTTP-overlay precedence. Retained image and file detail settings survive serialization and replay.
 
 The input must still fit the model's context window. Explicit compaction is not an overflow-recovery operation. Anthropic does not expose this operation in this package; its in-band compaction remains available below. Compatible routes do not inherit an explicit compact endpoint simply because they use a Responses protocol.
 
@@ -2220,11 +2284,24 @@ Included LLM providers: OpenAI, Anthropic, Google (Gemini), Google Vertex, Amazo
 
 Each named provider owns its module, endpoint and authentication. Providers with the same wire format share the protocol module's API:
 
+<!-- example: providers/built-in#providers -->
 ```ts
-import { deepseek, fireworks } from "@opencode/ai/providers"
+// A provider is a function from settings to a provider value. Without `apiKey` it reads its environment variables
+// (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, ...) when each request is sent.
+const provider = openai()
+const gpt = provider.model("gpt-4.1-mini") // the provider's default language API: Responses
+const chat = provider.model("gpt-4.1-mini", { api: "chat-completions" }) // another language API by name
+const claude = anthropic().model("claude-haiku-4-5")
+const gemini = google().model("gemini-2.5-flash")
 
-const chat = deepseek({ apiKey }).model("deepseek-chat")
-const tuned = fireworks({ apiKey }).model("accounts/fireworks/models/my-model")
+// A `Secret` prints as "<redacted>" from String, JSON.stringify and console.log.
+const keyed = openai({ apiKey: Secret.make(process.env.OPENAI_API_KEY ?? "") }).model("gpt-4.1-mini")
+
+// Each provider's package path exports `model(id, settings)` for hosts that load providers by name.
+const fromPath = responses("gpt-4.1-mini", { headers: { "x-application": "examples" } })
+
+// A model is a plain record: change it with a spread.
+const short = { ...gpt, options: { ...gpt.options, maxTokens: 20 } }
 ```
 
 `@opencode/ai/providers` exports one function per provider (`openai`, `anthropic`, `google`, `deepseek`, …). Import `Provider` from `@opencode/ai` (Promise) or `@opencode/ai/effect` (Effect). Each provider's package path (`@opencode/ai/providers/openai`) also exports its `model(modelID, settings)` (for language providers), `Settings`, option types and hosted tools. `openaiCompatible({ baseURL })` configures generic endpoints with an explicit `baseURL` (Chat Completions by default, Responses via `.model(id, { api: "responses" })`, plus images, embeddings, speech, transcription, and decisions).
@@ -2297,10 +2374,11 @@ Additional provider entrypoints include:
 
 ### Bundled models
 
-`openai`, `anthropic` and `opencode` bundle their [models.dev](https://models.dev) chat models. `model(id)` with a
-bundled ID builds the model as models.dev defines it: on the API it recommends, with its capabilities, compatibility,
-`limits`, `cost` (models.dev's v2 pricing, keys in camelCase) and `modalities`. IDs
-autocomplete, any string is accepted, and `provider.models` lists the bundled IDs. Unknown IDs build as before.
+`openai`, `anthropic` and `opencode` bundle their [models.dev](https://models.dev) models (chat and image). `model(id)`
+— and any other kind accessor such as `image(id)` — with a bundled ID builds the model on the API models.dev
+recommends for it; chat entries also populate capabilities, compatibility, `limits`, `cost` (models.dev's v2 pricing,
+keys in camelCase) and `modalities`. IDs autocomplete, any string is accepted, and `provider.models` lists the bundled
+IDs. Unknown IDs build on that kind's first API as before.
 
 A second argument defines the model instead, and the bundled entry for the ID is not read: what the definition leaves
 out stays unknown, and nothing is merged in. `{ api }` alone is such a definition, so it builds the model as before.
@@ -2316,7 +2394,7 @@ const defined = opencode().model("claude-opus-5-5", { api: "messages", limits: {
 const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bundled yet
 ```
 
-`bun script/catalog.ts [path-or-url]` regenerates `src/providers/catalog/*.json` from models.dev's v2 catalog.
+`bun run catalog [path-or-url]` (or `bun script/catalog.ts [path-or-url]`) regenerates `src/providers/catalog/*.json` and syncs the Rust copies in `packages/ai-rs/crates/opencode-ai/catalog/*.json` from models.dev's v2 catalog.
 
 ## Provider options & HTTP overlays
 
@@ -2325,11 +2403,27 @@ Request options in order of stability:
 1. **Portable knobs** — `maxTokens`, `temperature`, `topP`, `topK`, `frequencyPenalty`, `presencePenalty`, `seed` and `stop`, at the top level of a text request. The `GenerationOptions` schema, exported from `@opencode/ai` and `@opencode/ai/effect`, defines them.
 2. **`affinity`** — stable cache affinity, lowered by each protocol to its provider's field (OpenAI `prompt_cache_key`, xAI `x-grok-conv-id`, …).
 3. **`native: { ... }`** — flat options inferred from the selected model (OpenAI `store`, Anthropic `thinking`, Gemini `thinkingConfig`, OpenRouter routing). Every API maps the keys it types to its own fields and sends any other key as written, so a parameter the API doesn't type yet still reaches the provider. A text request puts unknown keys at the top level of the body, except Gemini, which puts them in `generationConfig` with its other generation settings, and Bedrock Converse, which puts them in `additionalModelRequestFields`. A field the API maps from a typed key wins over the same field written directly, and a typed key the API has no field for, such as `reasoningSummary` on Chat Completions, isn't sent. Media routes put unknown keys where their provider takes parameters: the top level, `generationConfig`, `parameters`, the query or a multipart field. A language model's `model.api.nativeKeys` lists the keys its API types.
-4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
+4. **`http: { headers, timeout, fetch, query, body, encoding, tls }`** — per-request HTTP settings. `headers` merge over the provider's, `timeout` is a limit for the whole request, `false` or `{ total, headers, chunk }`, each limit a `Duration.Input` such as `"30 seconds"` in a request from `@opencode/ai/effect` and milliseconds otherwise, and `fetch` (requests only) sends the call through your own `fetch`. `headers` defaults to 5 minutes (`300_000` ms), `chunk` defaults to 15 minutes (`900_000` ms), and `total` is unbounded by default. Pass `false` (or `Duration.infinity` in Effect) to disable a phase or the whole-request timeout; `0` (or `Duration.zero`) for `total` also means no whole-request limit. On media request schemas (`HttpTimeout`), numeric timeout values must be positive (`> 0`) or `false`, failing with `InvalidRequest` otherwise. `query` and `body` are last-resort serializable overlays merged into the final HTTP request. Use `body` for raw edits to the body, such as a value `native` wouldn't put where the provider expects it, or a field the API builds that you need to replace. Models and routes take the same `http` under their options, without `fetch` and with time limits in milliseconds, since both entry points share them.
 
 API and provider defaults are overridden by request-level values for each axis.
 
 The selected model supplies the provider-specific option type, so per-request overrides stay flat while the canonical runtime request remains provider-neutral:
+
+<!-- example: http/overlays#native -->
+```ts
+const model = openai().model("gpt-4.1-mini")
+// The keys this API maps from `native`. Any other key goes to the provider as written.
+const mapped = model.api.nativeKeys
+
+const answer = await ai.text({
+  model,
+  prompt: "Say ok.",
+  native: {
+    serviceTier: "default", // mapped: sent as service_tier
+    prompt_cache_retention: "in_memory", // not mapped: sent as written
+  },
+})
+```
 
 <!-- example: http/overlays#http -->
 
@@ -2344,6 +2438,23 @@ const overlaid = await ai.text({
     // The last word on the body, for a field nothing maps yet.
     body: { metadata: { example: "overlays" } },
   },
+})
+```
+
+
+<!-- example: http/timeouts#timeouts -->
+```ts
+// In the Promise API every time is in milliseconds.
+const base = openai().model("gpt-4.1-mini")
+// A model default: no more than 10 seconds to the response headers.
+const model = { ...base, options: { ...base.options, http: { timeout: { headers: 10_000 } } } }
+
+// A request's own limit: the whole call, or per phase. `false` turns a limit off.
+const quick = await ai.text({ model, prompt: "Say one.", http: { timeout: 30_000 } })
+const phased = await ai.text({
+  model,
+  prompt: "Say two.",
+  http: { timeout: { total: 60_000, headers: 15_000, chunk: 5_000 } },
 })
 ```
 

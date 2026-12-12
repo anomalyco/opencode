@@ -30,6 +30,7 @@ import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+const SVG = "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxIiBoZWlnaHQ9IjEiPjwvc3ZnPg=="
 const JPEG =
   "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAABaADAAQAAAABAAAAAwAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAwAFAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A7iiiiv8AQA+XP//Z"
 
@@ -71,6 +72,7 @@ const it = testEffect(
       Generate.Service,
       Generate.Service.of({
         text: () => Effect.succeed(""),
+        speech: () => Effect.die("unused"),
         image: (input) =>
           Effect.sync(() => fixture.requests.push(input)).pipe(
             Effect.andThen(Effect.suspend(() => fixture.gate)),
@@ -79,6 +81,7 @@ const it = testEffect(
             ),
           ),
         decisions: () => Effect.die("unused"),
+        transcription: () => Effect.die("unused"),
         video: {
           start: () => Effect.die("unused"),
           status: () => Effect.die("unused"),
@@ -257,7 +260,7 @@ describe("generate_image", () => {
       expect(result.metadata).toEqual({ jobID: id, path: stem, model: "test/painter" })
       expect(result.output).toBe(
         [
-          `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.`,
+          `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp, .gif, .svg, .avif, .heic, .heif, .bmp or .tiff); the notice gives the exact path.`,
           "You will be notified automatically when it finishes or fails.",
           "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
           "Work on other tasks, or briefly tell the user what you started and end your response.",
@@ -637,6 +640,46 @@ describe("generate_image", () => {
       expect(yield* models({ type: "image" })).toEqual(["test/painter"])
       expect(yield* models({})).not.toContain("test/painter")
       expect(yield* models({})).toContain("test/chat")
+    }),
+  )
+
+  it.live("saves image/svg+xml outputs with .svg using declared MIME type and preserves PNG naming", () =>
+    Effect.gen(function* () {
+      yield* imageModel("test", "painter")
+      const { run, notice, directory } = yield* setup()
+
+      // Single SVG with MIME parameter (cannot be magic-byte sniffed as raster, so declared MIME chooses .svg).
+      fixture.result = {
+        images: [{ type: "image", data: SVG, mime: "image/svg+xml; charset=utf-8" }],
+      }
+      const single = yield* run({ prompt: "a vector logo", path: "logo.png" })
+      const logoSvg = path.join(directory, "logo.svg")
+      expect(yield* notice(single)).toContain(`Image request finished. Saved image: ${logoSvg} (test/painter).`)
+      expect(yield* Effect.promise(() => Bun.file(logoSvg).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(path.join(directory, "logo.png")).exists())).toBe(false)
+
+      // Mixed SVG + PNG layers (e.g. Google Interactions svg_layering) save as stem.svg and stem-1.png.
+      fixture.result = {
+        images: [
+          { type: "image", data: SVG, mime: "image/svg+xml" },
+          { type: "image", data: PNG, mime: "image/png" },
+        ],
+      }
+      const layered = yield* run({ prompt: "layers", path: "layers.png" })
+      const layersSvg = path.join(directory, "layers.svg")
+      const layersPng = path.join(directory, "layers-1.png")
+      expect(yield* notice(layered)).toContain(`Saved 2 images: ${layersSvg}, ${layersPng} (test/painter).`)
+      expect(yield* Effect.promise(() => Bun.file(layersSvg).exists())).toBe(true)
+      expect(yield* Effect.promise(() => Bun.file(layersPng).exists())).toBe(true)
+
+      // Detected magic bytes still win when a provider mislabels raster bytes.
+      fixture.result = {
+        images: [{ type: "image", data: JPEG, mime: "image/svg+xml" }],
+      }
+      const mislabeled = yield* run({ prompt: "photo", path: "photo.png" })
+      const photoJpg = path.join(directory, "photo.jpg")
+      expect(yield* notice(mislabeled)).toContain(`Image request finished. Saved image: ${photoJpg} (test/painter).`)
+      expect(yield* Effect.promise(() => Bun.file(photoJpg).exists())).toBe(true)
     }),
   )
 })

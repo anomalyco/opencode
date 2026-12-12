@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
-use opencode_ai::providers::{alibaba, meta, minimax, moonshot, zai, zai_coding_plan};
+use opencode_ai::providers::{
+    alibaba, meta, minimax, moonshot, openai, opencode, openrouter, zai, zai_coding_plan,
+};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
@@ -73,10 +74,10 @@ fn offline_client() -> Client {
 
 #[tokio::test]
 async fn messages_stream_handles_malformed_json_missing_ids_and_error_events() {
-    let provider = alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
-    let model = alibaba::messages_model(&provider, "qwen3.8-max");
+    let model = provider.messages("qwen3.8-max");
 
     // Malformed JSON -> InvalidOutput
     let err = client_with_sse("event: message_start\ndata: {not-json\n\n")
@@ -124,10 +125,10 @@ async fn messages_stream_handles_malformed_json_missing_ids_and_error_events() {
 
 #[tokio::test]
 async fn responses_stream_handles_errors_missing_item_id_and_unknown_events() {
-    let provider = alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
+    let provider = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
         .unwrap()
         .api_key("fixture");
-    let model = alibaba::responses_model(&provider, "qwen3.8-max");
+    let model = provider.responses("qwen3.8-max");
 
     // Malformed JSON -> InvalidOutput
     let err = client_with_sse("data: {broken\n\n")
@@ -182,7 +183,9 @@ async fn responses_stream_handles_errors_missing_item_id_and_unknown_events() {
 
 #[tokio::test]
 async fn chat_stream_classifies_inline_error_object() {
-    let model = moonshot::provider().api_key("fixture").model("kimi-k3");
+    let model = moonshot::Moonshot::from_env()
+        .api_key("fixture")
+        .model("kimi-k3");
     let err =
         client_with_sse("data: {\"error\":{\"message\":\"Rate limit exceeded\",\"code\":429}}\n\n")
             .generate(Request::prompt(model, "hi"))
@@ -193,7 +196,9 @@ async fn chat_stream_classifies_inline_error_object() {
 
 #[tokio::test]
 async fn meta_responses_rejects_malformed_annotations_and_empty_image_data() {
-    let model = meta::provider().api_key("fixture").model("muse-spark-1.3");
+    let model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-spark-1.3");
 
     // Malformed annotations (not an array) -> InvalidOutput
     let err = client_with_sse(
@@ -237,7 +242,7 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
         .transport(Arc::new(HangingHeaders))
         .build()
         .unwrap();
-    let model = zai::provider().api_key("fixture").model("glm-5.3");
+    let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
     let req = Request::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
         headers: Some(Timeout::Duration(Duration::from_secs(2))),
         chunk: None,
@@ -282,7 +287,9 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
         .transport(Arc::new(HangingChunk))
         .build()
         .unwrap();
-    let model = minimax::provider().api_key("fixture").model("MiniMax-M3");
+    let model = minimax::MiniMax::from_env()
+        .api_key("fixture")
+        .model("MiniMax-M3");
     let req = Request::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutConfig {
         headers: Some(Timeout::Duration(Duration::from_secs(5))),
         chunk: Some(Timeout::Duration(Duration::from_secs(3))),
@@ -337,7 +344,7 @@ async fn dropping_stream_cancels_underlying_body_stream() {
         }))
         .build()
         .unwrap();
-    let model = zai::provider().api_key("fixture").model("glm-5.3");
+    let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
     let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
     let first = stream.next().await.unwrap().unwrap();
     assert!(matches!(first, StreamEvent::TextStart(_)));
@@ -352,54 +359,51 @@ async fn dropping_stream_cancels_underlying_body_stream() {
 #[test]
 fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers() {
     let client = offline_client();
+    let ali = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
+        .unwrap()
+        .api_key("k");
+    let meta_p = meta::Meta::from_env().api_key("k");
+    let moon_p = moonshot::Moonshot::from_env().api_key("k");
+    let mini_p = minimax::MiniMax::from_env().api_key("k");
+    let zai_plan = zai_coding_plan::ZaiCodingPlan::from_env().api_key("k");
     let models = [
-        alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
-            .unwrap()
-            .api_key("k")
-            .model("qwen3.8-max"),
-        alibaba::messages_model(
-            &alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
-                .unwrap()
-                .api_key("k"),
-            "qwen3.8-max",
-        ),
-        alibaba::responses_model(
-            &alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
-                .unwrap()
-                .api_key("k"),
-            "qwen3.8-max",
-        ),
-        meta::provider().api_key("k").model("muse-spark-1.3"),
-        meta::chat_model(&meta::provider().api_key("k"), "muse-spark-1.3"),
-        meta::messages_model(&meta::provider().api_key("k"), "muse-spark-1.3"),
-        moonshot::provider().api_key("k").model("kimi-k3"),
-        moonshot::messages_model(&moonshot::provider().api_key("k"), "kimi-k3"),
-        moonshot::responses_model(&moonshot::provider().api_key("k"), "kimi-k3"),
-        minimax::provider().api_key("k").model("MiniMax-M3"),
-        minimax::chat_model(&minimax::provider().api_key("k"), "MiniMax-M3"),
-        minimax::responses_model(&minimax::provider().api_key("k"), "MiniMax-M3"),
-        zai::provider().api_key("k").model("glm-5.3"),
-        zai_coding_plan::provider().api_key("k").model("glm-5.3"),
-        zai_coding_plan::messages_model(&zai_coding_plan::provider().api_key("k"), "glm-5.3"),
-        zai_coding_plan::responses_model(&zai_coding_plan::provider().api_key("k"), "glm-5.3"),
+        ali.model("qwen3.8-max"),
+        ali.messages("qwen3.8-max"),
+        ali.responses("qwen3.8-max"),
+        meta_p.model("muse-spark-1.3"),
+        meta_p.chat("muse-spark-1.3"),
+        meta_p.messages("muse-spark-1.3"),
+        moon_p.model("kimi-k3"),
+        moon_p.messages("kimi-k3"),
+        moon_p.responses("kimi-k3"),
+        mini_p.model("MiniMax-M3"),
+        mini_p.chat("MiniMax-M3"),
+        mini_p.responses("MiniMax-M3"),
+        zai::Zai::from_env().api_key("k").model("glm-5.3"),
+        zai_plan.model("glm-5.3"),
+        zai_plan.messages("glm-5.3"),
+        zai_plan.responses("glm-5.3"),
     ];
 
     for model in models {
-        let mut overlay = Map::new();
-        overlay.insert("future_flag".into(), json!("from_overlay"));
-        overlay.insert("overlay_only".into(), json!(123));
-
         let compiled = client
             .compile_request(
-                &Request::prompt(model.clone(), "hi")
-                    .native_entry("future_flag", "from_native")
-                    .native_entry("native_extra", json!({ "nested": true }))
-                    .http(HttpOptions::default().body(overlay)),
+                &Request::prompt(model.clone(), "hi").http(
+                    HttpOptions::default()
+                        .body(json!({
+                            "future_flag": "from_first",
+                            "nested_extra": { "nested": true }
+                        }))
+                        .body(json!({
+                            "future_flag": "from_overlay",
+                            "overlay_only": 123
+                        })),
+                ),
             )
             .unwrap();
 
         assert_eq!(
-            compiled.body["native_extra"],
+            compiled.body["nested_extra"],
             json!({ "nested": true }),
             "{}/{}",
             model.provider(),
@@ -415,9 +419,122 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
 // =============================================================================
 
 #[test]
+fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
+    let client = offline_client();
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let request = |model| {
+        Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c1", "read", json!({}))),
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c2", "read", json!({}))),
+                ])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![
+                            ToolResultContentPart::Text {
+                                text: "clip.wav".into(),
+                            },
+                            file("data:audio/wav;base64,UklGRg==", "audio/wav"),
+                            file("data:image/png;base64,AAECAw==", "image/png"),
+                        ],
+                    },
+                )),
+                Message::tool(ToolResultPart::new(
+                    "c2",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![file("data:audio/mpeg;base64,SUQz", "audio/mpeg")],
+                    },
+                )),
+            ],
+        )
+    };
+
+    // A gateway's Muse model (OpenCode Zen, on the OpenAI Responses protocol) gets the Meta workaround.
+    let zen = opencode::OpenCode::from_env()
+        .api_key("fixture")
+        .model("muse-wonder-1.0");
+    let input = client.compile_request(&request(zen)).unwrap().body["input"].clone();
+    let input = input.as_array().unwrap();
+    assert_eq!(
+        input[2]["output"],
+        json!([
+            { "type": "input_text", "text": "clip.wav" },
+            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==" }
+        ])
+    );
+    assert_eq!(
+        input[3]["output"],
+        json!("Audio attached in the following user message.")
+    );
+    assert_eq!(
+        input[4],
+        json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" },
+                { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }
+            ]
+        })
+    );
+
+    // Meta's own API moves the generic path's audio file parts.
+    let meta_model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-spark-1.3");
+    let input = client.compile_request(&request(meta_model)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(last["content"][0]["type"], "input_file");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
+    );
+    assert_eq!(
+        last["content"][1]["file_data"],
+        "data:audio/mpeg;base64,SUQz"
+    );
+
+    // A gateway on the generic Responses route moves it too.
+    let gateway = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with("meta/muse-spark-1.3", ModelDefinition::api("responses"))
+        .unwrap();
+    let input = client.compile_request(&request(gateway)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
+    );
+
+    // Other models keep audio in the tool output.
+    let gpt = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let input = client.compile_request(&request(gpt)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["type"], "function_call_output");
+    assert_eq!(
+        last["output"],
+        json!([{ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }])
+    );
+}
+
+#[test]
 fn meta_lifts_videos_from_tool_results_and_strips_pending_commentary_phase() {
     let client = offline_client();
-    let provider = meta::provider().api_key("fixture");
+    let provider = meta::Meta::from_env().api_key("fixture");
 
     // Meta Responses: video lifted out of function_call_output into trailing user message
     let resp_model = provider.model("muse-spark-1.3");
@@ -463,7 +580,7 @@ fn meta_lifts_videos_from_tool_results_and_strips_pending_commentary_phase() {
     );
 
     // Meta Messages: video lifted out of tool_result into enclosing user message content
-    let msg_model = meta::messages_model(&provider, "muse-spark-1.3");
+    let msg_model = provider.messages("muse-spark-1.3");
     let compiled_msg = client
         .compile_request(&Request::messages(
             msg_model,
@@ -546,7 +663,9 @@ fn meta_lifts_videos_from_tool_results_and_strips_pending_commentary_phase() {
 #[test]
 fn moonshot_tool_schema_sanitizer_handles_enum_null_ref_tuples_and_empty_root() {
     let client = offline_client();
-    let model = moonshot::provider().api_key("fixture").model("kimi-k3");
+    let model = moonshot::Moonshot::from_env()
+        .api_key("fixture")
+        .model("kimi-k3");
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "not": { "type": "null" },
         "properties": {
@@ -589,7 +708,7 @@ fn moonshot_tool_schema_sanitizer_handles_enum_null_ref_tuples_and_empty_root() 
 #[test]
 fn missing_env_auth_reports_typed_authentication_error_and_per_request_key_overrides() {
     let client = offline_client();
-    let model = moonshot::provider()
+    let model = moonshot::Moonshot::from_env()
         .auth(AuthSource::bearer_env([
             "__OPENCODE_NONEXISTENT_TEST_KEY__",
         ]))
@@ -598,10 +717,8 @@ fn missing_env_auth_reports_typed_authentication_error_and_per_request_key_overr
     let err = client
         .compile_request(&Request::prompt(model.clone(), "hi"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::Authentication { code: Some(code), .. } if code == "missing_moonshotai_api_key"
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::Authentication));
+    assert_eq!(err.code(), Some("missing_moonshotai_api_key"));
 
     let compiled = client
         .compile_request(&Request::prompt(model, "hi").api_key("per-request-key"))
@@ -638,16 +755,16 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let provider = alibaba::provider(alibaba::REGION_AP_SOUTHEAST_1)
+        let provider = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
             .unwrap()
             .api_key("fixture");
         let res = client
             .generate(
                 Request::prompt(
-                    alibaba::messages_model(&provider, "qwen3.8-max"),
+                    provider.messages("qwen3.8-max"),
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await
@@ -667,14 +784,16 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let model = meta::provider().api_key("fixture").model("muse-spark-1.3");
+        let model = meta::Meta::from_env()
+            .api_key("fixture")
+            .model("muse-spark-1.3");
         let res = client
             .generate(
                 Request::prompt(
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(1024),
             )
             .await
@@ -694,12 +813,14 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let model = minimax::provider()
+        let model = minimax::MiniMax::from_env()
             .api_key("fixture")
             .model_with(
                 "MiniMax-M3",
-                ModelDefinition::api("chat-completions")
-                    .native_default("thinking", json!({ "type": "disabled" })),
+                ModelDefinition::api("chat-completions").provider_options(
+                    opencode_ai::providers::minimax::MiniMaxChatOptions::new()
+                        .thinking(json!({ "type": "disabled" })),
+                ),
             )
             .unwrap();
         let res = client

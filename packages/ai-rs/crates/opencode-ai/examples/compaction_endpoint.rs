@@ -1,7 +1,7 @@
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, CompactionMechanism, Message, Request, Result};
 
-async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(usize, String)> {
+async fn run(client: &Client, provider: openai::OpenAi) -> Result<(usize, String)> {
     // #region endpoint
     let request = Request::messages(
         provider.model("gpt-5.4-mini"),
@@ -11,7 +11,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(usize,
             Message::user("I like seafood and old trams."),
         ],
     )
-    .native_entry("reasoningEffort", "low");
+    .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     // One call to /responses/compact. `replacement` replaces the whole input window; don't append it.
     assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
@@ -28,7 +28,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(usize,
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (kept, answer) = run(&client, openai::provider()).await?;
+    let (kept, answer) = run(&client, openai::OpenAi::from_env()).await?;
     println!("kept={kept} answer={answer}");
     Ok(())
 }
@@ -50,7 +50,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (kept, answer) = super::run(&client, openai::provider().api_key("fixture"))
+        let (kept, answer) = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
         assert!(kept > 0);

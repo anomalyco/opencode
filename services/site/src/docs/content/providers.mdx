@@ -560,11 +560,6 @@ and whenever the active Copilot account changes.
 
 ## Kong AI Gateway
 
-<Callout type="warning">
-  Kong AI Gateway support is experimental and may change in any release. It is on in dev builds; in releases, turn it
-  on with `"experimental": { "kong": true }` or `OPENCODE_FLAGS=kong`.
-</Callout>
-
 Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
 Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
@@ -581,7 +576,6 @@ configured values win.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "kong": true },
   "providers": {
     "kong": {
       "settings": { "baseURL": "https://kong.example.com/openai" },
@@ -598,8 +592,9 @@ Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body
 8 KB in Kong 3.9; a request over it fails with "request body doesn't contain valid prompts".
 
 Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
-`identity` to one of your `identities` (experimental): `/connect` then offers only its sign-in, and discovery and chat
-send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`.
+`identity` to one of your [identities](/enterprise#company-sign-in): `/connect` then offers only its sign-in, and discovery and chat
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
+Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
 
 ## Ollama
 
@@ -690,7 +685,7 @@ add `"x-portkey-fetch-integrated-models": "true"` to keep the catalog's. The key
 `completions.write` scope. A rejected key shows as needing a new key in `/connect`.
 
 Portkey Enterprise also accepts a JWT from your identity provider as the key. Define the identity under `identities`
-(behind the `identities` flag), name it as the provider's `identity`, and put its token in Portkey's header, as below.
+(see [company sign-in](/enterprise#company-sign-in)), name it as the provider's `identity`, and put its token in Portkey's header, as below.
 Without the header, the token goes as the bearer token, which Portkey reads too. Discovery and chat send the same token,
 `/connect` offers only **Sign in with** that identity, and while it is signed out the discovered models are hidden.
 
@@ -763,18 +758,12 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 
 ## LiteLLM
 
-<Callout type="warning">
-  LiteLLM support is experimental and may change in any release. It's on in development builds; in releases, turn it on
-  with `"experimental": { "litellm": true }` or `OPENCODE_FLAGS=litellm`.
-</Callout>
-
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
 [policies](/policies#providers) if LiteLLM should be the only provider:
 
 ```jsonc title="/Library/Application Support/opencode/opencode.json"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
   },
@@ -789,6 +778,9 @@ Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with L
 sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
+[AI gateways](/enterprise#litellm).
 
 Browser sign-in needs LiteLLM v1.99.0 or later. See LiteLLM's
 [CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) docs for the proxy side, including
@@ -805,7 +797,6 @@ set on the provider.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": {
       "settings": {

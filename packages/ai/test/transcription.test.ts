@@ -632,6 +632,97 @@ describe("Transcription", () => {
     }).pipe(Effect.provide(layer(() => Effect.die("cancel reached the network")))),
   )
 
+  it.effect("counts Gemini thinking tokens in outputTokens and preserves cache reads and raw usageMetadata", () =>
+    Effect.gen(function* () {
+      const response = yield* Transcription.generate({
+        model: Google.google({ apiKey: "test", baseURL: "https://google.test/v1beta" }).transcription(
+          "gemini-3.5-transcribe",
+          { api: "google-transcription" },
+        ),
+        audio,
+      })
+      expect({
+        outputTokens: response.usage?.outputTokens,
+        reasoningTokens: response.usage?.reasoningTokens,
+        cacheReadInputTokens: response.usage?.cacheReadInputTokens,
+        nonCachedInputTokens: response.usage?.nonCachedInputTokens,
+        rawThoughts: (response.usage?.native?.google as Record<string, unknown> | undefined)?.thoughtsTokenCount,
+      }).toEqual({
+        outputTokens: 60,
+        reasoningTokens: 50,
+        cacheReadInputTokens: 40,
+        nonCachedInputTokens: 60,
+        rawThoughts: 50,
+      })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(
+              JSON.stringify({
+                candidates: [{ content: { parts: [{ audioTranscription: { text: "hello" } }] }, finishReason: "STOP" }],
+                usageMetadata: {
+                  promptTokenCount: 100,
+                  cachedContentTokenCount: 40,
+                  candidatesTokenCount: 10,
+                  thoughtsTokenCount: 50,
+                  totalTokenCount: 160,
+                },
+                modelVersion: "gemini-3.5-transcribe",
+              }),
+              { headers: { "content-type": "application/json" } },
+            ),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("keeps the AssemblyAI transcript ID when start returns an unknown status", () =>
+    Effect.gen(function* () {
+      const job = yield* Transcription.start({
+        model: assemblyai,
+        audio: Media.url("https://example.test/a.mp3", { mediaType: "audio/mpeg" }),
+      })
+      expect(job).toEqual({ id: "tr-1" })
+    }).pipe(
+      Effect.provide(
+        layer((input) =>
+          Effect.succeed(
+            input.respond(JSON.stringify({ id: "tr-1", status: "waiting" }), {
+              headers: { "content-type": "application/json" },
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("sends http.query on AssemblyAI prepare uploads like on submit", () => {
+    const urls: Array<string> = []
+    return Effect.gen(function* () {
+      yield* Transcription.start({
+        model: assemblyai,
+        audio,
+        http: { query: { tenant: "t1" }, headers: { "x-tenant": "t1" } },
+      })
+      expect(urls).toEqual([
+        "POST https://assemblyai.test/v2/upload?tenant=t1",
+        "POST https://assemblyai.test/v2/transcript?tenant=t1",
+      ])
+    }).pipe(
+      Effect.provide(
+        layer((input) => {
+          urls.push(`${input.request.method} ${input.request.url}`)
+          const body = input.request.url.includes("/v2/upload")
+            ? { upload_url: "https://cdn.assemblyai.test/upload/1" }
+            : { id: "tr_1", status: "queued" }
+          return Effect.succeed(input.respond(JSON.stringify(body), { headers: { "content-type": "application/json" } }))
+        }),
+      ),
+    )
+  })
+
   it.effect("rejects reading an AssemblyAI result before the transcript finishes", () =>
     Effect.gen(function* () {
       const error = yield* Transcription.result(assemblyai, "tr_1").pipe(Effect.flip)

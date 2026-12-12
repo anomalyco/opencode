@@ -26,7 +26,6 @@ type FakeEvent = Schema.Schema.Type<typeof FakeEvent>
 const decodeFakeEvents = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(FakeEvent)))
 
 const fakeFraming: Framing.Definition<FakeEvent> = {
-  id: "fake-json-array",
   frame: (bytes) =>
     Stream.fromEffect(
       bytes.pipe(

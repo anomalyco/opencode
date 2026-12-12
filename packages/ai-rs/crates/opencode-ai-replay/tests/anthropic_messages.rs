@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::apis;
 use opencode_ai::providers::anthropic::{
     self, AnthropicOptions, AnthropicThinking, ThinkingBlockBinding,
@@ -140,7 +139,8 @@ fn anthropic_model(id: &str) -> Model {
         .api(apis::messages())
         .build()
         .unwrap()
-        .model(id)
+        .try_model(id)
+        .unwrap()
 }
 
 fn base_request() -> Request {
@@ -152,11 +152,7 @@ fn base_request() -> Request {
 }
 
 fn simple_tool(name: &str, desc: &str) -> ToolDefinition {
-    ToolDefinition::new(
-        name,
-        desc,
-        serde_json::from_value(json!({ "type": "object", "properties": {} })).unwrap(),
-    )
+    ToolDefinition::new(name, desc, json!({ "type": "object", "properties": {} }))
 }
 
 fn meta_entry(key: &str, value: Value) -> NativeMetadata {
@@ -274,7 +270,7 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
 
     let adaptive = client
         .compile_request(
-            &base_request().native(
+            &base_request().provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::adaptive().display("summarized"))
                     .effort("low"),
@@ -287,21 +283,22 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     );
     assert_eq!(adaptive.body["output_config"], json!({ "effort": "low" }));
 
-    let enabled = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budgetTokens": 1_024 }),
-        ))
-        .unwrap();
-    let legacy = client
-        .compile_request(&base_request().max_tokens(4_096).native_entry(
-            "thinking",
-            json!({ "type": "enabled", "budget_tokens": 2_048 }),
-        ))
-        .unwrap();
+    let enabled =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(1_024)),
+            ))
+            .unwrap();
+    let legacy =
+        client
+            .compile_request(&base_request().max_tokens(4_096).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)),
+            ))
+            .unwrap();
     let disabled = client
         .compile_request(
-            &base_request().native(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
+            &base_request()
+                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::disabled())),
         )
         .unwrap();
 
@@ -318,9 +315,8 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
     // Budget fitting: capped at half max_tokens, floor at 1024
     for (max_tokens, expected_budget) in [(64_000, 31_999), (20_000, 10_000), (1_500, 1_024)] {
         let fitted = client
-            .compile_request(&base_request().max_tokens(max_tokens).native_entry(
-                "thinking",
-                json!({ "type": "enabled", "budgetTokens": 31_999 }),
+            .compile_request(&base_request().max_tokens(max_tokens).provider_options(
+                AnthropicOptions::new().thinking(AnthropicThinking::enabled(31_999)),
             ))
             .unwrap();
         assert_eq!(
@@ -328,65 +324,80 @@ fn lowers_adaptive_enabled_disabled_thinking_and_fits_budget() {
             json!({ "type": "enabled", "budget_tokens": expected_budget })
         );
     }
-
-    // Missing budget on enabled thinking -> InvalidRequest
-    let err = client
-        .compile_request(&base_request().native_entry("thinking", json!({ "type": "enabled" })))
-        .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
-    assert!(err.message().contains("budgetTokens"));
 }
 
 #[test]
-fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
+fn lowers_typed_options_speed_open_enums_and_http_body_overlay() {
+    use opencode_ai::providers::anthropic::{
+        AnthropicCacheControl, AnthropicContainer, AnthropicMetadata, JsonOutputFormat,
+        OutputConfig,
+    };
     let client = compile_client();
 
-    let snake = client
+    let typed = client
         .compile_request(
-            &base_request()
-                .native_entry("service_tier", "auto")
-                .native_entry("metadata", json!({ "user_id": "user_1" }))
-                .native_entry("container", json!({ "id": "container_1" }))
-                .native_entry("inference_geo", "us")
-                .native_entry("cache_control", json!({ "type": "ephemeral", "ttl": "1h" }))
-                .native_entry(
-                    "output_config",
-                    json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } }),
-                ),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("auto")
+                    .metadata(AnthropicMetadata {
+                        user_id: Some("user_1".into()),
+                    })
+                    .container(AnthropicContainer::Params {
+                        id: Some("container_1".into()),
+                        skills: None,
+                    })
+                    .inference_geo("us")
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("1h"))
+                    .output_config(OutputConfig {
+                        effort: None,
+                        format: Some(JsonOutputFormat::json_schema(json!({ "type": "object" }))),
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(snake.body["service_tier"], "auto");
-    assert_eq!(snake.body["metadata"], json!({ "user_id": "user_1" }));
-    assert_eq!(snake.body["container"], json!({ "id": "container_1" }));
-    assert_eq!(snake.body["inference_geo"], "us");
+    assert_eq!(typed.body["service_tier"], "auto");
+    assert_eq!(typed.body["metadata"], json!({ "user_id": "user_1" }));
+    assert_eq!(typed.body["container"], json!({ "id": "container_1" }));
+    assert_eq!(typed.body["inference_geo"], "us");
     assert_eq!(
-        snake.body["cache_control"],
+        typed.body["cache_control"],
         json!({ "type": "ephemeral", "ttl": "1h" })
     );
     assert_eq!(
-        snake.body["output_config"],
+        typed.body["output_config"],
         json!({ "format": { "type": "json_schema", "schema": { "type": "object" } } })
     );
 
-    let camel = client
+    let compact_opts = client
         .compile_request(
-            &base_request()
-                .native_entry("serviceTier", "standard_only")
-                .native_entry("container", "container_2")
-                .native_entry("inferenceGeo", "eu")
-                .native_entry("cacheControl", json!({ "type": "ephemeral" }))
-                .native_entry("outputConfig", json!({ "effort": "low" })),
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .service_tier("standard_only")
+                    .container(AnthropicContainer::Id("container_2".into()))
+                    .inference_geo("eu")
+                    .cache_control(AnthropicCacheControl::ephemeral())
+                    .output_config(OutputConfig {
+                        effort: Some("low".into()),
+                        format: None,
+                    }),
+            ),
         )
         .unwrap();
-    assert_eq!(camel.body["service_tier"], "standard_only");
-    assert_eq!(camel.body["container"], "container_2");
-    assert_eq!(camel.body["inference_geo"], "eu");
-    assert_eq!(camel.body["cache_control"], json!({ "type": "ephemeral" }));
-    assert_eq!(camel.body["output_config"], json!({ "effort": "low" }));
+    assert_eq!(compact_opts.body["service_tier"], "standard_only");
+    assert_eq!(compact_opts.body["container"], "container_2");
+    assert_eq!(compact_opts.body["inference_geo"], "eu");
+    assert_eq!(
+        compact_opts.body["cache_control"],
+        json!({ "type": "ephemeral" })
+    );
+    assert_eq!(
+        compact_opts.body["output_config"],
+        json!({ "effort": "low" })
+    );
 
     // Fast mode speed + beta header
     let fast = client
-        .compile_request(&base_request().native(AnthropicOptions::new().speed("fast")))
+        .compile_request(&base_request().provider_options(AnthropicOptions::new().speed("fast")))
         .unwrap();
     assert_eq!(fast.body["speed"], "fast");
     assert_eq!(
@@ -397,16 +408,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
         Some("interleaved-thinking-2025-05-14,fast-mode-2026-02-01")
     );
 
-    // Open enum pass-through + unknown native key pass-through
+    // Open enum pass-through + raw wire escape hatch via http.body
     let open = client
         .compile_request(
             &base_request()
-                .native_entry("service_tier", "future-tier")
-                .native_entry(
-                    "thinking",
-                    json!({ "type": "adaptive", "display": "future-display" }),
+                .provider_options(
+                    AnthropicOptions::new()
+                        .service_tier("future-tier")
+                        .thinking(AnthropicThinking::adaptive().display("future-display")),
                 )
-                .native_entry("unknownOption", true),
+                .http(HttpOptions::default().body(json!({ "unknownOption": true }))),
         )
         .unwrap();
     assert_eq!(open.body["service_tier"], "future-tier");
@@ -416,25 +427,16 @@ fn lowers_passthrough_options_speed_open_enums_and_rejects_malformed() {
     );
     assert_eq!(open.body["unknownOption"], true);
 
-    // Malformed known options rejected
-    for (k, v) in [
-        ("service_tier", json!(1)),
-        ("metadata", json!({ "user_id": 42 })),
-        (
-            "cache_control",
-            json!({ "type": "ephemeral", "ttl": "future-ttl" }),
-        ),
-        ("output_config", json!({ "format": { "type": "text" } })),
-        ("thinking", json!({ "type": "automatic" })),
-    ] {
-        let err = client
-            .compile_request(&base_request().native_entry(k, v))
-            .unwrap_err();
-        assert!(
-            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
-            "expected InvalidRequest for {k}, got {err:?}"
-        );
-    }
+    // Invalid cache_control TTL is still rejected
+    let err = client
+        .compile_request(
+            &base_request().provider_options(
+                AnthropicOptions::new()
+                    .cache_control(AnthropicCacheControl::ephemeral_with_ttl("future-ttl")),
+            ),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
 
 #[test]
@@ -721,23 +723,20 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let req = Request::prompt_parts(
         model.clone(),
         [
-            MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "file_id": "file_img", "transformations": { "oversized_image": "downsize" } }),
                 ))
                 .into(),
-            MediaPart::new(MediaAsset::url(
-                "https://example.com/report.pdf",
-                "application/pdf",
-            ))
+            MediaPart::new(MediaAsset::from_url("https://example.com/report.pdf").media_type("application/pdf"))
             .filename("report.pdf")
             .native(meta_entry(
                 "anthropic",
                 json!({ "context": "Q3", "citations": { "enabled": true } }),
             ))
             .into(),
-            MediaPart::new(MediaAsset::base64("aGk=", "text/plain"))
+            MediaPart::new(MediaAsset::from_base64("aGk=", "text/plain"))
                 .filename("notes.txt")
                 .native(meta_entry("anthropic", json!({ "title": "Notes" })))
                 .into(),
@@ -773,7 +772,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let bad_opt = client
         .compile_request(&Request::prompt_parts(
             model.clone(),
-            [MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            [MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "transformations": { "oversized_image": "shrink" } }),
@@ -820,17 +819,22 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     );
 
     // Video inputs + foreign provider ref rejection
-    let custom_model =
-        anthropic_compatible::provider_with_id("custom", "https://api.anthropic.com/v1")
-            .api_key("test")
-            .model("video-model");
+    let custom_model = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom",
+        "https://api.anthropic.com/v1",
+    )
+    .api_key("test")
+    .model("video-model");
     let vid_req = Request::prompt_parts(
         custom_model,
         [
-            MediaPart::new(MediaAsset::base64("AAECAw==", "video/mp4"))
+            MediaPart::new(MediaAsset::from_base64("AAECAw==", "video/mp4"))
                 .cache(CacheHint::ephemeral())
                 .into(),
-            MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4")).into(),
+            MediaPart::new(
+                MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+            )
+            .into(),
         ],
     )
     .cache(CachePolicy::None);
@@ -854,10 +858,10 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         .compile_request(
             &Request::prompt_parts(
                 model,
-                [
-                    MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4"))
-                        .into(),
-                ],
+                [MediaPart::new(
+                    MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+                )
+                .into()],
             )
             .cache(CachePolicy::None),
         )
@@ -889,18 +893,30 @@ fn thinking_signature_compatibility_inference_and_overrides() {
 
     // Kimi, Moonshot, Qwen, MiniMax replay unsigned reasoning with empty signature
     let compatible_cases = [
-        anthropic_compatible::provider_with_id("kimi-for-coding", "https://compatible.test/v1")
-            .api_key("test")
-            .model("k3"),
-        anthropic_compatible::provider_with_id("moonshotai", "https://api.moonshot.ai/anthropic")
-            .auth(opencode_ai::AuthSource::bearer("test"))
-            .model("kimi-k2.6"),
-        anthropic_compatible::provider_with_id("opencode", "https://compatible.test/v1")
-            .api_key("test")
-            .model("qwen3.8-flash"),
-        anthropic_compatible::provider_with_id("opencode-go", "https://compatible.test/v1")
-            .api_key("test")
-            .model("minimax-m3"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "kimi-for-coding",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("k3"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "moonshotai",
+            "https://api.moonshot.ai/anthropic",
+        )
+        .auth(opencode_ai::AuthSource::bearer("test"))
+        .model("kimi-k2.6"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "opencode",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("qwen3.8-flash"),
+        anthropic_compatible::AnthropicCompatible::with_id(
+            "opencode-go",
+            "https://compatible.test/v1",
+        )
+        .api_key("test")
+        .model("minimax-m3"),
     ];
     for m in compatible_cases {
         let c = client
@@ -913,7 +929,7 @@ fn thinking_signature_compatibility_inference_and_overrides() {
     }
 
     // Explicit require_signature: true overrides inference
-    let forced_sig = anthropic_compatible::provider_with_id(
+    let forced_sig = anthropic_compatible::AnthropicCompatible::with_id(
         "kimi-for-coding",
         "https://api.kimi.com/coding/v1/",
     )
@@ -934,9 +950,12 @@ fn thinking_signature_compatibility_inference_and_overrides() {
 
 #[tokio::test]
 async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacted() {
-    let glm = anthropic_compatible::provider_with_id("custom-gateway", "https://gateway.test/v1")
-        .api_key("test")
-        .model("glm-4.6");
+    let glm = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom-gateway",
+        "https://gateway.test/v1",
+    )
+    .api_key("test")
+    .model("glm-4.6");
 
     // Trailing empty signature_delta must NOT wipe prior "sig_1"
     let body = sse_events(&[
@@ -1017,10 +1036,12 @@ async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacte
 
 #[tokio::test]
 async fn round_trips_redacted_thinking_and_server_tool_results_with_custom_namespace() {
-    let compatible =
-        anthropic_compatible::provider_with_id("custom-anthropic", "https://compatible.test/v1")
-            .api_key("test")
-            .model("custom-model");
+    let compatible = anthropic_compatible::AnthropicCompatible::with_id(
+        "custom-anthropic",
+        "https://compatible.test/v1",
+    )
+    .api_key("test")
+    .model("custom-model");
 
     let search_result = json!([{
         "type": "web_search_result",
@@ -1472,7 +1493,10 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
         .unwrap();
     let err = client.generate(base_request()).await.unwrap_err();
     assert!(err.is_retryable());
-    assert_eq!(err.retry_after_ms(), Some(3_000));
+    assert_eq!(
+        err.retry_after(),
+        Some(std::time::Duration::from_millis(3_000))
+    );
     match err.reason() {
         AiErrorReason::RateLimit { rate_limit, .. } => {
             let rl = rate_limit.as_ref().unwrap();
@@ -1489,7 +1513,7 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
 
 #[tokio::test]
 async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("test")
         .model("claude-opus-4-6");
 
@@ -1604,16 +1628,19 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
         let (client, captured) = client_with_sse(stream_body);
         let req = Request::prompt(model.clone(), "hello")
             .http(HttpOptions::default().header("anthropic-beta", "existing-beta"))
-            .native_entry(
-                "contextManagement",
-                json!({
-                    "edits": [{
-                        "type": "compact_20260112",
-                        "trigger": { "type": "input_tokens", "value": 50_000 },
-                        "pauseAfterCompaction": true
-                    }]
-                }),
-            );
+            .provider_options(AnthropicOptions::new().context_management(
+                opencode_ai::providers::anthropic::ContextManagement {
+                    edits: vec![opencode_ai::providers::anthropic::ContextManagementEdit {
+                        trigger: Some(
+                            opencode_ai::providers::anthropic::ContextManagementTrigger::input_tokens(
+                                50_000,
+                            ),
+                        ),
+                        pause_after_compaction: Some(true),
+                        ..opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112()
+                    }],
+                },
+            ));
         let first = client.generate(req).await.unwrap();
         assert_eq!(first.finish.raw.as_deref(), Some("compaction"));
         assert_eq!(first.usage.as_ref().unwrap().input_tokens, Some(51_010));
@@ -1674,14 +1701,11 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     // Wrong provider compaction replay fails
     let client = compile_client();
     let foreign_compaction = Message::assistant(AssistantMessage::new(vec![
-        AssistantContentPart::Compaction(CompactionPart {
-            provider: Some("other".into()),
-            id: None,
-            text: Some(Some("summary".into())),
-            summary: None,
-            encrypted: None,
-            native: None,
-        }),
+        AssistantContentPart::Compaction(CompactionPart::summary(
+            "other",
+            None,
+            Some("summary".into()),
+        )),
     ]));
     assert!(
         client
@@ -1752,10 +1776,16 @@ fn thinking_block_binding_defaults_and_explicit_overrides() {
         let compiled = client
             .compile_request(
                 &Request::prompt(fable.clone(), "Hello")
-                    .native(AnthropicOptions::new().thinking(thinking.clone()))
-                    .native_entry(
-                        "contextManagement",
-                        json!({ "edits": [{ "type": "compact_20260112" }] }),
+                    .provider_options(
+                        AnthropicOptions::new()
+                            .thinking(thinking.clone())
+                            .context_management(
+                                opencode_ai::providers::anthropic::ContextManagement {
+                                    edits: vec![
+                                        opencode_ai::providers::anthropic::ContextManagementEdit::compact_20260112(),
+                                    ],
+                                },
+                            ),
                     ),
             )
             .unwrap();
@@ -1788,9 +1818,8 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     let with_ttl = client
         .compile_request(
             &Request::prompt(model.clone(), "hi")
-                .system_parts(
-                    [SystemPart::new("system").cache(CacheHint::ephemeral_with_ttl("1h"))],
-                )
+                .system_parts([SystemPart::new("system")
+                    .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600)))])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1865,7 +1894,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
                 tools: Some(false),
                 system: Some(true),
                 messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
             })),
         )
         .unwrap();
@@ -1910,7 +1939,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1937,7 +1966,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     low_from_high.clone(),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::Auto),
         )
         .unwrap();
@@ -1958,7 +1987,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "medium")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Medium)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1977,7 +2006,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native(
+            .provider_options(
                 AnthropicOptions::new()
                     .thinking(AnthropicThinking::between_tools())
                     .effort("low"),
@@ -2009,7 +2038,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                         Message::user("After."),
                     ],
                 )
-                .native_entry("effort", "low")
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .cache(CachePolicy::None),
             )
             .unwrap();
@@ -2022,7 +2051,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
         assert_eq!(sys_count, usize::from(supported), "model {id}");
     }
 
-    let forced_off = anthropic::provider()
+    let forced_off = anthropic::Anthropic::from_env()
         .api_key("test")
         .model_with(
             opus5.id(),
@@ -2042,7 +2071,7 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
                     Message::user("After."),
                 ],
             )
-            .native_entry("effort", "low")
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
             .cache(CachePolicy::None),
         )
         .unwrap();
@@ -2056,7 +2085,7 @@ fn anthropic_mid_conversation_tool_updates_in_place_vs_folded() {
     let t2 = simple_tool("calc", "Calc");
 
     // With capabilities.tool_updates on Opus 4.8, emits tool_addition/tool_removal + beta header
-    let opus48 = anthropic::provider()
+    let opus48 = anthropic::Anthropic::from_env()
         .api_key("test")
         .model_with(
             "claude-opus-4-8",
@@ -2138,7 +2167,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let a_key = client
         .compile_request(&Request::prompt(
-            anthropic::provider()
+            anthropic::Anthropic::from_env()
                 .api_key("sk-ant-1")
                 .model("claude-haiku-4-5"),
             "hi",
@@ -2149,7 +2178,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let a_tok = client
         .compile_request(&Request::prompt(
-            anthropic::provider()
+            anthropic::Anthropic::from_env()
                 .auth(opencode_ai::AuthSource::bearer("tok-1"))
                 .model("claude-haiku-4-5"),
             "hi",
@@ -2160,7 +2189,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_key = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1")
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .api_key("c-key")
                 .model("m"),
             "hi",
@@ -2174,7 +2203,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_none = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1")
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1")
                 .no_auth()
                 .model("m"),
             "hi",
@@ -2190,17 +2219,17 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
 
     let compat_missing = client
         .compile_request(&Request::prompt(
-            anthropic_compatible::provider("https://compat.test/v1").model("m"),
+            anthropic_compatible::AnthropicCompatible::new("https://compat.test/v1").model("m"),
             "hi",
         ))
         .unwrap_err();
     assert!(matches!(
         compat_missing.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
 
     // OpenCode: Bearer on chat-completions, x-api-key on messages
-    let oc = opencode::provider().api_key("oc-key");
+    let oc = opencode::OpenCode::from_env().api_key("oc-key");
     let oc_chat = client
         .compile_request(&Request::prompt(oc.model("deepseek-v4.1-flash"), "hi"))
         .unwrap();
@@ -2233,7 +2262,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         }))
         .build()
         .unwrap();
-    let custom_env_msg = custom_env_provider.model("claude-haiku-5-5");
+    let custom_env_msg = custom_env_provider.try_model("claude-haiku-5-5").unwrap();
     assert!(matches!(
         custom_env_msg.auth(),
         AuthSource::Env {
@@ -2247,7 +2276,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .unwrap_err();
     assert!(matches!(
         missing_msg.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
     assert!(missing_msg.message().contains(custom_env));
     assert!(!missing_msg.message().contains("API_DEFAULT_KEY"));
@@ -2265,7 +2294,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .build()
         .unwrap();
     assert!(matches!(
-        fallback_provider.model("m").auth(),
+        fallback_provider.try_model("m").unwrap().auth(),
         AuthSource::Env {
             env_vars,
             header,

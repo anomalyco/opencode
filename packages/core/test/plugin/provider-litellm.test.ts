@@ -2,7 +2,6 @@ import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -16,16 +15,11 @@ import { Clock, Effect, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
-import { drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { makePluginTestLayer, PluginTestLayer } from "./fixture"
+import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
-// The identity plugin reads the identities flag as the app started with it, not from each test's config.
-const withIdentities = testEffect(
-  makePluginTestLayer(undefined, undefined, [Flag.node.replace(Flag.testLayer([], { overrides: "identities" }))]),
-)
 const providerID = Provider.ID.make("litellm")
 const integrationID = Integration.ID.make("litellm")
 const methodID = Integration.MethodID.make("browser")
@@ -125,13 +119,12 @@ const proxy = Effect.acquireRelease(
   ({ server }) => Effect.promise(() => server.stop(true)),
 )
 
-// The flag is off outside local and dev builds, so each test turns it on the way a user would.
-const configure = Effect.fn(function* (providers?: unknown, flag = true) {
+const configure = Effect.fn(function* (providers?: unknown) {
   const config = yield* Config.Test
   yield* config.setEntries([
     new Document({
       type: "document",
-      info: decode({ experimental: { litellm: flag }, ...(providers ? { providers } : {}) }),
+      info: decode(providers ? { providers } : {}),
     }),
   ])
 })
@@ -300,7 +293,6 @@ describe("LiteLLMPlugin", () => {
           new Document({
             type: "document",
             info: decode({
-              experimental: { litellm: true, identities: true },
               identities: {
                 corp: {
                   type: "command",
@@ -329,7 +321,7 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
-  withIdentities.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
+  it.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
         const litellm = yield* proxy
@@ -342,7 +334,6 @@ describe("LiteLLMPlugin", () => {
           new Document({
             type: "document",
             info: decode({
-              experimental: { litellm: true, identities: true },
               identities: { corp: { type: "oidc", name: "Corp SSO", ...identity } },
               providers: {
                 litellm: {
@@ -490,39 +481,6 @@ describe("LiteLLMPlugin", () => {
             "LiteLLM refused to renew your sign-in (the user is no longer a member of the team this grant was issued for). Sign in with LiteLLM again.",
         })
         expect(yield* modelIDs).toEqual(["bare-custom", "claude-sonnet", "stub-chat"])
-      }),
-    ),
-  )
-
-  it.effect("leaves a hand-written litellm provider alone while its flag is off", () =>
-    withEnv(unset, () =>
-      Effect.gen(function* () {
-        const litellm = yield* proxy
-        const integrations = yield* Integration.Service
-        yield* configure(
-          {
-            litellm: {
-              package: "@opencode/ai/providers/openai-compatible",
-              settings: { baseURL: litellm.origin, apiKey: "sk-key" },
-              models: { "hand-listed": {} },
-            },
-          },
-          false,
-        )
-        yield* install()
-        yield* drain
-        expect(yield* integrations.get(integrationID)).toBeUndefined()
-
-        yield* installConfig()
-        yield* drain
-        expect(yield* integrations.get(integrationID)).toMatchObject({
-          methods: [{ type: "key", label: "Manually enter API Key" }],
-        })
-        expect(yield* modelIDs).toEqual(["hand-listed"])
-        expect(yield* integrations.oauth.connect({ integrationID, methodID }).pipe(Effect.exit)).toMatchObject({
-          _tag: "Failure",
-        })
-        expect(litellm.state.requests).toEqual([])
       }),
     ),
   )

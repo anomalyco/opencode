@@ -292,8 +292,8 @@ fn integrations_match_typescript() {
     open(&["return"], "Connected accounts", "E.17a/accounts");
     open(&["down", "return"], "Connect OpenAI", "E.17a/methods");
     open(&["down", "return", "down", "return"], "Submit", "E.17a/key");
-    open(&["down", "down", "down", "down", "return"], "Deployment", "E.17a/form");
-    open(&["down", "down", "down", "down", "return", "return"], "Waiting for authorization", "E.17a/oauth");
+    open(&["down", "down", "down", "return"], "Deployment", "E.17a/form");
+    open(&["down", "down", "down", "return", "return"], "Waiting for authorization", "E.17a/oauth");
     open_with("code", &["down", "return", "return"], "Authorization code", "E.17a/oauth-code");
     open_with("paste", &["down", "return", "return"], "Redirect URL", "E.17a/oauth-paste");
 }
@@ -472,7 +472,7 @@ fn a_rejected_key_shows_the_error_and_stays() {
 fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
     let kit = Kit::new();
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("return");
@@ -515,7 +515,7 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
 fn closing_a_pending_oauth_cancels_it() {
     let kit = Kit::new();
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("return");
@@ -529,7 +529,7 @@ fn closing_a_pending_oauth_cancels_it() {
     assert!(!kit.tui.dialogs.is_open());
     // Escape on the form's first field cancels the connect without a request.
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("escape");
@@ -660,6 +660,31 @@ fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
     kit.app.press("ctrl+d");
     kit.wait_for("Signed out of Acme SSO everywhere");
     assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
+}
+
+#[test]
+fn claude_agent_is_listed_under_anthropic() {
+    let mut list = integrations();
+    list[4]["methods"] = json!([{ "type": "external", "id": "claude-login", "label": "Claude Agent" }]);
+    list[4]["connections"] = json!([credential("cred_claude", "Claude Agent", None)]);
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    let shown = kit.wait_for("Anthropic");
+    assert!(!shown.contains("Claude Agent"), "{shown}");
+    // Searching for the plan finds the row it is listed under.
+    kit.app.type_text("claude");
+    kit.wait_gone("Acme");
+    kit.app.press("return");
+    // Each integration has its own active account, so both are marked.
+    let accounts = kit.wait_for("Connected accounts");
+    for label in ["Claude Agent", "personal"] {
+        let line = accounts.lines().find(|line| line.contains(label)).unwrap_or_default();
+        assert!(line.contains('▪'), "{accounts}");
+    }
+    kit.app.press("return");
+    let methods = kit.wait_for("Connect Anthropic");
+    let claude = methods.find("Claude Agent").expect("the Claude Agent sign-in");
+    assert!(methods[claude..].contains("API key"), "{methods}");
 }
 
 #[test]

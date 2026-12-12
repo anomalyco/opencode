@@ -1,11 +1,10 @@
-//! Multi-step agent tool loop (`ai::loop_stream`) and stream collector (`ai::collect`).
+//! Multi-step agent tool loop (`ai::agent_loop`) and stream collector (`EventStream::collect_loop`).
 //!
 //! Port of `packages/ai/src/loop.ts` and the loop/step orchestration in `packages/ai/src/text.ts`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -29,12 +28,13 @@ use crate::transport::HttpMiddleware;
 
 /// State passed to [`LoopOptions::until`] after each step that produced tool calls.
 pub struct LoopState<'a> {
+    /// Completed step responses in execution order.
     pub steps: &'a [TextResponse],
 }
 
 type UntilPredicate = Arc<dyn Fn(&LoopState<'_>) -> bool + Send + Sync>;
 
-/// Options controlling [`Client::loop_stream`].
+/// Options controlling [`Client::agent_loop`].
 #[derive(Clone, Default)]
 pub struct LoopOptions {
     pub(crate) until: Option<UntilPredicate>,
@@ -43,6 +43,7 @@ pub struct LoopOptions {
 }
 
 impl LoopOptions {
+    /// Create a new `LoopOptions`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -82,8 +83,8 @@ impl LoopOptions {
     }
 }
 
-/// Folded result of [`Client::collect`] (`ai::collect` / `EventStream::collect_loop`): every step
-/// of a `stream` or `loop_stream` folded into one plain value.
+/// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
+/// of a `stream` or `agent_loop` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collected {
     /// The final step's assistant message (same one the terminal `finish` carries).
@@ -95,6 +96,7 @@ pub struct Collected {
     /// Usage from the terminal `finish`, summed across steps for a loop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Finish reason and provider-reported stop details.
     pub finish: FinishDetails,
 }
 
@@ -420,7 +422,7 @@ enum CollectPhase {
     },
 }
 
-/// Fold a stream from `stream` or `loop_stream` into [`Collected`].
+/// Fold a stream from `stream` or `agent_loop` into [`Collected`].
 pub(crate) async fn collect_stream(mut stream: EventStream) -> Result<Collected> {
     let mut steps: Vec<TextResponse> = Vec::new();
     let mut messages: Vec<Message> = Vec::new();
@@ -572,14 +574,13 @@ fn incomplete_stream_error(
     message: impl Into<String>,
     partial: Option<crate::PartialResponse>,
 ) -> AiError {
-    AiError::new(AiErrorReason::Provider {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: None,
-        problem: ProviderProblem::IncompleteStream,
-        retry_after_ms: None,
-    })
+    AiError::new(
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            retry_after: None,
+        },
+        message.into(),
+    )
     .with_partial(partial)
 }
 
@@ -615,12 +616,12 @@ pub(crate) fn incomplete_answer_error(response: &TextResponse) -> Option<AiError
         FinishReason::Unknown => format!("The model stopped without saying why{raw_suffix}"),
     };
     Some(
-        AiError::new(AiErrorReason::Incomplete {
+        AiError::new(
+            AiErrorReason::Incomplete {
+                finish: finish.clone(),
+            },
             message,
-            body: None,
-            http: None,
-            finish: finish.clone(),
-        })
+        )
         .with_partial(Some(ResponseFold::partial_of(&response.message))),
     )
 }
@@ -735,7 +736,7 @@ enum StepStreamPhase {
     },
 }
 
-/// Explicit lifecycle state machine for `Client::loop_stream`.
+/// Explicit lifecycle state machine for `Client::agent_loop`.
 struct ActiveStep {
     request: Request,
     stream: EventStream,

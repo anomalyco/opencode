@@ -2,12 +2,16 @@
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
 //! canonical JSON, billing extraction, and partial JSON parsing for streamed tool args.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(any(test, proto_anthropic_messages))]
+use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 
+#[cfg(any(test, proto_anthropic_messages))]
 use serde_json::{Map, Value};
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
+#[cfg(any(test, proto_anthropic_messages))]
 use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
@@ -123,11 +127,11 @@ fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) 
         part.namespace = call.namespace.clone();
     }
     match &mut part.result {
-        ToolResultValue::Text { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Text { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
-        ToolResultValue::Error { value } if value.as_str() == Some("") => {
-            *value = Value::String(EMPTY_TOOL_OUTPUT.to_owned());
+        ToolResultValue::Error { value } if value.is_empty() => {
+            *value = EMPTY_TOOL_OUTPUT.to_owned();
         }
         ToolResultValue::Content { value } => {
             value.retain(
@@ -153,6 +157,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     }
 }
 
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -325,25 +330,6 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
     request
 }
 
-/// Rewrite the tools each mid-conversation `Message::tools` marker adds.
-#[allow(dead_code)]
-pub fn map_tool_updates(
-    mut request: Request,
-    f: impl Fn(&[ToolEntry]) -> Vec<ToolEntry>,
-) -> Request {
-    if !request.messages.iter().any(|m| tools_update(m).is_some()) {
-        return request;
-    }
-    for msg in &mut request.messages {
-        if let Message::System(sys) = msg
-            && let Some(changes) = &mut sys.tools
-        {
-            changes.add = f(&changes.add);
-        }
-    }
-    request
-}
-
 // =============================================================================
 // Mid-Conversation Effort Updates (port of `packages/ai/src/effort-updates.ts`)
 // =============================================================================
@@ -371,6 +357,7 @@ pub fn apply_effort_updates(request: Request, protocol: &dyn LanguageProtocol) -
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn resolve_effort_updates(
     request: &Request,
     current: Option<&str>,
@@ -585,7 +572,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
                 Some(other) => Some(other.clone()),
                 None => Some(CacheMessagesPolicy::Tail(1)),
             },
-            ttl.clone(),
+            *ttl,
         ),
     };
 
@@ -615,7 +602,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
     }
 
     let hint = match ttl {
-        Some(ttl) => CacheHint::ephemeral_with_ttl(ttl),
+        Some(ttl) => CacheHint::ephemeral().ttl(ttl),
         None => CacheHint::ephemeral(),
     };
     let mut budget = cap.saturating_sub(count_hints(&request));
@@ -676,6 +663,7 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
 // =============================================================================
 
 /// Cap an explicit thinking budget at half the output limit while respecting `minimum`.
+#[cfg(any(test, proto_anthropic_messages, feature = "amazon-bedrock"))]
 pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
     match max_tokens {
         None => budget,
@@ -686,6 +674,7 @@ pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -
 
 /// XML-escape and wrap a chronological system update for models without native mid-conversation
 /// system messages.
+#[cfg(any(test, any_language_protocol))]
 pub fn wrap_system_update(parts: &[SystemPart]) -> String {
     let joined = parts
         .iter()
@@ -700,6 +689,7 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
 }
 
 /// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
     if let Some(cost) = usage
         .as_object()
@@ -732,6 +722,7 @@ pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCos
 }
 
 /// Deterministic canonical JSON serialization with sorted object keys so equal values hash identically.
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
@@ -765,6 +756,7 @@ pub fn canonical_json(value: &Value) -> String {
 
 /// Best-effort incremental parser for partial JSON tool-call argument chunks (returns `{}` when
 /// the accumulated prefix is not yet parseable).
+#[cfg(any(test, proto_anthropic_messages))]
 pub fn parse_partial_json(raw: &str) -> Value {
     crate::partial_json::parse_partial_json(raw, crate::partial_json::allow::ALL)
         .unwrap_or_else(|_| Value::Object(Map::new()))

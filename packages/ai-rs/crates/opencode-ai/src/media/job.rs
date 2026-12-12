@@ -1,17 +1,25 @@
 //! Queued media generation polling, injectable clock, status, and retry helpers mirroring `packages/ai/src/generation.ts`.
 
+#[cfg(any_queued_media)]
 use std::collections::VecDeque;
+#[cfg(any_queued_media)]
 use std::future::Future;
+#[cfg(any_queued_media)]
 use std::pin::Pin;
+#[cfg(any_queued_media)]
 use std::sync::Arc;
+#[cfg(any_queued_media)]
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(any_queued_media)]
 use futures_core::Stream;
 use serde::{Deserialize, Serialize};
 
 use crate::client::RunOptions;
-use crate::error::{AiError, AiErrorReason, Result, TimeoutScope};
+use crate::error::AiError;
+#[cfg(any_queued_media)]
+use crate::error::{AiErrorReason, Result, TimeoutScope};
 use crate::secret::Secret;
 use crate::transport::BoxFuture;
 
@@ -21,12 +29,77 @@ pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Default overall polling deadline (10 minutes).
 pub const DEFAULT_POLL_TIMEOUT: Duration = Duration::from_secs(600);
 
-#[cfg(feature = "transcription")]
-const READ_RETRY_MAX_ATTEMPTS: usize = 8;
-#[cfg(feature = "transcription")]
-const READ_RETRY_BASE_DELAY: Duration = Duration::from_secs(1);
-#[cfg(feature = "transcription")]
-const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Best-effort deadline for upstream cancel requests triggered when a poll is dropped (5 seconds).
+#[cfg(any_queued_media)]
+pub(crate) const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(any_queued_media)]
+pub(crate) type BoxCancelFn = Box<dyn FnOnce() -> BoxFuture<'static, Result<()>> + Send>;
+
+/// Best-effort upstream cancellation guard armed while a queued job is still running.
+///
+/// Disarmed once a terminal status or non-drop poll error is observed. If the polling future or
+/// stream is dropped before then, spawns a detached cancel bounded by [`CANCEL_TIMEOUT`] on the
+/// injected [`Clock`], ignoring errors so dropping never blocks or panics.
+#[cfg(any_queued_media)]
+struct CancelOnDrop {
+    cancel: Option<BoxCancelFn>,
+    clock: Arc<dyn Clock>,
+    armed: bool,
+}
+
+#[cfg(any_queued_media)]
+impl CancelOnDrop {
+    fn new(cancel: Option<BoxCancelFn>, clock: Arc<dyn Clock>, already_terminal: bool) -> Self {
+        Self {
+            cancel,
+            clock,
+            armed: !already_terminal,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+#[cfg(any_queued_media)]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(cancel) = self.cancel.take() else {
+            return;
+        };
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let clock = self.clock.clone();
+        handle.spawn(async move {
+            let fut = cancel();
+            match clock.deadline_sleep(CANCEL_TIMEOUT) {
+                Some(sleep) => {
+                    tokio::select! {
+                        biased;
+                        _ = fut => {}
+                        () = sleep => {}
+                    }
+                }
+                None => {
+                    let _ = fut.await;
+                }
+            }
+        });
+    }
+}
+
+/// Cap on read-retry backoff for queued `status` and `result` GET calls (30 seconds).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Maximum retries for transient `status`/`result` GET failures.
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) const READ_RETRY_MAX_ATTEMPTS: usize = 8;
 
 /// Injectable time source for polling, read-retry backoff, and expiring-URL timestamps.
 ///
@@ -77,49 +150,64 @@ impl Clock for SystemClock {
 /// A submitted queued generation. Store `id` with the provider and model ID to read the job later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
+    /// Unique identifier.
     pub id: String,
 }
 
 /// Progress observation emitted while polling a queued generation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgressEvent {
+    /// Unique identifier.
     pub id: String,
+    /// Optional completion progress in `0.0..=1.0`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
 }
 
 /// One status read of a submitted generation.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum JobStatus {
+    /// Running variant.
     Running {
         /// Normalized 0..1 when the provider reports progress.
         progress: Option<f64>,
     },
+    /// Completed variant.
     Completed,
+    /// Failed variant.
     Failed {
+        /// Error details, when present.
         error: AiError,
     },
+    /// Cancelled variant.
     Cancelled,
+    /// Expired variant.
     Expired,
 }
 
 impl JobStatus {
+    /// Return whether terminal.
     pub fn is_terminal(&self) -> bool {
         !matches!(self, Self::Running { .. })
     }
 
+    /// Return whether running.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Running { .. })
     }
 
+    /// Return whether completed.
     pub fn is_completed(&self) -> bool {
         matches!(self, Self::Completed)
     }
 
+    /// Return whether failed.
     pub fn is_failed(&self) -> bool {
         matches!(self, Self::Failed { .. })
     }
 
+    /// Return progress.
     pub fn progress(&self) -> Option<f64> {
         match self {
             Self::Running { progress } => *progress,
@@ -127,10 +215,12 @@ impl JobStatus {
         }
     }
 
+    /// Return label.
     pub fn label(&self) -> &'static str {
         self.status_str()
     }
 
+    /// Return status str.
     pub fn status_str(&self) -> &'static str {
         match self {
             Self::Running { .. } => "running",
@@ -144,6 +234,7 @@ impl JobStatus {
 
 /// Result of submitting a queued job (`start`).
 #[derive(Debug)]
+#[cfg(any_queued_media)]
 pub(crate) struct StartedJob {
     pub id: String,
     pub status: JobStatus,
@@ -152,20 +243,25 @@ pub(crate) struct StartedJob {
 /// Options for job-by-ID calls (`status`, `result`, `cancel`).
 #[derive(Clone, Default)]
 pub struct JobOptions {
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// Run.
     pub run: RunOptions,
 }
 
 impl JobOptions {
+    /// Create a new `JobOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set run.
     pub fn run(mut self, run: RunOptions) -> Self {
         self.run = run;
         self
@@ -191,43 +287,52 @@ impl Default for PollConfig {
 }
 
 impl PollConfig {
+    /// Create a new `PollConfig`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set interval.
     pub fn interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
     }
 
+    /// Set timeout.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 }
 
-/// Polling and per-call runtime options for `generate_with` / `stream_with` on queued modalities.
+/// Polling and per-call runtime options for `generate` / `stream` call builders on queued modalities.
 #[derive(Clone, Default)]
 pub struct AwaitOptions {
+    /// Poll.
     pub poll: PollConfig,
+    /// Run.
     pub run: RunOptions,
 }
 
 impl AwaitOptions {
+    /// Create a new `AwaitOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set poll.
     pub fn poll(mut self, poll: PollConfig) -> Self {
         self.poll = poll;
         self
     }
 
+    /// Set run.
     pub fn run(mut self, run: RunOptions) -> Self {
         self.run = run;
         self
     }
 
+    /// Return resolved poll.
     pub fn resolved_poll(&self) -> PollConfig {
         self.poll
     }
@@ -235,12 +340,14 @@ impl AwaitOptions {
 
 /// Explicit state machine for polling a queued generation until terminal status and result fetch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(any_queued_media)]
 enum PollPhase {
     PollStatus,
     SleepUntilNextPoll,
     FetchResult,
 }
 
+#[cfg(any_queued_media)]
 impl PollPhase {
     fn from_initial(status: &JobStatus) -> Self {
         match status {
@@ -254,26 +361,35 @@ impl PollPhase {
 }
 
 /// Retry transient failures on idempotent GET reads (`status` and `result`), mirroring TS `READ_RETRY`.
-#[cfg(feature = "transcription")]
-pub(crate) async fn retry_read<T, F, Fut>(mut op: F) -> Result<T>
+///
+/// Up to 8 retries starting at 1s and doubling up to 30s, honoring `retry_after` on
+/// `RateLimit`/`Provider` errors (still capped at 30s), sleeping through the injected `clock`.
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+pub(crate) async fn retry_read<T, F, Fut>(clock: &Arc<dyn Clock>, mut op: F) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T>>,
 {
     let mut attempt = 0usize;
-    let mut backoff = READ_RETRY_BASE_DELAY;
     loop {
         match op().await {
             Ok(val) => return Ok(val),
             Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
-                let delay = err
-                    .retry_after_ms()
-                    .map(Duration::from_millis)
-                    .map_or(backoff, |d| backoff.max(d))
-                    .min(READ_RETRY_MAX_DELAY);
-                tokio::time::sleep(delay).await;
+                let exp_secs = 1u64.checked_shl(attempt as u32).unwrap_or(30).min(30);
+                let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
+                let delay = match err.reason() {
+                    AiErrorReason::RateLimit {
+                        retry_after: Some(d),
+                        ..
+                    }
+                    | AiErrorReason::Provider {
+                        retry_after: Some(d),
+                        ..
+                    } => base_delay.max(*d).min(READ_RETRY_MAX_DELAY),
+                    _ => base_delay,
+                };
                 attempt += 1;
-                backoff = (backoff * 2).min(READ_RETRY_MAX_DELAY);
+                clock.sleep(delay).await;
             }
             Err(err) => return Err(err),
         }
@@ -282,6 +398,7 @@ where
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// using the real system clock.
+#[cfg(all(test, feature = "transcription"))]
 pub(crate) async fn poll_wait<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -295,17 +412,19 @@ where
     ResultFut: Future<Output = Result<R>>,
 {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    poll_wait_with_clock(started, poll, &clock, read_status, read_result).await
+    poll_wait_with_clock(started, poll, &clock, read_status, read_result, None).await
 }
 
 /// Poll a started generation until it reaches a terminal status, then fetch its result,
 /// bounded by an injectable [`Clock`].
+#[cfg(any_queued_media)]
 pub(crate) async fn poll_wait_with_clock<R, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
     clock: &Arc<dyn Clock>,
     mut read_status: StatusF,
     read_result: ResultF,
+    cancel: Option<BoxCancelFn>,
 ) -> Result<R>
 where
     StatusF: FnMut() -> StatusFut,
@@ -315,32 +434,54 @@ where
 {
     let started_at = clock.monotonic_ms();
     let mut phase = PollPhase::from_initial(&started.status);
+    let mut cancel_guard = CancelOnDrop::new(cancel, clock.clone(), started.status.is_terminal());
 
     loop {
         match phase {
             PollPhase::PollStatus => {
-                let status = run_within_deadline(
+                let status = match run_within_deadline(
                     read_status(),
                     &started.id,
                     poll.timeout,
                     started_at,
                     clock,
                 )
-                .await?;
+                .await
+                {
+                    Ok(status) => status,
+                    Err(err) => {
+                        cancel_guard.disarm();
+                        return Err(err);
+                    }
+                };
                 phase = match status {
                     JobStatus::Running { .. } => PollPhase::SleepUntilNextPoll,
                     JobStatus::Completed
                     | JobStatus::Failed { .. }
                     | JobStatus::Cancelled
-                    | JobStatus::Expired => PollPhase::FetchResult,
+                    | JobStatus::Expired => {
+                        cancel_guard.disarm();
+                        PollPhase::FetchResult
+                    }
                 };
             }
             PollPhase::SleepUntilNextPoll => {
-                sleep_within_deadline(poll.interval, &started.id, poll.timeout, started_at, clock)
-                    .await?;
+                if let Err(err) = sleep_within_deadline(
+                    poll.interval,
+                    &started.id,
+                    poll.timeout,
+                    started_at,
+                    clock,
+                )
+                .await
+                {
+                    cancel_guard.disarm();
+                    return Err(err);
+                }
                 phase = PollPhase::PollStatus;
             }
             PollPhase::FetchResult => {
+                cancel_guard.disarm();
                 return run_within_deadline(
                     read_result(),
                     &started.id,
@@ -356,6 +497,7 @@ where
 
 /// Stream progress observations while polling a started generation, then emit expanded result events,
 /// using the real system clock.
+#[cfg(all(test, feature = "transcription"))]
 pub(crate) fn poll_stream<R, E, Expand, StatusF, StatusFut, ResultF, ResultFut>(
     started: StartedJob,
     poll: PollConfig,
@@ -380,6 +522,7 @@ where
         expand,
         move || Box::pin(read_status()),
         move || Box::pin(read_result()),
+        None,
     )
 }
 
@@ -388,6 +531,8 @@ where
 /// Mirrors `resultEvents` in `packages/ai/src/generation.ts`: every status poll, every sleep
 /// between polls, and the final result fetch are bounded by `poll.timeout` with back-pressure
 /// and zero background tasks or channels.
+#[cfg(any_queued_media)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF>(
     started: StartedJob,
     poll: PollConfig,
@@ -396,6 +541,7 @@ pub(crate) fn poll_stream_with_clock<R, E, MapProgress, Expand, StatusF, ResultF
     expand: Expand,
     read_status: StatusF,
     read_result: ResultF,
+    cancel: Option<BoxCancelFn>,
 ) -> Pin<Box<dyn Stream<Item = Result<E>> + Send>>
 where
     R: Send + 'static,
@@ -411,6 +557,7 @@ where
         PollPhase::SleepUntilNextPoll => PollStreamState::StartSleep,
         PollPhase::FetchResult => PollStreamState::StartFetch,
     };
+    let cancel_guard = CancelOnDrop::new(cancel, clock.clone(), started.status.is_terminal());
     Box::pin(PollStream {
         id: started.id,
         poll,
@@ -420,10 +567,12 @@ where
         read_result: Some(Box::new(read_result)),
         map_progress: Box::new(map_progress),
         expand: Some(Box::new(expand)),
+        cancel_guard,
         state: initial,
     })
 }
 
+#[cfg(any_queued_media)]
 enum PollStreamState<R, E> {
     StartCheck,
     Checking {
@@ -441,11 +590,16 @@ enum PollStreamState<R, E> {
     Done,
 }
 
+#[cfg(any_queued_media)]
 type BoxStatusFn = Box<dyn FnMut() -> BoxFuture<'static, Result<JobStatus>> + Send>;
+#[cfg(any_queued_media)]
 type BoxResultFn<R> = Box<dyn FnOnce() -> BoxFuture<'static, Result<R>> + Send>;
+#[cfg(any_queued_media)]
 type BoxProgressFn<E> = Box<dyn Fn(ProgressEvent) -> E + Send>;
+#[cfg(any_queued_media)]
 type BoxExpandFn<R, E> = Box<dyn FnOnce(R) -> Vec<E> + Send>;
 
+#[cfg(any_queued_media)]
 struct PollStream<R, E> {
     id: String,
     poll: PollConfig,
@@ -455,11 +609,14 @@ struct PollStream<R, E> {
     read_result: Option<BoxResultFn<R>>,
     map_progress: BoxProgressFn<E>,
     expand: Option<BoxExpandFn<R, E>>,
+    cancel_guard: CancelOnDrop,
     state: PollStreamState<R, E>,
 }
 
+#[cfg(any_queued_media)]
 impl<R, E> Unpin for PollStream<R, E> {}
 
+#[cfg(any_queued_media)]
 fn arm_deadline(
     id: &str,
     timeout: Duration,
@@ -470,6 +627,7 @@ fn arm_deadline(
     Ok(clock.deadline_sleep(remaining))
 }
 
+#[cfg(any_queued_media)]
 impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
     type Item = Result<E>;
 
@@ -489,6 +647,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                     if let Err(err) =
                         remaining_timeout(&this.id, this.poll.timeout, this.started_at, &this.clock)
                     {
+                        this.cancel_guard.disarm();
                         this.state = PollStreamState::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
@@ -513,9 +672,11 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                         | JobStatus::Cancelled
                         | JobStatus::Expired,
                     )) => {
+                        this.cancel_guard.disarm();
                         this.state = PollStreamState::StartFetch;
                     }
                     Poll::Ready(Err(err)) => {
+                        this.cancel_guard.disarm();
                         this.state = PollStreamState::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
@@ -529,6 +690,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                             ) {
                                 Ok(sleep) => *deadline = sleep,
                                 Err(err) => {
+                                    this.cancel_guard.disarm();
                                     this.state = PollStreamState::Done;
                                     return Poll::Ready(Some(Err(err)));
                                 }
@@ -537,6 +699,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                         if let Some(sleep) = deadline
                             && sleep.as_mut().poll(cx).is_ready()
                         {
+                            this.cancel_guard.disarm();
                             this.state = PollStreamState::Done;
                             return Poll::Ready(Some(Err(poll_timeout_error(
                                 &this.id,
@@ -555,6 +718,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                     ) {
                         Ok(r) if !r.is_zero() => r,
                         _ => {
+                            this.cancel_guard.disarm();
                             this.state = PollStreamState::Done;
                             return Poll::Ready(Some(Err(poll_timeout_error(
                                 &this.id,
@@ -577,6 +741,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                             this.clock.monotonic_ms().saturating_sub(this.started_at),
                         );
                         if elapsed >= this.poll.timeout {
+                            this.cancel_guard.disarm();
                             this.state = PollStreamState::Done;
                             return Poll::Ready(Some(Err(poll_timeout_error(
                                 &this.id,
@@ -648,6 +813,7 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
     }
 }
 
+#[cfg(any_queued_media)]
 fn remaining_timeout(
     id: &str,
     timeout: Duration,
@@ -664,6 +830,7 @@ fn remaining_timeout(
     Ok(timeout.saturating_sub(elapsed))
 }
 
+#[cfg(any_queued_media)]
 async fn run_within_deadline<T>(
     fut: impl Future<Output = Result<T>>,
     id: &str,
@@ -684,6 +851,7 @@ async fn run_within_deadline<T>(
     }
 }
 
+#[cfg(any_queued_media)]
 async fn sleep_within_deadline(
     interval: Duration,
     id: &str,
@@ -706,6 +874,7 @@ async fn sleep_within_deadline(
     Ok(())
 }
 
+#[cfg(any_queued_media)]
 fn ceil_duration_ms(duration: Duration) -> u64 {
     if duration.is_zero() {
         return 0;
@@ -714,17 +883,18 @@ fn ceil_duration_ms(duration: Duration) -> u64 {
     nanos.div_ceil(1_000_000).min(u64::MAX as u128) as u64
 }
 
+#[cfg(any_queued_media)]
 pub(crate) fn poll_timeout_error(id: &str, timeout: Duration) -> AiError {
     let ms = ceil_duration_ms(timeout);
-    AiError::new(AiErrorReason::Timeout {
-        message: format!("Generation {id} did not finish within {ms}ms"),
-        body: None,
-        http: None,
-        scope: Some(TimeoutScope::Poll),
-        timeout_ms: Some(ms),
-        operation: None,
-        url: None,
-    })
+    AiError::new(
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Poll),
+            timeout: Some(std::time::Duration::from_millis(ms)),
+            operation: None,
+            url: None,
+        },
+        format!("Generation {id} did not finish within {ms}ms"),
+    )
 }
 
 #[cfg(all(test, feature = "transcription"))]
@@ -812,9 +982,9 @@ mod poll_unit_tests {
             err.reason(),
             AiErrorReason::Timeout {
                 scope: Some(TimeoutScope::Poll),
-                timeout_ms: Some(5000),
+                timeout: Some(d),
                 ..
-            }
+            } if *d == Duration::from_millis(5000)
         ));
         assert!(err.message().contains("gen_1"));
         assert!(!err.is_retryable());
@@ -838,9 +1008,9 @@ mod poll_unit_tests {
             sub_err.reason(),
             AiErrorReason::Timeout {
                 scope: Some(TimeoutScope::Poll),
-                timeout_ms: Some(1),
+                timeout: Some(d),
                 ..
-            }
+            } if *d == Duration::from_millis(1)
         ));
         assert!(!sub_err.is_retryable());
     }

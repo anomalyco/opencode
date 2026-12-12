@@ -13,15 +13,14 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     assemblyai, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, opencode,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiError, AiErrorReason, AwaitOptions, Client, FinishReason, HttpOptions, JobIncompleteState,
-    MediaAsset, MediaKind, PollConfig, ProviderProblem, TimeoutScope, TranscriptionEvent,
-    TranscriptionRequest, TranscriptionTimestamps, detect_media_type,
+    AiError, AiErrorReason, Client, FinishReason, HttpOptions, JobIncompleteState, MediaAsset,
+    MediaKind, PollConfig, ProviderProblem, TimeoutScope, TranscriptionEvent, TranscriptionRequest,
+    TranscriptionTimestamps, detect_media_type,
 };
 use opencode_ai_replay::{
     CassetteTransport, RedactOptions, ReplayOptions, RequestSnapshot, canonicalize_json,
@@ -34,7 +33,7 @@ fn audio_fixture(name: &str) -> MediaAsset {
         .join("../../../ai/test/fixtures/audio")
         .join(name);
     let bytes = std::fs::read(&path).expect("audio fixture exists");
-    MediaAsset::bytes(bytes, "audio/mpeg")
+    MediaAsset::from_bytes(bytes, "audio/mpeg")
 }
 
 fn hello_audio() -> MediaAsset {
@@ -208,7 +207,7 @@ fn parse_multipart_fields(body: &str) -> Vec<(String, String)> {
 }
 
 fn tiny_mp3() -> MediaAsset {
-    MediaAsset::bytes(vec![0x49, 0x44, 0x33, 4, 0, 0], "audio/mpeg")
+    MediaAsset::from_bytes(vec![0x49, 0x44, 0x33, 4, 0, 0], "audio/mpeg")
 }
 
 // ===========================================================================
@@ -218,7 +217,7 @@ fn tiny_mp3() -> MediaAsset {
 #[tokio::test]
 async fn replays_openai_transcription_language_hint() {
     let (client, transport) = client_for("openai-transcription/transcribes-with-a-language-hint");
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .transcription("gpt-transcribe");
 
@@ -241,7 +240,7 @@ async fn replays_openai_transcription_language_hint() {
 #[tokio::test]
 async fn replays_openai_transcription_streams_text_deltas() {
     let (client, transport) = client_for("openai-transcription/streams-text-deltas");
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .transcription("gpt-4o-mini-transcribe");
 
@@ -282,7 +281,7 @@ async fn replays_openai_transcription_streams_text_deltas() {
 #[tokio::test]
 async fn replays_openai_transcription_diarizes_speakers() {
     let (client, transport) = client_for("openai-transcription/diarizes-speakers-into-segments");
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .transcription("gpt-4o-transcribe-diarize");
 
@@ -304,7 +303,7 @@ async fn replays_openai_transcription_diarizes_speakers() {
 #[tokio::test]
 async fn replays_openai_transcription_whisper_word_timestamps() {
     let (client, transport) = client_for("openai-transcription/returns-whisper-word-timestamps");
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .transcription("whisper-1");
 
@@ -338,7 +337,7 @@ async fn replays_openai_transcription_whisper_word_timestamps() {
 async fn replays_elevenlabs_transcription_word_timestamps_and_inline_stream() {
     let (client, transport) =
         client_for("elevenlabs-transcription/transcribes-audio-with-word-timestamps");
-    let model = elevenlabs::provider()
+    let model = elevenlabs::ElevenLabs::from_env()
         .api_key("fixture")
         .transcription("scribe_v2");
 
@@ -392,7 +391,7 @@ async fn replays_elevenlabs_transcription_word_timestamps_and_inline_stream() {
 async fn replays_elevenlabs_transcription_groups_diarized_speaker_turns() {
     let (client, transport) =
         client_for("elevenlabs-transcription/groups-diarized-words-into-speaker-turns");
-    let model = elevenlabs::provider()
+    let model = elevenlabs::ElevenLabs::from_env()
         .api_key("fixture")
         .transcription("scribe_v2");
 
@@ -431,7 +430,7 @@ async fn replays_deepgram_transcription_raw_audio_and_inline_stream() {
     let (client, transport) = client_for(
         "deepgram-transcription/transcribes-raw-audio-with-speakers-and-word-timestamps",
     );
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("fixture")
         .transcription("nova-3");
 
@@ -480,7 +479,7 @@ async fn replays_deepgram_transcription_raw_audio_and_inline_stream() {
 async fn replays_deepgram_transcription_splits_utterances_at_speaker_changes() {
     let (client, transport) =
         client_for("deepgram-transcription/splits-utterances-at-speaker-changes");
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("fixture")
         .transcription("nova-3");
 
@@ -502,7 +501,7 @@ async fn replays_deepgram_transcription_splits_utterances_at_speaker_changes() {
 async fn replays_assemblyai_transcription_uploads_submits_and_polls_with_no_real_time() {
     let (client, transport) =
         client_for("assemblyai-transcription/uploads-submits-and-polls-a-transcript");
-    let model = assemblyai::provider()
+    let model = assemblyai::AssemblyAi::from_env()
         .api_key("fixture")
         .base_url("https://api.eu.assemblyai.com")
         .transcription("universal-3-5-pro");
@@ -541,7 +540,7 @@ async fn replays_assemblyai_transcription_uploads_submits_and_polls_with_no_real
 async fn replays_google_transcription_with_speakers_and_word_timestamps() {
     let (client, transport) =
         client_for("google-transcription/transcribes-with-speakers-and-word-timestamps");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .transcription("gemini-3.5-transcribe");
 
@@ -580,7 +579,7 @@ async fn replays_google_transcription_with_speakers_and_word_timestamps() {
 #[tokio::test]
 async fn replays_google_transcription_streams_speaker_turns() {
     let (client, transport) = client_for("google-transcription/streams-speaker-turns");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .transcription("gemini-3.5-transcribe");
 
@@ -617,18 +616,18 @@ async fn replays_google_transcription_streams_speaker_turns() {
 #[tokio::test]
 async fn rejects_unsupported_and_invalid_transcription_requests_before_sending() {
     let client = panic_client();
-    let oai = openai::provider()
+    let oai = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1");
-    let dg = deepgram::provider()
+    let dg = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .transcription("nova-3");
-    let goog = google::provider()
+    let goog = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .transcription("gemini-3.5-transcribe");
-    let aai = assemblyai::provider()
+    let aai = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -723,7 +722,7 @@ async fn rejects_unsupported_and_invalid_transcription_requests_before_sending()
                 .transcription()
                 .generate(TranscriptionRequest::new(
                     oai.transcription("gpt-transcribe"),
-                    MediaAsset::url("https://a.test/x.mp3", "audio/mpeg"),
+                    MediaAsset::from_url("https://a.test/x.mp3").media_type("audio/mpeg"),
                 ))
                 .await
                 .unwrap_err(),
@@ -734,7 +733,7 @@ async fn rejects_unsupported_and_invalid_transcription_requests_before_sending()
                 .transcription()
                 .start(TranscriptionRequest::new(
                     aai,
-                    MediaAsset::provider_ref("openai", "file_1", "audio/mpeg"),
+                    MediaAsset::from_provider_ref("openai", "file_1").media_type("audio/mpeg"),
                 ))
                 .await
                 .unwrap_err(),
@@ -745,7 +744,7 @@ async fn rejects_unsupported_and_invalid_transcription_requests_before_sending()
                 .transcription()
                 .generate(TranscriptionRequest::new(
                     oai.transcription("gpt-transcribe"),
-                    MediaAsset::bytes(vec![1, 2, 3], "audio/x-unknown"),
+                    MediaAsset::from_bytes(vec![1, 2, 3], "audio/x-unknown"),
                 ))
                 .await
                 .unwrap_err(),
@@ -755,7 +754,7 @@ async fn rejects_unsupported_and_invalid_transcription_requests_before_sending()
             client
                 .transcription()
                 .generate(TranscriptionRequest::new(
-                    google::provider()
+                    google::Google::from_env()
                         .api_key("test")
                         .transcription("gemini-3.6-flash"),
                     audio,
@@ -798,7 +797,7 @@ async fn ignores_unknown_openai_tx_stream_events_and_fails_on_error_frame() {
         })))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .transcription("gpt-4o-mini-transcribe");
@@ -826,7 +825,8 @@ async fn ignores_unknown_openai_tx_stream_events_and_fails_on_error_frame() {
         .collect_response()
         .await
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::Provider { body: Some(b), .. } if b == failure));
+    assert!(matches!(err.reason(), AiErrorReason::Provider { .. }));
+    assert_eq!(err.body(), Some(failure));
     assert!(err.message().contains("The server had an error"));
 }
 
@@ -846,7 +846,7 @@ async fn streams_whisper_1_as_single_finish_without_stream_form_field() {
         .build()
         .unwrap();
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .transcription("whisper-1");
@@ -897,7 +897,7 @@ async fn streams_diarized_segments_and_finishes_with_accumulated_segments() {
         .build()
         .unwrap();
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .transcription("gpt-4o-transcribe-diarize");
@@ -960,7 +960,7 @@ async fn requests_whisper_1_segment_timestamps_as_verbose_json() {
         .build()
         .unwrap();
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .transcription("whisper-1");
@@ -999,7 +999,7 @@ async fn fails_openai_tx_stream_ending_without_done_as_incomplete() {
         })))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .transcription("gpt-4o-mini-transcribe");
@@ -1039,7 +1039,7 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
         })))
         .build()
         .unwrap();
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .transcription("nova-3");
@@ -1049,10 +1049,15 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
         .generate(
             TranscriptionRequest::new(
                 model,
-                MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"),
+                MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
             )
             .language("en")
-            .native_entry("keyterm", json!(["OpenCode", "Effect"])),
+            .provider_options(
+                opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
+                    keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
+                    ..Default::default()
+                },
+            ),
         )
         .await
         .unwrap();
@@ -1126,7 +1131,7 @@ async fn transcribes_assemblyai_url_without_uploading_first() {
         })))
         .build()
         .unwrap();
-    let model = assemblyai::provider()
+    let model = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -1135,7 +1140,7 @@ async fn transcribes_assemblyai_url_without_uploading_first() {
         .transcription()
         .generate(TranscriptionRequest::new(
             model,
-            MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"),
+            MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
         ))
         .await
         .unwrap();
@@ -1226,7 +1231,7 @@ async fn uploads_inline_audio_to_assemblyai_reads_job_by_id_and_surfaces_failure
         .build()
         .unwrap();
 
-    let model = assemblyai::provider()
+    let model = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -1303,9 +1308,8 @@ async fn uploads_inline_audio_to_assemblyai_reads_job_by_id_and_surfaces_failure
     let words = response.words.unwrap();
     assert_eq!(words[1].confidence, Some(0.8));
     assert_eq!(response.language.as_deref(), Some("en_us"));
-    assert!(
-        matches!(failure.reason(), AiErrorReason::Provider { body: Some(b), .. } if b == &failed_json)
-    );
+    assert!(matches!(failure.reason(), AiErrorReason::Provider { .. }));
+    assert_eq!(failure.body(), Some(failed_json.as_str()));
 }
 
 #[tokio::test]
@@ -1322,7 +1326,7 @@ async fn enables_assemblyai_speaker_labels_when_only_speakers_given() {
         })))
         .build()
         .unwrap();
-    let model = assemblyai::provider()
+    let model = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -1332,7 +1336,7 @@ async fn enables_assemblyai_speaker_labels_when_only_speakers_given() {
         .start(
             TranscriptionRequest::new(
                 model,
-                MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"),
+                MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
             )
             .speakers(NonZeroU32::new(2).unwrap()),
         )
@@ -1354,7 +1358,7 @@ async fn enables_assemblyai_speaker_labels_when_only_speakers_given() {
 #[tokio::test]
 async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_and_refs() {
     let client = panic_client();
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("test")
         .base_url("https://elevenlabs.test")
         .transcription("scribe_v2");
@@ -1377,7 +1381,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .transcription()
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio.clone())
-                        .native_entry("webhook", true),
+                        .http(HttpOptions::default().body(json!({ "webhook": true }))),
                 )
                 .await
                 .unwrap_err(),
@@ -1400,7 +1404,12 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .generate(
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
-                        .native_entry("timestamps_granularity", "none"),
+                        .provider_options(
+                            opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
+                                timestamps_granularity: Some("none".into()),
+                                ..Default::default()
+                            },
+                        ),
                 )
                 .await
                 .unwrap_err(),
@@ -1411,7 +1420,7 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                 .transcription()
                 .generate(TranscriptionRequest::new(
                     el,
-                    MediaAsset::provider_ref("elevenlabs", "file_1", "audio/mpeg"),
+                    MediaAsset::from_provider_ref("elevenlabs", "file_1").media_type("audio/mpeg"),
                 ))
                 .await
                 .unwrap_err(),
@@ -1457,7 +1466,7 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
         })))
         .build()
         .unwrap();
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("test")
         .base_url("https://elevenlabs.test")
         .transcription("scribe_v2");
@@ -1465,12 +1474,20 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
     let response = client
         .transcription()
         .generate(
-            TranscriptionRequest::new(el, MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"))
-                .language("en")
-                .speakers(NonZeroU32::new(2).unwrap())
-                .native_entry("keyterms", json!(["OpenCode", "Scribe"]))
-                .native_entry("tag_audio_events", true)
-                .native_entry("diarize", false),
+            TranscriptionRequest::new(
+                el,
+                MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
+            )
+            .language("en")
+            .speakers(NonZeroU32::new(2).unwrap())
+            .provider_options(
+                opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
+                    keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
+                    tag_audio_events: Some(true),
+                    ..Default::default()
+                },
+            )
+            .http(HttpOptions::default().body(json!({ "diarize": false }))),
         )
         .await
         .unwrap();
@@ -1491,9 +1508,9 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             ("language_code".into(), "en".into()),
             ("diarize".into(), "true".into()),
             ("num_speakers".into(), "2".into()),
+            ("tag_audio_events".into(), "true".into()),
             ("keyterms".into(), "OpenCode".into()),
             ("keyterms".into(), "Scribe".into()),
-            ("tag_audio_events".into(), "true".into()),
         ]
     );
 
@@ -1514,7 +1531,7 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
 #[tokio::test]
 async fn fails_assemblyai_cancel_as_unsupported_without_network() {
     let client = panic_client();
-    let aai = assemblyai::provider()
+    let aai = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -1540,7 +1557,7 @@ async fn rejects_reading_assemblyai_result_before_finished_with_job_incomplete()
         })))
         .build()
         .unwrap();
-    let aai = assemblyai::provider()
+    let aai = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
@@ -1555,11 +1572,10 @@ async fn rejects_reading_assemblyai_result_before_finished_with_job_incomplete()
         AiErrorReason::JobIncomplete {
             state: JobIncompleteState::Running,
             job_id,
-            body: Some(b),
-            http: Some(h),
-            ..
-        } if job_id == "tr_1" && b == &expected_body && h.status == 200
+        } if job_id == "tr_1"
     ));
+    assert_eq!(err.body(), Some(expected_body.as_str()));
+    assert_eq!(err.status(), Some(200));
     assert_eq!(
         err.message(),
         "AssemblyAI generation tr_1 has not finished; await it before reading the result"
@@ -1595,20 +1611,18 @@ async fn queued_status_retries_transient_503_and_assemblyai_stream_emits_progres
         .build()
         .unwrap();
 
-    let aai = assemblyai::provider()
+    let aai = assemblyai::AssemblyAi::from_env()
         .api_key("aai-key")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
 
     let mut stream = client
         .transcription()
-        .stream_with(
-            TranscriptionRequest::new(
-                aai,
-                MediaAsset::url("https://a.test/call.mp3", "audio/mpeg"),
-            ),
-            AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-        )
+        .stream(TranscriptionRequest::new(
+            aai,
+            MediaAsset::from_url("https://a.test/call.mp3").media_type("audio/mpeg"),
+        ))
+        .poll(PollConfig::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
 
@@ -1760,13 +1774,14 @@ async fn client_file_bytes_and_atomic_write_preserve_existing_file_on_download_f
 
     let src = dir.join("source.bin");
     std::fs::write(&src, b"ID3\x04\x00\x00").unwrap();
-    let asset = client.file(&src).await.unwrap();
+    let asset = client.media().file(&src).await.unwrap();
     assert_eq!(asset.media_type, "audio/mpeg");
 
     let target = dir.join("clip.mp4");
     client
+        .media()
         .write(
-            &MediaAsset::url("https://cdn.example.test/ok.mp4", "video/mp4"),
+            &MediaAsset::from_url("https://cdn.example.test/ok.mp4").media_type("video/mp4"),
             &target,
         )
         .await
@@ -1774,8 +1789,9 @@ async fn client_file_bytes_and_atomic_write_preserve_existing_file_on_download_f
     assert_eq!(std::fs::read(&target).unwrap(), vec![7, 8, 9]);
 
     let err = client
+        .media()
         .write(
-            &MediaAsset::url("https://cdn.example.test/expired.mp4", "video/mp4"),
+            &MediaAsset::from_url("https://cdn.example.test/expired.mp4").media_type("video/mp4"),
             &target,
         )
         .await
@@ -1786,7 +1802,8 @@ async fn client_file_bytes_and_atomic_write_preserve_existing_file_on_download_f
 
     // Ref cannot be materialized
     let ref_err = client
-        .bytes(&MediaAsset::provider_ref("openai", "file_1", "audio/mpeg"))
+        .media()
+        .bytes(&MediaAsset::from_provider_ref("openai", "file_1").media_type("audio/mpeg"))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -1795,10 +1812,14 @@ async fn client_file_bytes_and_atomic_write_preserve_existing_file_on_download_f
     ));
 
     // Base64 decoding works and rejects invalid base64
-    let b64 = MediaAsset::base64(STANDARD.encode([4u8, 5, 6]), "audio/mpeg");
-    assert_eq!(client.bytes(&b64).await.unwrap().as_ref(), &[4, 5, 6]);
+    let b64 = MediaAsset::from_base64(STANDARD.encode([4u8, 5, 6]), "audio/mpeg");
+    assert_eq!(
+        client.media().bytes(&b64).await.unwrap().as_ref(),
+        &[4, 5, 6]
+    );
     let bad = client
-        .bytes(&MediaAsset::base64("not base64!", "audio/mpeg"))
+        .media()
+        .bytes(&MediaAsset::from_base64("not base64!", "audio/mpeg"))
         .await
         .unwrap_err();
     assert!(matches!(bad.reason(), AiErrorReason::InvalidRequest { .. }));
@@ -1831,7 +1852,7 @@ async fn opencode_compat_vertex_transcription_and_google_max_tokens_partial() {
         .unwrap();
 
     // OpenCode transcription endpoint
-    let oc = opencode::provider()
+    let oc = opencode::OpenCode::from_env()
         .api_key("oc-key")
         .transcription("gpt-4o-mini-transcribe");
     assert_eq!(
@@ -1845,7 +1866,7 @@ async fn opencode_compat_vertex_transcription_and_google_max_tokens_partial() {
     );
 
     // OpenAI-compatible transcription endpoint
-    let compat = openai_compatible::provider("https://compat.test/v1")
+    let compat = openai_compatible::OpenAiCompatible::new("https://compat.test/v1")
         .api_key("compat-key")
         .transcription("whisper-1");
     assert_eq!(
@@ -1859,12 +1880,13 @@ async fn opencode_compat_vertex_transcription_and_google_max_tokens_partial() {
     );
 
     // Vertex transcription hitting MAX_TOKENS returns Incomplete with partial text
-    let vertex = google_vertex::provider()
+    let vertex = google_vertex::GoogleVertex::builder()
         .project("proj")
         .location("global")
         .access_token("v-tok")
         .build()
-        .transcription("gemini-3.5-transcribe");
+        .transcription("gemini-3.5-transcribe")
+        .unwrap();
     let err = client
         .transcription()
         .generate(TranscriptionRequest::new(vertex, tiny_mp3()))
@@ -1915,7 +1937,7 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         .transport(Arc::new(HangingTransport))
         .build()
         .unwrap();
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .transcription("nova-3");
@@ -1936,9 +1958,9 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         err.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Headers),
-            timeout_ms: Some(2000),
+            timeout: Some(d),
             ..
-        }
+        } if *d == std::time::Duration::from_millis(2000)
     ));
     assert!(err.is_retryable());
 }
@@ -1981,62 +2003,76 @@ async fn unknown_native_options_pass_through_on_all_transcription_protocols() {
         .unwrap();
 
     // OpenAI multipart native pass-through
-    let oai = openai::provider()
+    let oai = openai::OpenAi::from_env()
         .api_key("t")
         .base_url("https://openai.test/v1")
         .transcription("gpt-4o-mini-transcribe");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(oai, tiny_mp3()).native_entry("future_oai", "yes"))
+        .generate(
+            TranscriptionRequest::new(oai, tiny_mp3())
+                .http(HttpOptions::default().body(json!({ "future_oai": "yes" }))),
+        )
         .await
         .unwrap();
 
     // ElevenLabs multipart native pass-through
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("t")
         .base_url("https://elevenlabs.test")
         .transcription("scribe_v2");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(el, tiny_mp3()).native_entry("future_el", 42))
+        .generate(
+            TranscriptionRequest::new(el, tiny_mp3())
+                .http(HttpOptions::default().body(json!({ "future_el": 42 }))),
+        )
         .await
         .unwrap();
 
     // Deepgram query native pass-through
-    let dg = deepgram::provider()
+    let dg = deepgram::Deepgram::from_env()
         .api_key("t")
         .base_url("https://deepgram.test")
         .transcription("nova-3");
     client
         .transcription()
-        .generate(TranscriptionRequest::new(dg, tiny_mp3()).native_entry("future_dg", true))
+        .generate(
+            TranscriptionRequest::new(dg, tiny_mp3())
+                .http(HttpOptions::default().query_param("future_dg", "true")),
+        )
         .await
         .unwrap();
 
     // AssemblyAI JSON native pass-through
-    let aai = assemblyai::provider()
+    let aai = assemblyai::AssemblyAi::from_env()
         .api_key("t")
         .base_url("https://assemblyai.test")
         .transcription("universal-3-5-pro");
     client
         .transcription()
         .start(
-            TranscriptionRequest::new(aai, MediaAsset::url("https://a.test/a.mp3", "audio/mpeg"))
-                .native_entry("future_aai", "v1"),
+            TranscriptionRequest::new(
+                aai,
+                MediaAsset::from_url("https://a.test/a.mp3").media_type("audio/mpeg"),
+            )
+            .http(HttpOptions::default().body(json!({ "future_aai": "v1" }))),
         )
         .await
         .unwrap();
 
     // Google generationConfig native pass-through
-    let goog = google::provider()
+    let goog = google::Google::from_env()
         .api_key("t")
         .base_url("https://google.test/v1beta")
         .transcription("gemini-3.5-transcribe");
     client
         .transcription()
         .generate(
-            TranscriptionRequest::new(goog, tiny_mp3())
-                .native_entry("future_goog", json!({ "enabled": true })),
+            TranscriptionRequest::new(goog, tiny_mp3()).http(
+                HttpOptions::default()
+                    .body(json!({ "generationConfig": { "future_goog": { "enabled": true } } })),
+            ),
         )
         .await
         .unwrap();

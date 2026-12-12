@@ -6,13 +6,10 @@
 mod example {
     use std::time::Duration;
 
-    use futures_util::StreamExt;
-    use opencode_ai::{
-        AwaitOptions, Client, PollConfig, Result, VideoEvent, VideoRequest, providers::xai,
-    };
+    use opencode_ai::{Client, PollConfig, Result, VideoEvent, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
-        let mut provider = xai::provider();
+        let mut provider = xai::Xai::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
@@ -21,17 +18,16 @@ mod example {
         let mut events = Vec::new();
         let mut stream = client
             .video()
-            .stream_with(
+            .stream(
                 VideoRequest::new(
                     provider.video("grok-imagine-video-1.5"),
                     "A single red balloon drifting slowly upward against a clear blue sky.",
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
-                AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(5))),
-                Default::default(),
+                .duration(Duration::from_secs(2)),
             )
+            .poll(PollConfig::new().interval(Duration::from_secs(5)))
             .await?;
         while let Some(item) = stream.next().await {
             let event = item?;

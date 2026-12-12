@@ -37,28 +37,44 @@ const MISSING_ADC_MESSAGE: &str = "Could not load the default credentials. Set G
 /// Parsed Google Application Default Credentials file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdcCredentials {
+    /// Authorized user variant.
     AuthorizedUser {
+        /// Client ID.
         client_id: String,
+        /// Client secret.
         client_secret: Secret,
+        /// Refresh token.
         refresh_token: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Service account variant.
     ServiceAccount {
+        /// Client email.
         client_email: String,
+        /// Private key pem.
         private_key_pem: Secret,
+        /// Token uri.
         token_uri: String,
+        /// Project ID.
         project_id: Option<String>,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
+    /// Metadata server variant.
     MetadataServer {
+        /// Target URL of the request or resource.
         url: String,
+        /// Quota project ID.
         quota_project_id: Option<String>,
     },
 }
 
 #[cfg(test)]
 impl AdcCredentials {
+    /// Return the configured Google Cloud quota project ID, if any.
     pub fn quota_project_id(&self) -> Option<&str> {
         match self {
             Self::AuthorizedUser {
@@ -150,7 +166,7 @@ fn default_well_known_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathB
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct RawAdcFile {
     #[serde(rename = "type")]
     cred_type: Option<String>,
@@ -282,7 +298,7 @@ impl GoogleAdcAuth {
         {
             let guard = self.state.read().await;
             if let Some(cached) = &guard.token
-                && Instant::now() + TOKEN_REFRESH_SKEW < cached.expires_at
+                && cached.expires_at.saturating_duration_since(Instant::now()) > TOKEN_REFRESH_SKEW
             {
                 return Ok(cached.access_token.clone());
             }
@@ -290,7 +306,7 @@ impl GoogleAdcAuth {
 
         let mut guard = self.state.write().await;
         if let Some(cached) = &guard.token
-            && Instant::now() + TOKEN_REFRESH_SKEW < cached.expires_at
+            && cached.expires_at.saturating_duration_since(Instant::now()) > TOKEN_REFRESH_SKEW
         {
             return Ok(cached.access_token.clone());
         }
@@ -410,15 +426,13 @@ async fn is_metadata_server_available(transport: &dyn Transport) -> bool {
 }
 
 fn adc_error(detail: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: format!("Google Application Default Credentials: {}", detail.into()),
-        body: None,
-        http: None,
-        code: None,
-    })
+    AiError::new(
+        AiErrorReason::Authentication,
+        format!("Google Application Default Credentials: {}", detail.into()),
+    )
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct TokenResponse {
     access_token: Option<String>,
     expires_in: Option<u64>,
@@ -493,10 +507,12 @@ async fn fetch_token(
         .access_token
         .filter(|t| !t.trim().is_empty())
         .ok_or_else(|| "Google ADC returned an empty access token".to_owned())?;
-    let expires_in = parsed.expires_in.unwrap_or(3600);
+    const MAX_TOKEN_TTL: Duration = Duration::from_secs(365 * 24 * 3600);
+    let ttl = Duration::from_secs(parsed.expires_in.unwrap_or(3600)).min(MAX_TOKEN_TTL);
+    let expires_at = Instant::now().checked_add(ttl).unwrap_or_else(Instant::now);
     Ok(CachedToken {
         access_token: Secret::new(token),
-        expires_at: Instant::now() + Duration::from_secs(expires_in),
+        expires_at,
     })
 }
 
@@ -675,10 +691,7 @@ mod tests {
             GoogleAdcAuth::with_env_and_transport(map_env_reader(env_map), token_transport.clone());
 
         let first_err = adc.access_token().await.unwrap_err();
-        assert!(matches!(
-            first_err.reason(),
-            AiErrorReason::Authentication { .. }
-        ));
+        assert!(matches!(first_err.reason(), AiErrorReason::Authentication));
         assert!(
             first_err.message().contains(
                 "Google Application Default Credentials: Could not load the default credentials"
@@ -689,10 +702,7 @@ mod tests {
 
         std::fs::write(&adc_path, r#"{"type":"fixture"}"#).unwrap();
         let second_err = adc.access_token().await.unwrap_err();
-        assert!(matches!(
-            second_err.reason(),
-            AiErrorReason::Authentication { .. }
-        ));
+        assert!(matches!(second_err.reason(), AiErrorReason::Authentication));
         assert_ne!(second_err.message(), first_err.message());
 
         std::fs::write(
@@ -733,7 +743,7 @@ mod tests {
             Arc::new(UnreachableTransport),
         );
         let err = adc.access_token().await.unwrap_err();
-        assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
         assert!(
             err.message().contains(
                 "Google Application Default Credentials: Could not load the default credentials"
@@ -783,6 +793,30 @@ mod tests {
         );
         let tok = adc.access_token().await.unwrap();
         assert_eq!(tok.expose(), "gce-tok-1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn audit_huge_expires_in_does_not_panic() {
+        let dir = std::env::temp_dir().join(format!("vertex-adc-audit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("application_default_credentials.json"),
+            r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}"#,
+        )
+        .unwrap();
+        let mut env_map = BTreeMap::new();
+        env_map.insert("HOME".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("CLOUDSDK_CONFIG".into(), dir.to_string_lossy().into_owned());
+        env_map.insert("METADATA_SERVER_DETECTION".into(), "none".into());
+        let transport = Arc::new(MockTokenTransport {
+            body: r#"{"access_token":"tok","expires_in":18446744073709551615}"#.into(),
+            hits: AtomicUsize::new(0),
+        });
+        let adc = GoogleAdcAuth::with_env_and_transport(map_env_reader(env_map), transport);
+        let token = adc.access_token().await.unwrap();
+        assert_eq!(token.expose(), "tok");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

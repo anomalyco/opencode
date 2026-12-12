@@ -39,22 +39,27 @@ const STATUS_TABLE: &[(&str, StatusState)] = &[
 /// Typed native options for OpenRouter Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenRouterVideoOptions {
+    /// Canonical provider identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Value>,
+    /// Previous job ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_job_id: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenRouterVideoOptions> for NativeOptions {
@@ -174,19 +179,22 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             body.insert("input_references".into(), Value::Array(input_refs));
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
             body.insert(
                 "resolution".into(),
-                Value::String(normalize_resolution(res)),
+                Value::String(normalize_resolution(res.as_str())),
             );
         }
         if let Some(sound) = request.sound {
@@ -200,7 +208,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))
@@ -214,8 +222,11 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         Box::pin(async move {
             let (output, decoded): (_, OpenRouterStartDoc) = ROUTE.decode_json(response).await?;
             let raw_status = decoded.status.as_deref().unwrap_or("pending");
-            let status =
-                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?;
+            let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
+                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
+            } else {
+                GenerationStatus::Running { progress: None }
+            };
             Ok(StartedToken {
                 token: decoded.id,
                 status,
@@ -265,7 +276,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let expires_at_ms = decoded.expires_at.map(|secs| secs.saturating_mul(1000));
             let mut videos = Vec::with_capacity(urls.len());
             for url in urls {
-                let creds = context.credentials(&url)?;
+                let creds = context.credentials(&url).await?;
                 let asset = MediaAsset::url_opt(url, Some("video/mp4"), expires_at_ms)
                     .with_download_headers(creds.headers)
                     .with_download_middlewares(creds.middlewares);

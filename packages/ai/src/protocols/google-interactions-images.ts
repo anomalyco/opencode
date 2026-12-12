@@ -1,14 +1,13 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
-import { Media } from "../media.js"
+import type { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { mergeJsonRecords, Usage, type OpenString, type ProviderID } from "../schema/index.js"
+import { mergeJsonRecords, type OpenString, type ProviderID } from "../schema/index.js"
 import { isRecord } from "../utils/record.js"
 import { GoogleInteractions } from "./google-interactions.js"
-import { lenient, optionalNull, ProviderShared } from "./shared.js"
-import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
+import { ProviderShared } from "./shared.js"
+import { InteractionsJob } from "./utils/interactions-job.js"
 import { MediaInput } from "./utils/media-input.js"
 
 const route = MediaProtocol.identity({
@@ -86,75 +85,7 @@ export type Request = ImageRequest<ImageModel<GoogleInteractionsImageOptions>>
 export const Token = Schema.String
 export type Token = Schema.Schema.Type<typeof Token>
 
-const Content = Schema.Struct({
-  type: Schema.String,
-  data: optionalNull(Schema.String),
-  uri: optionalNull(Schema.String),
-  mime_type: optionalNull(Schema.String),
-  text: optionalNull(Schema.String),
-})
-
-const ModalityTokens = lenient(
-  Schema.Array(Schema.Struct({ modality: Schema.String, tokens: optionalNull(Schema.Number) })),
-)
-
-const NativeUsage = Schema.StructWithRest(
-  Schema.Struct({
-    total_input_tokens: optionalNull(Schema.Number),
-    total_output_tokens: optionalNull(Schema.Number),
-    total_thought_tokens: optionalNull(Schema.Number),
-    total_cached_tokens: optionalNull(Schema.Number),
-    total_tokens: optionalNull(Schema.Number),
-    input_tokens_by_modality: ModalityTokens,
-    output_tokens_by_modality: ModalityTokens,
-  }),
-  [Schema.Record(Schema.String, Schema.Unknown)],
-)
-
-const Interaction = Schema.Struct({
-  id: Schema.String,
-  status: Schema.String,
-  model: optionalNull(Schema.String),
-  steps: optionalNull(
-    Schema.Array(Schema.Struct({ type: Schema.String, content: optionalNull(Schema.Array(Content)) })),
-  ),
-  usage: optionalNull(NativeUsage),
-  errors: optionalNull(
-    Schema.Array(Schema.Struct({ code: optionalNull(Schema.String), message: optionalNull(Schema.String) })),
-  ),
-})
-
-// `incomplete`, `idle`, `requires_action` and `budget_exceeded` are terminal; the result read decides whether images
-// came back. `queued` waits for off-peak capacity (flex tier). `requires_continuation` stays running.
-const STATUS = {
-  queued: "running",
-  in_progress: "running",
-  requires_continuation: "running",
-  requires_action: "completed",
-  completed: "completed",
-  incomplete: "completed",
-  idle: "completed",
-  budget_exceeded: "completed",
-  failed: "failed",
-  cancelled: "cancelled",
-} as const satisfies Record<string, MediaProtocol.State>
-
-// ---------------------------------------------------------------------------
-// 3. Failures
-// ---------------------------------------------------------------------------
-
-// Interaction error codes are documented as a URI or status name; the last segment carries the canonical Google status.
-const FAILURE = {
-  INVALID_ARGUMENT: "InvalidRequest",
-  FAILED_PRECONDITION: "InvalidRequest",
-  OUT_OF_RANGE: "InvalidRequest",
-  PERMISSION_DENIED: "Authentication",
-  UNAUTHENTICATED: "Authentication",
-  RESOURCE_EXHAUSTED: "RateLimit",
-} as const satisfies Record<string, MediaProtocol.Failure>
-
-const errorCode = (code: string | null | undefined) =>
-  code?.split("/").at(-1)?.trim().toUpperCase().replaceAll("-", "_") || undefined
+const interaction = InteractionsJob.make(route, PATH)
 
 // ---------------------------------------------------------------------------
 // 5. Request body construction
@@ -166,10 +97,7 @@ const mediaContent = Effect.fnUntraced(function* (asset: Media.Asset, provider: 
   return yield* GoogleInteractions.mediaContent(asset)
 })
 
-const buildResponseFormat = (
-  request: Request,
-  nativeFormat: GoogleInteractionsImageOptions["response_format"],
-) => {
+const buildResponseFormat = (request: Request, nativeFormat: GoogleInteractionsImageOptions["response_format"]) => {
   // Google names the half tier `512` and rejects `0.5K`.
   const imageSize = request.resolution?.toUpperCase() === "0.5K" ? "512" : request.resolution?.toUpperCase()
   const base = { type: "image", aspect_ratio: request.aspect, image_size: imageSize }
@@ -239,80 +167,21 @@ const fromRequest = Effect.fn("GoogleInteractionsImages.fromRequest")(function* 
 // 6. Response decoding
 // ---------------------------------------------------------------------------
 
-const decodeInteraction = route.decodeJson(Interaction)
-
-type Output = Effect.Success<ReturnType<typeof decodeInteraction>>
-
-const reported = (output: Output) => {
-  const errors = output.value.errors ?? []
-  return {
-    codes: errors.flatMap((error) => {
-      const code = errorCode(error.code)
-      return code === undefined ? [] : [code]
-    }),
-    messages: errors.flatMap((error) => (error.message?.trim() ? [error.message.trim()] : [])),
-  }
-}
-
-const blocked = (codes: ReadonlyArray<string>) =>
-  codes.some((code) => code === "CONTENT_BLOCKED" || GeminiGenerateContent.contentFiltered(code))
-
-const jobStatus = (output: Output) =>
-  output.status(STATUS, output.value.status, () => {
-    const { codes, messages } = reported(output)
-    const message = `${route.name} generation failed${codes.length === 0 ? "" : ` (${codes.join(", ")})`}${messages.length === 0 ? "" : `: ${messages.join("\n")}`}`
-    if (blocked(codes)) return output.contentPolicy(message)
-    return output.failed(message, MediaProtocol.failure(FAILURE, codes[0]))
-  })
-
-const decodeStart = Effect.fn("GoogleInteractionsImages.decodeStart")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const output = yield* decodeInteraction(response)
-  // Google has already started (and charges for) a job it gave an ID, so a status this table doesn't know yet reads as
-  // running: the ID is kept, and the next status read decides.
-  if (!Object.hasOwn(STATUS, output.value.status))
-    return { token: output.value.id, status: { status: "running" as const } }
-  return { token: output.value.id, status: yield* jobStatus(output) }
-})
-
-const decodeStatus = Effect.fn("GoogleInteractionsImages.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  return yield* jobStatus(yield* decodeInteraction(response))
-})
-
 const decodeResult = Effect.fn("GoogleInteractionsImages.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof interaction.decode>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeInteraction(response)
   const decoded = output.value
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
-  const { codes, messages } = reported(output)
+  const { codes, messages } = interaction.reported(output)
   // Only `model_output` steps hold final outputs (in z-order for layer decomposition); `thought` steps are excluded.
-  const contents = (decoded.steps ?? []).flatMap((step) => (step.type === "model_output" ? (step.content ?? []) : []))
-  const images = yield* Effect.forEach(
-    contents.filter((content) => content.type === "image"),
-    (content, index) => {
-      const mediaType = content.mime_type ?? undefined
-      if (content.data)
-        return MediaInput.decodedAsset(output.invalid, `${route.name} image ${index}`, content.data, mediaType)
-      if (content.uri && /^https?:\/\//i.test(content.uri)) {
-        const uri = content.uri
-        return context.credentials(uri).pipe(Effect.map((credentials) => Media.url(uri, { mediaType, ...credentials })))
-      }
-      if (content.uri) return Effect.succeed(Media.ref(context.model.provider, content.uri, mediaType))
-      return Effect.fail(output.invalid(`${route.name} returned an image without data or a URI`))
-    },
-  )
+  const contents = InteractionsJob.modelOutputs(decoded)
+  const images = yield* interaction.decodeAssets(output, contents, "image", context, context.model.provider)
   const text =
     contents
       .flatMap((content) => (content.type === "text" && content.text?.trim() ? [content.text.trim()] : []))
       .join("\n") || undefined
   if (images.length === 0) {
-    if (blocked(codes))
+    if (InteractionsJob.blocked(codes))
       return yield* output.contentPolicy(
         `${route.name} withheld its images${messages.length === 0 ? "" : `: ${messages.join("\n")}`}`,
       )
@@ -324,7 +193,7 @@ const decodeResult = Effect.fn("GoogleInteractionsImages.decodeResult")(function
   const usage = decoded.usage ?? undefined
   return new ImageResponse({
     images,
-    usage: usage === undefined ? undefined : toUsage(usage, key),
+    usage: usage === undefined ? undefined : InteractionsJob.toUsage(usage, key),
     native: {
       [key]: {
         interactionId: decoded.id,
@@ -336,45 +205,25 @@ const decodeResult = Effect.fn("GoogleInteractionsImages.decodeResult")(function
   })
 })
 
-// `total_output_tokens` leaves out thinking, so `outputTokens` adds it back to match `Usage`'s inclusive contract.
-const toUsage = (usage: Schema.Schema.Type<typeof NativeUsage>, key: string) => {
-  const input = usage.total_input_tokens ?? undefined
-  const thoughts = usage.total_thought_tokens ?? undefined
-  const output = ProviderShared.sumTokens(usage.total_output_tokens ?? undefined, thoughts)
-  const modality = (items: typeof usage.input_tokens_by_modality) =>
-    items?.map((item) => ({ modality: item.modality, tokens: item.tokens ?? undefined }))
-  return new Usage({
-    inputTokens: input,
-    nonCachedInputTokens: ProviderShared.subtractTokens(input, usage.total_cached_tokens ?? undefined),
-    cacheReadInputTokens: usage.total_cached_tokens ?? undefined,
-    outputTokens: output,
-    reasoningTokens: thoughts,
-    totalTokens: ProviderShared.totalTokens(input, output, usage.total_tokens ?? undefined),
-    ...ProviderShared.modalityUsage(
-      modality(usage.input_tokens_by_modality),
-      modality(usage.output_tokens_by_modality),
-    ),
-    native: { [key]: usage },
-  })
-}
-
 // ---------------------------------------------------------------------------
 // 7. Protocol and route
 // ---------------------------------------------------------------------------
 
-const interactionPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
-
 export const protocol = MediaProtocol.queued<Request, ImageResponse, Token>(route, {
   token: Token,
-  start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: interactionPath, decode: decodeStatus },
-  result: { path: interactionPath, decode: decodeResult },
-  cancel: { method: "POST", path: (token) => `${interactionPath(token)}/cancel` },
+  start: { body: { from: fromRequest }, decode: interaction.decodeStart },
+  job: route.job({
+    path: interaction.path,
+    decode: interaction.decode,
+    status: interaction.jobStatus,
+    result: decodeResult,
+  }),
+  cancel: interaction.cancel,
 })
 
 /** The API any host of this format binds with its own base URL and auth. */
 export const api = Api.http({
-  name: "google-interactions-images",
+  name: "interactions-images",
   kind: "image",
   protocol,
   path: PATH,

@@ -30,7 +30,7 @@ fn schema_map(value: Value) -> Map<String, Value> {
 }
 
 fn gemini_model(id: &str) -> Model {
-    google::provider()
+    google::Google::from_env()
         .base_url("https://generativelanguage.test/v1beta/")
         .api_key("test")
         .model(id)
@@ -223,11 +223,11 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
 
     let passthrough = client
         .compile_request(
-            &Request::prompt(model, "Hi").native(
-                GeminiOptions::default()
-                    .service_tier("priority")
-                    .extra("futureKnob", json!({ "enabled": true })),
-            ),
+            &Request::prompt(model, "Hi")
+                .provider_options(GeminiOptions::default().service_tier("priority"))
+                .http(HttpOptions::default().body(json!({
+                    "generationConfig": { "futureKnob": { "enabled": true } }
+                }))),
         )
         .unwrap();
     assert_eq!(passthrough.body["serviceTier"], "priority");
@@ -247,7 +247,7 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
         .compile_request(
             &Request::prompt(model.clone(), "Say hello.")
                 .max_tokens(20)
-                .native(
+                .provider_options(
                     GeminiOptions::default()
                         .cached_content("cachedContents/example")
                         .safety_settings([SafetySetting::new(
@@ -271,22 +271,10 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
     assert_eq!(prepared.body["cachedContent"], "cachedContents/example");
     assert_eq!(prepared.body["serviceTier"], "priority");
 
-    let filtered = client
-        .compile_request(&Request::prompt(model.clone(), "Hi").native_entry(
-            "thinkingConfig",
-            json!({ "thinkingBudget": "invalid", "includeThoughts": false }),
-        ))
-        .unwrap();
-    assert_eq!(
-        filtered.body["generationConfig"]["thinkingConfig"],
-        json!({ "includeThoughts": false })
-    );
-
     let defaulted = client
-        .compile_request(
-            &Request::prompt(model.clone(), "Hi")
-                .native_entry("thinkingConfig", json!({ "thinkingLevel": "high" })),
-        )
+        .compile_request(&Request::prompt(model.clone(), "Hi").provider_options(
+            GeminiOptions::default().thinking_config(GeminiThinkingConfig::default().level("high")),
+        ))
         .unwrap();
     assert_eq!(
         defaulted.body["generationConfig"]["thinkingConfig"],
@@ -298,7 +286,10 @@ fn normalizes_gemini_thinking_options_and_fits_budget() {
             .compile_request(
                 &Request::prompt(model.clone(), "Hi")
                     .max_tokens(max_tokens)
-                    .native_entry("thinkingConfig", json!({ "thinkingBudget": budget })),
+                    .provider_options(
+                        GeminiOptions::default()
+                            .thinking_config(GeminiThinkingConfig::default().budget(budget)),
+                    ),
             )
             .unwrap()
             .body["generationConfig"]["thinkingConfig"]["thinkingBudget"]
@@ -520,10 +511,9 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     let model_3 = gemini_model("gemini-3-flash-preview");
     let uri = "https://example.test/clip.mp4";
     let video_msgs = [
-        Message::user_parts([UserContentPart::Media(MediaPart::new(MediaAsset::url(
-            uri,
-            "video/mp4",
-        )))]),
+        Message::user_parts([UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_url(uri).media_type("video/mp4"),
+        ))]),
         Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
             ToolCallPart::new("call_video", "read", json!({})),
         )])),
@@ -555,7 +545,7 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
 
     let inter_vid = client
         .compile_request(&Request::messages(
-            google::provider()
+            google::Google::from_env()
                 .api_key("test")
                 .model_with(
                     "gemini-3-flash-preview",
@@ -573,10 +563,9 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     let img_err = client
         .compile_request(&Request::prompt_parts(
             model_3,
-            [UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                "https://example.test/image.png",
-                "image/png",
-            )))],
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_url("https://example.test/image.png").media_type("image/png"),
+            ))],
         ))
         .unwrap_err();
     assert!(matches!(
@@ -588,7 +577,8 @@ fn forwards_video_urls_rejects_image_urls_and_replays_assistant_media() {
     sig_inner.insert("thoughtSignature".into(), Value::String("sig_1".into()));
     let mut sig_meta = BTreeMap::new();
     sig_meta.insert("google".into(), sig_inner);
-    let media_part = MediaPart::new(MediaAsset::base64("AAECAw==", "image/png")).native(sig_meta);
+    let media_part =
+        MediaPart::new(MediaAsset::from_base64("AAECAw==", "image/png")).native(sig_meta);
     let replay = client
         .compile_request(&Request::messages(
             gemini_model("gemini-2.5-flash"),
@@ -1209,12 +1199,14 @@ async fn continues_split_gemini_responses_with_vertex_body() {
             json!({ "finishReason": "STOP" }),
         )])),
     ]);
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("vertex-project")
         .labels([("component", "opencode")])
         .service_tier("flex")
-        .model("gemini-test");
+        .build()
+        .model("gemini-test")
+        .unwrap();
 
     let (events, res) = collect_events_and_response(
         &client_with(transport.clone()),

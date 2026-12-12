@@ -25,25 +25,21 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
-/// Typed provider-native `generationConfig` options for Google Speech; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleSpeechOptions {
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Speech config.
     #[serde(rename = "speechConfig", skip_serializing_if = "Option::is_none")]
     pub speech_config: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl GoogleSpeechOptions {
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl GoogleSpeechOptions {}
 
 impl From<GoogleSpeechOptions> for NativeOptions {
     fn from(options: GoogleSpeechOptions) -> Self {
@@ -135,7 +131,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if request.format.as_deref() == Some("pcm")
+        if request.format.as_ref().map(|f| f.as_str()) == Some("pcm")
             && mode == MediaMode::Generate
             && is_gemini_38_tts(request.model.id())
         {
@@ -149,7 +145,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
                 ),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && format != "pcm"
         {
             return Err(AiError::unsupported_for(
@@ -194,7 +190,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
 
@@ -210,7 +206,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
     ) -> SpeechEventStream {
         let route_id = request.model.api().name().to_owned();
         let route_name = self.name();
-        let requested_format = request.format.clone();
+        let requested_format = request.format.as_ref().map(|f| f.as_str().to_owned());
 
         enum InputPhase {
             Sse(SseStream<crate::transport::TimedBodyStream>),

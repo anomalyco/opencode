@@ -169,7 +169,33 @@ function verifyBinary() {
   )
 }
 
+// Bun, which runs OpenCode, cannot start without these, so every binary would crash with "Illegal instruction".
+function missingCpuFeatures() {
+  if (arch !== "x64") return
+  if (platform === "linux") {
+    try {
+      const flags = fs
+        .readFileSync("/proc/cpuinfo", "utf8")
+        .split("\n")
+        .find((line) => line.startsWith("flags"))
+        ?.split(/\s+/)
+      if (flags && !(flags.includes("sse4_2") && flags.includes("popcnt")))
+        return "SSE4.2 and POPCNT (Intel Nehalem, AMD Bulldozer or newer)"
+    } catch {}
+    return
+  }
+  if (platform === "darwin") {
+    const result = childProcess.spawnSync("sysctl", ["-n", "hw.optional.avx1_0"], { encoding: "utf8", timeout: 1500 })
+    if (result.status === 0 && (result.stdout || "").trim() === "0") return "AVX (Intel Sandy Bridge or newer)"
+  }
+}
+
 function main() {
+  const missing = missingCpuFeatures()
+  if (missing)
+    throw new Error(
+      `This CPU is not supported: OpenCode needs an x86-64 CPU with ${missing}. See https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup`,
+    )
   const names = packageNames()
   for (const name of names) {
     try {

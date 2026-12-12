@@ -78,8 +78,10 @@ const generateLayer = Layer.succeed(
   Generate.Service,
   Generate.Service.of({
     text: () => Effect.succeed(""),
+    speech: () => Effect.die("unused"),
     image: () => Effect.die("unused"),
     decisions: () => Effect.die("unused"),
+    transcription: () => Effect.die("unused"),
     video: {
       start: () => Effect.die("unused"),
       status: () => Effect.die("unused"),

@@ -824,7 +824,7 @@ export const dict = {
   "workspace.delete.location": "स्थान",
 
   "command.session.location.cycle": "सेसनको स्थान क्रमशः बदल्नुहोस्",
-  "dialog.provider.anthropic.note": "API कुञ्जीमार्फत Claude मोडेलहरूमा प्रत्यक्ष पहुँच",
+  "dialog.provider.anthropic.note": "Claude मोडेलहरूमा प्रत्यक्ष पहुँच",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}} को अपलोड रद्द गर्नुहोस्",
   "prompt.toast.uploadFailed.title": "अपलोड असफल भयो",
@@ -903,7 +903,6 @@ export const dict = {
   "dialog.provider.connected": "जडान भएको",
   "dialog.provider.connections.count.one": "{{count}} जडान",
   "dialog.provider.connections.count.other": "{{count}} जडानहरू",
-  "dialog.provider.claudeAgent.note": "आफ्नो Claude योजना वा अर्को Claude Code लगइन प्रयोग गर्नुहोस्",
   "dialog.model.unavailable": "{{model}} (उपलब्ध छैन)",
   "dialog.model.chatgptPlan": "ChatGPT योजना प्रयोग गर्दै",
   "dialog.model.chatgptManageUsage": "प्रयोग व्यवस्थापन गर्नुहोस्",

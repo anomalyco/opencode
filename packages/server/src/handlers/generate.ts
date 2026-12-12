@@ -11,10 +11,18 @@ import {
   ServiceUnavailableError,
   UnsupportedModelError,
 } from "@opencode/protocol/errors"
-import type { DecisionRequest, VideoID, ImageRequest, VideoRequest } from "@opencode/schema/generate"
+import type {
+  DecisionRequest,
+  VideoID,
+  ImageRequest,
+  SpeechRequest,
+  TranscriptionRequest,
+  VideoRequest,
+} from "@opencode/schema/generate"
 import { Global } from "@opencode/util/global"
 import { Model } from "@opencode/schema/model"
 import { Effect } from "effect"
+import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
 import { locationErrors } from "../location"
@@ -55,6 +63,26 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
       Effect.provide(services),
       locationErrors,
     )
+    const transcription = Effect.fn("server.generate.transcription")(
+      function* (request: { readonly payload: TranscriptionRequest }) {
+        const generate = yield* Generate.Service
+        return { data: yield* generate.transcription(request.payload).pipe(Effect.mapError(generateError)) }
+      },
+      Effect.provide(services),
+      locationErrors,
+    )
+    const speech = Effect.fn("server.generate.speech")(
+      function* (request: { readonly payload: SpeechRequest }) {
+        const generate = yield* Generate.Service
+        const audio = yield* generate.speech(request.payload).pipe(Effect.mapError(generateError))
+        return HttpServerResponse.stream(audio.stream, {
+          contentType: audio.mime,
+          headers: { "cache-control": "no-store" },
+        })
+      },
+      Effect.provide(services),
+      locationErrors,
+    )
     const videoCreate = Effect.fn("server.generate.video.create")(
       function* (request: { readonly payload: VideoRequest }) {
         return {
@@ -79,6 +107,8 @@ export const GenerateHandler = HttpApiBuilder.group(Api, "server.generate", (han
       .handle("generate.textLegacy", text)
       .handle("generate.image", image)
       .handle("generate.decisions", decisions)
+      .handle("generate.transcription", transcription)
+      .handle("generate.speech", speech)
       .handle("generate.video.create", videoCreate)
       .handle("generate.video.get", videoGet)
   }),

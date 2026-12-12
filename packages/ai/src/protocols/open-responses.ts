@@ -25,7 +25,7 @@ import { JsonObject, lenient, optionalNull, optionalNullish, ProviderShared, wit
 import { classifyProviderFailure } from "../provider-error.js"
 import { asyncToolsEnabled } from "../async-tools.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
-import { toolsUpdate } from "../tool-updates.js"
+import { addsTools, toolsUpdate } from "../tool-updates.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -58,6 +58,13 @@ export type MediaInput =
   | typeof OpenResponsesInputImage.Type
   | typeof OpenResponsesInputFile.Type
   | { readonly type: "input_video"; readonly video_url: string }
+  // OpenAI's `video_read` tool reads a video uploaded through the Files API.
+  | { readonly type: "input_video_reference"; readonly execution: "server"; readonly file_id: string }
+  | {
+      readonly type: "input_audio"
+      readonly audio_url: string
+      readonly format?: { readonly type: "audio/pcm"; readonly sample_rate?: number }
+    }
 type OpenResponsesInputContent = typeof OpenResponsesInputText.Type | MediaInput
 
 export const OpenResponsesOutputText = Schema.Struct({
@@ -353,6 +360,7 @@ const TypedEvent = Schema.StructWithRest(
     item_id: Schema.optional(Schema.String),
     output_index: optionalNullish(Schema.Number),
     summary_index: optionalNullish(Schema.Number),
+    content_index: optionalNullish(Schema.Number),
     // OutputItemAdded/Done permit a null item in the Open Responses OpenAPI schema.
     item: optionalNull(StreamItem),
     response: optionalNullish(
@@ -422,10 +430,11 @@ interface ReasoningStreamItem {
   // strings, but typing the map as `Record<number, ...>` documents intent
   // and matches the wire field.
   readonly summaryParts: Readonly<Record<number, ReasoningSummaryStatus>>
-  // Summary indexes that received at least one streamed delta. The `:0` block
-  // is started eagerly when the item opens, so block existence cannot tell
-  // whether a `.done` final would duplicate streamed text.
-  readonly deltaIndexes: ReadonlySet<number>
+  // Only one summary fragment is open at a time. Raw content shares :0 on screen.
+  readonly summary?: string
+  readonly raw?: Readonly<Record<number, string>>
+  readonly final?: "raw" | "summary"
+  readonly corrected?: boolean
 }
 
 // =============================================================================
@@ -612,17 +621,64 @@ const lowerToolResultOutput = Effect.fnUntraced(function* (
 
 const DEFAULT_EFFORT = "medium"
 
-// A call's output only follows the whole assistant turn, and Meta's Muse models, directly or through a gateway,
-// reject a commentary message replayed while a call is waiting for it. Text after a call keeps its place without
-// the phase there; other providers accept it and keep the phase.
-const rejectsPendingCommentary = (request: LLMRequest) =>
+// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
+// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
+const servedByMeta = (request: LLMRequest) =>
   request.model.provider === "meta" || /(?:^|\/)muse-/i.test(request.model.id)
+
+// Workaround: Meta's Responses API takes media only in user messages and can't see video or audio in a tool output
+// (it rejects audio with "input[N].output[M] did not match any supported type";
+// https://dev.meta.ai/docs/media-understanding). Moves both to a user message after the complete result batch; the
+// output keeps its text.
+const attachToolMedia = (items: ReadonlyArray<InputItem>) => {
+  const input: InputItem[] = []
+  const media: MediaInput[] = []
+  const flush = () => {
+    if (media.length > 0) input.push({ type: "message", role: "user", content: media.splice(0) })
+  }
+  for (const item of items) {
+    if (!isToolOutput(item)) {
+      flush()
+      input.push(item)
+      continue
+    }
+    if (typeof item.output === "string") {
+      input.push(item)
+      continue
+    }
+    const moved = item.output.filter(isMovedMedia)
+    const content = item.output.filter((part) => !isMovedMedia(part))
+    media.push(...moved)
+    input.push({
+      ...item,
+      output:
+        content.length === 0 && moved.length > 0
+          ? `${moved.every((part) => part.type === "input_video") ? "Video" : moved.some((part) => part.type === "input_video") ? "Media" : "Audio"} attached in the following user message.`
+          : content,
+    })
+  }
+  flush()
+  return input
+}
+
+const isMovedMedia = (part: OpenResponsesInputContent): part is MediaInput =>
+  part.type === "input_video" ||
+  part.type === "input_audio" ||
+  (part.type === "input_file" && part.file_data?.toLowerCase().startsWith("data:audio/") === true)
+
+// Hosted replay items have an open `type`, so a plain tag check does not narrow the union.
+const isToolOutput = (
+  item: InputItem,
+): item is Extract<InputItem, { type: "function_call_output" | "custom_tool_call_output" }> =>
+  item.type === "function_call_output" || item.type === "custom_tool_call_output"
 
 export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const input: InputItem[] = []
   const key = metadataKey(request.model)
   const custom = OpenAIFreeform.tools(request)
-  const pendingCommentaryRejected = rejectsPendingCommentary(request)
+  // A call's output only follows the whole assistant turn, and Meta rejects a commentary message replayed while a
+  // call is waiting for it. Text after a call keeps its place without the phase there; other providers keep the phase.
+  const pendingCommentaryRejected = servedByMeta(request)
   const asyncTools = asyncToolsEnabled(request)
   const running = new Set(
     request.messages.flatMap((message) =>
@@ -802,11 +858,12 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
 // The system prompt leads `input` as a developer message: GPT-6.2 models never cache top-level `instructions`.
 export const lowerConversation = Effect.fnUntraced(function* (request: LLMRequest, adapter: ProviderAdapter) {
   const system = ProviderShared.joinText(request.system)
+  const messages = yield* lowerMessages(request, adapter)
   return {
     model: request.model.id,
     input: [
       ...(system ? [{ type: "message" as const, role: "developer" as const, content: system }] : []),
-      ...(yield* lowerMessages(request, adapter)),
+      ...(servedByMeta(request) ? attachToolMedia(messages) : messages),
     ],
   }
 })
@@ -861,6 +918,17 @@ export const allowedToolChoice = (
   }
 }
 
+export const lowerChoice = <Choice = ToolChoice>(
+  request: LLMRequest,
+  options: OpenResponsesOptions.Resolved,
+  custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
+  lower: (choice: NonNullable<LLMRequest["toolChoice"]>) => Choice = (choice) =>
+    lowerToolChoice(choice, custom) as Choice,
+): ToolChoice | Choice | undefined =>
+  ProviderShared.flattenTools(request.tools).length === 0 && !addsTools(request)
+    ? undefined
+    : (allowedToolChoice(options, custom) ?? (request.toolChoice ? lower(request.toolChoice) : undefined))
+
 /** Expects tool namespaces already flattened, as `protocol.body.from` passes it; otherwise run `ProviderShared.flattenRequest` first. */
 export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAdapter")(function* (
   request: LLMRequest,
@@ -874,9 +942,7 @@ export const fromRequestWithAdapter = Effect.fn("OpenResponses.fromRequestWithAd
     ...(yield* lowerConversation(updates.request, adapter)),
     ...lowerGeneration(request, { ...options, reasoningEffort: updates.effort }),
     tools: definitions.length === 0 ? undefined : yield* lowerTools(definitions, adapter, custom),
-    tool_choice:
-      allowedToolChoice(options, custom) ??
-      (request.toolChoice ? lowerToolChoice(request.toolChoice, custom) : undefined),
+    tool_choice: lowerChoice(request, options, custom),
   }
 })
 
@@ -1034,11 +1100,11 @@ const resolveItem = (
 
 // Registered output slots are authoritative for `item_id` routing, and items
 // are resolved here so everything downstream can rely on `item.id`.
-export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => ({
-  ...input,
-  item_id: input.item_id === undefined ? undefined : outputItemID(state, input),
-  item: input.item ? resolveItem(state, input.item, input.output_index) : input.item,
-})
+export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => {
+  const item_id = input.item_id === undefined ? undefined : outputItemID(state, input)
+  if (!input.item && item_id === input.item_id) return input as NormalizedEvent
+  return { ...input, item_id, item: input.item ? resolveItem(state, input.item, input.output_index) : input.item }
+}
 
 const startReasoningSummaryPart = (state: ParserState, itemID: string, index: number): StepResult => {
   const item = state.reasoningItems[itemID]
@@ -1049,7 +1115,13 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
     .filter((entry) => entry[1] !== "concluded")
     .reduce(
       (lifecycle, entry) =>
-        Lifecycle.reasoningEnd(lifecycle, events, `${itemID}:${entry[0]}`, nativeMetadata(state, { itemId: itemID })),
+        Lifecycle.reasoningEnd(
+          lifecycle,
+          events,
+          `${itemID}:${entry[0]}`,
+          nativeMetadata(state, { itemId: itemID }),
+          item.raw || item.corrected ? (item.summary ?? "") : undefined,
+        ),
       state.lifecycle,
     )
   return [
@@ -1065,6 +1137,10 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
         ...state.reasoningItems,
         [itemID]: {
           ...item,
+          summary: undefined,
+          raw: undefined,
+          final: undefined,
+          corrected: undefined,
           summaryParts: {
             ...Object.fromEntries(
               Object.entries(item.summaryParts).map((entry) =>
@@ -1080,37 +1156,46 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
   ]
 }
 
-export const onReasoningDelta = (state: ParserState, event: Event, itemID: string): StepResult => {
+const onReasoningText = (state: ParserState, event: Event, itemID: string): StepResult => {
   const item = state.reasoningItems[itemID]
-  if (!event.delta || !item) return [state, NO_EVENTS]
-  const index = event.summary_index ?? 0
+  const done = event.type.endsWith(".done")
+  const text = done ? event.text : event.delta
+  if (!item || text === undefined || (!text && event.type !== "response.reasoning_text.done")) return [state, NO_EVENTS]
+
+  // Raw content indexes share the first live block, but each has its own final.
+  const raw = event.type === "response.reasoning_text.delta" || event.type === "response.reasoning_text.done"
+  const index = raw ? 0 : (event.summary_index ?? 0)
   if (item.summaryParts[index] === "concluded") return [state, NO_EVENTS]
   const [started, emitted] = startReasoningSummaryPart(state, itemID, index)
   const current = started.reasoningItems[itemID]
-  if (!current) return [started, emitted]
+  const content = event.content_index ?? 0
+  const previous = raw ? current.raw?.[content] : current.summary
+  if (!text && previous === undefined) return [started, emitted]
+  // Both channels feed one live block. A final for the other channel can
+  // correct the saved text, but shouldn't append a second copy to the stream.
+  const other = raw ? current.summary : current.raw
+  const emit = !done || (previous === undefined && other === undefined)
+  const value = done ? text : (previous ?? "") + text
+  const next: ReasoningStreamItem = {
+    ...current,
+    ...(raw ? { raw: { ...current.raw, [content]: value } } : { summary: value }),
+    final: !done || current.final === "summary" ? current.final : raw ? "raw" : "summary",
+    corrected: current.corrected || (!emit && previous !== text),
+  }
   const events: StreamEvent[] = [...emitted]
-  return [
-    {
-      ...started,
-      lifecycle: Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta),
-      reasoningItems: {
-        ...started.reasoningItems,
-        [itemID]: { ...current, deltaIndexes: new Set([...current.deltaIndexes, index]) },
-      },
-    },
-    events,
-  ]
+  const lifecycle =
+    emit && text ? Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, text) : started.lifecycle
+  return [{ ...started, lifecycle, reasoningItems: { ...started.reasoningItems, [itemID]: next } }, events]
 }
 
-// Some compatible gateways emit a reasoning final without streaming any
-// deltas, mirroring `response.output_text.done`. Reconcile the complete text
-// as a single delta unless that summary index already streamed one.
-export const onReasoningDone = (state: ParserState, event: Event, itemID: string): StepResult => {
-  const item = state.reasoningItems[itemID]
-  if (!item || event.text === undefined) return [state, NO_EVENTS]
-  const index = event.summary_index ?? 0
-  if (item.deltaIndexes.has(index)) return [state, NO_EVENTS]
-  return onReasoningDelta(state, { ...event, delta: event.text }, itemID)
+// Completed item fields win. Between channels, a part final beats a draft;
+// prefer the summary when both are final or both are drafts.
+const reasoningText = (item: ReasoningStreamItem | undefined, content?: string) => {
+  if (content !== undefined || !item) return content
+  if (!item.raw) return item.corrected ? item.summary : undefined
+  if (item.summary && item.final !== "raw") return item.summary
+  const parts = Object.values(item.raw)
+  return item.summary || item.corrected || parts.length > 1 ? parts.join("\n\n") : undefined
 }
 
 const reasoningMetadata = (state: ParserState, item: OutputItem) =>
@@ -1168,7 +1253,6 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
           [item.id]: {
             encryptedContent: item.encrypted_content,
             summaryParts: { 0: "active" },
-            deltaIndexes: new Set(),
           },
         },
       },
@@ -1384,17 +1468,17 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       const decoded = Option.getOrUndefined(decodeReasoningPart(part))
       if (decoded) content.push(decoded.text)
     }
-    const itemText = joinReasoningText(summary) ?? joinReasoningText(content)
-    const events: StreamEvent[] = []
     const reasoningItem = state.reasoningItems[item.id]
+    const itemText = joinReasoningText(summary) ?? reasoningText(reasoningItem, joinReasoningText(content))
+    const events: StreamEvent[] = []
     if (reasoningItem) {
       const fragments = Object.entries(reasoningItem.summaryParts)
       let lifecycle = state.lifecycle
       for (const [index, status] of fragments) {
         if (status === "concluded") continue
         // Do not repeat earlier summaries that were already emitted as separate fragments.
-        const finalText = fragments.length === 1 ? itemText : summary[Number(index)]
-        lifecycle = Lifecycle.reasoningEnd(lifecycle, events, `${item.id}:${index}`, metadata, finalText || undefined)
+        const finalText = fragments.length === 1 ? itemText : summary[Number(index)] || reasoningText(reasoningItem)
+        lifecycle = Lifecycle.reasoningEnd(lifecycle, events, `${item.id}:${index}`, metadata, finalText)
       }
       const reasoningItems = { ...state.reasoningItems }
       delete reasoningItems[item.id]
@@ -1446,6 +1530,18 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
         pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
     }
     events.push(...pending.events)
+  }
+  // Some streams omit output_item.done. Reconcile open fragments before finish closes them.
+  for (const [id, item] of Object.entries(current.reasoningItems)) {
+    const text = reasoningText(item)
+    if (text === undefined) continue
+    for (const [index, status] of Object.entries(item.summaryParts)) {
+      if (status === "concluded") continue
+      current = {
+        ...current,
+        lifecycle: Lifecycle.reasoningEnd(current.lifecycle, events, `${id}:${index}`, undefined, text),
+      }
+    }
   }
   const reason = mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
@@ -1524,17 +1620,16 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
         : onOutputTextDone(refused, { ...event, text: value }, event.item_id),
     )
   }
-  if (event.type === "response.reasoning.delta" || event.type === "response.reasoning_summary_text.delta") {
-    if (event.item_id === undefined) return ProviderShared.eventError(state.id, `${event.type} is missing item_id`)
-    return Effect.succeed(onReasoningDelta(state, event, event.item_id))
-  }
   if (
+    event.type === "response.reasoning.delta" ||
+    event.type === "response.reasoning_summary_text.delta" ||
+    event.type === "response.reasoning_text.delta" ||
     event.type === "response.reasoning.done" ||
     event.type === "response.reasoning_summary_text.done" ||
     event.type === "response.reasoning_text.done"
   ) {
     if (event.item_id === undefined) return ProviderShared.eventError(state.id, `${event.type} is missing item_id`)
-    return Effect.succeed(onReasoningDone(state, event, event.item_id))
+    return Effect.succeed(onReasoningText(state, event, event.item_id))
   }
   if (event.type === "response.reasoning_summary_part.added")
     return event.item_id !== undefined

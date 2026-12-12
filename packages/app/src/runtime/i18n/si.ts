@@ -819,7 +819,7 @@ export const dict = {
   "workspace.delete.location": "ස්ථානය",
 
   "command.session.location.cycle": "සැසි ස්ථානය මාරුවෙන් මාරුවට වෙනස් කරන්න",
-  "dialog.provider.anthropic.note": "API යතුරක් හරහා Claude මාදිලි වෙත සෘජු ප්‍රවේශය",
+  "dialog.provider.anthropic.note": "Claude මාදිලි වෙත සෘජු ප්‍රවේශය",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}} ගොනුව උඩුගත කිරීම අවලංගු කරන්න",
   "prompt.toast.uploadFailed.title": "උඩුගත කිරීම අසාර්ථකයි",
@@ -899,7 +899,6 @@ export const dict = {
   "dialog.provider.connected": "සම්බන්ධයි",
   "dialog.provider.connections.count.one": "සම්බන්ධතා {{count}}",
   "dialog.provider.connections.count.other": "සම්බන්ධතා {{count}}",
-  "dialog.provider.claudeAgent.note": "ඔබගේ Claude සැලැස්ම හෝ වෙනත් Claude Code පිවිසුමක් භාවිතා කරන්න",
   "dialog.model.unavailable": "{{model}} (නොමැත)",
   "dialog.model.chatgptPlan": "ChatGPT සැලැස්ම භාවිතා කරමින්",
   "dialog.model.chatgptManageUsage": "භාවිතය කළමනාකරණය කරන්න",

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use opencode_ai::providers::{openai, opencode};
+use opencode_ai::providers::{anthropic, openai, opencode};
 use opencode_ai::{ModelDefinition, ModelLimits, ToolUpdateKind};
 
 #[test]
@@ -27,7 +27,7 @@ fn bundled_catalogs_match_ts_catalogs_byte_for_byte() {
 
 #[test]
 fn bundled_providers_expose_expected_catalog_metadata() {
-    let oa = openai::provider().api_key("test");
+    let oa = openai::OpenAi::from_env().api_key("test");
     assert!(oa.models().len() >= 40);
 
     let luna = oa.model("gpt-6-luna");
@@ -50,7 +50,7 @@ fn bundled_providers_expose_expected_catalog_metadata() {
             .is_some_and(|m| m.input.iter().any(|x| x == "application/pdf"))
     );
 
-    let oc = opencode::provider().api_key("test");
+    let oc = opencode::OpenCode::from_env().api_key("test");
     assert!(oc.models().len() >= 100);
     let ds = oc.model("deepseek-v4.1-flash");
     assert_eq!(ds.api().name(), "chat-completions");
@@ -58,11 +58,19 @@ fn bundled_providers_expose_expected_catalog_metadata() {
         ds.compatibility().reasoning_field.as_deref(),
         Some("reasoning_content")
     );
+
+    let anth = anthropic::Anthropic::from_env().api_key("test");
+    assert!(!anth.models().is_empty());
+    let first_id = anth.models()[0];
+    let claude = anth.model(first_id);
+    assert_eq!(claude.api().name(), "messages");
+    assert!(claude.limits().and_then(|l| l.context).is_some());
+    assert!(claude.cost().is_some());
 }
 
 #[test]
 fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
-    let provider = openai::provider().api_key("test");
+    let provider = openai::OpenAi::from_env().api_key("test");
     assert!(provider.models().contains(&"gpt-5.4"));
     assert!(provider.models().contains(&"gpt-6-luna"));
 
@@ -105,7 +113,7 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
     assert!(unknown.limits().is_none());
 
     // OpenCode bundled models pick their recommended API (`responses` for gpt-5-nano, `chat-completions` for deepseek).
-    let oc = opencode::provider().api_key("test");
+    let oc = opencode::OpenCode::from_env().api_key("test");
     assert!(oc.models().contains(&"gpt-5-nano"));
     assert_eq!(oc.model("gpt-5-nano").api().name(), "responses");
     assert_eq!(oc.model("gpt-5-nano").metadata_key(), "openai");

@@ -284,7 +284,7 @@ fn handle_hosted_done(
                     item,
                     "image_generation",
                     json!({}),
-                    Some(ToolResultValue::Error { value: err.clone() }),
+                    Some(ToolResultValue::error_from_value(err.clone())),
                 )));
             }
             let result_b64 = item
@@ -403,8 +403,8 @@ impl LanguageProtocol for MetaResponsesProtocol {
         open_responses::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        open_responses::NATIVE_KEYS
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -454,55 +454,7 @@ impl LanguageProtocol for MetaResponsesProtocol {
             })
             .collect();
 
-        let mut body =
-            open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)?;
-
-        // Meta cannot see video nested in tool results; attach it after the complete result batch.
-        if let Some(Value::Array(items)) = body.remove("input") {
-            let mut next_input: Vec<Value> = Vec::with_capacity(items.len());
-            let mut videos: Vec<Value> = Vec::new();
-            let flush_videos = |videos: &mut Vec<Value>, next_input: &mut Vec<Value>| {
-                if !videos.is_empty() {
-                    next_input.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": std::mem::take(videos),
-                    }));
-                }
-            };
-            for mut item in items {
-                let is_output = matches!(
-                    item.get("type").and_then(Value::as_str),
-                    Some("function_call_output" | "custom_tool_call_output")
-                );
-                if !is_output {
-                    flush_videos(&mut videos, &mut next_input);
-                    next_input.push(item);
-                    continue;
-                }
-                if let Some(obj) = item.as_object_mut()
-                    && obj.get("output").is_some_and(Value::is_array)
-                    && let Some(Value::Array(arr)) = obj.remove("output")
-                {
-                    let original_len = arr.len();
-                    let (vids, kept): (Vec<Value>, Vec<Value>) = arr.into_iter().partition(|p| {
-                        p.get("type").and_then(Value::as_str) == Some("input_video")
-                    });
-                    videos.extend(vids);
-                    let next_output = if kept.is_empty() && original_len > 0 {
-                        Value::String("Video attached in the following user message.".into())
-                    } else {
-                        Value::Array(kept)
-                    };
-                    obj.insert("output".into(), next_output);
-                }
-                next_input.push(item);
-            }
-            flush_videos(&mut videos, &mut next_input);
-            body.insert("input".into(), Value::Array(next_input));
-        }
-
-        Ok(body)
+        open_responses::encode_request_with_dialect(&rewritten, &MetaResponsesAdapter)
     }
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {

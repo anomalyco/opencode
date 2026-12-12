@@ -58,10 +58,10 @@ pub fn tier(resolution: &str) -> Option<f64> {
     if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    if let Some(frac) = parts.next() {
-        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) || parts.next().is_some() {
-            return None;
-        }
+    if let Some(frac) = parts.next()
+        && (frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) || parts.next().is_some())
+    {
+        return None;
     }
     stripped.parse::<f64>().ok().filter(|v| v.is_finite())
 }

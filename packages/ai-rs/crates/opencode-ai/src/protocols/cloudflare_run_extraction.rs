@@ -74,7 +74,7 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
             fields.insert(name.clone(), Value::Object(obj));
         }
 
-        let mut body = merge_json_records(&request.native, request.http.body.as_ref());
+        let mut body = merge_json_records(&request.native, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -212,13 +212,18 @@ fn decode_field_answer(
 /// Settings for [`cloudflare_workers_ai_extraction_model`].
 #[derive(Debug, Clone, Default)]
 pub struct CloudflareExtractionSettings {
+    /// Account ID.
     pub account_id: Option<String>,
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// No auth.
     pub no_auth: bool,
 }
 
 impl CloudflareExtractionSettings {
+    /// Account.
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: Some(account_id.into()),
@@ -226,6 +231,7 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: Some(base_url.into()),
@@ -233,11 +239,13 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set no auth.
     pub fn no_auth(mut self) -> Self {
         self.no_auth = true;
         self
@@ -258,19 +266,23 @@ pub(crate) fn cloudflare_run_base_url(
             url::form_urlencoded::byte_serialize(account.as_bytes()).collect::<String>()
         ),
         (None, _) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!("{name}.configure requires accountId unless baseURL is supplied"),
-                provider: provider_id.into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: provider_id.into(),
+                },
+                format!("{name}.configure requires accountId unless baseURL is supplied"),
+            ));
         }
     };
     let Some(prefix) = ai_v1.strip_suffix("/ai/v1") else {
-        return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        return Err(AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: provider_id.into(),
+            },
+            format!(
                 "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
             ),
-            provider: provider_id.into(),
-        }));
+        ));
     };
     Ok(format!("{prefix}/ai/run"))
 }

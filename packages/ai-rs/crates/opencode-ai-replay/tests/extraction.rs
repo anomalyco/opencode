@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use opencode_ai::experimental;
 use opencode_ai::experimental::{
     CloudflareExtractionSettings, ExtractionAnswer, ExtractionEstimateAnswer, ExtractionField,
     ExtractionForecastAnswer, ExtractionListAnswer, ExtractionListItem, ExtractionRequest,
@@ -105,7 +104,7 @@ async fn replays_cloudflare_workers_ai_extraction_invoice_fields() {
     )
     .unwrap();
 
-    let response = experimental::generate(&client, ExtractionRequest::new(
+    let response = client.extract(ExtractionRequest::new(
             model,
             "Invoice INV-2291 from Northwind Supply, issued 2026-09-02, net 30. 4 pallets at $250.00 each, shipping $80.00. Contact: Dana Ruiz, Priya Shah.",
             [
@@ -265,46 +264,46 @@ async fn sends_clairic_fields_and_decodes_typed_answers() {
     )
     .unwrap();
 
-    let response = experimental::generate(
-        &client,
-        ExtractionRequest::new(
-            model,
-            "Invoice INV-7 issued March 2, net 30, total $1,080.00. Contacts: Dana, Priya.",
-            [
-                ("invoice", ExtractionField::text().null_threshold(0.8)),
-                (
-                    "total",
-                    ExtractionField::number()
-                        .extra("decimals", 2)
-                        .extra("unit", "USD"),
-                ),
-                (
-                    "due",
-                    ExtractionField::date().instructions("Issue date plus net days"),
-                ),
-                ("contacts", ExtractionField::list("text")),
-                (
-                    "payDays",
-                    ExtractionField::estimate()
-                        .extra("min", 0)
-                        .extra("max", 120)
-                        .extra("step", 1),
-                ),
-                (
-                    "sales",
-                    ExtractionField::forecast()
-                        .extra("min", 0)
-                        .extra("max", 500)
-                        .extra("horizon", 2)
-                        .extra("interval", "month"),
-                ),
-            ],
+    let response = client
+        .extract(
+            ExtractionRequest::new(
+                model,
+                "Invoice INV-7 issued March 2, net 30, total $1,080.00. Contacts: Dana, Priya.",
+                [
+                    ("invoice", ExtractionField::text().null_threshold(0.8)),
+                    (
+                        "total",
+                        ExtractionField::number()
+                            .extra("decimals", 2)
+                            .extra("unit", "USD"),
+                    ),
+                    (
+                        "due",
+                        ExtractionField::date().instructions("Issue date plus net days"),
+                    ),
+                    ("contacts", ExtractionField::list("text")),
+                    (
+                        "payDays",
+                        ExtractionField::estimate()
+                            .extra("min", 0)
+                            .extra("max", 120)
+                            .extra("step", 1),
+                    ),
+                    (
+                        "sales",
+                        ExtractionField::forecast()
+                            .extra("min", 0)
+                            .extra("max", 500)
+                            .extra("horizon", 2)
+                            .extra("interval", "month"),
+                    ),
+                ],
+            )
+            .reference_date("2026-01-01")
+            .http(HttpOptions::default().body(json!({ "options": { "include_quantiles": true } }))),
         )
-        .reference_date("2026-01-01")
-        .native_entry("options", json!({ "include_quantiles": true })),
-    )
-    .await
-    .unwrap();
+        .await
+        .unwrap();
 
     assert_eq!(
         response.answers["invoice"],
@@ -438,9 +437,8 @@ async fn passes_unknown_field_types_through_and_drops_extra_answers() {
     )
     .unwrap();
 
-    let response = experimental::generate(
-        &client,
-        ExtractionRequest::new(
+    let response = client
+        .extract(ExtractionRequest::new(
             model,
             "Ship by May 20 in EUR.",
             [
@@ -450,10 +448,9 @@ async fn passes_unknown_field_types_through_and_drops_extra_answers() {
                     ExtractionField::new("currency").extra("codes", json!(["EUR"])),
                 ),
             ],
-        ),
-    )
-    .await
-    .unwrap();
+        ))
+        .await
+        .unwrap();
 
     assert_eq!(response.answers.len(), 2);
     assert!(!response.answers.contains_key("extra"));
@@ -489,16 +486,14 @@ async fn fails_when_requested_field_has_no_answer() {
         CloudflareExtractionSettings::account("test-account").api_key("cloudflare-key"),
     )
     .unwrap();
-    let err = experimental::generate(
-        &client,
-        ExtractionRequest::new(
+    let err = client
+        .extract(ExtractionRequest::new(
             model,
             "Nothing here.",
             [("total", ExtractionField::number())],
-        ),
-    )
-    .await
-    .unwrap_err();
+        ))
+        .await
+        .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 }
 
@@ -515,16 +510,14 @@ async fn fails_when_answer_value_does_not_match_field() {
         CloudflareExtractionSettings::account("test-account").api_key("cloudflare-key"),
     )
     .unwrap();
-    let err = experimental::generate(
-        &client,
-        ExtractionRequest::new(
+    let err = client
+        .extract(ExtractionRequest::new(
             model,
             "Total: lots.",
             [("total", ExtractionField::number())],
-        ),
-    )
-    .await
-    .unwrap_err();
+        ))
+        .await
+        .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 }
 
@@ -535,12 +528,14 @@ async fn rejects_empty_field_map_before_network() {
         CloudflareExtractionSettings::account("test-account").api_key("cloudflare-key"),
     )
     .unwrap();
-    let err = experimental::generate(
-        &offline_client(),
-        ExtractionRequest::new(model, "x", Vec::<(&str, ExtractionField)>::new()),
-    )
-    .await
-    .unwrap_err();
+    let err = offline_client()
+        .extract(ExtractionRequest::new(
+            model,
+            "x",
+            Vec::<(&str, ExtractionField)>::new(),
+        ))
+        .await
+        .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 }
 
@@ -591,17 +586,17 @@ async fn enforces_fake_clock_headers_timeout_on_extract() {
         .transport(Arc::new(HangingTransport))
         .build()
         .unwrap();
-    let err = experimental::generate(
-        &hanging,
-        ExtractionRequest::new(model, "text", [("x", ExtractionField::text())]).http(
-            HttpOptions::default().timeout(TimeoutConfig {
-                headers: Some(Timeout::Duration(Duration::from_millis(25))),
-                ..Default::default()
-            }),
-        ),
-    )
-    .await
-    .unwrap_err();
+    let err = hanging
+        .extract(
+            ExtractionRequest::new(model, "text", [("x", ExtractionField::text())]).http(
+                HttpOptions::default().timeout(TimeoutConfig {
+                    headers: Some(Timeout::Duration(Duration::from_millis(25))),
+                    ..Default::default()
+                }),
+            ),
+        )
+        .await
+        .unwrap_err();
     assert!(matches!(
         err.reason(),
         AiErrorReason::Timeout {

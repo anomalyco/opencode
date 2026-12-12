@@ -633,9 +633,18 @@ type WeekLocale = Intl.Locale & { getWeekInfo?: () => { firstDay: number }; week
 
 /** The locale's first day of the week, 0 for Sunday … 6 for Saturday; Monday where the browser can't tell. */
 export function localeWeekStart(locale: string) {
-  const value: WeekLocale = new Intl.Locale(locale)
+  const value = weekLocale(locale)
 
-  return ((value.getWeekInfo?.() ?? value.weekInfo)?.firstDay ?? 1) % 7
+  return ((value?.getWeekInfo?.() ?? value?.weekInfo)?.firstDay ?? 1) % 7
+}
+
+// Some Linux webviews report `navigator.language` as "", "C" or "C.UTF-8", which `Intl.Locale` rejects with a RangeError.
+function weekLocale(locale: string): WeekLocale | undefined {
+  try {
+    return new Intl.Locale(locale)
+  } catch {
+    return undefined
+  }
 }
 
 function sessionKeys(item: Spec, matches: (status: Status) => boolean) {
