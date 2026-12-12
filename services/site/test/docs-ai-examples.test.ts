@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import path from "node:path"
 import { loadExamples, pagesOf, syncExamples } from "~/docs/lib/ai-examples"
 
 // The @opencode/ai docs pages show only exact #region slices from packages/ai/examples (run offline
@@ -22,6 +23,14 @@ describe("@opencode/ai docs examples", () => {
 
   test("rejects a TypeScript block that isn't an example region", () => {
     expect(() => syncExamples("```ts\nconst a = 1\n```", "page.mdx", examples)).toThrow("packages/ai/examples")
+  })
+
+  test("runs under Node without Bun globals (vite dev runs under Node)", () => {
+    const result = Bun.spawnSync(
+      ["node", "-e", 'import("./src/docs/lib/ai-examples.ts").then(m => m.loadExamples()).then(e => console.log(e.ts.size, e.rust.size))'],
+      { cwd: path.join(import.meta.dirname, "..") },
+    )
+    expect(result.exitCode).toBe(0)
   })
 
   test("rejects a Rust block that isn't an example region", () => {

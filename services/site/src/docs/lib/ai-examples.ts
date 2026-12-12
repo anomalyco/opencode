@@ -1,3 +1,5 @@
+import { readdirSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import path from "node:path"
 
 // The @opencode/ai docs pages (content/build/ai) show TypeScript and Rust code only as exact
@@ -5,11 +7,8 @@ import path from "node:path"
 // - TypeScript: packages/ai/examples/<topic>/<file>.ts (tested offline against cassettes in packages/ai)
 // - Rust: packages/ai-rs/crates/opencode-ai/examples/<file>.rs (tested with `cargo test --examples`)
 //
-// A TypeScript fence names its file in `title="<topic>/<file>.ts"` and, when a file has more than
-// one region, `region="<id>"`. A Rust fence names its file in `title="<file>.rs"` and, when a file
-// has more than one region, `region="<id>"`. `syncExamples` rewrites every matching fence from the
-// source files; test/docs-ai-examples.test.ts fails when a page drifts, and
-// script/sync-ai-examples.ts updates the pages.
+// Uses only Node stdlib APIs (`node:fs`, `node:path`) because Vite imports this module from
+// `src/docs/vite.ts` under Node during `vite dev`.
 const repository = path.join(import.meta.dirname, "../../../../..")
 export const aiPages = path.join(repository, "services/site/src/docs/content/build/ai")
 const tsExamplesDir = path.join(repository, "packages/ai/examples")
@@ -25,21 +24,22 @@ export type Examples = {
 
 export async function loadExamples(): Promise<Examples> {
   const [ts, rust] = await Promise.all([
-    loadDir(tsExamplesDir, "*/**/*.ts", ".ts"),
-    loadDir(rsExamplesDir, "*.rs", ".rs"),
+    loadDir(tsExamplesDir, ".ts", true),
+    loadDir(rsExamplesDir, ".rs", false),
   ])
   return { ts, rust }
 }
 
-async function loadDir(dir: string, pattern: string, ext: string) {
+async function loadDir(dir: string, ext: string, nestedOnly: boolean) {
   const map = new Map<string, string>()
-  const files = Array.from(new Bun.Glob(pattern).scanSync(dir))
-    .map((file) => file.split(path.sep).join("/"))
+  const files = readdirSync(dir, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => file.endsWith(ext) && (!nestedOnly || file.includes("/")))
     .toSorted()
 
   await Promise.all(
     files.map(async (file) => {
-      const source = await Bun.file(path.join(dir, file)).text()
+      const source = await readFile(path.join(dir, file), "utf8")
       const grouped = Object.groupBy(parseRegions(source), (region) => region.id)
       const entries = Object.entries(grouped)
       const base = file.slice(0, -ext.length)
@@ -85,7 +85,11 @@ export function syncExamples(source: string, page: string, examples: Examples) {
 }
 
 export function pagesOf() {
-  return Array.from(new Bun.Glob("**/*.mdx").scanSync(aiPages), (file) => path.join(aiPages, file)).toSorted()
+  return readdirSync(aiPages, { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => file.endsWith(".mdx"))
+    .map((file) => path.join(aiPages, file))
+    .toSorted()
 }
 
 function parseRegions(text: string) {
