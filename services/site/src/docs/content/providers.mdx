@@ -756,6 +756,35 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 }
 ```
 
+For example, to use hosted open-weight models on [Inference.net](https://inference.net) (OpenAI-compatible at
+`https://api.inference.net/v1`, with automatic prompt caching and Zero Data Retention by default):
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "inference/kimi-k3.1-pro",
+  "providers": {
+    "inference": {
+      "name": "Inference.net",
+      "env": ["INFERENCE_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.inference.net/v1",
+      },
+      "models": {
+        "kimi-k3.1-pro": { "modelID": "moonshotai/kimi-k3.1-pro" },
+        "kimi-k3.1-pro-cyber": { "modelID": "kimi-k3.1-pro-cyber" },
+        "deepseek-v4.1-flash": { "modelID": "deepseek-v4.1-flash-1017" },
+        "glm-5.3": { "modelID": "glm-5.3" },
+      },
+    },
+  },
+}
+```
+
+Live model IDs, context windows, and pricing are published at
+[inference.net/models.json](https://inference.net/models.json).
+
 ## LiteLLM
 
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
