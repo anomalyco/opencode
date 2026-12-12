@@ -123,7 +123,9 @@ test("with go_onboarding off, Subscribe to Go keeps opening the website and the 
 })
 
 test("with the treatment arm, Subscribe to Go opens the Go dialog", async ({ mount, page }) => {
-  await mount("session-free-limit--limit-reached", { args: { goOnboarding: true, arm: "on" } })
+  await mount("session-free-limit--limit-reached", {
+    args: { goOnboarding: true, arm: "on", desktop: true },
+  })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 
   await expect(page.locator('[data-component="go-onboarding"]')).toHaveAttribute("data-state", "intro")
@@ -134,11 +136,24 @@ test("with the control arm, Subscribe to Go keeps opening the website and the Op
   mount,
   page,
 }) => {
-  await mount("session-free-limit--limit-reached", { args: { goOnboarding: true, arm: "off" } })
+  await mount("session-free-limit--limit-reached", {
+    args: { goOnboarding: true, arm: "off", desktop: true },
+  })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 
   await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
   await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
+})
+
+test("on web, Subscribe to Go keeps opening the website and never buckets", async ({ mount, page }) => {
+  await mount("session-free-limit--limit-reached", {
+    args: { goOnboarding: true, desktop: false },
+  })
+  await page.locator('[data-action="session-free-limit-subscribe"]').click()
+
+  await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
+  await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem("opencode.global.dat:install.id"))).toBeNull()
 })
 
 test("the driven dialog starts sign-in, cancels back to the intro, and closes on Not now", async ({ mount, page }) => {

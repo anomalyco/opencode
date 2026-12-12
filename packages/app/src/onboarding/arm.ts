@@ -46,14 +46,17 @@ export function goOnboardingArm(installID: string): GoArm {
   return (hash & 1) === 0 ? "on" : "off"
 }
 
-/** The arm for this install, or nothing while `go_onboarding` is off or the id hasn't loaded. */
-export function goOnboardingArmFor(flag: boolean, installID: string | undefined): GoArm | undefined {
-  return flag && installID ? goOnboardingArm(installID) : undefined
+/**
+ * The arm for this install, or nothing while `go_onboarding` is off, the app isn't Desktop, or the id hasn't loaded.
+ * The experiment covers Desktop installs only: web keeps today's UI and is never bucketed or reported.
+ */
+export function goOnboardingArmFor(desktop: boolean, flag: boolean, installID: string | undefined): GoArm | undefined {
+  return desktop && flag && installID ? goOnboardingArm(installID) : undefined
 }
 
-/** Whether the new Go onboarding surfaces appear: the flag is on and this install is in the treatment arm. */
-export function goOnboardingEnabled(flag: boolean, installID: string | undefined) {
-  return goOnboardingArmFor(flag, installID) === "on"
+/** Whether the new Go onboarding surfaces appear: Desktop, the flag is on, and this install is in the treatment arm. */
+export function goOnboardingEnabled(desktop: boolean, flag: boolean, installID: string | undefined) {
+  return goOnboardingArmFor(desktop, flag, installID) === "on"
 }
 
 /**
@@ -71,22 +74,25 @@ export function goArmAnswer(arm: GoArm | undefined, form: ReadonlyArray<FormFiel
  * for both arms: the control arm reports itself too, so Console sees it on signup as well as on checkout.
  */
 export function useGoOnboardingArm(directory?: Accessor<string | undefined>): Accessor<GoArm | undefined> {
+  const platform = usePlatform()
   const flag = useServerFlag("go_onboarding", directory)
-  const installID = useInstallID()
+  const installID = useInstallID(platform)
 
-  return () => goOnboardingArmFor(flag(), installID())
+  return () => goOnboardingArmFor(platform.platform === "desktop", flag(), installID?.())
 }
 
 /** Whether the new Go onboarding surfaces show. One gate for the card, the Go row and the free-limit subscribe. */
 export function useGoOnboardingEnabled(directory?: Accessor<string | undefined>): Accessor<boolean> {
+  const platform = usePlatform()
   const flag = useServerFlag("go_onboarding", directory)
-  const installID = useInstallID()
+  const installID = useInstallID(platform)
 
-  return () => goOnboardingEnabled(flag(), installID())
+  return () => goOnboardingEnabled(platform.platform === "desktop", flag(), installID?.())
 }
 
-function useInstallID() {
-  const platform = usePlatform()
+/** Desktop only: web never mints an install id, so it stays out of the experiment entirely. */
+function useInstallID(platform: Platform) {
+  if (platform.platform !== "desktop") return
 
   return (shared ??= createRoot(() => openInstallID(platform)))
 }

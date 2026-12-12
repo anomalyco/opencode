@@ -8,6 +8,7 @@ type Args = {
   paid: boolean
   goOnboarding: boolean
   arm: "on" | "off"
+  desktop: boolean
 }
 
 function LimitLab(props: Args) {
@@ -32,10 +33,10 @@ function LimitLab(props: Args) {
 export default {
   title: "OpenCode/Session/Free limit",
   id: "session-free-limit",
-  args: { reset: "today", paid: false, goOnboarding: false, arm: "on" } satisfies Args,
+  args: { reset: "today", paid: false, goOnboarding: false, arm: "on", desktop: false } satisfies Args,
   argTypes: { reset: { options: ["today", "tomorrow", "unknown"] }, arm: { options: ["on", "off"] } },
   render: (args: Args) => (
-    <DialogLabRuntime flags={args.goOnboarding ? ["go_onboarding"] : []} arm={args.arm}>
+    <DialogLabRuntime flags={args.goOnboarding ? ["go_onboarding"] : []} arm={args.arm} desktop={args.desktop}>
       <LimitLab {...args} />
     </DialogLabRuntime>
   ),
@@ -49,5 +50,5 @@ export const UnknownReset = { args: { reset: "unknown" } }
 
 export const PaidProviderConnected = { args: { paid: true } }
 
-/** With Go onboarding, Subscribe to Go opens the in-app Go dialog instead of the website. */
-export const GoOnboarding = { args: { goOnboarding: true } }
+/** With Go onboarding on Desktop, Subscribe to Go opens the in-app Go dialog instead of the website. */
+export const GoOnboarding = { args: { goOnboarding: true, desktop: true } }

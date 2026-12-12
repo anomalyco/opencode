@@ -33,18 +33,23 @@ describe("goOnboardingArm", () => {
 })
 
 describe("goOnboardingEnabled", () => {
-  test("needs the flag on and this install in the treatment arm", () => {
-    expect(goOnboardingEnabled(true, on)).toBe(true)
-    expect(goOnboardingEnabled(true, off)).toBe(false)
-    expect(goOnboardingEnabled(false, on)).toBe(false)
-    expect(goOnboardingEnabled(true, undefined)).toBe(false)
+  test("needs Desktop, the flag on, and this install in the treatment arm", () => {
+    expect(goOnboardingEnabled(true, true, on)).toBe(true)
+    expect(goOnboardingEnabled(true, true, off)).toBe(false)
+    expect(goOnboardingEnabled(true, false, on)).toBe(false)
+    expect(goOnboardingEnabled(true, true, undefined)).toBe(false)
   })
 
-  test("reports no arm while the flag is off or the install id is still loading", () => {
-    expect(goOnboardingArmFor(true, on)).toBe("on")
-    expect(goOnboardingArmFor(true, off)).toBe("off")
-    expect(goOnboardingArmFor(false, on)).toBeUndefined()
-    expect(goOnboardingArmFor(true, undefined)).toBeUndefined()
+  test("keeps web out of the experiment even with the flag on", () => {
+    expect(goOnboardingEnabled(false, true, on)).toBe(false)
+    expect(goOnboardingArmFor(false, true, on)).toBeUndefined()
+  })
+
+  test("reports no arm while the app isn't Desktop, the flag is off, or the install id is still loading", () => {
+    expect(goOnboardingArmFor(true, true, on)).toBe("on")
+    expect(goOnboardingArmFor(true, true, off)).toBe("off")
+    expect(goOnboardingArmFor(true, false, on)).toBeUndefined()
+    expect(goOnboardingArmFor(true, true, undefined)).toBeUndefined()
   })
 })
 

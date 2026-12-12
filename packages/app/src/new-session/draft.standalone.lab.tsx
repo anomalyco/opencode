@@ -32,6 +32,7 @@ type DraftArgs = {
   firstRun: boolean
   goOnboarding: boolean
   arm: "on" | "off"
+  desktop: boolean
 }
 
 const projects = LAB_PROJECTS.map((project) => ({
@@ -196,14 +197,19 @@ export default {
   title: "App/New Session/Draft landing",
   id: "app-new-session-draft",
   parameters: { layout: "fullscreen" },
-  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false, arm: "on" },
+  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false, arm: "on", desktop: false },
   argTypes: {
     location: { control: "select", options: Object.keys(worktrees) },
     prompt: { control: "text" },
     arm: { options: ["on", "off"] },
   },
   render: (args: DraftArgs) => (
-    <DialogLabRuntime firstRun={args.firstRun} flags={args.goOnboarding ? ["go_onboarding"] : []} arm={args.arm}>
+    <DialogLabRuntime
+      firstRun={args.firstRun}
+      flags={args.goOnboarding ? ["go_onboarding"] : []}
+      arm={args.arm}
+      desktop={args.desktop}
+    >
       <DraftLab {...args} />
     </DialogLabRuntime>
   ),
@@ -224,4 +230,4 @@ export const DetachedHead = { args: { location: "detached HEAD" } }
 export const NoProject = { args: { location: "no project" } }
 
 /** Nothing connected yet: how to run models, offered under the composer with Go onboarding on. */
-export const FirstRunChoice = { args: { firstRun: true, goOnboarding: true } }
+export const FirstRunChoice = { args: { firstRun: true, goOnboarding: true, desktop: true } }

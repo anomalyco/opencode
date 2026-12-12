@@ -517,8 +517,10 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
   /** Flags the location reports as on; every flag is off by default. */
   flags?: string[]
-  /** Pins the Go onboarding experiment for a storage-backed platform; `on` whenever the flag is on. */
+  /** Pins the Go onboarding experiment for a Desktop platform; `on` whenever the flag is on. */
   arm?: GoArm
+  /** Runs as the Desktop app, where the Go onboarding experiment buckets installs. Web is the default. */
+  desktop?: boolean
   /** Nothing connected yet, so only the keyless OpenCode provider and its models are listed. */
   firstRun?: boolean
 }
@@ -834,23 +836,24 @@ export function createMemoryStorage() {
 }
 
 /** Writes the install id the arm reader takes, so a lab page pins its arm like a real install would. */
-function seedInstallID(platform: Platform, arm: GoArm) {
+function seedInstallID(storage: NonNullable<Platform["storage"]>, arm: GoArm) {
   const id = Array.from({ length: 1_000 }, (_, index) => `lab-install-${index}`).find(
     (candidate) => goOnboardingArm(candidate) === arm,
   )
 
   if (!id) throw new Error(`No lab install id buckets to ${arm}`)
   const target = Persist.global(GO_INSTALL_ID_KEY)
-  const value = JSON.stringify({ id })
+  storage(target.storage).setItem(target.key, JSON.stringify({ id }))
+}
 
-  // Web persistence reads localStorage even when a platform supplies storage, so seed the same place it reads.
-  if (platform.platform === "desktop" && platform.storage) {
-    platform.storage(target.storage).setItem(target.key, value)
-
-    return
-  }
-
-  localStorage.setItem(`${target.storage}:${target.key}`, value)
+// The app's desktop storage survives the process; namespaced localStorage gives a lab the same across a reload
+// without touching the plain web keys the app reads.
+function createLabStorage() {
+  return (name = "default") => ({
+    getItem: (key: string) => localStorage.getItem(`opencode.lab:${name}:${key}`),
+    setItem: (key: string, value: string) => localStorage.setItem(`opencode.lab:${name}:${key}`, value),
+    removeItem: (key: string) => localStorage.removeItem(`opencode.lab:${name}:${key}`),
+  })
 }
 
 // Standalone lab-server fixtures only: web persistence does not honor the storage override.
@@ -858,20 +861,34 @@ function seedInstallID(platform: Platform, arm: GoArm) {
 export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
   const servers = () => props.servers ?? [LAB_SERVER]
 
-  const platform: Platform = props.platform ?? {
-    platform: "web",
-    openExternal() {},
-    restart: async () => {},
-    notify: async () => {},
-    storage: createMemoryStorage(),
-    fetch: createLabFetch(props),
-  }
+  const platform: Platform =
+    props.platform ??
+    (props.desktop
+      ? {
+          platform: "desktop",
+          os: "macos",
+          windowID: "lab-window",
+          openDirectoryPickerDialog: async () => null,
+          openExternal() {},
+          restart: async () => {},
+          notify: async () => {},
+          storage: createLabStorage(),
+          fetch: createLabFetch(props),
+        }
+      : {
+          platform: "web",
+          openExternal() {},
+          restart: async () => {},
+          notify: async () => {},
+          storage: createMemoryStorage(),
+          fetch: createLabFetch(props),
+        })
 
-  // A page that turns Go onboarding on shows the treatment arm unless it pins the control. The id is seeded before the
-  // app reads it, so the same bucket as a real install decides the page.
+  // A Desktop page that turns Go onboarding on shows the treatment arm unless it pins the control. The id is seeded
+  // before the app reads it, so the same bucket as a real install decides the page. Web is never bucketed.
   const arm = props.arm ?? (props.flags?.includes("go_onboarding") ? "on" : undefined)
 
-  if (arm) seedInstallID(platform, arm)
+  if (arm && platform.platform === "desktop" && platform.storage) seedInstallID(platform.storage, arm)
 
   const client = new QueryClient({
     defaultOptions: {
