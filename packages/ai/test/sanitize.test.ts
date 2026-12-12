@@ -53,6 +53,11 @@ describe("sanitizeSurrogates", () => {
     ])
   })
 
+  test("strips NUL bytes from nested tool output and keys", () => {
+    const result = { "out\0put": ["HEAD\0multi_ack\0", "valid\n"] }
+    expect(sanitizeSurrogates(result)).toEqual({ output: ["HEADmulti_ack", "valid\n"] })
+  })
+
   test("keeps clean requests equal and shares unchanged nested values", () => {
     const messages = [Message.user("hello \u{1F600}"), Message.assistant("hi")]
     const request = ai.request({
