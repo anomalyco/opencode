@@ -2,6 +2,7 @@
 // public/product-videos/card-loops/ai.webp (1064×1330) directly from the `#region docs` slice of
 // packages/ai/examples/basics/text.ts, matching sdk-landscape-*.webp and card-loops/sdk.webp's
 // editor framing, studio backdrop (#161616 light, #1e1e1e dark), and OpenCode syntax palette.
+import { createHash } from "node:crypto"
 import path from "node:path"
 import { chromium } from "playwright-core"
 import sharp from "sharp"
@@ -231,4 +232,10 @@ try {
 } finally {
   await browser.close()
 }
-console.log("rendered ai hero and card stills")
+const stamp = {
+  source: "packages/ai/examples/basics/text.ts",
+  region: "docs",
+  sha256: createHash("sha256").update(code).digest("hex").slice(0, 16),
+}
+await Bun.write(path.join(root, "src/component/site/ai-stills.json"), JSON.stringify(stamp, null, 2) + "\n")
+console.log("rendered ai hero and card stills", stamp.sha256)
