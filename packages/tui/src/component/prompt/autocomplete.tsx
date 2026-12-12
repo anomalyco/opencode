@@ -482,9 +482,11 @@ export function Autocomplete(props: {
   }
 
   const commands = createMemo((): AutocompleteOption[] => {
+    const commandNames = new Set<string>()
     const results: AutocompleteOption[] = keymapCommands().flatMap((command) => {
       const slash = command.slash
       if (!slash) return []
+      for (const name of [slash.name, ...(slash.aliases ?? [])]) commandNames.add(name)
       return [
         {
           display: `/${slash.name}`,
@@ -494,9 +496,9 @@ export function Autocomplete(props: {
         },
       ]
     })
-    const commandNames = new Set<string>()
 
     for (const serverCommand of data.location.command.list(location.current) ?? []) {
+      if (commandNames.has(serverCommand.name)) continue
       commandNames.add(serverCommand.name)
       results.push({
         display: "/" + serverCommand.name,
