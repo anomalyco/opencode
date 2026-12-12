@@ -208,5 +208,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"env_secrets":true}}
+"experimental.config.update":{"shell":"s1","compaction":{"buffer":"s3"},"agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"env_secrets":true}}
 }

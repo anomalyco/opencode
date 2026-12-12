@@ -638,13 +638,16 @@ export const node = configured()
 
 function applyPatch(text: string, patch: Patch) {
   const withShell = patch.shell !== undefined ? editConfigJson(text, ["shell"], patch.shell ?? undefined) : text
+  const buffer = patch.compaction?.buffer
+  const withBuffer =
+    buffer !== undefined ? editConfigJson(withShell, ["compaction", "buffer"], buffer ?? undefined) : withShell
   const withAgents = patch.agents
     ? Object.entries(patch.agents).reduce(
         (current, [id, agent]) =>
           agent.model === undefined ? current : applyAgentModelPatch(current, id, agent.model),
-        withShell,
+        withBuffer,
       )
-    : withShell
+    : withBuffer
   const withMcpApps =
     patch.experimental?.mcp_apps === undefined
       ? withAgents

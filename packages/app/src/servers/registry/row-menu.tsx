@@ -6,13 +6,14 @@ import type { ServerActionsController } from "@/servers/registry/controller"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ServerConnection } from "@/runtime/server/registry"
 import { createShellOptions } from "@/settings/general/behavior"
-import type { ShellSettingsController } from "@/settings/general/controllers"
+import type { CompactionSettingsController, ShellSettingsController } from "@/settings/general/controllers"
 
 export const ServerRowMenu: Component<{
   server: ServerConnection.Any
   domain: ServerActionsController
   onEdit: (server: ServerConnection.Http) => void
   shell?: ShellSettingsController
+  compaction?: CompactionSettingsController
   action?: string
   open?: boolean
   onOpenChange?: (open: boolean) => void
@@ -28,6 +29,7 @@ export const ServerRowMenu: Component<{
       canHide={props.domain.connection.canHide(key)}
       hidden={props.domain.connection.isHidden(key)}
       shell={props.shell}
+      compaction={props.compaction}
       action={props.action}
       onEdit={props.onEdit}
       onRemove={() => props.domain.connection.remove(key)}
@@ -50,6 +52,7 @@ export function serverMenuLabels(language: ReturnType<typeof useLanguage>) {
     shell: language.t("settings.general.row.shell.title"),
     shellAuto: language.t("settings.general.row.shell.autoDefault"),
     shellTerminalOnly: language.t("settings.general.row.shell.terminalOnly"),
+    compaction: language.t("settings.server.row.compaction.title"),
   }
 }
 
@@ -60,6 +63,7 @@ export const ServerRowMenuView: Component<{
   canHide?: boolean
   hidden?: boolean
   shell?: ShellSettingsController
+  compaction?: CompactionSettingsController
   action?: string
   onEdit: (server: ServerConnection.Http) => void
   onRemove: () => void
@@ -96,6 +100,9 @@ export const ServerRowMenuView: Component<{
               {props.labels.edit}
             </Menu.Item>
             <Show when={props.shell}>{(shell) => <ShellSubmenu shell={shell()} labels={props.labels} />}</Show>
+            <Show when={props.compaction}>
+              {(compaction) => <CompactionSubmenu compaction={compaction()} label={props.labels.compaction} />}
+            </Show>
             <Show when={props.hidden}>
               <Menu.Item onSelect={props.onShow}>{props.labels.show}</Menu.Item>
             </Show>
@@ -141,6 +148,30 @@ function ShellSubmenu(props: { shell: ShellSettingsController; labels: ReturnTyp
                       : option.name}
                 </Menu.RadioItem>
               )}
+            </For>
+          </Menu.RadioGroup>
+        </Menu.SubContent>
+      </Menu.Portal>
+    </Menu.Sub>
+  )
+}
+
+function CompactionSubmenu(props: { compaction: CompactionSettingsController; label: string }) {
+  return (
+    <Menu.Sub gutter={4} overflowPadding={16} overlap>
+      <Menu.SubTrigger>{props.label}</Menu.SubTrigger>
+      <Menu.Portal>
+        <Menu.SubContent class="w-max min-w-[172px] max-w-[calc(100vw-32px)]" aria-label={props.label}>
+          <Menu.RadioGroup
+            value={props.compaction.current()?.id}
+            onChange={(id) => {
+              const option = props.compaction.options().find((item) => item.id === id)
+
+              if (option) props.compaction.select(option)
+            }}
+          >
+            <For each={props.compaction.options()}>
+              {(option) => <Menu.RadioItem value={option.id}>{props.compaction.label(option)}</Menu.RadioItem>}
             </For>
           </Menu.RadioGroup>
         </Menu.SubContent>

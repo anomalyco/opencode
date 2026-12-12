@@ -10,8 +10,8 @@ import { ServerConnection } from "@/runtime/server/registry"
 import { useServerCollectionController } from "@/servers/registry/controller"
 import { DialogServer } from "@/servers/connect/dialog"
 import { SettingsList } from "@/settings/list"
-import { ShellSetting } from "@/settings/general/general"
-import { createServerShellController } from "@/settings/general/controllers"
+import { CompactionSetting, ShellSetting } from "@/settings/general/general"
+import { createServerCompactionController, createServerShellController } from "@/settings/general/controllers"
 import type { SettingsServer } from "./inventory"
 import { serverPagesConnection, unauthorizedHttpServer } from "./machine"
 import "@/settings/settings.css"
@@ -38,6 +38,7 @@ export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServ
               <h3 class="settings-section-title">{language.t("settings.tab.preferences")}</h3>
               <SettingsList>
                 <ServerShell server={server} />
+                <ServerCompaction server={server} />
               </SettingsList>
             </section>
           )}
@@ -47,7 +48,7 @@ export const SettingsServerGeneral: Component<{ entry: SettingsServer; onAddServ
   )
 }
 
-/** Every server, each with its connection and terminal shell. */
+/** Every server, each with its connection and preferences. */
 export const SettingsServerList: Component<{
   servers: readonly SettingsServer[]
   /** The server whose shell row search results reveal. */
@@ -75,7 +76,7 @@ export const SettingsServerList: Component<{
                 <ServerConnectionRow
                   entry={entry}
                   onServerChange={props.onServerChange}
-                  shellMenu
+                  preferencesMenu
                   action={entry.key === props.selected ? undefined : `settings-shell:${entry.key}`}
                 />
               </SettingsList>
@@ -108,7 +109,7 @@ function SettingsServersHeader(props: { title: string; onAddServer: () => void }
 function ServerConnectionRow(props: {
   entry: SettingsServer
   onServerChange?: (server: ServerConnection.Any) => void
-  shellMenu?: boolean
+  preferencesMenu?: boolean
   /** Search reveals the row with the default action; the Servers page names the other servers' rows apart. */
   action?: string
 }) {
@@ -156,7 +157,7 @@ function ServerConnectionRow(props: {
                   )}
                 </Show>
                 <Show
-                  when={props.shellMenu && serverPagesConnection(props.entry.availability)}
+                  when={props.preferencesMenu && serverPagesConnection(props.entry.availability)}
                   keyed
                   fallback={<ServerRowMenu server={server()} domain={controller} onEdit={edit} />}
                 >
@@ -166,6 +167,7 @@ function ServerConnectionRow(props: {
                       domain={controller}
                       onEdit={edit}
                       shell={createServerShellController(() => ready)}
+                      compaction={createServerCompactionController(() => ready)}
                       action={props.action ?? "settings-shell"}
                     />
                   )}
@@ -185,4 +187,10 @@ function ServerShell(props: { server: ServerConnection.Any }) {
   const controller = createServerShellController(() => props.server)
 
   return <ShellSetting controller={controller} />
+}
+
+function ServerCompaction(props: { server: ServerConnection.Any }) {
+  const controller = createServerCompactionController(() => props.server)
+
+  return <CompactionSetting controller={controller} />
 }

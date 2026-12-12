@@ -1,4 +1,5 @@
 import { onCleanup } from "solid-js"
+import type { ConfigCompactionBuffer } from "@opencode/client/promise"
 import {
   createSoundPreviewState,
   transitionSoundPreview,
@@ -46,6 +47,18 @@ export function createShellOptions(input: { shells: ShellOption[]; current: stri
   }
 
   return options
+}
+
+// Room kept free for compacting at 50% to 95% full.
+const compactionBuffers = ["50%", "40%", "30%", "25%", "20%", "15%", "10%", "5%"]
+
+/** `null` keeps no buffer in config, so the server's default applies. A configured buffer not listed is offered too. */
+export function createCompactionOptions(current: ConfigCompactionBuffer | null) {
+  const options = [null, ...compactionBuffers].map((value) => ({ id: value ?? "default", value }))
+
+  if (current === null || compactionBuffers.includes(String(current))) return options
+
+  return [...options, { id: String(current), value: current }]
 }
 
 export function createSoundPreviewController(player: (id: string | undefined) => Promise<(() => void) | undefined>) {

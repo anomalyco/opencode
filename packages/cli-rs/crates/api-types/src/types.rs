@@ -13941,22 +13941,23 @@ pub struct ConfigEntryDocumentInfoCompactionKeep {
 
 string_type!(ConfigCompactionPercent, "`Config.Compaction.Percent`");
 
+/// `Config.Compaction.Buffer`
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum ConfigEntryDocumentInfoCompactionBuffer {
+pub enum ConfigCompactionBuffer {
     String(ConfigCompactionPercent),
     Number(i64),
     /// A shape this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
 
-impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoCompactionBuffer {
+impl<'de> Deserialize<'de> for ConfigCompactionBuffer {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         crate::de::union(deserializer, Self::from_raw)
     }
 }
 
-impl ConfigEntryDocumentInfoCompactionBuffer {
+impl ConfigCompactionBuffer {
     fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
         if let Ok(member) = raw.decode() {
             return Ok(Self::String(member));
@@ -13977,7 +13978,7 @@ pub struct ConfigEntryDocumentInfoCompaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<ConfigEntryDocumentInfoCompactionKeep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub buffer: Option<ConfigEntryDocumentInfoCompactionBuffer>,
+    pub buffer: Option<ConfigCompactionBuffer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14758,6 +14759,12 @@ pub struct ConfigShellOption {
 pub type ConfigShellsOutput = Vec<ConfigShellOption>;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalConfigUpdateInputCompaction {
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub buffer: Option<Option<ConfigCompactionBuffer>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalConfigUpdateInputAgentsValue {
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub model: Option<Option<ConfigModelShort>>,
@@ -14775,6 +14782,7 @@ pub struct ExperimentalConfigUpdateInputExperimental {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalConfigUpdateInput {
     pub shell: Option<Option<String>>,
+    pub compaction: Option<ExperimentalConfigUpdateInputCompaction>,
     pub agents: Option<IndexMap<String, ExperimentalConfigUpdateInputAgentsValue>>,
     pub experimental: Option<ExperimentalConfigUpdateInputExperimental>,
 }
