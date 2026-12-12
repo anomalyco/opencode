@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "免费额度将于 {{time}} 重置。连接提供商或订阅 Go 以继续。",
   "session.freeLimit.subscribe": "订阅 Go · $10/月",
   "session.freeLimit.title": "已达到免费额度上限",
-  "session.goLimit.extraUsage": "开启额外用量",
+  "session.goLimit.extraUsage": "开启 Use balance",
   "session.goLimit.reset": "将于 {{time}} 重置。",
   "session.goLimit.switchFree": "切换到免费模型",
   "session.goLimit.title": "已达到 Go 用量上限。",

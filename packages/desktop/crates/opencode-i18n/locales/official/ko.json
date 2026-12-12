@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "무료 사용량은 {{time}}에 초기화됩니다. 계속하려면 프로바이더를 연결하거나 Go를 구독하세요.",
   "session.freeLimit.subscribe": "Go 구독 · 월 $10",
   "session.freeLimit.title": "무료 한도에 도달했습니다",
-  "session.goLimit.extraUsage": "추가 사용량 켜기",
+  "session.goLimit.extraUsage": "Use balance 켜기",
   "session.goLimit.reset": "{{time}}에 초기화됩니다.",
   "session.goLimit.switchFree": "무료 모델로 전환",
   "session.goLimit.title": "Go 사용 한도에 도달했습니다.",

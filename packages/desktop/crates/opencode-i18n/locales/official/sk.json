@@ -959,7 +959,7 @@
   "session.freeLimit.reset": "Bezplatné využitie sa obnoví o {{time}}. Ak chcete pokračovať, pripojte poskytovateľa alebo si predplaťte Go.",
   "session.freeLimit.subscribe": "Predplatiť Go · 10 $/mes.",
   "session.freeLimit.title": "Dosiahnutý bezplatný limit",
-  "session.goLimit.extraUsage": "Zapnúť Extra Usage",
+  "session.goLimit.extraUsage": "Zapnúť Use balance",
   "session.goLimit.reset": "Obnoví sa o {{time}}.",
   "session.goLimit.switchFree": "Prepnúť na bezplatný model",
   "session.goLimit.title": "Dosiahnutý limit využitia Go.",

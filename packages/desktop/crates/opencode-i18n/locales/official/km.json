@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "ការប្រើប្រាស់ឥតគិតថ្លៃកំណត់ឡើងវិញនៅ {{time}}។ ភ្ជាប់អ្នកផ្តល់សេវា ឬជាវ Go ដើម្បីបន្ត។",
   "session.freeLimit.subscribe": "ជាវ Go · $10/ខែ",
   "session.freeLimit.title": "បានដល់ដែនកំណត់ឥតគិតថ្លៃ",
-  "session.goLimit.extraUsage": "បើកការប្រើប្រាស់បន្ថែម",
+  "session.goLimit.extraUsage": "បើក Use balance",
   "session.goLimit.reset": "វានឹងកំណត់ឡើងវិញនៅ {{time}}។",
   "session.goLimit.switchFree": "ប្តូរទៅម៉ូដែលឥតគិតថ្លៃ",
   "session.goLimit.title": "បានដល់ដែនកំណត់ការប្រើប្រាស់ Go។",

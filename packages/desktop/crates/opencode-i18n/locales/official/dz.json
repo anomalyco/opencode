@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "རིན་མེད་ལག་ལེན་འདི་ {{time}} ལུ་སླར་སྒྲིག་འབདཝ་ཨིན། འཕྲོ་མཐུད་ནིའི་དོན་ལུ་ བྱིན་མི་ཅིག་མཐུད་ ཡང་ན་ Go ལུ་མཁོ་མངགས་འབད།",
   "session.freeLimit.subscribe": "Go ལུ་མཁོ་མངགས་འབད · ཟླཝ་རེ་ལུ་ $10",
   "session.freeLimit.title": "རིན་མེད་ཚད་ལུ་ལྷོད་ཡོདཔ།",
-  "session.goLimit.extraUsage": "Extra Usage ཁ་ཕྱེ།",
+  "session.goLimit.extraUsage": "Use balance ཁ་ཕྱེ།",
   "session.goLimit.reset": "དེ་ {{time}} ལུ་སླར་སྒྲིག་འབདཝ་ཨིན།",
   "session.goLimit.switchFree": "རིན་མེད་དཔེ་ཚད་ཅིག་ལུ་སོར།",
   "session.goLimit.title": "Go ལག་ལེན་ཚད་ལུ་ལྷོད་ཡོདཔ།",

@@ -945,7 +945,7 @@
   "session.freeLimit.reset": "Bezmaksas lietojums atiestatās {{time}}. Lai turpinātu, pievienojiet nodrošinātāju vai abonējiet Go.",
   "session.freeLimit.subscribe": "Abonēt Go · $10/mēn.",
   "session.freeLimit.title": "Sasniegts bezmaksas limits",
-  "session.goLimit.extraUsage": "Ieslēgt papildu lietojumu",
+  "session.goLimit.extraUsage": "Ieslēgt Use balance",
   "session.goLimit.reset": "Tas atiestatās {{time}}.",
   "session.goLimit.switchFree": "Pārslēgties uz bezmaksas modeli",
   "session.goLimit.title": "Sasniegts Go lietojuma limits.",

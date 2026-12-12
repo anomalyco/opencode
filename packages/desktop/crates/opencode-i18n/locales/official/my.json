@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "အခမဲ့အသုံးပြုမှုသည် {{time}} တွင် ပြန်စမည်။ ဆက်လုပ်ရန် ဝန်ဆောင်မှုပေးသူကို ချိတ်ဆက်ပါ သို့မဟုတ် Go ကို စာရင်းသွင်းပါ။",
   "session.freeLimit.subscribe": "Go ကို စာရင်းသွင်းရန် · $10/လ",
   "session.freeLimit.title": "အခမဲ့ကန့်သတ်ချက် ပြည့်သွားပါပြီ",
-  "session.goLimit.extraUsage": "Extra Usage ကို ဖွင့်ရန်",
+  "session.goLimit.extraUsage": "Use balance ကို ဖွင့်ရန်",
   "session.goLimit.reset": "{{time}} တွင် ပြန်စမည်။",
   "session.goLimit.switchFree": "အခမဲ့မော်ဒယ်သို့ ပြောင်းရန်",
   "session.goLimit.title": "Go အသုံးပြုမှု ကန့်သတ်ချက် ပြည့်သွားပါပြီ။",

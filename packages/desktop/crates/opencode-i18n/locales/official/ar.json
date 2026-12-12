@@ -987,7 +987,7 @@
   "session.freeLimit.reset": "يُعاد تعيين الاستخدام المجاني في {{time}}. اتصل بموفر أو اشترك في Go للمتابعة.",
   "session.freeLimit.subscribe": "اشترك في Go · $10/شهر",
   "session.freeLimit.title": "تم بلوغ الحد المجاني",
-  "session.goLimit.extraUsage": "تفعيل الاستخدام الإضافي",
+  "session.goLimit.extraUsage": "تفعيل Use balance",
   "session.goLimit.reset": "يُعاد تعيينه في {{time}}.",
   "session.goLimit.switchFree": "التبديل إلى نموذج مجاني",
   "session.goLimit.title": "تم بلوغ حد استخدام Go.",

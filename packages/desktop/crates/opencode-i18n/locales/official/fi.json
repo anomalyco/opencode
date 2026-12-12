@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Ilmainen käyttö nollautuu {{time}}. Jatka yhdistämällä palveluntarjoaja tai tilaamalla Go.",
   "session.freeLimit.subscribe": "Tilaa Go · 10 $/kk",
   "session.freeLimit.title": "Ilmaisen käytön raja saavutettu",
-  "session.goLimit.extraUsage": "Ota lisäkäyttö käyttöön",
+  "session.goLimit.extraUsage": "Ota Use balance käyttöön",
   "session.goLimit.reset": "Se nollautuu {{time}}.",
   "session.goLimit.switchFree": "Vaihda ilmaiseen malliin",
   "session.goLimit.title": "Go-käyttöraja saavutettu.",

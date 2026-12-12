@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "مفت ورتوں ⁨{{time}}⁩ تے ری سیٹ ہووے گی۔ جاری رکھن لئی کوئی پرووائیڈر جوڑو یا Go دی رکنیت لوو۔",
   "session.freeLimit.subscribe": "Go دی رکنیت لوو · $10/مہینہ",
   "session.freeLimit.title": "مفت حد پوری ہو گئی",
-  "session.goLimit.extraUsage": "اضافی ورتوں چالو کرو",
+  "session.goLimit.extraUsage": "Use balance چالو کرو",
   "session.goLimit.reset": "ایہہ ⁨{{time}}⁩ تے ری سیٹ ہووے گی۔",
   "session.goLimit.switchFree": "مفت ماڈل تے سوئچ کرو",
   "session.goLimit.title": "Go دی ورتوں دی حد پوری ہو گئی۔",

@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Ücretsiz kullanım {{time}} itibarıyla sıfırlanır. Devam etmek için bir sağlayıcı bağlayın veya Go'ya abone olun.",
   "session.freeLimit.subscribe": "Go'ya abone ol · Aylık $10",
   "session.freeLimit.title": "Ücretsiz kullanım sınırına ulaşıldı",
-  "session.goLimit.extraUsage": "Ek Kullanımı aç",
+  "session.goLimit.extraUsage": "Use balance özelliğini aç",
   "session.goLimit.reset": "{{time}} itibarıyla sıfırlanır.",
   "session.goLimit.switchFree": "Ücretsiz bir modele geç",
   "session.goLimit.title": "Go kullanım sınırına ulaşıldı.",

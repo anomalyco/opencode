@@ -959,7 +959,7 @@
   "session.freeLimit.reset": "Darmowy limit odnowi się o {{time}}. Połącz dostawcę lub zasubskrybuj Go, aby kontynuować.",
   "session.freeLimit.subscribe": "Subskrybuj Go · $10/mies.",
   "session.freeLimit.title": "Osiągnięto darmowy limit",
-  "session.goLimit.extraUsage": "Włącz dodatkowe użycie",
+  "session.goLimit.extraUsage": "Włącz Use balance",
   "session.goLimit.reset": "Odnowi się o {{time}}.",
   "session.goLimit.switchFree": "Przełącz na darmowy model",
   "session.goLimit.title": "Osiągnięto limit użycia Go.",

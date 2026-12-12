@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Үнэгүй хэрэглээ {{time}}-д шинэчлэгдэнэ. Үргэлжлүүлэхийн тулд үйлчилгээ үзүүлэгч холбох эсвэл Go-д бүртгүүлнэ үү.",
   "session.freeLimit.subscribe": "Go-д бүртгүүлэх · $10/сар",
   "session.freeLimit.title": "Үнэгүй хязгаарт хүрлээ",
-  "session.goLimit.extraUsage": "Нэмэлт хэрэглээг асаах",
+  "session.goLimit.extraUsage": "Use balance-г асаах",
   "session.goLimit.reset": "{{time}}-д шинэчлэгдэнэ.",
   "session.goLimit.switchFree": "Үнэгүй загвар руу шилжих",
   "session.goLimit.title": "Go-ийн хэрэглээний хязгаарт хүрлээ.",

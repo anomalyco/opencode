@@ -932,7 +932,7 @@
   "session.freeLimit.reset": "Az ingyenes használat ekkor áll vissza: {{time}}. A folytatáshoz csatlakoztasson egy szolgáltatót, vagy fizessen elő a Go-ra.",
   "session.freeLimit.subscribe": "Előfizetés a Go-ra · $10/hó",
   "session.freeLimit.title": "Elérte az ingyenes korlátot",
-  "session.goLimit.extraUsage": "Extra használat bekapcsolása",
+  "session.goLimit.extraUsage": "Use balance bekapcsolása",
   "session.goLimit.reset": "Visszaállás: {{time}}.",
   "session.goLimit.switchFree": "Váltás ingyenes modellre",
   "session.goLimit.title": "Elérte a Go használati korlátját.",

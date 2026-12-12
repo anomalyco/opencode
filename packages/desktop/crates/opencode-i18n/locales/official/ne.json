@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "निःशुल्क प्रयोग {{time}} मा रिसेट हुन्छ। जारी राख्न प्रदायक जडान गर्नुहोस् वा Go को सदस्यता लिनुहोस्।",
   "session.freeLimit.subscribe": "Go को सदस्यता लिनुहोस् · $10/महिना",
   "session.freeLimit.title": "निःशुल्क सीमा पुग्यो",
-  "session.goLimit.extraUsage": "अतिरिक्त प्रयोग सक्रिय गर्नुहोस्",
+  "session.goLimit.extraUsage": "Use balance सक्रिय गर्नुहोस्",
   "session.goLimit.reset": "यो {{time}} मा रिसेट हुन्छ।",
   "session.goLimit.switchFree": "निःशुल्क मोडेलमा स्विच गर्नुहोस्",
   "session.goLimit.title": "Go प्रयोग सीमा पुग्यो।",

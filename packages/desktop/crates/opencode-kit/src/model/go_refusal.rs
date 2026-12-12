@@ -207,7 +207,7 @@ pub fn decode_go_limit_legacy(body: Option<&str>) -> Option<(Option<String>, Opt
     Some((workspace, limit_name))
 }
 
-/// Legacy Extra Usage link (`go-limit-tray.tsx:60`): falls back to `https://opencode.ai/console`
+/// Legacy Use balance link (`go-limit-tray.tsx:122`): falls back to `https://opencode.ai/console`
 /// when the refusal names no workspace.
 pub fn legacy_go_link(workspace: Option<&str>) -> String {
     match workspace.filter(|w| !w.is_empty()) {

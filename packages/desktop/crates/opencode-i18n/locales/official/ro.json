@@ -945,7 +945,7 @@
   "session.freeLimit.reset": "Utilizarea gratuită se resetează la {{time}}. Conectează un furnizor sau abonează-te la Go pentru a continua.",
   "session.freeLimit.subscribe": "Abonează-te la Go · 10$/lună",
   "session.freeLimit.title": "Limita gratuită a fost atinsă",
-  "session.goLimit.extraUsage": "Activează utilizarea suplimentară",
+  "session.goLimit.extraUsage": "Activează Use balance",
   "session.goLimit.reset": "Se resetează la {{time}}.",
   "session.goLimit.switchFree": "Treci la un model gratuit",
   "session.goLimit.title": "Limita de utilizare Go a fost atinsă.",

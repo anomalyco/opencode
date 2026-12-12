@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "การใช้งานฟรีจะรีเซ็ตเวลา {{time}} เชื่อมต่อผู้ให้บริการหรือสมัคร Go เพื่อดำเนินการต่อ",
   "session.freeLimit.subscribe": "สมัคร Go · $10/เดือน",
   "session.freeLimit.title": "ถึงขีดจำกัดฟรีแล้ว",
-  "session.goLimit.extraUsage": "เปิดการใช้งานเพิ่มเติม",
+  "session.goLimit.extraUsage": "เปิด Use balance",
   "session.goLimit.reset": "จะรีเซ็ตเวลา {{time}}",
   "session.goLimit.switchFree": "เปลี่ยนไปใช้โมเดลฟรี",
   "session.goLimit.title": "ถึงขีดจำกัดการใช้งาน Go แล้ว",

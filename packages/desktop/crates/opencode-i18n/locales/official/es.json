@@ -945,7 +945,7 @@
   "session.freeLimit.reset": "El uso gratuito se restablece a las {{time}}. Conecta un proveedor o suscríbete a Go para continuar.",
   "session.freeLimit.subscribe": "Suscribirse a Go · 10 US$/mes",
   "session.freeLimit.title": "Límite gratuito alcanzado",
-  "session.goLimit.extraUsage": "Activar uso adicional",
+  "session.goLimit.extraUsage": "Activar Use balance",
   "session.goLimit.reset": "Se restablece a las {{time}}.",
   "session.goLimit.switchFree": "Cambiar a un modelo gratuito",
   "session.goLimit.title": "Se alcanzó el límite de uso de Go.",

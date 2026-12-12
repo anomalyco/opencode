@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Pulsuz istifadə {{time}} sıfırlanır. Davam etmək üçün provayder qoşun və ya Go-ya abunə olun.",
   "session.freeLimit.subscribe": "Go-ya abunə ol · $10/ay",
   "session.freeLimit.title": "Pulsuz limitə çatıldı",
-  "session.goLimit.extraUsage": "Əlavə istifadəni aç",
+  "session.goLimit.extraUsage": "Use balance funksiyasını aç",
   "session.goLimit.reset": "{{time}} sıfırlanır.",
   "session.goLimit.switchFree": "Pulsuz modelə keç",
   "session.goLimit.title": "Go istifadə limitinə çatıldı.",

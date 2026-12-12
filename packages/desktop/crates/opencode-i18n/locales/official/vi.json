@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Mức sử dụng miễn phí sẽ đặt lại lúc {{time}}. Kết nối nhà cung cấp hoặc đăng ký Go để tiếp tục.",
   "session.freeLimit.subscribe": "Đăng ký Go · $10/tháng",
   "session.freeLimit.title": "Đã đạt giới hạn miễn phí",
-  "session.goLimit.extraUsage": "Bật Mức sử dụng bổ sung",
+  "session.goLimit.extraUsage": "Bật Use balance",
   "session.goLimit.reset": "Giới hạn sẽ đặt lại lúc {{time}}.",
   "session.goLimit.switchFree": "Chuyển sang mô hình miễn phí",
   "session.goLimit.title": "Đã đạt giới hạn sử dụng Go.",

@@ -932,7 +932,7 @@
   "session.freeLimit.reset": "Ókeypis notkun endurstillist {{time}}. Tengdu þjónustuveitu eða gerstu áskrifandi að Go til að halda áfram.",
   "session.freeLimit.subscribe": "Gerast áskrifandi að Go · $10/mán.",
   "session.freeLimit.title": "Ókeypis hámarki náð",
-  "session.goLimit.extraUsage": "Kveikja á aukanotkun",
+  "session.goLimit.extraUsage": "Kveikja á Use balance",
   "session.goLimit.reset": "Það endurstillist {{time}}.",
   "session.goLimit.switchFree": "Skipta yfir í ókeypis líkan",
   "session.goLimit.title": "Notkunarhámarki Go náð.",

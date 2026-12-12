@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Gratis forbrug nulstilles kl. {{time}}. Forbind en udbyder, eller abonnér på Go for at fortsætte.",
   "session.freeLimit.subscribe": "Abonnér på Go · $10/md.",
   "session.freeLimit.title": "Gratisgrænsen er nået",
-  "session.goLimit.extraUsage": "Slå ekstra forbrug til",
+  "session.goLimit.extraUsage": "Slå Use balance til",
   "session.goLimit.reset": "Den nulstilles kl. {{time}}.",
   "session.goLimit.switchFree": "Skift til en gratis model",
   "session.goLimit.title": "Go-forbrugsgrænsen er nået.",

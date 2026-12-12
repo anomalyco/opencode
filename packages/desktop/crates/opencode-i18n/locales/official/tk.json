@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Mugt ulanyş {{time}} täzelenýär. Dowam etmek üçin üpjün ediji birikdiriň ýa-da Go-a abuna boluň.",
   "session.freeLimit.subscribe": "Go-a abuna boluň · $10/aý",
   "session.freeLimit.title": "Mugt limite ýetildi",
-  "session.goLimit.extraUsage": "Goşmaça ulanyşy açyň",
+  "session.goLimit.extraUsage": "Use balance-y aç",
   "session.goLimit.reset": "Ol {{time}} täzelenýär.",
   "session.goLimit.switchFree": "Mugt modele geçiň",
   "session.goLimit.title": "Go ulanyş limitine ýetildi.",

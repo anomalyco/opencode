@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Përdorimi falas rivendoset më {{time}}. Lidhni një ofrues ose abonohuni në Go për të vazhduar.",
   "session.freeLimit.subscribe": "Abonohu në Go · $10/muaj",
   "session.freeLimit.title": "U arrit kufiri falas",
-  "session.goLimit.extraUsage": "Aktivizo përdorimin shtesë",
+  "session.goLimit.extraUsage": "Aktivizo Use balance",
   "session.goLimit.reset": "Rivendoset më {{time}}.",
   "session.goLimit.switchFree": "Kalo te një model falas",
   "session.goLimit.title": "U arrit kufiri i përdorimit të Go.",

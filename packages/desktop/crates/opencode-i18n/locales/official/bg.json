@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Безплатното използване се нулира в {{time}}. Свържете доставчик или се абонирайте за Go, за да продължите.",
   "session.freeLimit.subscribe": "Абонамент за Go · $10/мес.",
   "session.freeLimit.title": "Достигнат е безплатният лимит",
-  "session.goLimit.extraUsage": "Включване на допълнително използване",
+  "session.goLimit.extraUsage": "Включване на Use balance",
   "session.goLimit.reset": "Нулира се в {{time}}.",
   "session.goLimit.switchFree": "Превключване към безплатен модел",
   "session.goLimit.title": "Достигнат е лимитът за използване на Go.",

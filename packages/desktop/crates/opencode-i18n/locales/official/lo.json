@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "ການນຳໃຊ້ຟຣີຈະຣີເຊັດເວລາ {{time}}. ເຊື່ອມຕໍ່ຜູ້ໃຫ້ບໍລິການ ຫຼືສະໝັກໃຊ້ Go ເພື່ອສືບຕໍ່.",
   "session.freeLimit.subscribe": "ສະໝັກໃຊ້ Go · $10/ເດືອນ",
   "session.freeLimit.title": "ຮອດຂີດຈຳກັດຟຣີແລ້ວ",
-  "session.goLimit.extraUsage": "ເປີດການນຳໃຊ້ເພີ່ມເຕີມ",
+  "session.goLimit.extraUsage": "ເປີດ Use balance",
   "session.goLimit.reset": "ຈະຣີເຊັດເວລາ {{time}}.",
   "session.goLimit.switchFree": "ປ່ຽນເປັນຕົວແບບຟຣີ",
   "session.goLimit.title": "ຮອດຂີດຈຳກັດການນຳໃຊ້ Go ແລ້ວ.",

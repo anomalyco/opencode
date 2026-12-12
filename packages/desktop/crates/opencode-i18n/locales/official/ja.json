@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "無料の利用枠は{{time}}にリセットされます。続行するには、プロバイダーを接続するかGoに登録してください。",
   "session.freeLimit.subscribe": "Goに登録 · 月額$10",
   "session.freeLimit.title": "無料の利用上限に達しました",
-  "session.goLimit.extraUsage": "追加使用量を有効にする",
+  "session.goLimit.extraUsage": "Use balance を有効にする",
   "session.goLimit.reset": "{{time}}にリセットされます。",
   "session.goLimit.switchFree": "無料モデルに切り替え",
   "session.goLimit.title": "Goの利用上限に達しました。",

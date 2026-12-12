@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "ነፃ አጠቃቀም በ{{time}} ዳግም ይጀምራል። ለመቀጠል አቅራቢ ያገናኙ ወይም ለGo ይመዝገቡ።",
   "session.freeLimit.subscribe": "ለGo ይመዝገቡ · በወር $10",
   "session.freeLimit.title": "የነፃ ገደብ ላይ ደርሷል",
-  "session.goLimit.extraUsage": "ተጨማሪ አጠቃቀምን አብራ",
+  "session.goLimit.extraUsage": "Use balanceን አብራ",
   "session.goLimit.reset": "በ{{time}} ዳግም ይጀምራል።",
   "session.goLimit.switchFree": "ወደ ነፃ ሞዴል ቀይር",
   "session.goLimit.title": "የGo አጠቃቀም ገደብ ላይ ደርሷል።",

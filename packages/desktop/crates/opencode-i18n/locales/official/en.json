@@ -1695,7 +1695,7 @@
   "session.goBalance.goTitle": "OpenCode Go limit used up.",
   "session.goBalance.ownerOrAdmin": "An owner or admin can add balance.",
   "session.goBalance.title": "Your balance is empty.",
-  "session.goLimit.extraUsage": "Turn on Extra Usage",
+  "session.goLimit.extraUsage": "Turn on Use balance",
   "session.goLimit.ownerOrAdmin": "An owner or admin can turn on Use balance.",
   "session.goLimit.reset": "It resets at {{time}}.",
   "session.goLimit.switchFree": "Switch to a free model",

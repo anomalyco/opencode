@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Bepul foydalanish {{time}} da yangilanadi. Davom etish uchun provayderni ulang yoki Go’ga obuna bo‘ling.",
   "session.freeLimit.subscribe": "Go’ga obuna bo‘lish · $10/oy",
   "session.freeLimit.title": "Bepul limitga yetildi",
-  "session.goLimit.extraUsage": "Qo‘shimcha foydalanishni yoqish",
+  "session.goLimit.extraUsage": "Use balance funksiyasini yoqish",
   "session.goLimit.reset": "U {{time}} da yangilanadi.",
   "session.goLimit.switchFree": "Bepul modelga o‘tish",
   "session.goLimit.title": "Go foydalanish limitiga yetildi.",

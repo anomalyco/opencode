@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "مصرف رایگان در ⁨{{time}}⁩ بازنشانی می‌شود. برای ادامه، یک ارائه‌دهنده را متصل کنید یا مشترک Go شوید.",
   "session.freeLimit.subscribe": "اشتراک Go · ‏۱۰ دلار در ماه",
   "session.freeLimit.title": "به سقف رایگان رسیدید",
-  "session.goLimit.extraUsage": "فعال کردن مصرف اضافی",
+  "session.goLimit.extraUsage": "فعال کردن Use balance",
   "session.goLimit.reset": "در ⁨{{time}}⁩ بازنشانی می‌شود.",
   "session.goLimit.switchFree": "رفتن به یک مدل رایگان",
   "session.goLimit.title": "به سقف مصرف Go رسیدید.",

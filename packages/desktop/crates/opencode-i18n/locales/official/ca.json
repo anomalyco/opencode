@@ -945,7 +945,7 @@
   "session.freeLimit.reset": "L'ús gratuït es restableix a les {{time}}. Connecteu un proveïdor o subscriviu-vos a Go per continuar.",
   "session.freeLimit.subscribe": "Subscriu-te a Go · 10 $/mes",
   "session.freeLimit.title": "S'ha arribat al límit gratuït",
-  "session.goLimit.extraUsage": "Activa l'ús addicional",
+  "session.goLimit.extraUsage": "Activa Use balance",
   "session.goLimit.reset": "Es restableix a les {{time}}.",
   "session.goLimit.switchFree": "Canvia a un model gratuït",
   "session.goLimit.title": "S'ha arribat al límit d'ús de Go.",

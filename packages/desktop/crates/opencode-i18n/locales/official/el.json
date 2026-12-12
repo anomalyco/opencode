@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Η δωρεάν χρήση επαναφέρεται στις {{time}}. Συνδέστε έναν πάροχο ή εγγραφείτε στο Go για να συνεχίσετε.",
   "session.freeLimit.subscribe": "Εγγραφή στο Go · 10 $/μήνα",
   "session.freeLimit.title": "Συμπληρώθηκε το δωρεάν όριο",
-  "session.goLimit.extraUsage": "Ενεργοποίηση επιπλέον χρήσης",
+  "session.goLimit.extraUsage": "Ενεργοποίηση Use balance",
   "session.goLimit.reset": "Επαναφέρεται στις {{time}}.",
   "session.goLimit.switchFree": "Αλλαγή σε δωρεάν μοντέλο",
   "session.goLimit.title": "Συμπληρώθηκε το όριο χρήσης του Go.",

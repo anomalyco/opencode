@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Gratis gebruik wordt gereset om {{time}}. Verbind een aanbieder of abonneer je op Go om verder te gaan.",
   "session.freeLimit.subscribe": "Abonneren op Go · $10/mnd",
   "session.freeLimit.title": "Gratis limiet bereikt",
-  "session.goLimit.extraUsage": "Extra gebruik inschakelen",
+  "session.goLimit.extraUsage": "Use balance inschakelen",
   "session.goLimit.reset": "Deze wordt gereset om {{time}}.",
   "session.goLimit.switchFree": "Overschakelen naar een gratis model",
   "session.goLimit.title": "Go-gebruikslimiet bereikt.",

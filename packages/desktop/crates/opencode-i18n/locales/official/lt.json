@@ -960,7 +960,7 @@
   "session.freeLimit.reset": "Nemokamas naudojimas atsinaujins {{time}}. Norėdami tęsti, prijunkite teikėją arba užsiprenumeruokite Go.",
   "session.freeLimit.subscribe": "Prenumeruoti Go · 10 $/mėn.",
   "session.freeLimit.title": "Pasiektas nemokamo naudojimo limitas",
-  "session.goLimit.extraUsage": "Įjungti papildomą naudojimą",
+  "session.goLimit.extraUsage": "Įjungti Use balance",
   "session.goLimit.reset": "Jis atsinaujins {{time}}.",
   "session.goLimit.switchFree": "Perjungti į nemokamą modelį",
   "session.goLimit.title": "Pasiektas Go naudojimo limitas.",

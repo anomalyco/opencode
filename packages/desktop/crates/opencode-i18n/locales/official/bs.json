@@ -945,7 +945,7 @@
   "session.freeLimit.reset": "Besplatna potrošnja se resetuje u {{time}}. Povežite provajdera ili se pretplatite na Go da nastavite.",
   "session.freeLimit.subscribe": "Pretplati se na Go · $10/mj.",
   "session.freeLimit.title": "Dostignut besplatni limit",
-  "session.goLimit.extraUsage": "Uključi dodatnu potrošnju",
+  "session.goLimit.extraUsage": "Uključi Use balance",
   "session.goLimit.reset": "Resetuje se u {{time}}.",
   "session.goLimit.switchFree": "Prebaci na besplatni model",
   "session.goLimit.title": "Dostignut limit potrošnje za Go.",

@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Gratisanvändningen återställs {{time}}. Anslut en leverantör eller prenumerera på Go för att fortsätta.",
   "session.freeLimit.subscribe": "Prenumerera på Go · 10 $/mån",
   "session.freeLimit.title": "Gratisgränsen har nåtts",
-  "session.goLimit.extraUsage": "Aktivera extra användning",
+  "session.goLimit.extraUsage": "Aktivera Use balance",
   "session.goLimit.reset": "Den återställs {{time}}.",
   "session.goLimit.switchFree": "Byt till en gratis modell",
   "session.goLimit.title": "Användningsgränsen för Go har nåtts.",

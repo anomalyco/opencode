@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "বিনামূল্যের ব্যবহার {{time}}-এ রিসেট হবে। চালিয়ে যেতে একটি প্রদানকারী সংযুক্ত করুন বা Go-তে সদস্যতা নিন।",
   "session.freeLimit.subscribe": "Go-তে সদস্যতা নিন · $10/মাস",
   "session.freeLimit.title": "বিনামূল্যের সীমায় পৌঁছেছে",
-  "session.goLimit.extraUsage": "অতিরিক্ত ব্যবহার চালু করুন",
+  "session.goLimit.extraUsage": "Use balance চালু করুন",
   "session.goLimit.reset": "এটি {{time}}-এ রিসেট হবে।",
   "session.goLimit.switchFree": "একটি বিনামূল্যের মডেলে যান",
   "session.goLimit.title": "Go ব্যবহারের সীমায় পৌঁছেছে।",

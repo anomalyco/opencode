@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Penggunaan gratis diatur ulang pada {{time}}. Hubungkan penyedia atau berlangganan Go untuk melanjutkan.",
   "session.freeLimit.subscribe": "Berlangganan Go · $10/bln",
   "session.freeLimit.title": "Batas gratis tercapai",
-  "session.goLimit.extraUsage": "Aktifkan Penggunaan Ekstra",
+  "session.goLimit.extraUsage": "Aktifkan Use balance",
   "session.goLimit.reset": "Batas diatur ulang pada {{time}}.",
   "session.goLimit.switchFree": "Beralih ke model gratis",
   "session.goLimit.title": "Batas penggunaan Go tercapai.",

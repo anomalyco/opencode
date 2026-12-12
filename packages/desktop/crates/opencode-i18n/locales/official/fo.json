@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Ókeypis nýtslan verður nullstillað kl. {{time}}. Knýt ein veitara ella tekna Go fyri at halda fram.",
   "session.freeLimit.subscribe": "Tekna Go · $10/mán.",
   "session.freeLimit.title": "Ókeypis markið er nátt",
-  "session.goLimit.extraUsage": "Tendra eyka nýtslu",
+  "session.goLimit.extraUsage": "Tendra Use balance",
   "session.goLimit.reset": "Tað verður nullstillað kl. {{time}}.",
   "session.goLimit.switchFree": "Skift til eitt ókeypis modell",
   "session.goLimit.title": "Nýtslumarkið hjá Go er nátt.",

@@ -931,7 +931,7 @@
   "session.freeLimit.reset": "Անվճար օգտագործումը կվերակայվի {{time}}-ին։ Շարունակելու համար միացրեք մատակարար կամ բաժանորդագրվեք Go-ին։",
   "session.freeLimit.subscribe": "Բաժանորդագրվել Go-ին · $10/ամիս",
   "session.freeLimit.title": "Անվճար սահմանաչափը սպառված է",
-  "session.goLimit.extraUsage": "Միացնել լրացուցիչ օգտագործումը",
+  "session.goLimit.extraUsage": "Միացնել Use balance-ը",
   "session.goLimit.reset": "Այն կվերակայվի {{time}}-ին։",
   "session.goLimit.switchFree": "Անցնել անվճար մոդելի",
   "session.goLimit.title": "Go-ի օգտագործման սահմանաչափը սպառված է։",
