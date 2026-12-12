@@ -55,6 +55,7 @@ import { McpLifecycle } from "./lifecycle.js"
 import { McpPool } from "./pool.js"
 import { McpResilience } from "./resilience.js"
 import { McpTarget } from "./target.js"
+import { McpToggles } from "./toggles.js"
 
 export const ServerName = Schema.String.pipe(Schema.brand("MCP.ServerName"))
 export type ServerName = typeof ServerName.Type
@@ -452,6 +453,8 @@ export const layer = (options?: Options) =>
       const fetch = yield* FetchHttpClient.Fetch
       const pool = yield* McpPool.Service
       const kv = yield* KV.Service
+      const mcpToggles = yield* McpToggles.Service
+      const toggles = mcpToggles.forLocation(location)
       const root = yield* Effect.scope
       const fork = yield* FiberSet.makeRuntime<never, void, never>()
       // Server scopes close in parallel on shutdown, so one slow server's stop grace does not delay
@@ -1104,6 +1107,8 @@ export const layer = (options?: Options) =>
       })
 
       const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
+        // A config change decides again whether the server is on.
+        toggles.delete(name)
         const previous = entries.get(name)
         if (previous) yield* disposeServer(name, previous)
         const entry = makeEntry(name, serverConfig, yield* Clock.currentTimeMillis)
@@ -1130,6 +1135,7 @@ export const layer = (options?: Options) =>
 
       const removeServer = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
         yield* disposeServer(name, entry)
+        toggles.delete(name)
         // Credentials are keyed by name + URL and intentionally survive removal for a later re-add.
         entries.delete(name)
         yield* bus.publish(McpEvent.StatusChanged, { server: name })
@@ -1251,8 +1257,11 @@ export const layer = (options?: Options) =>
 
           // Initial connections stay asynchronous so one slow server does not block Location startup.
           for (const [name, entry] of entries) {
-            if (entry.config.disabled) {
-              advance(entry, { _tag: "Disabled" })
+            const toggle = toggles.get(name)
+            const enabled =
+              toggle && isDeepStrictEqual(toggle.config, entry.config) ? toggle.enabled : !entry.config.disabled
+            if (!enabled) {
+              if (advance(entry, { _tag: "Disabled" })) yield* retainedChanged(name)
               entry.startup.openUnsafe()
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
               continue
@@ -1355,6 +1364,7 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
               yield* restart(entry)
+              toggles.set(name, { enabled: true, config: entry.config })
             }).pipe(locks.withLock(name)),
           )
         }),
@@ -1364,6 +1374,7 @@ export const layer = (options?: Options) =>
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
               yield* entry.connection.stop
+              toggles.set(name, { enabled: false, config: entry.config })
               const toolsChanged = advance(entry, { _tag: "Disabled" })
               if (toolsChanged) yield* retainedChanged(name)
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
@@ -1628,6 +1639,7 @@ export function configured(options?: Options) {
       KV.node,
       httpFetch,
       McpPool.node,
+      McpToggles.node,
     ],
   })
 }
