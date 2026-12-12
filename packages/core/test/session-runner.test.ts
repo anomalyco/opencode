@@ -5109,8 +5109,8 @@ describe("SessionRunnerLLM", () => {
         type: "tool-result",
         id: "hosted-search",
         name: "web_search",
-        // The generic replay result derives from canonical stored content.
-        result: { type: "text", value: '[{"title":"Effect"}]' },
+        // JSON hosted results round-trip as structured JSON so provider replay items restore verbatim.
+        result: { type: "json", value: [{ title: "Effect" }] },
         providerExecuted: true,
         native: { openai: { blockType: "web_search_tool_result" } },
       },
@@ -8605,5 +8605,52 @@ describe("SessionRunnerLLM", () => {
     expect(defect).toBeInstanceOf(Error)
     if (!(defect instanceof Error)) return
     expect(defect.message).toBe("Tool input delta before start: call-1")
+  })
+
+  scenario("replays provider-executed Responses hosted tool items verbatim on follow-up turns", function* (s) {
+    s.currentModel = openai({ apiKey: "test" }).model("gpt-5")
+    const hostedItem = {
+      type: "web_search_call",
+      id: "ws_hosted_1",
+      status: "completed",
+      action: { type: "search", query: "weather in Paris" },
+    }
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({
+          id: "ws_hosted_1",
+          name: "web_search",
+          input: hostedItem.action,
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.toolResult({
+          id: "ws_hosted_1",
+          name: "web_search",
+          result: { type: "json", value: hostedItem },
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.textStart({ id: "msg_1" }),
+        StreamEvent.textDelta({ id: "msg_1", text: "It is sunny." }),
+        StreamEvent.textEnd({ id: "msg_1", native: { openai: { itemId: "msg_1" } } }),
+      ),
+      TestLLM.text("Still sunny.", "msg_2"),
+    )
+
+    yield* s.runPrompt("Weather in Paris?")
+    yield* s.runPrompt("And tomorrow?")
+
+    const compiled = yield* compileRequest(s.requests[1]!)
+    const input = (compiled.body as { input: ReadonlyArray<Record<string, unknown>> }).input
+    expect(input).toContainEqual(hostedItem)
+    expect(
+      input.some(
+        (item) =>
+          item.type === "message" &&
+          item.role === "user" &&
+          JSON.stringify(item.content).includes("web_search_call"),
+      ),
+    ).toBe(false)
   })
 })
