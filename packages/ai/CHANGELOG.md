@@ -45,6 +45,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Aborting queued media generations:** `generate` and `stream` now issue a best-effort upstream `cancel` (bounded at 5s and never masking the abort) when interrupted or aborted while a queued job is still running.
 - **Array-wrapped Google error bodies:** unwrapped one-element array error envelopes (`[{"error": {...}}]`) returned by Google/Vertex endpoints such as `:streamRawPredict` so `AIError` preserves the provider's `message` and `code`.
 - **Promise API surface:** removed remaining Effect types from `@opencode/ai`, `@opencode/ai/apis`, `@opencode/ai/providers`, and `@opencode/ai/providers/*`, enforced during type-checking.
 - **HTTP timeouts, retries, and overlays:** validated `http.timeout` values, populated `timeoutMs` on `AIError.Timeout`, trimmed whitespace on `retry-after` and `retry-after-ms` headers, preserved defined fields and merged `query`/`headers` in `api.with(...)`, and stripped `stream` and `store` from `http.body` overlays on OpenAI Responses `/compact` requests.
