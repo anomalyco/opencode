@@ -17,9 +17,13 @@ const FALLBACK_RESET_MS = 3_600_000
 
 const FreeLimitState = Persistence.struct({ resetAt: Schema.NullOr(Schema.Finite) })
 
+export function isFreeLimitActive(input: { resetAt: number | null; now: number; paid: boolean | undefined }): boolean {
+  return input.paid === false && input.resetAt !== null && input.resetAt > input.now
+}
+
 // Free usage is counted per network, not per session, so one refusal anywhere holds until it resets. Connecting a paid
 // provider ends it early.
-export function useFreeLimit(paid: () => boolean) {
+export function useFreeLimit(paid: () => boolean | undefined) {
   const location = useWorkspaceLocation()
   const [state, setState] = persisted(Persist.global("free-limit"), FreeLimitState, { resetAt: null })
   const [now, setNow] = createSignal(Date.now())
@@ -42,11 +46,7 @@ export function useFreeLimit(paid: () => boolean) {
 
   return {
     resetAt,
-    active: () => {
-      const at = resetAt()
-
-      return !paid() && at !== null && at > now()
-    },
+    active: () => isFreeLimitActive({ resetAt: resetAt(), now: now(), paid: paid() }),
   }
 }
 
