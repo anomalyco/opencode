@@ -12,15 +12,17 @@ const handler = Effect.fn("cli.session.list")(function* (
 ) {
   const server = yield* ServerConnection.resolve()
   const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
-  const location = yield* Effect.tryPromise({
-    try: (signal) => client.location.get({ location: { directory: process.cwd() } }, { signal }),
-    catch: (cause) => cause,
-  })
+  const location = input.all
+    ? undefined
+    : yield* Effect.tryPromise({
+        try: (signal) => client.location.get({ location: { directory: process.cwd() } }, { signal }),
+        catch: (cause) => cause,
+      })
   const page = yield* Effect.tryPromise({
     try: (signal) =>
       client.session.list(
         {
-          project: location.project.id,
+          ...(location ? { project: location.project.id } : {}),
           parentID: null,
           order: "desc",
           limit: Option.getOrElse(input.maxCount, () => 100),
@@ -44,7 +46,7 @@ const handler = Effect.fn("cli.session.list")(function* (
           null,
           2,
         )
-      : formatList(page.data)) + EOL
+      : formatList(page.data, input.all)) + EOL
   const write = Effect.tryPromise(
     () =>
       new Promise<void>((resolve, reject) => {
@@ -93,14 +95,19 @@ export default Runtime.handler(Commands.commands.session.commands.list, (input) 
   ),
 )
 
-function formatList(sessions: ReadonlyArray<SessionInfo>) {
+function formatList(sessions: ReadonlyArray<SessionInfo>, includeDirectory: boolean) {
   return sessions
     .map((session) =>
       [
         session.id,
-        (session.title ?? "Untitled session").replace(/[\r\n\t]/g, " "),
+        terminalText(session.title ?? "Untitled session"),
         new Date(session.time.updated).toLocaleString(),
+        ...(includeDirectory ? [terminalText(session.location.directory)] : []),
       ].join("\t"),
     )
     .join(EOL)
+}
+
+function terminalText(value: string) {
+  return Bun.stripANSI(value.replace(/[\r\n\t]/g, " ")).replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
 }
