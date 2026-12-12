@@ -29,7 +29,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
 ];
 /// The variant whose compaction a person asked for (`/compact`).
 const MANUAL: usize = 5;
-const KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Compaction", "stage", &[crate::knobs::ROW_GROWTH, crate::compaction::DIVIDER_GAP])];
+const KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Compaction", "stage", &[crate::knobs::ROW_GROWTH])];
 pub const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'e', label: "End it", run: |s, tx| {

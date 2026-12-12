@@ -41,7 +41,6 @@ pub enum Settling {
 pub struct Shifts {
     pub tabs: HashMap<String, f32>,
     pub heads: HashMap<String, f32>,
-    pub ends: HashMap<String, f32>,
     pub blocks: HashMap<String, f32>,
     pub dissolve_heads: Vec<String>,
     pub end_line: Option<f32>,
@@ -412,7 +411,7 @@ fn section_end(bot: f32, next: Option<&BlockPos>, style: SectionStyle, gap_scale
         Some(BlockPos::Tab(nr)) => (bot + nr.pill[0]) * 0.5,
         Some(next_block @ BlockPos::Section { .. }) => {
             let gap = next_block.visual_span(style)[0] - bot;
-            bot + if style.line() { gap * 0.5 } else { (gap / SECTION_GAP) * gap_scale }
+            bot + (gap / SECTION_GAP) * gap_scale
         }
         None => bot + tail_pad,
     }
@@ -489,10 +488,6 @@ fn tab_shifts(before: &Layout, after: &Layout, carried: &[String], drop: &Drop) 
                         if d.abs() > 0.01 {
                             out.heads.insert(id.clone(), d);
                             any_moved = true;
-                        }
-                        if let Some(ab) = after.block_span(id) {
-                            let ed = ab[1] - b.span()[1];
-                            if ed.abs() > 0.01 { out.ends.insert(id.clone(), ed); }
                         }
                     }
                     None => out.dissolve_heads.push(id.clone()),
@@ -618,10 +613,6 @@ impl DragState {
 
     pub fn head_shift(&self, id: &str) -> f32 {
         self.shifts().and_then(|s| s.heads.get(id).copied()).unwrap_or(0.0)
-    }
-
-    pub fn end_shift(&self, id: &str) -> f32 {
-        self.shifts().and_then(|s| s.ends.get(id).copied()).unwrap_or(0.0)
     }
 
     pub fn head_dissolving(&self, id: &str) -> bool {

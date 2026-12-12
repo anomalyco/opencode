@@ -3,19 +3,12 @@
 //! crossfade over swapping at once, t1137). The story is Header › Title change: R replays, T
 //! renames back and forth.
 
-use rune_knobs::{Group, Preset};
-
-pub use session_view::title::{TITLE_CHANGE, TITLE_SPEED, title};
-
-const PRESETS: &[Preset] = &[Preset { name: "Instant", values: &[("Title change", 0.0)] }];
-
-pub const TITLE: Group = Group::new("Header", "crumbs", &[TITLE_CHANGE, TITLE_SPEED]).presets(PRESETS);
+pub use session_view::title::title;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod story {
     use rune::Play;
 
-    use super::TITLE;
     use crate::stories::{Trigger, replay};
     use crate::{App, Route};
 
@@ -49,6 +42,6 @@ mod story {
     }
 
     rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-        crate::stories::Story { path: "Header/Title change", scene: |s| crate::stories::stage(s, crate::stories::header_view), knobs: &[TITLE], keys: KEYS, variants: &[] },
+        crate::stories::Story { path: "Header/Title change", scene: |s| crate::stories::stage(s, crate::stories::header_view), knobs: &[], keys: KEYS, variants: &[] },
     ]);
 }

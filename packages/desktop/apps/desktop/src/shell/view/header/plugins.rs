@@ -2,7 +2,7 @@
 //! `details` button (order 20), waking their PsychoScript VMs on demand when clicked.
 //!
 //! Parity references:
-//! - Context ring, compact menu trigger, and five `USAGE_SPACING` modes:
+//! - Context ring and compact menu trigger:
 //!   `packages/gui-plugins/src/context/indicator.tsx` (formerly `plugins/context/indicator.js`).
 //! - Session details button, project gate, and `details.toggle` shortcut tooltip:
 //!   `packages/gui-plugins/src/details` (formerly `plugins/details/init.js`).
@@ -83,9 +83,6 @@ pub(crate) fn version(s: &App) -> u64 {
     let plugins = rune::Tracked::untracked(&s.plugins);
     let context_on = native_enabled(s, "context");
     let details_on = native_enabled(s, "details");
-    let spacing = rune::Tracked::untracked(&s.diag.knobs)
-        .get(&session_view::knobs::USAGE_SPACING)
-        .round() as u8;
     let cat_stamp = (
         rune::Tracked::id(&s.composer_ext.pickers.catalog),
         rune::Tracked::version(&s.composer_ext.pickers.catalog),
@@ -96,7 +93,6 @@ pub(crate) fn version(s: &App) -> u64 {
         details_on,
         plugins.overlay.popover_open("context", "usage"),
         plugins.overlay.popover_open("details", "main"),
-        spacing,
         cat_stamp,
         crate::keymap::overrides::version(),
     )

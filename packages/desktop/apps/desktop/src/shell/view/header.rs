@@ -190,7 +190,6 @@ pub(super) fn header_with_context(
         opencode_i18n::locale().id(),
         (c.sidebar_header(), c.lights_end.to_bits(), s.narrow()),
         session_view::style::touch_controls(),
-        crate::icons::finish(s),
         opencode_kit::model::project_sandboxes_version(),
         s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
         crate::servers::version(),
@@ -235,26 +234,16 @@ fn header_in_with_toggle(
     let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();
     let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
-    let joint = crumb(s);
     let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
-    let fit = fit(s, info, &proj, worktree.as_deref(), joint, actions_ctx, scope);
+    let fit = fit(s, info, &proj, worktree.as_deref(), actions_ctx, scope);
     let compact = fit.compact();
 
     let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
     let mut title_box = row().key(session_scoped(scope, info, "header-title")).gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
     if let Some(info) = info {
         let trigger = super::location::trigger(s, p, project, &proj, worktree.as_deref(), fit.collapse());
-        // H5: the location in a whisper badge, 4 in and 8 out (4 all round when collapsed to its
-        // icon alone), its badge 6 from its name, holding `pressed` while its card is open.
-        let trigger = if joint == Crumb::Badge {
-            let trigger = trigger.h(24.0).gap(6.0);
-            let trigger = if fit.collapse() == 2 && worktree.is_none() { trigger.px(4.0) } else { trigger.pl(4.0).pr(8.0) };
-            if s.popup.open_at(super::location::TRIGGER) { trigger.fill(p.pressed) } else { trigger.fill(p.hover).hover(p.pressed) }
-        } else {
-            trigger
-        };
         location = location.child(trigger);
-        location = location.child(separator(p, joint, !trail.is_empty()));
+        location = location.child(separator(p, !trail.is_empty()));
         if !trail.is_empty() {
             // Beside a subagent's ancestors the location takes at most 60% and gives way first.
             location = location.shrink().min_w(0.0);
@@ -286,7 +275,7 @@ fn header_in_with_toggle(
                         })
                         .child(text(title_of(ancestor)).font(CRUMB).color(p.faint).group_color(p.muted).truncate().shrink().dir(rune::Direction::Auto)),
                 );
-                location = location.child(separator(p, joint, idx < last));
+                location = location.child(separator(p, idx < last));
             }
         }
         // A running subagent's header spins beside its title (`SessionWorkingIndicator`): the
@@ -295,7 +284,7 @@ fn header_in_with_toggle(
         if info.parent.is_some() && s.subtree_running(&info.id) {
             title_box = title_box.child(row().key("working").size(16.0, 16.0).ml(4.0).mr(2.0).center().child(activity_ring_sized(p, 16.0)));
         }
-        title_box = title_box.children(header_title(s, p, info, joint == Crumb::TitleMenu));
+        title_box = title_box.children(header_title(s, p, info));
     }
     let crumbs = row().key("crumbs").gap(0.0).center_y().grow(1.0).min_w(0.0).child(location).child(title_box);
     // The actions: the Find bar and the `session.header` triggers (native context ring &
@@ -345,45 +334,13 @@ fn slash(p: &Pal, before: f32, after: f32) -> El {
     text("/").font(SLASH).color(p.icon_faint).ml(before).mr(after)
 }
 
-/// What joins the header's crumbs (⌘⇧K › Composer chrome › Header crumb).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Crumb {
-    /// H0, today: a slash, and `•••` after the title.
-    Slash,
-    /// H1: a chevron, keeping `•••`.
-    Chevron,
-    /// H2: a chevron, and the title opens the session's menu in place of `•••`.
-    TitleMenu,
-    /// H4: a middle dot.
-    Dot,
-    /// H5: the location in a whisper badge, no glyph between.
-    Badge,
-}
-
-fn crumb(s: &App) -> Crumb {
-    match s.diag.knobs.get(&session_view::knobs::HEADER_CRUMB).round() as u8 {
-        1 => Crumb::Chevron,
-        2 => Crumb::TitleMenu,
-        3 => Crumb::Dot,
-        4 => Crumb::Badge,
-        _ => Crumb::Slash,
-    }
-}
-
-/// The separator after a crumb. `pill` when a subagent's ancestor pill (6 in) follows rather than
-/// the title (4 in).
-fn separator(p: &Pal, joint: Crumb, pill: bool) -> El {
-    match joint {
-        // 8 of space each side, less the trigger's 6 and the following item's padding and the
-        // text's 0.5 side bearing (`SessionHeaderSeparator`, `session-identity-header.tsx:439`),
-        // its glyph pulled in 0.25 and 0.34 at its sides (`slash.css`).
-        Crumb::Slash => slash(p, 1.25, if pill { 1.16 } else { 3.16 }),
-        // A 16 pt chevron, its side bearings pulled in so it sits as far from each neighbour's ink.
-        Crumb::Chevron | Crumb::TitleMenu => icon(&ic::CHEVRON_RIGHT, 16.0).key("crumb-chevron").color(p.icon_faint).ml(-2.0).mr(if pill { -2.0 } else { 0.0 }),
-        Crumb::Dot => text("\u{b7}").font(SLASH).color(p.icon_faint).ml(1.0).mr(if pill { 1.0 } else { 3.0 }),
-        // The badge's own edge does the joining: 6 to the title's padding, 4 to a pill's.
-        Crumb::Badge => el().w(if pill { 4.0 } else { 6.0 }),
-    }
+/// The separator between the header's crumbs. `pill` when a subagent's ancestor pill (6 in)
+/// follows rather than the title (4 in).
+fn separator(p: &Pal, pill: bool) -> El {
+    // 8 of space each side, less the trigger's 6 and the following item's padding and the
+    // text's 0.5 side bearing (`SessionHeaderSeparator`, `session-identity-header.tsx:439`),
+    // its glyph pulled in 0.25 and 0.34 at its sides (`slash.css`).
+    slash(p, 1.25, if pill { 1.16 } else { 3.16 })
 }
 
 /// Retains `key` in `layout_seen.rects` with a shared zero-sized `Same::Static` closure so raw
@@ -427,16 +384,14 @@ fn fit(
     info: Option<&SessionInfo>,
     proj: &str,
     worktree: Option<&str>,
-    joint: Crumb,
     actions_ctx: u64,
     scope: &str,
 ) -> HeaderFit {
     let Some(info) = info else { return HeaderFit::Full };
     let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-    let badge = joint == Crumb::Badge;
-    let gap = if badge { 6.0 } else { 8.0 };
-    let title_w = title_width(s, info, joint);
-    let project_w = text_w(proj, label) + gap + if badge && worktree.is_none() { 4.0 } else { 0.0 };
+    let gap = 8.0;
+    let title_w = title_width(s, info);
+    let project_w = text_w(proj, label) + gap;
     let worktree_w = worktree.map(|w| text_w(w, label) + gap);
     let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
     let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
@@ -496,14 +451,13 @@ fn fit(
 /// What the title section's content needs with the title whole (`measureTitleWidth`): the title
 /// and its 4 padding each side, the ⋯ button, a subagent's working ring, and the section's gaps
 /// (the header gap after them counts as one).
-fn title_width(s: &App, info: &SessionInfo, joint: Crumb) -> f32 {
+fn title_width(s: &App, info: &SessionInfo) -> f32 {
     let title = text_w(&title_of(info), CRUMB) + 8.0;
     let root = info.parent.is_none();
-    // H2's title carries its chevron (2 + 16 - 2) in place of the ⋯ button and its gap.
-    let menu = root && joint == Crumb::TitleMenu;
-    let more = if menu { 16.0 } else if root { 28.0 } else { 0.0 };
+    // A root session's `•••` button, 28 wide.
+    let more = if root { 28.0 } else { 0.0 };
     let working = if !root && s.subtree_running(&info.id) { 16.0 + 4.0 + 2.0 } else { 0.0 };
-    let count = 2 + usize::from(root && !menu) + usize::from(working > 0.0);
+    let count = 2 + usize::from(root) + usize::from(working > 0.0);
     title + more + working + (count - 1) as f32 * TITLE_GAP
 }
 
@@ -521,16 +475,15 @@ fn header_key(scope: &str) -> String {
 
 /// The header's session title (`h1`: 13/530, 4 by 6 padding), truncating last. A root
 /// session's has Desktop's menu (a right-click, or the ⋯ button beside it) and renames when
-/// clicked; a subagent's is plain and takes at most 45% of the header. With `menu` (H2) the
-/// title carries a chevron and opens the menu itself, and the ⋯ button goes.
-fn header_title(s: &App, p: &Pal, info: &SessionInfo, menu: bool) -> Vec<El> {
+/// clicked; a subagent's is plain and takes at most 45% of the header.
+fn header_title(s: &App, p: &Pal, info: &SessionInfo) -> Vec<El> {
     if info.parent.is_some() {
         // The page's one level-1 heading, as official's `<h1>`.
         return vec![text(title_of(info)).key("title").role("heading").level(1).font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
     }
     let target = Target::on(crate::servers::runtime::active(s), &info.id, Spot::Header);
+    let dots_target = target.clone();
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
-    let dots_target = (!menu).then(|| target.clone());
     let title = match crate::session_menu_view::field(s, p, &target, CRUMB) {
         // Done or cancelled, the rename hands focus back to the title's button (`message-timeline.tsx`).
         Some(field) => row().key("title").h(28.0).px(4.0).center_y().min_w(0.0).shrink().child(field.focus_return("title-button")),
@@ -540,28 +493,21 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, menu: bool) -> Vec<El> {
             // button that renames, a Tab stop with the shared ring (`message-timeline.tsx`,
             // `.session-title-rename > button`).
             let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p).hover_motion(INSTANT, INSTANT);
-            let b = if menu {
-                let b = b.gap(2.0).expanded(marked).menu_button("title-button", move |s: &mut App, tx: &mut Tx| crate::session_menu::open(s, action.clone(), "title-button", tx));
-                if marked { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
-            } else {
-                b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    s.begin_rename(&action);
-                })
-            };
+            let b = b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                s.begin_rename(&action);
+            });
             let b = b
                 // While the server generates a new title the present one shimmers (`message-timeline.tsx:702-704`).
                 .child(if s.kernel.slots.get(&crate::session_menu::MENUS).generating(crate::servers::runtime::active(s), &info.id) {
                     session_view::working::shimmer(s, p, &title_of(info), CRUMB).key("title-generating")
                 } else {
                     crate::title_change::title(&s.diag.knobs, &format!("title-{}", info.id), title_of(info), CRUMB, p.text)
-                })
-                .children(menu.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("title-chevron").color(if marked { p.icon } else { p.icon_muted }).mr(-2.0)));
+                });
             let t = row().key("title").dir(rune::Direction::Auto).role("heading").level(1).label(title_of(info)).min_w(0.0).shrink().child(b);
             crate::session_menu::on(t, target)
         }
     };
-    let Some(dots_target) = dots_target else { return vec![title] };
     // While its menu is open the `…` keeps its pressed wash and base ink (`[data-expanded]`,
     // `icon-button.css`), dropping hover; the title takes none.
     let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p).hover_motion(INSTANT, INSTANT)

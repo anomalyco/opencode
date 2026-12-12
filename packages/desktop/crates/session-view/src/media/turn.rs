@@ -7,7 +7,7 @@ use std::ops::Range;
 use opencode_kit::model::{Attachment, Message, Part, Transcript};
 
 use crate::detail::{self, Detail, Placement as DetailPlacement};
-use crate::media::knobs::{Config, Dedupe, Strip};
+use crate::media::knobs::{Config, Dedupe};
 use crate::media::parse::{media_mention_folders, media_mentions, same_media_file};
 
 /// The media a finished turn named, for its gallery above the footer.
@@ -16,14 +16,6 @@ pub struct TurnMediaFiles {
     pub id: String,
     pub paths: Vec<String>,
     pub folders: HashMap<String, String>,
-}
-
-/// Tile size for a tool call's image when the media experiment is enabled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolImageSize {
-    Small,
-    Large,
-    Named,
 }
 
 /// Finds the assistant message slice belonging to the turn that contains message index `idx`.
@@ -55,7 +47,7 @@ pub fn turn_id(t: &Transcript, idx: usize) -> &str {
         .map_or("", Message::id)
 }
 
-fn assistant_texts<'a>(messages: &'a [Message]) -> impl Iterator<Item = &'a opencode_kit::model::ProseText> {
+fn assistant_texts(messages: &[Message]) -> impl Iterator<Item = &opencode_kit::model::ProseText> {
     messages.iter().flat_map(|m| match m {
         Message::Assistant(a) => &*a.parts,
         _ => &[],
@@ -171,21 +163,6 @@ pub fn shown_tool_images<'a>(images: &'a [Attachment], named: &[String]) -> Vec<
         .collect()
 }
 
-/// How large a tool image's tile stands under `strip` and the turn's `promoted` reply mentions.
-pub fn tool_image_size(name: &str, strip: Strip, promoted: &[String]) -> ToolImageSize {
-    match strip {
-        Strip::Small => ToolImageSize::Small,
-        Strip::Large => ToolImageSize::Large,
-        Strip::Named => {
-            if !name.is_empty() && promoted.iter().any(|other| same_media_file(other, name)) {
-                ToolImageSize::Named
-            } else {
-                ToolImageSize::Small
-            }
-        }
-    }
-}
-
 fn hash_media_stamp<S: crate::TimelineHost, T: std::hash::Hash>(
     s: &S,
     session: &str,
@@ -242,7 +219,7 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
     hash_media_stamp(s, &t.session, media_cfg, paths)
 }
 
-/// Memo stamp for tool-image deduplication/promotion on `TurnRowKind::Calls`.
+/// Memo stamp for tool-image deduplication on `TurnRowKind::Calls`.
 pub(crate) fn tool_media_stamp(t: &Transcript, start: usize, media_cfg: u64) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
     let named = turn_media(&t.messages[turn_range(t, start)], "", &[]);

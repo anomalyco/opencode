@@ -509,7 +509,7 @@ fn card(
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
             (e.worktree, e.branch, e.status, e.since, age_label.as_deref(), e.waiting(), archived),
             (selected, highlighted, pinned, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),

@@ -6,7 +6,6 @@
 //! A tab dragged over it lights it: an accent wash and ring, its label bright.
 
 use super::*;
-use crate::tabs::sections::model::{PILL_HEAD_H, PILL_HEAD_RISE, SectionStyle, TRAY_INNER_RADIUS, TRAY_PAD_X};
 use crate::tabs::sections::{self as sec, Drop, FIELD, LIVE, SECTIONS, Section, naming};
 use opencode_i18n::t;
 use rune::{Drag, Key};
@@ -14,8 +13,6 @@ use rune_kit::shell::TabItemStatus;
 
 /// `text-[11.5px] font-medium`, a touch open: quieter than a tab's title.
 const LABEL: TextStyle = TextStyle::new(11.5, 520.0).lh(16.0).tracking(0.12);
-/// Crisp uppercase mono legend pill straddling `TrayPill`'s top edge.
-const PILL_LABEL: TextStyle = TextStyle::new(9.5, 580.0).mono().lh(12.0).tracking(0.75);
 /// A folded section's count, in even figures.
 const COUNT: TextStyle = TextStyle::new(11.5, 500.0).lh(16.0).features("\"tnum\"");
 /// The disclosure triangle's quarter turn.
@@ -33,13 +30,7 @@ fn mark(s: &App, tabs: &[usize]) -> Option<TabItemStatus> {
     [TabItemStatus::Busy, TabItemStatus::Attention].into_iter().find(|m| statuses.contains(m)).or_else(|| (!statuses.is_empty()).then_some(TabItemStatus::Unread))
 }
 
-fn header_inset(in_tray: bool) -> (f32, f32, f32) {
-    if in_tray {
-        (8.0 - TRAY_PAD_X, -(HANG + TRAY_PAD_X), TRAY_INNER_RADIUS)
-    } else {
-        (8.0, -HANG, 6.0)
-    }
-}
+
 
 struct HeaderDrag {
     direct: bool,
@@ -98,14 +89,13 @@ fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide:
 }
 
 /// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
-pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style: SectionStyle, lifted: bool) -> El {
+pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
     let collapsed = section.collapsed;
-    let (pad_l, hang_x, radius) = header_inset(style.has_tray());
-    let disclosure = disclosure_box(p, hang_x, collapsed, false).opacity(if collapsed && !lifted { 1.0 } else { 0.0 });
+    let disclosure = disclosure_box(p, -HANG, collapsed, false).opacity(if collapsed && !lifted { 1.0 } else { 0.0 });
     let label = text(section.name.clone()).key("name").font(LABEL).color(if lifted { p.text } else { p.faint })
         .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
     let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, false);
-    row().key("head").w_full().h(H).pl(pad_l).pr(4.0).gap(8.0).center_y().radius(radius).motion(super::GLIDE)
+    row().key("head").w_full().h(H).pl(8.0).pr(4.0).gap(8.0).center_y().radius(6.0).motion(super::GLIDE)
         .child(disclosure).child(label).child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
 }
 
@@ -120,79 +110,10 @@ fn target_tint(p: &Pal, direct: bool, member: bool) -> Option<(Color, f32)> {
     }
 }
 
-fn pill_edge(p: &Pal) -> Color {
-    if p.forced { p.text } else { p.text.alpha(if p.dark { 0.11 } else { 0.115 }) }
-}
-
-/// Layout-only pinned wrapper so Taffy clamps the shrink-wrapped pill directly to its section
-/// block without reading `*s.sidebar_w` inside `"sidebar-list"`, and passes pointer hits through
-/// outside the pill.
-fn pill_wrap(key: impl Into<String>, pill: El) -> El {
-    let key: String = key.into();
-    row()
-        .key(key)
-        .pin(Some(8.0), Some(-PILL_HEAD_RISE), Some(8.0), None)
-        .h(PILL_HEAD_H)
-        .paint_order(1)
-        .child(pill)
-}
-
-fn pill_shell(p: &Pal, edge: Color) -> El {
-    row()
-        .h(PILL_HEAD_H)
-        .shrink()
-        .min_w(0.0)
-        .px(5.5)
-        .center_y()
-        .radius(4.5)
-        .fill(p.bg_deep)
-        .box_shadow(Pal::ring_in(edge))
-}
-
-fn pill_label(title: String, color: Color) -> El {
-    text(title)
-        .key("name")
-        .font(PILL_LABEL)
-        .color(color)
-        .shrink()
-        .min_w(0.0)
-        .truncate()
-        .dir(rune::Direction::Auto)
-}
-
-/// Visual-only mono legend pill for floating `TrayPill` section drag previews in `preview.rs`.
-pub(super) fn preview_pill_header(p: &Pal, section: &Section, tabs: &[usize], lifted: bool) -> El {
-    let pill = pill_shell(p, pill_edge(p))
-        .key("head-pill")
-        .child(pill_label(pill_title(section, tabs.len()), if lifted { p.text } else { p.muted }));
-    pill_wrap("head-pill-wrap", pill)
-}
-
-/// Crisp uppercase mono legend pill straddling the top edge of a borderless `TrayPill` section.
-pub(super) fn pill_header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
-    let hd = HeaderDrag::of(sec::state(s), section);
-    let target = hd.direct || hd.member;
-    let tint = target_tint(p, hd.direct, hd.member);
-    let edge = tint.map_or_else(|| pill_edge(p), |(_, a)| p.accent.alpha(a));
-    let pill = pill_shell(p, edge)
-        .key(format!("sec-head-{}", section.id))
-        .role("button").label(header_a11y(section, tabs.len())).expanded(!section.collapsed)
-        .hover(if target || hidden_sec { Color::TRANSPARENT } else { p.hover })
-        .hover_group_focus().hover_motion(INSTANT, INSTANT).focus_inset(p)
-        .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
-        .children(tint.map(|(c, _)| el().key("wash").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(4.5).fill(c).a11y_hidden()))
-        .child(pill_label(pill_title(section, tabs.len()), if target { p.text } else { p.muted }).group_color(p.text));
-    pill_wrap(format!("sec-head-wrap-{}", section.id), wire_header_actions(track_header_layout(pill, &section.id), &section.id))
-}
-
-fn pill_title(section: &Section, count: usize) -> String {
-    if section.collapsed { format!("{} · {count}", section.name.to_uppercase()) } else { section.name.to_uppercase() }
-}
-
-pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], style: SectionStyle, hidden_sec: bool) -> El {
+pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden_sec: bool) -> El {
     let st = sec::state(s);
     let collapsed = section.collapsed;
-    let (pad_l, hang_x, radius) = header_inset(style.has_tray());
+    let (pad_l, hang_x, radius) = (8.0, -HANG, 6.0);
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
     let hd = HeaderDrag::of(st, section);
     let target = hd.direct || hd.member;

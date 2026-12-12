@@ -84,23 +84,11 @@ pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(Str
     }
 }
 
-/// Effective [`Caret`](crate::knobs::Caret) for `kind` when the toolbar's `chevron` step holds.
-pub fn caret_for(k: &rune_knobs::Knobs, kind: Kind, chevron: bool) -> crate::knobs::Caret {
-    if !chevron {
-        return crate::knobs::Caret::Never;
-    }
-    match kind {
-        Kind::Agent | Kind::Model | Kind::Effort | Kind::Speed => crate::knobs::Caret::from_knob(k.get(&crate::knobs::CARET)),
-        Kind::Project => crate::knobs::Caret::Always,
-    }
-}
-
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
     let open = s.pickers().open() == Some(kind);
-    let caret = caret_for(s.knobs(), kind, chevron);
     let label = text(label.to_owned()).font(BUTTON).color(if open { p.text } else { color }).truncate_fade();
-    wrap(s, p, kind, crate::composer::ghost_caret(p, kind.key(), label, caret, open))
+    wrap(s, p, kind, crate::composer::ghost_with(p, kind.key(), label, chevron, open))
 }
 
 /// The model's button, as Desktop's chip (`composer.tsx:158-204`, `opencode#66845`): its provider
@@ -117,10 +105,6 @@ pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, m: &ModelRef, provider: Opti
     let label = row().key("model-label").shrink().min_w(0.0).center_y();
     let label = match (path, provider) {
         (0, Some(provider)) => label.child(maker(provider)).child(crate::composer::slash(p, 6.0)).child(name),
-        // C8: the model, then its maker, 5 after.
-        (2, Some(provider)) => label.gap(6.0).child(name).child(maker(maker_name(provider)).ml(-1.0)),
-        // C9: the maker, a 14 pt chevron 3 either side, the model.
-        (3, Some(provider)) => label.gap(3.0).child(maker(maker_name(provider))).child(icon(&ic::CHEVRON_RIGHT, 14.0).color(p.icon_faint)).child(name),
         _ => label.child(name),
     };
     let label = match super::provider_box::glyph(p, look, &m.provider, &m.id, provider.map_or(model, maker_name)) {
@@ -145,9 +129,8 @@ pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, m: &ModelRef, provider: Opti
         }
         None => label,
     };
-    let caret = caret_for(s.knobs(), Kind::Model, chevron);
-    let body = if go_badge(s.knobs(), m) { row().key("model-go").shrink().min_w(0.0).center_y().child(body).child(super::go_badge::badge(p, caret.takes_room())) } else { body };
-    let button = crate::composer::ghost_caret(p, Kind::Model.key(), body, caret, false);
+    let body = if go_badge(m) { row().key("model-go").shrink().min_w(0.0).center_y().child(body).child(super::go_badge::badge(p, chevron)) } else { body };
+    let button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, false);
     // A box sits 4 in, as far from the button's edge as a bare label's ink.
     let button = if look.boxed() { button.pl(BOXED_IN) } else { button };
     wrap(s, p, Kind::Model, button)
@@ -161,9 +144,9 @@ fn chrome(k: &rune_knobs::Knobs) -> (Look, u8) {
     (Look::from_knob(k.get(&crate::knobs::PROVIDER_ICON)), k.get(&crate::knobs::MODEL_PATH).round() as u8)
 }
 
-/// Whether the model's button ends in the GO nameplate: a Go model, with the knob on.
-fn go_badge(k: &rune_knobs::Knobs, m: &ModelRef) -> bool {
-    super::go_badge::is_go(&m.provider) && k.get(&crate::knobs::GO_BADGE) > 0.5
+/// Whether the model's button ends in the GO nameplate: a Go model.
+fn go_badge(m: &ModelRef) -> bool {
+    super::go_badge::is_go(&m.provider)
 }
 
 /// The maker in a provider's label: `Google` from `Anomaly / Google`.
@@ -179,8 +162,6 @@ pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>
     let words = match (path, provider) {
         // The slash takes its 6 pt either side, a little more than the spaces measured.
         (0, Some(provider)) => measure(&format!("{provider} / {model}")) + 4.0,
-        (2, Some(provider)) => measure(model) + 5.0 + measure(maker_name(provider)),
-        (3, Some(provider)) => measure(maker_name(provider)) + 3.0 + 14.0 + 3.0 + measure(model),
         _ => measure(model),
     };
     let mark = match look {
@@ -189,7 +170,7 @@ pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>
         _ => super::provider_box::BOX + 6.0 - (11.0 - BOXED_IN),
     };
     let base = words + mark;
-    let go = |chevron: bool| if go_badge(k, m) { super::go_badge::room(chevron) } else { 0.0 };
+    let go = |chevron: bool| if go_badge(m) { super::go_badge::room(chevron) } else { 0.0 };
     [base + go(false), base + go(true)]
 }
 

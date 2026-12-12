@@ -3,18 +3,16 @@
 //! pauses between, as models stream. The timeline under it should climb calmly at every pace,
 //! and no `**`, `` ` `` or half-written link should show while it does.
 
-use rune_knobs::{Group, Knob};
-
-pub const SPEED: Knob = Knob::new("Stream speed", 1.0, 60.0, 3.3).step(0.1).label("Words a second").about("Words a second a steady reply streams");
-
-pub const GROUP: Group = Group::new("Stream", "stream", &[SPEED]).under("Timeline");
+/// Words a second a steady reply streams.
+#[cfg(not(target_arch = "wasm32"))]
+pub const SPEED: f64 = 3.3;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use rune::Play;
     use serde_json::{Value, json};
 
-    use super::{GROUP, SPEED};
+    use super::SPEED;
     use crate::App;
     use crate::stories::{Story, Trigger, replay, sid};
 
@@ -99,7 +97,7 @@ mod native {
             1 => Pace::Steady(20.0),
             2 => Pace::Burst,
             3 => Pace::Bursty,
-            _ => Pace::Steady(f64::from(s.diag.knobs.get(&SPEED))),
+            _ => Pace::Steady(SPEED),
         };
         queue(s, &id, "msg_zzstreampace", pace, usize::MAX);
     }
@@ -107,7 +105,7 @@ mod native {
     const KEYS: &[Trigger] = &[replay(open)];
     const VARIANTS: &[(&str, usize)] = &[("Steady", 0), ("Medium", 1), ("Fast", 2), ("Bursty", 3)];
 
-    rune_register::register!(crate::stories::STORY_LIST: Story = [Story::session("Stream/Text speed", KEYS).knobs(&[GROUP]).variants(VARIANTS)]);
+    rune_register::register!(crate::stories::STORY_LIST: Story = [Story::session("Stream/Text speed", KEYS).variants(VARIANTS)]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

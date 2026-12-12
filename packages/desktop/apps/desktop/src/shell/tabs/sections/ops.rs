@@ -232,7 +232,7 @@ pub fn header_drag(s: &mut App, id: &str, d: &mut Drag, tx: &mut Tx) {
     let (now, reduced_motion, was_active) = (tx.clock(), *s.appearance_state.reduced_motion, state(s).drag.is_active());
     let style = crate::view::sidebar::sections::look::section_style(s);
     let event = match d.phase {
-        Phase::Down if !style.pill_header() && in_end_slot(d) => drag::Event::Ignore,
+        Phase::Down if in_end_slot(d) => drag::Event::Ignore,
         Phase::Down => {
             reset_auto_scroll(s);
             drag::Event::DownSection {
@@ -566,8 +566,8 @@ pub fn delete(s: &mut App, uids: &[String]) {
                 tree.extend(s.sessions.iter().filter(|x| x.parent.as_deref() == Some(parent.as_str())).map(|x| x.id.to_string()));
                 at += 1;
             }
-            let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.iter().any(|id| id == &x.id)).cloned().collect();
-            s.sessions.retain(|x| !tree.iter().any(|id| id == &x.id));
+            let hidden: Vec<_> = s.sessions.iter().filter(|x| tree.iter().any(|id| id.as_str() == &*x.id)).cloned().collect();
+            s.sessions.retain(|x| !tree.iter().any(|id| id.as_str() == &*x.id));
             s.hide_home_project_sessions(&server, &tree);
             s.session_search.invalidate();
             hidden

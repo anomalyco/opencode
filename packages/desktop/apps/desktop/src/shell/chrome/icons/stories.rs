@@ -1,37 +1,24 @@
-//! `Sidebar/Project icons`: the sidebar's tabs in each icon finish (⌥⇧⌘K, Project icons), with
-//! a full-bleed image, a mark on its tile, a chosen colour and neutral letter tiles, as a real
-//! sidebar mixes them. Every one sits on the same squircle; holding ⌘ (H) snaps 1 to 9 to soft
-//! candy keycaps; rows 10 and up stay as they are.
+//! `Sidebar/Project icons`: the sidebar's tabs on their soft candy tiles, with a full-bleed
+//! image, a mark on its tile, a chosen colour and neutral letter tiles, as a real sidebar mixes
+//! them. Every one sits on the same squircle; holding ⌘ (H) snaps 1 to 9 to soft candy keycaps;
+//! rows 10 and up stay as they are. The variants are dark or light, ⌘ held or not.
 
 use rune::{El, Play, col};
 
-use super::{FINISH, GROUP};
 use crate::palette::Pal;
 use crate::stories::{Story, Trigger, replay, stage};
 use crate::{App, view};
 
-/// The finish is the variant mod 4; 4 to 7 hold ⌘, 8 and up are light.
+/// The variants are dark (0, 1) or light (2, 3), ⌘ held on odd ones.
 pub const VARIANTS: &[(&str, usize)] = &[
     ("Soft candy", 0),
-    ("Soft candy, ⌘ held", 4),
-    ("Soft candy, light", 8),
-    ("Soft candy, light, ⌘ held", 12),
-    ("Candy", 1),
-    ("Glass", 2),
-    ("Flat", 3),
-    ("Flat, light", 11),
+    ("Soft candy, ⌘ held", 1),
+    ("Soft candy, light", 2),
+    ("Soft candy, light, ⌘ held", 3),
 ];
 
 const KEYS: &[Trigger] = &[
     replay(setup),
-    Trigger {
-        key: 'f',
-        label: "Next finish",
-        run: |s, _| {
-            let next = (s.diag.knobs.get(&FINISH).round() as usize + 1) % project_icon::Finish::ALL.len();
-            s.diag.knobs.set(&FINISH, next as f32);
-        },
-    },
     Trigger { key: 'h', label: "Hold ⌘", run: |s, _| crate::tab_hints::force(s, !crate::tab_hints::shown(s)) },
 ];
 
@@ -45,9 +32,8 @@ const GLYPH: &str = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/
 fn setup(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     let v = *s.fixture_run.variant;
-    s.diag.knobs.set(&FINISH, (v % 4) as f32);
-    crate::tab_hints::force(s, v / 4 % 2 == 1);
-    s.settings.scheme = if v >= 8 { crate::settings::Scheme::Light } else { crate::settings::Scheme::Dark };
+    crate::tab_hints::force(s, v % 2 == 1);
+    s.settings.scheme = if v >= 2 { crate::settings::Scheme::Light } else { crate::settings::Scheme::Dark };
     for p in &mut s.projects {
         match opencode_kit::path::basename(&p.directory) {
             "lumen" => p.icon.override_url = DROP.into(),
@@ -77,5 +63,5 @@ fn story_view(s: &App, p: &Pal) -> El {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Sidebar/Project icons", scene: |s| stage(s, story_view), knobs: &[GROUP], keys: KEYS, variants: VARIANTS },
+    Story { path: "Sidebar/Project icons", scene: |s| stage(s, story_view), knobs: &[], keys: KEYS, variants: VARIANTS },
 ]);

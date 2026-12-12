@@ -2,16 +2,12 @@
 //! `packages/app/src/session/composer/location-missing-machine.ts`. `Picking`: the directory
 //! picker is open. `Moving`: the move request runs. `Moved`: the server moved the session and the
 //! card waits for the session's new folder to take it away. `restore_focus`: a cancelled or failed
-//! move returns focus to Choose directory once the dialog over it closes.
+//! move returns focus to the button that started it once any dialog over it closes.
 //!
 //! Beyond Desktop, whose move can spin with nothing to say for as long as its requests take:
-//! - `Creating` is its own step (a new worktree, before the move), so the card says what runs.
-//! - `Moving` names the folder it opens (`target`): the server answers a move only once the
-//!   destination has started (its providers and MCP servers), which can take a minute.
+//! - `Creating` is its own step (a new worktree, before the move).
 //! - Each running step has a deadline a little past its request's own limit, so a reply that
 //!   never lands (a worker that died, a channel dropped with its server) can't leave it spinning.
-//! - `Cancel` stops waiting. The server may still finish the move; the card then goes as usual.
-//! - `Failed` keeps the failure on the card until the next try (Desktop only toasts).
 
 use rune::machine::{Attempt, Effects, Seq};
 
@@ -32,6 +28,8 @@ const GRACE: f64 = 15.0;
 pub enum Source {
     Worktree,
     Directory,
+    /// Move to the project's own checkout.
+    Root,
 }
 
 /// Why the last move didn't happen.
@@ -45,13 +43,12 @@ pub enum Failure {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
-    Idle { restore_focus: bool },
+    Idle { restore_focus: Option<Source> },
     Picking { attempt: Attempt },
     /// A new worktree is being made from the project's checkout; the move follows.
     Creating { attempt: Attempt, due: f64 },
-    Moving { attempt: Attempt, source: Source, target: String, due: f64 },
-    Moved { attempt: Attempt, source: Source, target: String, due: f64 },
-    Failed { failure: Failure, restore_focus: bool },
+    Moving { attempt: Attempt, source: Source, due: f64 },
+    Moved { attempt: Attempt, source: Source, due: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,12 +63,12 @@ pub enum Event {
     /// A row of the worktree dialog. Without `directory`, the move first creates a worktree
     /// from the project's checkout.
     MoveWorktree { directory: Option<String>, now: f64 },
+    /// Move to the project's own checkout, whose folder the card had when it drew the button.
+    MoveRoot { directory: String, now: f64 },
     /// The new worktree exists at `directory`; the move into it starts.
     WorktreeMade { attempt: Attempt, directory: String, now: f64 },
     MoveSucceeded { attempt: Attempt, now: f64 },
     MoveFailed { attempt: Attempt, failure: Failure, dialog_open: bool },
-    /// Stop waiting on the running step.
-    Cancel,
     /// `dialog.changed`: whether a dialog is open over the card.
     DialogChanged { open: bool },
     /// The clock: a step's deadline, or the moved session's folder not arriving
@@ -85,21 +82,21 @@ pub enum Effect {
     CreateWorktree { attempt: Attempt },
     MoveRun { attempt: Attempt, directory: String },
     WakeAt(f64),
-    FocusChoose,
+    Focus(Source),
     ToastMoveFailed { failure: Failure },
 }
 
 /// `createLocationMissingState`.
 impl Default for Card {
     fn default() -> Card {
-        Card { state: State::Idle { restore_focus: false } }
+        Card { state: State::Idle { restore_focus: None } }
     }
 }
 
 impl Card {
     /// One move at a time: the desktop's native picker leaves the window usable while it is open.
     pub fn disabled(&self) -> bool {
-        !matches!(self.state, State::Idle { .. } | State::Failed { .. })
+        !matches!(self.state, State::Idle { .. })
     }
 
     /// The button that shows the running move.
@@ -111,7 +108,7 @@ impl Card {
         }
     }
 
-    /// Whether a step runs that Cancel can stop waiting on.
+    /// Whether a move step is in flight.
     pub fn running(&self) -> bool {
         matches!(self.state, State::Creating { .. } | State::Moving { .. } | State::Moved { .. })
     }
@@ -128,7 +125,7 @@ impl Card {
 /// `transitionLocationMissing`. `issued` belongs to the window, so unmounting or switching sessions
 /// never reuses an attempt token.
 pub fn step(card: &mut Card, issued: &mut Seq, event: Event) -> Effects<Effect> {
-    let ready = matches!(card.state, State::Idle { .. } | State::Failed { .. });
+    let ready = matches!(card.state, State::Idle { .. });
     match (&card.state, event) {
         (_, Event::ChooseRequested) if ready => {
             let attempt = issued.next();
@@ -137,9 +134,10 @@ pub fn step(card: &mut Card, issued: &mut Seq, event: Event) -> Effects<Effect> 
         }
         (State::Picking { attempt }, Event::PickerSettled { attempt: of, directory, dialog_open, now }) if *attempt == of => match directory {
             Some(directory) => run(card, issued, Source::Directory, directory, now),
-            None => cancelled(card, dialog_open),
+            None => cancelled(card, Source::Directory, dialog_open),
         },
         (_, Event::MoveWorktree { directory: Some(directory), now }) if ready => run(card, issued, Source::Worktree, directory, now),
+        (_, Event::MoveRoot { directory, now }) if ready => run(card, issued, Source::Root, directory, now),
         (_, Event::MoveWorktree { directory: None, now }) if ready => {
             let attempt = issued.next();
             let due = now + CREATE_TIMEOUT + GRACE;
@@ -148,33 +146,34 @@ pub fn step(card: &mut Card, issued: &mut Seq, event: Event) -> Effects<Effect> 
         }
         (State::Creating { attempt, .. }, Event::WorktreeMade { attempt: of, directory, now }) if *attempt == of => {
             let (attempt, due) = (*attempt, now + MOVE_TIMEOUT + GRACE);
-            card.state = State::Moving { attempt, source: Source::Worktree, target: directory.clone(), due };
+            card.state = State::Moving { attempt, source: Source::Worktree, due };
             Effects::two(Effect::MoveRun { attempt, directory }, Effect::WakeAt(due))
         }
-        (State::Moving { attempt, source, target, .. }, Event::MoveSucceeded { attempt: of, now }) if *attempt == of => {
+        (State::Moving { attempt, source, .. }, Event::MoveSucceeded { attempt: of, now }) if *attempt == of => {
             let due = now + MOVE_SETTLE_TIMEOUT;
-            card.state = State::Moved { attempt: *attempt, source: *source, target: target.clone(), due };
+            card.state = State::Moved { attempt: *attempt, source: *source, due };
             Effects::one(Effect::WakeAt(due))
         }
-        (State::Creating { attempt, .. } | State::Moving { attempt, .. }, Event::MoveFailed { attempt: of, failure, dialog_open }) if *attempt == of => {
-            failed(card, failure, dialog_open)
+        (State::Creating { attempt, .. }, Event::MoveFailed { attempt: of, failure, dialog_open }) if *attempt == of => {
+            failed(card, Source::Worktree, failure, dialog_open)
         }
-        (State::Creating { due, .. } | State::Moving { due, .. }, Event::Tick { now, dialog_open }) if now >= *due => {
-            failed(card, Failure::NoReply, dialog_open)
+        (State::Moving { attempt, source, .. }, Event::MoveFailed { attempt: of, failure, dialog_open }) if *attempt == of => {
+            failed(card, *source, failure, dialog_open)
+        }
+        (State::Creating { due, .. }, Event::Tick { now, dialog_open }) if now >= *due => {
+            failed(card, Source::Worktree, Failure::NoReply, dialog_open)
+        }
+        (State::Moving { source, due, .. }, Event::Tick { now, dialog_open }) if now >= *due => {
+            failed(card, *source, Failure::NoReply, dialog_open)
         }
         (State::Moved { due, .. }, Event::Tick { now, .. }) if now >= *due => {
-            card.state = State::Idle { restore_focus: false };
+            card.state = State::Idle { restore_focus: None };
             Effects::none()
         }
-        // A late reply carries the abandoned attempt, which nothing matches.
-        (State::Creating { .. } | State::Moving { .. } | State::Moved { .. }, Event::Cancel) => cancelled(card, false),
-        (State::Idle { restore_focus: true }, Event::DialogChanged { open: false }) => {
-            card.state = State::Idle { restore_focus: false };
-            Effects::one(Effect::FocusChoose)
-        }
-        (State::Failed { failure, restore_focus: true }, Event::DialogChanged { open: false }) => {
-            card.state = State::Failed { failure: failure.clone(), restore_focus: false };
-            Effects::one(Effect::FocusChoose)
+        (State::Idle { restore_focus: Some(source) }, Event::DialogChanged { open: false }) => {
+            let source = *source;
+            card.state = State::Idle { restore_focus: None };
+            Effects::one(Effect::Focus(source))
         }
         _ => Effects::none(),
     }
@@ -183,21 +182,21 @@ pub fn step(card: &mut Card, issued: &mut Seq, event: Event) -> Effects<Effect> 
 fn run(card: &mut Card, issued: &mut Seq, source: Source, directory: String, now: f64) -> Effects<Effect> {
     let attempt = issued.next();
     let due = now + MOVE_TIMEOUT + GRACE;
-    card.state = State::Moving { attempt, source, target: directory.clone(), due };
+    card.state = State::Moving { attempt, source, due };
     Effects::two(Effect::MoveRun { attempt, directory }, Effect::WakeAt(due))
 }
 
-fn failed(card: &mut Card, failure: Failure, dialog_open: bool) -> Effects<Effect> {
-    card.state = State::Failed { failure: failure.clone(), restore_focus: dialog_open };
+fn failed(card: &mut Card, source: Source, failure: Failure, dialog_open: bool) -> Effects<Effect> {
+    card.state = State::Idle { restore_focus: dialog_open.then_some(source) };
     let mut effects = Effects::one(Effect::ToastMoveFailed { failure });
     if !dialog_open {
-        effects.extend(Effects::one(Effect::FocusChoose));
+        effects.extend(Effects::one(Effect::Focus(source)));
     }
     effects
 }
 
-/// Focus returns to Choose directory now, or once the dialog over it closes.
-fn cancelled(card: &mut Card, dialog_open: bool) -> Effects<Effect> {
-    card.state = State::Idle { restore_focus: dialog_open };
-    if dialog_open { Effects::none() } else { Effects::one(Effect::FocusChoose) }
+/// Focus returns to the originating button now, or once the dialog over it closes.
+fn cancelled(card: &mut Card, source: Source, dialog_open: bool) -> Effects<Effect> {
+    card.state = State::Idle { restore_focus: dialog_open.then_some(source) };
+    if dialog_open { Effects::none() } else { Effects::one(Effect::Focus(source)) }
 }

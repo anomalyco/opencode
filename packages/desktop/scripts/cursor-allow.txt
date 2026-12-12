@@ -57,6 +57,7 @@ apps/desktop/src/surfaces/browser/comment.rs | Default | 1 | a page note's edito
 crates/session-view/src/composer/mod.rs | NotAllowed | 1 | a disabled Send: packages/ui/src/actions/submit.css:79
 crates/opencode-ui/src/widgets.rs | NotAllowed | 1 | `not_allowed`, for a disabled button-v2 that is not loading: packages/ui/src/actions/button/button.css:112-344, submit.css:79 (a loading one keeps the arrow, button.css:232)
 crates/session-view/src/dock/mod.rs | NotAllowed | 1 | a dock's disabled button (button-v2): packages/ui/src/actions/button/button.css:112-344, submit.css:79
+apps/desktop/src/session/composer/location_missing/view.rs | NotAllowed | 1 | the disabled moving button in the location dock footer (matching session_view::dock::button): packages/app/src/session/composer/location-missing.tsx:165,176 disabled
 crates/session-view/src/dock/question/classic.rs | NotAllowed | 1 | a progress segment while sending (a disabled button): packages/session-ui/src/components/question-prompt.css:140
 features/settings/src/pages/mod.rs | NotAllowed | 1 | a disabled ghost button: packages/ui/src/actions/button/button.css:256-297
 features/settings/src/pages/worktrees.rs | NotAllowed | 2 | More options and Delete while busy (IconButton disabled, packages/app/src/settings/workspaces/workspaces.tsx:476,550): packages/ui/src/actions/icon-button/icon-button.css:126

@@ -141,22 +141,13 @@ pub fn is_stop_shortcut(ev: &KeyEvent) -> bool { crate::keymap::Bind::Stop.match
 pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool { crate::keymap::Bind::Stop.matches_tx(ev, tx) }
 
 /// Ghost toolbar button around any label: `button-v2` ghost-muted at size normal
-/// (`button.css:41-44, 247-283`), 28 tall with 6 pt corners and 11 in from its start.
+/// (`button.css:41-44, 247-283`), 28 tall with 6 pt corners and 11 in from its start. The chevron
+/// (`editor.tsx:1108`, `-ms-0.5 -me-1` on the 6 pt gap) sits 4 after the label and 7 in from the
+/// end, in `icon-icon-muted` (`icon-icon-base` while `open`). Its keyboard ring sits 2 inside it
+/// (`editor.css:70-73`).
 pub fn ghost_with(p: &Pal, key: &str, label: El, chevron: bool, open: bool) -> El {
-    ghost_caret(p, key, label, if chevron { crate::knobs::Caret::Always } else { crate::knobs::Caret::Never }, open)
-}
-
-/// [`ghost_with`] with a [`Caret`](crate::knobs::Caret) mode. The chevron (`editor.tsx:1108`,
-/// `-ms-0.5 -me-1` on the 6 pt gap) sits 4 after the label and 7 in from the end, in
-/// `icon-icon-muted` (`icon-icon-base` while `open`); in `Hover` its 16 pt box stays in layout so
-/// hovering never shifts neighbours. Its keyboard ring sits 2 inside it (`editor.css:70-73`).
-pub fn ghost_caret(p: &Pal, key: &str, label: El, caret: crate::knobs::Caret, open: bool) -> El {
-    let room = caret.takes_room();
-    let chevron = room.then(|| {
-        let g = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(if open { p.icon } else { p.icon_muted }).opacity_motion(crate::style::INSTANT);
-        if caret == crate::knobs::Caret::Hover && !open && !crate::style::hover_none() { g.group_opacity(0.0, 1.0) } else { g }
-    });
-    let b = row()
+    let room = chevron;
+    row()
         .key(key)
         .role("button")
         .h(28.0)
@@ -170,8 +161,7 @@ pub fn ghost_caret(p: &Pal, key: &str, label: El, caret: crate::knobs::Caret, op
         .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
         .focus_inset(p)
         .child(label)
-        .children(chevron);
-    if caret == crate::knobs::Caret::Hover { b.hover_group() } else { b }
+        .children(room.then(|| icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(if open { p.icon } else { p.icon_muted }).opacity_motion(crate::style::INSTANT)))
 }
 
 /// The `/` between a provider and its model (`slash.css`): the neighbouring text's size and

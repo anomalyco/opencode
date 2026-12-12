@@ -237,7 +237,7 @@ fn render_session_row(
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
             hover_none,
-            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),

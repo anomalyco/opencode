@@ -12,7 +12,7 @@
 //!
 //! Dividers and compactions classify as `Who::Event` rows spaced `L` (32 pt) from prompts and
 //! agent blocks (`timeline-next/spacing.ts` `rowBlock`), while stacked dividers keep their own
-//! `DIVIDER_GAP` line-to-line (`compaction::side`). Changed files and the running turn's tail keep
+//! `DIVIDER_GAP_PT` line-to-line (`compaction::side`). Changed files and the running turn's tail keep
 //! their own room. A finished turn's footer (`TurnFooter`) holds its own height above the `L`
 //! (32 pt) inter-turn gap (`timeline-next/spacing.ts`, `timeline-next.css:20-22`).
 //!
@@ -468,7 +468,7 @@ pub(super) fn space_at(t: &Transcript, tiles: bool, out: &mut [RowSpec], at: std
             if let RowContent::Notice { pt, .. } = &mut out[i].content {
                 *pt = 0.0;
             }
-            // Stacked dividers sit `DIVIDER_GAP` apart via `compaction::side`, and a divider under
+            // Stacked dividers sit `DIVIDER_GAP_PT` apart via `compaction::side`, and a divider under
             // an active `TurnTail` carries its own `Over::Tail` gap so the running tail's height
             // stays fixed; any other row above spaces through the `Gap` row (`Over::Above`).
             let h = if up_divider || matches!(out[up].content, RowContent::TurnTail { .. }) {

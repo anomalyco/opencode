@@ -118,16 +118,15 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story {
         path: "Question dock/Morph",
         scene: |s| crate::stories::watch(s, crate::stories::session_view),
-        knobs: MORPH_KNOBS,
+        knobs: &[],
         keys: MORPH_KEYS,
         variants: &[("Loop", 0), ("Server arrival", 1)],
     },
-    crate::stories::Story::session("Question dock/Under a queue", UNDER_QUEUE_KEYS).knobs(MORPH_KNOBS),
+    crate::stories::Story::session("Question dock/Under a queue", UNDER_QUEUE_KEYS),
     crate::stories::Story::session("Timeline/Question answers", KEYS).knobs(crate::stories::ROW_KNOBS).variants(VARIANTS),
 ]);
 
 const BEAT: f64 = 1.6;
-const MORPH_KNOBS: &[rune_knobs::Group] = &[crate::knobs::QUESTION_DOCK];
 const QUESTION_VARIANTS: &[(&str, usize)] = &[("One", 0), ("Two", 1), ("Multi-select", 2), ("Long", 3), ("Typing", 4)];
 const CUSTOM_VARIANTS: &[(&str, usize)] = &[("Typing", 0), ("Long, wrapped", 1), ("Left the field", 2), ("Empty", 3)];
 const QUESTION_KEYS: &[Trigger] = &[replay(question_open)];

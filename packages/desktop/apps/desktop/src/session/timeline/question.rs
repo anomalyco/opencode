@@ -105,7 +105,7 @@ mod story {
 
     use super::{long, scene_replied_payload};
     use crate::stories::{Trigger, emit, replay};
-    use crate::{App, knobs};
+    use crate::App;
 
     rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         ("question", |s| {
@@ -139,7 +139,7 @@ mod story {
     ]);
 
     rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-        crate::stories::Story::session("Question dock/Long question", LONG_KEYS).knobs(&[knobs::QUESTION_DOCK]),
+        crate::stories::Story::session("Question dock/Long question", LONG_KEYS),
     ]);
 
     const LONG_KEYS: &[Trigger] = &[

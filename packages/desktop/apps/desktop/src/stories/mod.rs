@@ -182,7 +182,7 @@ mod enabled {
     /// Whether this launch needs the collected scene/story tables (`--scene`, `--list-scenes`,
     /// `--playground`, `--plan`, or an enabled storybook). Normal windowed release launches skip
     /// allocating `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
-    fn scenes_needed() -> bool {
+    pub(crate) fn scenes_needed() -> bool {
         if playground_enabled() {
             return true;
         }
@@ -459,7 +459,7 @@ mod enabled {
             ]).knobs(&[Group::new("Images", "stage", &[IMAGE_FLIGHT, ROW_GROWTH])]),
             Story::session("Timeline/Turn actions", &[replay(|s, tx| { finish_running(s); tx.after(1.0, finish); }), Trigger::key('w', "Start working", start), Trigger::key('f', "Finish", finish)])
                 .knobs(&[Group::new("Turn actions", "stage", &[ACTIONS_TAIL])]),
-            Story::session("Timeline/Copy tick", &[replay(copy_last)]).knobs(&[crate::copied::GROUP]),
+            Story::session("Timeline/Copy tick", &[replay(copy_last)]),
         ]);
 
         const SEND_TEXT: &str = "Can you also check the reconnect jitter?";
@@ -695,7 +695,9 @@ mod enabled {
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub use enabled::{Stage, page, playground, scenes};
+pub use enabled::{Stage, page, playground, scenes, stories};
+#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
+pub(crate) use enabled::scenes_needed;
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 #[allow(unused_imports)]
 pub(crate) use enabled::{COMPOSER_STORY_PATH, composer_view, frame, long_paste, sid, stage};

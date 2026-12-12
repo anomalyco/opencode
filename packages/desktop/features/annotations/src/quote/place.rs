@@ -5,7 +5,6 @@
 
 use rune::machine::Effects;
 use rune::{Live, Spring};
-use rune_knobs::{Group, Knob};
 
 /// Where the editor stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,14 +89,13 @@ fn crosses(was: Place, now: Place) -> bool {
     matches!((was, now), (Place::Above, Place::Below) | (Place::Below, Place::Above))
 }
 
-pub const GLIDE: Knob = Knob::new("Comment glide", 0.1, 0.8, 0.32).step(0.01).label("Changes side in").about("Seconds the comment takes to change side");
-pub const BOUNCE: Knob = Knob::new("Comment bounce", 0.0, 0.5, 0.0).step(0.01).label("Bounce").about("How far it overshoots its new side");
+/// Seconds the comment takes to change side.
+pub const GLIDE: f32 = 0.32;
+/// How far the comment overshoots its new side.
+pub const BOUNCE: f32 = 0.0;
 
-/// Knob group registered by the host shell into its ⌥⇧⌘K tuning panel.
-pub const GROUP: Group = Group::new("Quote comment", "quote-comment", &[GLIDE, BOUNCE]).under("Timeline");
-
-pub fn spring(knobs: &rune_knobs::Knobs) -> Spring {
-    Spring::new(knobs.get(&GLIDE), knobs.get(&BOUNCE))
+pub const fn spring(_knobs: &rune_knobs::Knobs) -> Spring {
+    Spring::new(GLIDE, BOUNCE)
 }
 
 thread_local! {

@@ -12,8 +12,6 @@ use std::sync::OnceLock;
 
 use opencode_kit::model::{Compaction, CompactionStatus, Tokens};
 use rune::{AnimExt, Color, Curve, Cursor, Cycle, Easing, Effect, El, LoopSpec, Spring, SpringPair, Transition, Tx, col, el, row, text};
-
-use rune_knobs::{Group, Knob};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::TimelineHost;
@@ -128,7 +126,6 @@ pub(crate) fn memo_stamp<S: TimelineHost>(s: &S, c: &Compaction, piece: Piece, r
             crate::style::sticky_top().to_bits(),
             crate::disclosure::fold(k).duration.to_bits(),
             k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
-            k.get(&DIVIDER_GAP).to_bits(),
             width_bits,
         ],
     )
@@ -142,9 +139,7 @@ pub fn queued<S: TimelineHost>(s: &S, p: &Pal, run: Run) -> El {
 }
 
 /// Line to line, in points, for dividers stacked back to back.
-pub const DIVIDER_GAP: Knob = Knob::new("Divider gap", 16.0, 48.0, 28.0).step(2.0).about("Line to line for stacked dividers");
-
-pub const GROUP: Group = Group::new("Dividers", "dividers", &[DIVIDER_GAP]).under("Timeline");
+pub const DIVIDER_GAP_PT: f32 = 28.0;
 
 /// The height of a divider's words, which its lines run through the middle of.
 pub const WORDS: f32 = 16.0;
@@ -157,7 +152,7 @@ pub enum Beside {
     Other,
     /// A row that brings its own room: a prompt (its copy line under it), Working, the end.
     Spaced,
-    /// Another divider: the two lines sit [`DIVIDER_GAP`] apart.
+    /// Another divider: the two lines sit [`DIVIDER_GAP_PT`] apart.
     Divider,
 }
 
@@ -187,13 +182,13 @@ pub enum Over {
     Waiting,
 }
 
-/// Stack half-gap when `beside` is another divider ([`DIVIDER_GAP`] line to line); non-divider
+/// Stack half-gap when `beside` is another divider ([`DIVIDER_GAP_PT`] line to line); non-divider
 /// block spacing (`L` 32 pt / `S` 16 pt) is owned by `timeline::rhythm` (`timeline-next/spacing.ts`,
 /// `separator.tsx`, `compaction.tsx`).
-pub fn side<S: TimelineHost>(s: &S, beside: Beside) -> f32 {
+pub fn side<S: TimelineHost>(_s: &S, beside: Beside) -> f32 {
     match beside {
         Beside::Other | Beside::Spaced => 0.0,
-        Beside::Divider => (s.knobs().get(&DIVIDER_GAP).max(WORDS) - WORDS) / 2.0,
+        Beside::Divider => (DIVIDER_GAP_PT - WORDS) / 2.0,
     }
 }
 

@@ -267,7 +267,7 @@ impl SwitcherHost for App {
 
     fn avatar_memo_version(&self) -> u64 {
         let mut h = DefaultHasher::new();
-        (crate::icons::finish(self), rune::Tracked::version(&self.appearance_state.icons), rune::Tracked::version(&self.projects)).hash(&mut h);
+        (rune::Tracked::version(&self.appearance_state.icons), rune::Tracked::version(&self.projects)).hash(&mut h);
         h.finish()
     }
 }

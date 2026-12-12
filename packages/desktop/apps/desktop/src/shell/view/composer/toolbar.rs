@@ -251,12 +251,11 @@ fn folds(
     let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
     let model_w = model_w.map(|w| w + badge_w);
     let effort_w = effort.map(|e| narrow::text_w(e, UI));
-    let picker_chevrons = session_view::pickers::view::caret_for(&s.diag.knobs, Kind::Model, true).takes_room();
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
     let chip = |text_w: f32, chevron: bool| 11.0 + text_w + if chevron { 27.0 } else { 11.0 };
     let need = |k: usize| {
         let t = narrow::Toolbar::after(k);
-        let picker_chev = t.chevrons && picker_chevrons;
+        let picker_chev = t.chevrons;
         // The add button and its 2 pt margin, the room, and Send.
         let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
         let mut push = |w: f32| {

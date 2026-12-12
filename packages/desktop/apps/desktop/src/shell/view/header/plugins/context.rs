@@ -22,28 +22,6 @@ const RING_VIEW: f32 = 14.0;
 const RING_STROKE: f32 = 1.5;
 const RING_SIZE: f32 = 16.0;
 
-/// ⌘⇧K › Composer chrome › Ring and cost (`session_view::knobs::USAGE_SPACING`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum UsageSpacing {
-    Dot,
-    Airy,
-    Hairline,
-    Wide,
-    Pill,
-}
-
-impl UsageSpacing {
-    fn from_knob(raw: u8) -> Self {
-        match raw {
-            1 => Self::Airy,
-            2 => Self::Hairline,
-            3 => Self::Wide,
-            4 => Self::Pill,
-            _ => Self::Dot,
-        }
-    }
-}
-
 /// Usage metrics displayed in the header context ring (`indicator.tsx`).
 #[derive(Clone, Copy)]
 struct ContextUsage {
@@ -60,15 +38,13 @@ struct ContextUsage {
 pub(crate) struct ContextSnapshot {
     pub(crate) stamp: u64,
     usage: Option<ContextUsage>,
-    spacing: UsageSpacing,
     open: bool,
 }
 
 /// Computes [`ContextSnapshot`] without subscribing to raw `Tracked<Vec<SessionInfo>>`.
 /// Unrelated background `session.usage.updated` ticks leave `stamp` invariant.
 pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> ContextSnapshot {
-    let empty =
-        |stamp| ContextSnapshot { stamp, usage: None, spacing: UsageSpacing::Dot, open: false };
+    let empty = |stamp| ContextSnapshot { stamp, usage: None, open: false };
     if !native_enabled(s, "context") {
         return empty(0);
     }
@@ -76,24 +52,19 @@ pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> Co
         return empty(1);
     };
     let usage = context_usage(s, info, t);
-    let raw_spacing = rune::Tracked::untracked(&s.diag.knobs)
-        .get(&session_view::knobs::USAGE_SPACING)
-        .round() as u8;
-    let spacing = UsageSpacing::from_knob(raw_spacing);
     let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("context", "usage");
     let mut h = std::hash::DefaultHasher::new();
     (
-        2u8,
+        3u8,
         info.id.as_str(),
         usage.total,
         usage.percent,
         usage.cost.to_bits(),
         usage.show_cost,
-        raw_spacing,
         open,
     )
         .hash(&mut h);
-    ContextSnapshot { stamp: h.finish(), usage: Some(usage), spacing, open }
+    ContextSnapshot { stamp: h.finish(), usage: Some(usage), open }
 }
 
 fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> ContextUsage {
@@ -165,7 +136,7 @@ pub(super) fn context_button(
     }
 
     let snap = precomputed.unwrap_or_else(|| context_snapshot(s, sid, t));
-    let (usage, spacing, popover_open) = (snap.usage?, snap.spacing, snap.open);
+    let (usage, popover_open) = (snap.usage?, snap.open);
     let lang = opencode_i18n::locale().id();
     let open = compact && popover_open;
     let region_key = scoped(scope, "session-header-context");
@@ -175,7 +146,6 @@ pub(super) fn context_button(
         sid,
         compact,
         open,
-        spacing as u8,
         usage.total,
         usage.percent,
         usage.cost.to_bits(),
@@ -222,19 +192,15 @@ pub(super) fn context_button(
         );
         // Count sits in a `button-v2`, which sets figures at one width (`button.css:21`).
         let metric_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).features("\"tnum\"");
-        let pill_font = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02).features("\"tnum\"");
         // Light-mode `faint` drops to ~3.1:1 on white; lift metric digits to `muted` (`ui_nodes.rs:311`).
         let faint_digit = if !p.dark { p.muted } else { p.faint };
-        let tuned = spacing != UsageSpacing::Dot;
 
         let mut btn = row()
             .key(btn_key)
             .role("button")
             .h(28.0)
             .px(6.0)
-            // Tuned spacings set each gap themselves; `wide` breathes 6 past the button.
-            .gap(if tuned { 0.0 } else { 8.0 })
-            .mr(if spacing == UsageSpacing::Wide { 6.0 } else { 0.0 })
+            .gap(8.0)
             .center_y()
             .radius(6.0)
             .hover(p.hover)
@@ -245,42 +211,23 @@ pub(super) fn context_button(
             .on_press(toggle_context_panel)
             .child(circle);
 
-        // Tuned spacings set the count in `text-muted`, 5 after the ring (6 when wide).
         let tokens_el = odometer_end(
             scoped(scope, &format!("header-ctx-{sid}")),
             tokens_text,
             usage.total as f64,
             metric_font,
-            if tuned { p.muted } else { faint_digit },
+            faint_digit,
         );
-        let tokens_el = match spacing {
-            UsageSpacing::Dot => tokens_el,
-            UsageSpacing::Wide => tokens_el.ml(6.0),
-            UsageSpacing::Airy | UsageSpacing::Hairline | UsageSpacing::Pill => tokens_el.ml(5.0),
-        };
         btn = btn.child(tokens_el);
 
         if usage.show_cost {
             let cost_val = (usage.cost * 100.0).round();
             let cost_key = scoped(scope, &format!("header-cost-{sid}"));
-            let font = if spacing == UsageSpacing::Pill { pill_font } else { metric_font };
-            let cost = odometer_end(cost_key, cost_text, cost_val, font, faint_digit);
-            btn = match spacing {
-                UsageSpacing::Dot => {
-                    let dot_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
-                    let dot = text("\u{00b7}").font(dot_font).color(p.faint);
-                    btn.child(el().w(6.0).center().child(dot)).child(cost)
-                }
-                UsageSpacing::Airy => btn.child(cost.ml(10.0)),
-                UsageSpacing::Wide => btn.child(cost.ml(12.0)),
-                UsageSpacing::Hairline => {
-                    btn.child(el().w(1.0).h(12.0).mx(8.0).fill(p.border)).child(cost)
-                }
-                UsageSpacing::Pill => {
-                    let pill = row().h(18.0).px(6.0).ml(8.0).radius(5.0).fill(p.layer2);
-                    btn.child(pill.border(0.5, p.border_muted).center_y().child(cost))
-                }
-            };
+            let cost = odometer_end(cost_key, cost_text, cost_val, metric_font, faint_digit);
+            // A faint dot between the count and the cost.
+            let dot_font = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+            let dot = text("\u{00b7}").font(dot_font).color(p.faint);
+            btn = btn.child(el().w(6.0).center().child(dot)).child(cost);
         }
 
         row().key(region_key).center_y().child(btn)

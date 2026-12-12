@@ -170,7 +170,6 @@ fn preview_group(s: &App, p: &Pal, g: &Group, nav_order: &[String], show_hints: 
         .radius(6.0)
         .fill(p.bg_deep)
         .elevate(p.floating)
-        .children(super::look::rule(&look, !g.collapsed && !g.visible.is_empty()))
         .child(toggle);
     let grouped = g.kind != Kind::Ungrouped;
     let c = col().w_full().gap(2.0).radius(6.0).fill(p.bg_deep).transition(rune::Transition::none()).motion(Spring::NONE);

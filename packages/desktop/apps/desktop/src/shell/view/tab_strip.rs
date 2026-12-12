@@ -135,7 +135,7 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
 #[derive(Clone, Copy)]
 struct StripCtx<'a> {
     pal_key: (usize, u64, bool, bool, bool, u16),
-    icons_ver: (project_icon::Finish, u64, u64),
+    icons_ver: (u64, u64),
     scale_bits: u32,
     active_index: Option<usize>,
     menu_on: Option<&'a Target>,
@@ -317,7 +317,6 @@ fn strip(
     let ctx = StripCtx {
         pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         icons_ver: (
-            crate::icons::finish(s),
             rune::Tracked::id(&s.appearance_state.icons),
             rune::Tracked::version(&s.appearance_state.icons),
         ),

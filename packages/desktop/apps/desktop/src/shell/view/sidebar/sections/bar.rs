@@ -11,8 +11,6 @@ const BUTTON: TextStyle = TextStyle::new(12.0, 520.0).lh(16.0);
 /// The bar's height; its buttons stand 6 pt in from its edges all round.
 pub(super) const H: f32 = 36.0;
 const BUTTON_H: f32 = 24.0;
-/// `Compact chip` and `Inline` (`look::GROUP_BAR`): a pill this tall around a smaller Group.
-pub(super) const CHIP_H: f32 = 28.0;
 
 /// Group (⌘G) for the selection, `h` tall.
 fn group_button(p: &Pal, h: f32) -> El {
@@ -77,32 +75,8 @@ fn lift(p: &Pal, b: El) -> El {
     b.box_shadow(near).box_shadow(far)
 }
 
-/// `Compact chip` / `Inline`: the count, Group and Clear in a small pill, placed by the caller.
-pub(super) fn chip(s: &App, p: &Pal) -> El {
-    let n = sec::state(s).selection.len();
-    let c = row()
-        .key("sections-chip")
-        .role("toolbar")
-        .label(t!("rune.sections.selected", count = n))
-        .h(CHIP_H)
-        .pl(10.0)
-        .pr(2.0)
-        .gap(6.0)
-        .center_y()
-        .radius(CHIP_H / 2.0)
-        .fill(if p.dark { p.layer1 } else { p.layer2 })
-        .child(text(n.to_string()).key("count").font(COUNT).color(p.muted))
-        .child(group_button(p, 22.0).radius(11.0))
-        .child(clear_button(p))
-        .transition(rune::Transition::none());
-    lift(p, c)
-}
-
-/// The Group bar at the sidebar's foot: today's full-width bar, or the compact chip at its end.
-pub(super) fn bar(s: &App, p: &Pal, look: super::look::Bar) -> El {
-    if look == super::look::Bar::Compact {
-        return chip(s, p).pin(None, None, Some(0.0), Some(0.0)).raise();
-    }
+/// The Group bar at the sidebar's foot.
+pub(super) fn bar(s: &App, p: &Pal) -> El {
     let n = sec::state(s).selection.len();
     let b = row()
         .key("sections-bar")

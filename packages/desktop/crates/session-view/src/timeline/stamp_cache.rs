@@ -119,7 +119,6 @@ pub(super) struct TimelineRowCtx {
     pub(super) sources_icons: bool,
     pub(super) media_cfg: u64,
     pub(super) narrow: bool,
-    pub(super) divider_gap_bits: u32,
     pub(super) fade: f32,
     pub(super) latest_copy: Option<usize>,
     pub(super) last_text_part: Option<(usize, usize)>,
@@ -159,7 +158,7 @@ impl TimelineRowCtx {
         let (fold_user, assistive, springing) = (s.fold_user_messages(), s.assistive(), crate::disclosure::springing(s));
         let (sources_enabled, sources_icons) = (k.get(&crate::knobs::SOURCES_ENABLED) > 0.5, k.get(&crate::knobs::SOURCES_ICONS) > 0.5);
         let media_cfg = crate::media::Config::read(s.transcript_media(), k).stamp();
-        let (narrow, divider_gap_bits) = (crate::style::narrow(), k.get(&crate::compaction::DIVIDER_GAP).to_bits());
+        let narrow = crate::style::narrow();
         let has_more_above = s.more_above(session);
         let dynamic_hash = compute_dynamic_hash(s, session);
         // Omit `latest_copy` and `last_text_part` from `ctx_hash`: they are validated per-row
@@ -169,13 +168,13 @@ impl TimelineRowCtx {
         (
             look, geom, layout, detail, fold, fold_bounce_bits, turn_flags, (tile_knobs, working_shimmer_knobs), experiments_ver,
             [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above, settled_software, software_decorative_reduced],
-            [divider_gap_bits, fade.to_bits()], (dynamic_hash, media_cfg),
+            fade.to_bits(), (dynamic_hash, media_cfg),
         ).hash(&mut h);
         Self {
             look, geom, detail, script_diffs, flatten_cm, fold, fold_bounce_bits, turn_flags, tile_knobs,
             working_shimmer_knobs, experiments_ver, table_knobs, fold_user, smooth_timeline, reduced_motion, software_decorative_reduced,
             assistive, wrap_code, springing, sources_enabled, sources_icons, media_cfg, narrow,
-            divider_gap_bits, fade, latest_copy,
+            fade, latest_copy,
             last_text_part: t.and_then(super::parts::last_text_part),
             highlighted_row: s.timeline_highlighted_row(session).map(Box::from),
             has_more_above, ctx_hash: h.finish(),

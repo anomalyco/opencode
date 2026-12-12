@@ -121,8 +121,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
             .child(words),
         None => words,
     };
-    let caret = crate::pickers::view::caret_for(s.knobs(), Kind::Model, chevron);
-    let mut button = crate::composer::ghost_caret(p, Kind::Model.key(), body, caret, open)
+    let mut button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, open)
         .label_static(Kind::Model.choose_label())
         .expanded(open)
         .motion(Spring::NONE)

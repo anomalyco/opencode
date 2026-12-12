@@ -223,5 +223,5 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
 ]);
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Shell/Whisper sections", scene: |s| { setup(s); stage(s, view); }, knobs: &[super::super::tab_groups::look::SIDE_TABS], keys: KEYS, variants: VARIANTS },
+    Story { path: "Shell/Whisper sections", scene: |s| { setup(s); stage(s, view); }, knobs: &[], keys: KEYS, variants: VARIANTS },
 ]);

@@ -20,12 +20,10 @@ pub enum Dedupe {
     Off,
 }
 
-/// How large a tool call's image tiles stand when the experiment is enabled.
+/// Settled tile size for a tool call's image strip when the experiment is enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Strip {
     Small,
-    Large,
-    Named,
 }
 
 pub const PLACEMENT: Knob = Knob::choice("Placement", &["Under its line", "End of the reply"], 0)
@@ -48,32 +46,17 @@ pub const DEDUPE: Knob = Knob::choice(
 .about("Where a file both a tool call and a reply name stays")
 .hints(&["Stays with the tool call", "Stays with the reply", "Shows twice"]);
 
-pub const STRIP: Knob = Knob::choice(
-    "Tool call images",
-    &["Small", "Large", "Large when a reply names them"],
-    0,
-)
-.about("Tile size for tool call images while Media in the timeline is on")
-.hints(&["Small", "Large", "Large when a reply names them"]);
+/// Settled tile size for tool call images while Media in the timeline is on.
+pub const STRIP: Strip = Strip::Small;
+/// Also try project-relative and deduplicated folder forms when a path is missing.
+pub const LOOKUP: bool = true;
+/// Gap between bento gallery tiles in points.
+pub const GAP: f32 = 4.0;
+/// Tallest height a single-file gallery stands in points.
+pub const LONE_HEIGHT: f32 = 360.0;
 
-pub const LOOKUP: Knob = Knob::choice("Look in the project", &["Off", "On"], 1)
-    .about("Also try project-relative and deduplicated folder forms when a path is missing")
-    .hints(&["Off", "On"]);
-
-pub const GAP: Knob = Knob::new("Gutter", 0.0, 16.0, 4.0)
-    .step(1.0)
-    .about("Gap between bento gallery tiles in points");
-
-pub const LONE_HEIGHT: Knob = Knob::new("Single file height", 160.0, 640.0, 360.0)
-    .step(20.0)
-    .about("Tallest height a single-file gallery stands in points");
-
-pub const GROUP: Group = Group::new(
-    "Media",
-    "timeline",
-    &[PLACEMENT, TURN, LIMIT, DEDUPE, STRIP, LOOKUP, GAP, LONE_HEIGHT],
-)
-.under("Experimental");
+pub const GROUP: Group = Group::new("Media", "timeline", &[PLACEMENT, TURN, LIMIT, DEDUPE])
+    .under("Experimental");
 
 /// Effective runtime configuration for the media experiment.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,15 +92,17 @@ impl Config {
             2 => Dedupe::Off,
             _ => Dedupe::Tools,
         };
-        let strip = match k.get(&STRIP).round() as usize {
-            1 => Strip::Large,
-            2 => Strip::Named,
-            _ => Strip::Small,
-        };
-        let lookup = k.get(&LOOKUP) > 0.5;
-        let gap = k.get(&GAP).clamp(0.0, 16.0);
-        let lone_height = k.get(&LONE_HEIGHT).clamp(160.0, 640.0);
-        Self { enabled, placement, turn, limit, dedupe, strip, lookup, gap, lone_height }
+        Self {
+            enabled,
+            placement,
+            turn,
+            limit,
+            dedupe,
+            strip: STRIP,
+            lookup: LOOKUP,
+            gap: GAP,
+            lone_height: LONE_HEIGHT,
+        }
     }
 
     pub fn stamp(&self) -> u64 {

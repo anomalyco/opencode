@@ -3,7 +3,6 @@ use rune_kit::headless::split_drag::{
     self, DragDirection, SplitDragConfig, SplitDragEffect, SplitDragEvent, SplitDragState,
 };
 use rune_kit::shell::TabOrientation;
-use rune_knobs::{Group, Knob};
 
 use super::*;
 use crate::layout_state::{PeekEvent, SidebarPeekState};
@@ -49,16 +48,15 @@ const CORRIDOR: f32 = 15.0;
 
 /// How far in from the window's start the pointer must be for the sidebar to peek. Desktop's
 /// 24 (its 8pt gutter and 16 more) caught passes to the panel's first column.
-pub const PEEK_EDGE: Knob = Knob::new("Peek edge", 2.0, 24.0, 6.0).step(1.0).about("How close to the edge it opens");
+pub const PEEK_EDGE: f32 = 6.0;
 /// How long the pointer rests there first (Desktop's 40 ms).
-pub const PEEK_DELAY: Knob = Knob::new("Peek delay", 0.0, 0.4, 0.08).step(0.01).about("Rest at the edge before it opens");
+pub const PEEK_DELAY: f32 = 0.08;
 /// The slide in's and the slide out's springs, with no bounce (Desktop's 0.18 s both ways).
-pub const PEEK_IN: Knob = Knob::new("Peek in", 0.08, 0.4, 0.18).step(0.01).about("Slide-in spring duration");
-pub const PEEK_OUT: Knob = Knob::new("Peek out", 0.06, 0.4, 0.13).step(0.01).about("Slide-out spring duration");
+pub const PEEK_IN: f32 = 0.18;
+pub const PEEK_OUT: f32 = 0.13;
 /// The shadow along the peek's end edge: its strength, and the soft layer's blur.
-pub const PEEK_SHADOW: Knob = Knob::new("Peek shadow", 0.0, 3.0, 1.8).step(0.05).about("Strength of the edge shadow");
-pub const PEEK_SHADOW_BLUR: Knob = Knob::new("Peek shadow blur", 0.0, 64.0, 28.0).step(1.0).about("How far the soft shadow spreads");
-pub const PEEK_KNOBS: Group = Group::new("Sidebar peek", "window", &[PEEK_EDGE, PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR]);
+pub const PEEK_SHADOW: f32 = 1.8;
+pub const PEEK_SHADOW_BLUR: f32 = 28.0;
 
 /// Home, Search sessions and New session (`data-titlebar-tab-action`): 28pt rows, `px-2 gap-2`,
 /// faint until hovered or pressed, their keys as keycap chips at the row's end on hover or
@@ -128,7 +126,7 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         return aside.w(GAP_ROOM).clip_soft(0.0);
     }
     let dragging = matches!(*s.gestures.sidebar_drag, Resize::Dragging(_));
-    let (w, open, peek, k) = (effective_w(s), *s.sidebar_open, s.peek_state(), &s.diag.knobs);
+    let (w, open, peek) = (effective_w(s), *s.sidebar_open, s.peek_state());
     let peek_shown = peek.shown();
     let reduced = *s.appearance_state.reduced_motion;
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
@@ -140,8 +138,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let surface = w + if peek_shown { GAP_ROOM } else { 0.0 };
     let x = if away && !(reduced && peek_shown) { if rtl { surface } else { -surface } } else { 0.0 };
     let slide = match peek {
-        SidebarPeekState::Leaving { .. } => Spring::new(k.get(&PEEK_OUT), 0.0),
-        _ if peek_shown => Spring::new(k.get(&PEEK_IN), 0.0),
+        SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
+        _ if peek_shown => Spring::new(PEEK_IN, 0.0),
         _ => SIDEBAR_SPRING,
     };
     // Docked collapse/expand dims the sidebar into `p.bg_deep` with a leaf scrim instead of
@@ -183,10 +181,10 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Lifted off the panel along its end edge while peeking; omit the shadows while docked
     // (`lift == 0.0`) so `VisualRare::shadows` stays unallocated across docked toggles while
     // Rune's staying/retreating shadow tracks fade them in on peek and out on leave/dock.
-    let lift = if peek.open() { k.get(&PEEK_SHADOW) } else { 0.0 };
+    let lift = if peek.open() { PEEK_SHADOW } else { 0.0 };
     if lift > 0.0 {
         let tint = |c: Color| c.alpha((c.a * lift).min(1.0));
-        let blur = k.get(&PEEK_SHADOW_BLUR);
+        let blur = PEEK_SHADOW_BLUR;
         inner = inner
             // The shadow falls over the chat, on the side away from the window's edge.
             .box_shadow(Shadow { x: if rtl { -blur / 3.0 } else { blur / 3.0 }, blur, color: tint(p.shadow), ..Shadow::default() })
@@ -516,7 +514,7 @@ pub(crate) fn peek(s: &App) -> Vec<El> {
     let edge = el()
         .key("peek-edge")
         .pin(Some(0.0), Some(chrome.top() + EDGE_TOP), None, Some(0.0))
-        .w(s.diag.knobs.get(&PEEK_EDGE))
+        .w(PEEK_EDGE)
         .on_hover_change(|s: &mut App, inside, tx: &mut Tx| {
             tx.live_only();
             let can_peek = !*s.sidebar_open && can_peek(s);

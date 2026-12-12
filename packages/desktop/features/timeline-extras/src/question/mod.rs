@@ -6,7 +6,6 @@ use rune::{KeyEvent, Transition, Tx};
 use rune_knobs::Knobs;
 use serde_json::{Value, json};
 
-pub use session_view::dock::knobs::QUESTION_DOCK;
 pub use session_view::dock::question::Dock;
 
 pub mod long;

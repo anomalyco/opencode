@@ -598,7 +598,7 @@ fn session_row(
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (crate::icons::finish(s), rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
+            (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (here.as_str(), id, &*info.title, project_key, subtitle.as_deref()),
             (pos, size, shortcut, active, marked, multi_selected),
             (muted, raw_mark, mark, hide_avatars, show_hints, consolidated),

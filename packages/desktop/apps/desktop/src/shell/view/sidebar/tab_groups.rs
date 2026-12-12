@@ -61,12 +61,10 @@ pub(super) fn controls(s: &App, p: &Pal) -> El {
             }),
         );
     }
-    if look::menu_in_field(s) {
-        let open = s.popup.open_at(MENU_TRIGGER);
-        let menu = super::super::home::projects::icon_button(p, MENU_TRIGGER, t!("tabs.groups.menu"), &ic::OUTLINE_SLIDERS, open)
-            .menu_button(MENU_TRIGGER, open_grouping_menu);
-        tail.push(if open { menu } else { menu.help(t!("tabs.groups.menu")) });
-    }
+    let open = s.popup.open_at(MENU_TRIGGER);
+    let menu = super::super::home::projects::icon_button(p, MENU_TRIGGER, t!("tabs.groups.menu"), &ic::OUTLINE_SLIDERS, open)
+        .menu_button(MENU_TRIGGER, open_grouping_menu);
+    tail.push(if open { menu } else { menu.help(t!("tabs.groups.menu")) });
     look::filter(s, p, input, tail)
 }
 
@@ -113,7 +111,7 @@ fn pick_grouping(s: &mut App, picked: Option<&str>, tx: &mut Tx) {
 /// Grouped side tabs list; falls back to the plain `tab_strip` when ungrouped and unfiltered.
 pub(super) fn list(s: &App, p: &Pal) -> El {
     let items = tg::metas(s);
-    let list = match tg::groups(s, &items) {
+    match tg::groups(s, &items) {
         None => crate::view::tab_strip::tab_strip(s, p, "tabs", TabOrientation::Vertical, None, None),
         Some(groups) => {
             // Share the exact visible-order helper with `App::nav_order()` without recomputing `metas`
@@ -164,8 +162,7 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                 .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
             session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
         }
-    };
-    if look::field(s) == look::Field::OnDemand { list.on_key(look::type_to_filter) } else { list }
+    }
 }
 
 fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], show_hints: bool) -> El {
@@ -300,7 +297,6 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
         .hover_group()
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_key, press.into(), tx))
-        .children(look::rule(&look, !g.collapsed && !g.visible.is_empty()))
         .child(toggle)
         .child(if open { dots } else { session_view::style::hover_reveal(dots) });
     if joining {
@@ -486,9 +482,6 @@ fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
         .min_width(192.0)
         .item(Item::new("rename", t!("common.rename")))
         .submenu("color", t!("tabs.groups.color"), colors);
-    if !look::menu_in_field(s) {
-        menu = menu.submenu("group-by", t!("tabs.groups.groupBy"), grouping_menu(s));
-    }
     if g.manual_id().is_some() || !g.all.is_empty() {
         menu = menu.separator();
     }
@@ -598,7 +591,7 @@ fn tab_drag(s: &mut App, tkey: &str, uid: &str, tab_index: usize, group_key: Opt
 
 fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     let items = tg::metas(s);
-    let Some(groups) = tg::groups(s, &items) else { return None };
+    let groups = tg::groups(s, &items)?;
     let rects = s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow();
     let list_rect = rects.get("list").copied()?;
     let top = list_rect[1];

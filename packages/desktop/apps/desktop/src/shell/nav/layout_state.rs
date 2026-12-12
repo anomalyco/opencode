@@ -347,7 +347,7 @@ impl App {
 
 /// Runs out the machines' deadlines on the poll clock, and wakes for the next one.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let dwell = f64::from(s.diag.knobs.get(&crate::view::PEEK_DELAY));
+    let dwell = f64::from(crate::view::PEEK_DELAY);
     let due = |at: Option<f64>| at.is_some_and(|at| now + 1e-9 >= at);
     // Borrow `s.layout` mutably only when the tab-layout switch itself is due, and `PEEK`
     // only when the hover-peek state actually transitions, so regions stay reused.

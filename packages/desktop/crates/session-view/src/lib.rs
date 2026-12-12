@@ -787,6 +787,4 @@ pub const KNOB_GROUPS: &[rune_knobs::Group] = &[
     knobs::TABLES,
     disclosure::GROUP,
     knobs::WORKING,
-    compaction::GROUP,
-    copied::GROUP,
 ];

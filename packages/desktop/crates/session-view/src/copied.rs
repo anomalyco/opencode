@@ -14,19 +14,18 @@ use std::rc::Rc;
 
 use rune::machine::Effects;
 use rune::{El, Spring, SpringPair, Transition, Tx, icon, row};
-use rune_knobs::{Group, Knob, Knobs};
 use rune_theme_opencode::icons as ic;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
 
-/// `COPY_FEEDBACK_MS`: how long the tick stays.
-pub const SHOW: Knob = Knob::new("Copied tick", 0.4, 3.0, 2.0).step(0.1).label("Tick shows").about("Seconds the tick stays after Copy");
-pub const GROW: Knob = Knob::new("Copied grow", 0.0, 0.4, 0.15).step(0.01).label("Tick grows").about("Seconds the tick takes to grow in");
-pub const FROM: Knob = Knob::new("Copied from", 0.5, 1.0, 0.7).step(0.05).label("Grows from").about("The tick's starting scale");
-
-pub const GROUP: Group = Group::new("Copy", "copy", &[SHOW, GROW, FROM]).under("Timeline");
+/// `COPY_FEEDBACK_MS`: seconds the tick stays after Copy.
+pub const SHOW: f64 = 2.0;
+/// Seconds the tick takes to grow in.
+pub const GROW: f32 = 0.15;
+/// The tick's starting scale.
+pub const FROM: f32 = 0.7;
 
 /// One button's feedback; a button not listed is `idle`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,7 +218,7 @@ pub fn observe_zone_press<S: TimelineHost>(
 
 /// Shows the tick on copy button `key`.
 pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut Tx) {
-    let event = Event::Copied { now: s.clock(), secs: f64::from(s.knobs().get(&SHOW)) };
+    let event = Event::Copied { now: s.clock(), secs: SHOW };
     for Effect::WakeAt(due) in s.copied_state_mut().step(&key.into(), event) {
         tx.wake_at(due);
     }
@@ -281,15 +280,15 @@ pub fn glyph<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color) -
 /// [`glyph`] with `copy` as the resting icon.
 pub fn glyph_of<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color, copy: &'static rune::Icon) -> El {
     if is_copied(s, key) {
-        icon(&ic::CHECK, size).key("tick").color(color).transition(grow(s.knobs()))
+        icon(&ic::CHECK, size).key("tick").color(color).transition(grow())
     } else {
         icon(copy, size).key("copy-glyph").color(color).transition(Transition::none())
     }
 }
 
-fn grow(k: &Knobs) -> Transition {
-    let enter = Spring::new(k.get(&GROW).max(0.01), 0.0);
-    Transition::asymmetric(Transition::scale(k.get(&FROM)).combined(Transition::opacity()).allow_small_scale(), Transition::none())
+fn grow() -> Transition {
+    let enter = Spring::new(GROW, 0.0);
+    Transition::asymmetric(Transition::scale(FROM).combined(Transition::opacity()).allow_small_scale(), Transition::none())
         .springs(SpringPair::new(enter, Spring::NONE))
 }
 

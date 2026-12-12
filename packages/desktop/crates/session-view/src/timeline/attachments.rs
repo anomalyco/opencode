@@ -172,11 +172,6 @@ pub(super) fn tool_images<S: TimelineHost>(s: &S, p: &Pal, messages: &[Message],
     } else {
         Vec::new()
     };
-    let promoted = if cfg.enabled && cfg.strip == crate::media::Strip::Named {
-        if !named.is_empty() { named.clone() } else { crate::media::turn::turn_media(messages, "", &[]) }
-    } else {
-        Vec::new()
-    };
-    crate::media::tools::gallery_for_tool(s, p, &key, &files, &named, &promoted, cfg.strip)
+    crate::media::tools::gallery_for_tool(s, p, &key, &files, &named)
         .map_or_else(col, |g| g.pt(super::rhythm::S - super::rhythm::LINE_INSET))
 }

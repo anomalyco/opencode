@@ -55,7 +55,6 @@ fn build_pill(
     lifted: bool,
     drag_count: Option<usize>,
     preview_only: bool,
-    place: super::look::Place,
 ) -> PillBuilt {
     let st = sec::state(s);
     let uid = t.uid();
@@ -117,29 +116,20 @@ fn build_pill(
     } else if marked {
         p.hover
     } else if picked {
-        super::look::pick_fill(s, p)
+        super::look::pick_fill(p)
     } else {
         Color::TRANSPARENT
-    };
-    let (pad_l, pad_r) = super::look::row_pad_x(place.style, place.in_section);
-    let radius = super::look::row_radius(place.style, place.in_section);
-    let base_fill = if !lifted && !place.over && super::look::row_transparent_base(place.style, place.in_section) {
-        Color::TRANSPARENT
-    } else {
-        p.bg_deep
     };
     let selection_ring = if p.forced { p.text } else { p.q.border_strong };
     let mut pill = row()
         .w_full()
         .h(super::ROW_H)
-        .pl(pad_l)
-        .pr(pad_r)
+        .px(8.0)
         .gap(8.0)
         .center_y()
-        .radius(radius)
-        .fill(base_fill)
-        .child(super::look::wash(s, p, fill, picked && !lifted, place))
-        .children(super::look::tick(s, p, picked && !active))
+        .radius(6.0)
+        .fill(p.bg_deep)
+        .child(super::look::wash(fill))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
         .children(tail);
@@ -147,7 +137,7 @@ fn build_pill(
         pill.motion(super::GLIDE).elevate(p.floating)
     } else {
         let motion = if preview_only { super::GLIDE } else { Spring::NONE };
-        pill.motion(motion).box_shadow(Pal::ring_in(super::look::pill_ring(s, p, picked)))
+        pill.motion(motion).box_shadow(Pal::ring_in(super::look::pill_ring(p, picked)))
     };
     PillBuilt {
         pill,
@@ -172,9 +162,8 @@ pub(super) fn preview_tab(
     show_hints: bool,
     lifted: bool,
     drag_count: Option<usize>,
-    place: super::look::Place,
 ) -> El {
-    let built = build_pill(s, p, t, nav_order, show_hints, lifted, drag_count, true, place);
+    let built = build_pill(s, p, t, nav_order, show_hints, lifted, drag_count, true);
     let stacked = drag_count.map(|_| {
         el().key("stack")
             .pin(Some(3.0), Some(3.0), Some(3.0), None)
@@ -191,13 +180,13 @@ pub(super) fn preview_tab(
     wrap
 }
 
-/// `place`: whether it flies above the others (its section was just made), hides behind the
-/// overlay drag/settle preview, and joins picked neighbours.
+/// `place`: whether it flies above the others (its section was just made) or hides behind the
+/// overlay drag/settle preview.
 pub(super) fn tab_row(s: &App, p: &Pal, t: &crate::tabs::Tab, index: usize, nav_order: &[String], show_hints: bool, place: super::look::Place) -> El {
     let st = sec::state(s);
     let uid = t.uid();
     let hidden_by_preview = place.hidden;
-    let built = build_pill(s, p, t, nav_order, show_hints, false, None, false, place);
+    let built = build_pill(s, p, t, nav_order, show_hints, false, None, false);
     let (press_uid, middle_uid, hover_uid, drag_uid, menu_uid) = (uid.clone(), uid.clone(), uid.clone(), uid.clone(), uid.clone());
     let anchor = format!("sec-tab-{uid}");
     let hover_anchor = anchor.clone();

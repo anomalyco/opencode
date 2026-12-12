@@ -9,7 +9,7 @@ use opencode_ui::popover::{self, MENU, Opt};
 use opencode_ui::style::UI;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 use rune::{Align, Anim, El, Icon, Key, KeyEvent, PointerPress, ScrollSpec, Side, Tx, col, el, icon, row, text};
-use rune_knobs::{Group, Knob, Knobs};
+use rune_knobs::Knobs;
 
 use crate::host::PanelsHost;
 use crate::state::{
@@ -30,21 +30,12 @@ const MAX_POSE_LAUNCHER_CARDS: usize = 64;
 
 /// Diagnostic opt-in for attaching a Phase 1 `El::retained_layer` scrollable viewport to the
 /// side-pane New tab launcher list (`C6-4` / `R1a` 16-byte GPU `PoseOnly` retained scroll pilot).
-pub const LAUNCHER_POSE_SCROLL: Knob = Knob::choice("Launcher pose scroll", &["Off", "On"], 0)
-    .about("Retain the side-pane launcher scroller for GPU pose-only scroll")
-    .hints(&[
-        "Standard full-commit scroll viewport (default)",
-        "Attach El::retained_layer for 16 B GPU PoseOnly scroll when eligible",
-    ]);
-
-/// `rune-knobs` tuning group for side/split/bottom panel experiments.
-pub const PANELS_KNOB_GROUP: Group =
-    Group::new("Side panels", "side-panel", &[LAUNCHER_POSE_SCROLL]);
+pub const LAUNCHER_POSE_SCROLL: bool = false;
 
 /// Returns `true` when the diagnostic launcher pose-only scroll opt-in is enabled.
 #[inline]
-pub fn launcher_pose_scroll(knobs: &Knobs) -> bool {
-    knobs.get(&LAUNCHER_POSE_SCROLL) > 0.5
+pub const fn launcher_pose_scroll(_knobs: &Knobs) -> bool {
+    LAUNCHER_POSE_SCROLL
 }
 
 #[derive(Clone, Copy)]

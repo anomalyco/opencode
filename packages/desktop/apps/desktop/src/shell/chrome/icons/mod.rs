@@ -1,31 +1,14 @@
-//! Project icons (`project-icon`) in this app's palette: soft candy dome tiles by default,
-//! or the finish the Project icons knob picks.
+//! Project icons (`project-icon`) in this app's palette: soft candy dome tiles.
 
 use opencode_kit::model::Project;
 use project_icon::{Finish, Look, Palette, Style};
 use rune::{Cx, El, el};
-use rune_knobs::{Group, Knob};
 
 use crate::App;
 use crate::palette::Pal;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod stories;
-
-/// How project icons catch the light (`project_icon::Finish`). Soft candy dome by default;
-/// Candy, Glass and Flat stay a pick away.
-pub const FINISH: Knob = Knob::choice("Icon finish", &Finish::NAMES, 0).about("How project icons catch the light").hints(&[
-    "Whisper tile, curved top glaze, fading rim",
-    "Glossy top band, deep body, shadow",
-    "iOS's soft highlight and fading edge",
-    "Desktop's flat tile and solid ring",
-]);
-
-pub const GROUP: Group = Group::new("Project icons", "sidebar", &[FINISH]);
-
-pub fn finish(s: &App) -> Finish {
-    Finish::ALL.get(s.diag.knobs.get(&FINISH).round() as usize).copied().unwrap_or_default()
-}
 
 pub fn palette(p: &Pal) -> Palette {
     Palette {
@@ -40,11 +23,11 @@ pub fn palette(p: &Pal) -> Palette {
     }
 }
 
-/// Before a frame: images and SVGs rasterize for the screen and zoom, in the knob's finish.
+/// Before a frame: images and SVGs rasterize for the screen and zoom, in soft candy.
 pub fn prepare(s: &App, cx: &Cx<App>) {
     s.appearance_state.icons.set_scale(cx.env().scale);
     s.appearance_state.icons.set_look(Look::style(Style::Desktop));
-    s.appearance_state.icons.set_finish(finish(s));
+    s.appearance_state.icons.set_finish(Finish::Dome);
 }
 
 /// A project's 16 pt icon, or its letter tile for `name` when the project isn't known.

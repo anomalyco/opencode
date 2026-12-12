@@ -11,18 +11,14 @@ use rune_knobs::Group;
 
 use crate::TimelineHost;
 use crate::follow::{self, Effect, Event, Follow};
-use crate::knobs::{JUMP_IN, JUMP_OUT, JUMP_PLACE, JUMP_RISE, JUMP_STYLE};
+use crate::knobs::{JUMP_PLACE, JUMP_STYLE};
 use crate::palette::{Elevate as _, Pal};
 use crate::returning::{self, Returning};
 use crate::style::{DOCK_SIDE, UI_SMALL, activity_ring_sized, activity_ring_static};
 
-/// ⌥⇧⌘K › Jump to latest: visual surface/placement style, horizontal position, and enter/exit motion.
-pub const GROUP: Group = Group::new(
-    "Jump to latest",
-    "jump-latest",
-    &[JUMP_STYLE, JUMP_PLACE, JUMP_IN, JUMP_OUT, JUMP_RISE],
-)
-.under("Timeline");
+/// ⌥⇧⌘K › Jump to latest: visual surface/placement style and horizontal position.
+pub const GROUP: Group = Group::new("Jump to latest", "jump-latest", &[JUMP_STYLE, JUMP_PLACE])
+    .under("Experimental");
 
 /// Where the pills over the composer sit (Settings › Preferences › Background activity,
 /// `useComposerLaneAlignment`): at the lane's start, centred, or at its end.

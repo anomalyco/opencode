@@ -610,7 +610,7 @@ impl RowSpec {
                     });
                 }
                 RowContent::TurnDivider(run) => {
-                    let ver = (cx.base, *run, ctx.divider_gap_bits);
+                    let ver = (cx.base, *run);
                     return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIVIDER, ver, || {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use opencode_kit::model::{Message, Part, ToolPart, ToolStatus, Transcript};
 use rune::{El, Icon, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text};
-use rune_knobs::{Group, Knob, Knobs};
+use rune_knobs::Knobs;
 use serde_json::Value;
 use session_view::focus::FocusExt;
 use session_view::palette::Pal;
@@ -235,9 +235,10 @@ pub fn shown_todos(host: &dyn TodosHost, id: &str) -> Vec<Todo> {
     shown_todos_rc(host, id).to_vec()
 }
 
-pub const CLOSE: Knob = Knob::new("Todo ring", 0.0, 0.8, 0.4).step(0.01).label("Ring closes in").about("Seconds a finished todo's fill takes to close");
-pub const BOUNCE: Knob = Knob::new("Todo bounce", 0.0, 0.7, 0.4).step(0.01).label("Ring bounce").about("How far the fill springs past full");
-pub const GROUP: Group = Group::new("Todo pill", "todos", &[CLOSE, BOUNCE]).under("Composer");
+/// Seconds a finished todo's fill takes to close.
+pub const CLOSE: f32 = 0.4;
+/// How far the fill springs past full.
+pub const BOUNCE: f32 = 0.4;
 
 /// The open session's plan as last seen, and the todos that finished while it showed, each
 /// filling its circle and striking its words on tracks of its own (t1150).
@@ -341,7 +342,7 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
         }
     }
     let todos = shown_todos_rc(host, id_ref);
-    let (secs, bounce) = (host.knobs().get(&CLOSE), host.knobs().get(&BOUNCE));
+    let (secs, bounce) = (CLOSE, BOUNCE);
     // Every poll comes here: with no fill growing and the list as last seen, nothing below
     // changes, so the ticks aren't written.
     let seen = host.todo_ticks();

@@ -90,5 +90,5 @@ pub fn set_plan(s: &mut App, input: serde_json::Value) {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-    crate::stories::Story::session("Composer/Todo pill", KEYS).knobs(&[crate::todos::GROUP, crate::popover::motion::GROUP]),
+    crate::stories::Story::session("Composer/Todo pill", KEYS).knobs(&[crate::popover::motion::GROUP]),
 ]);

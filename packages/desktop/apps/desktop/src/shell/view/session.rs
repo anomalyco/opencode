@@ -135,7 +135,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
             toggle_in_strip,
             (
                 session_view::style::touch_controls(),
-                crate::icons::finish(s),
                 opencode_kit::model::project_sandboxes_version(),
                 s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
                 crate::servers::version(),

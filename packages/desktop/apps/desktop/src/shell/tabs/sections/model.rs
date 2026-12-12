@@ -14,103 +14,32 @@ pub const REACH: f32 = 1.5;
 pub const SLOT_H: f32 = ROW_H + REACH * 2.0;
 pub const HEAD_H: f32 = 26.0;
 pub const SECTION_GAP: f32 = 12.0;
-/// Outer horizontal inset for `SoftTray` and `TrayPill` (`3.0 + 5.0 = 8.0 pt` avatar spine).
-pub const TRAY_PAD_X: f32 = 3.0;
-/// Outer corner radius for `SoftTray` and `TrayPill` blocks.
-pub const TRAY_RADIUS: f32 = 8.0;
-/// Concentric corner radius for pills nested inside `SoftTray` and `TrayPill`.
-pub const TRAY_INNER_RADIUS: f32 = 5.5;
-/// Height of the uppercase mono legend pill straddling `TrayPill`'s top edge.
-pub const PILL_HEAD_H: f32 = 16.0;
-/// How far `TrayPill`'s legend pill rises above the tray's top edge.
-pub const PILL_HEAD_RISE: f32 = PILL_HEAD_H * 0.5;
 
-/// How a section is framed and separated (`⌃⌥⌘K › Side tabs › Section style`): vertical margins,
-/// inner tray padding, header layout, and bottom hairline, shared by the view, overlay drag
-/// preview, and hit-testing (`measure`).
+/// Settled section framing: 12 pt clear spacing around Whisper headers (#2707), shared by the
+/// view, overlay drag preview, and hit-testing (`measure`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SectionStyle {
     /// 12 pt clear on every side, nothing drawn (#2707).
     #[default]
     Spacing,
-    /// Plain inset hairline centred in the same 12 pt gap (#2816).
-    Divider,
-    /// Full-width 1 pt hairline fading smoothly at both ends in an even 8/1/8 pt gap.
-    FadedHairline,
-    /// Quiet borderless recessed tray wrapping header and tabs with concentric 5.5 pt pills.
-    SoftTray,
-    /// Quiet borderless recessed tray around tabs with a crisp mono legend pill on top.
-    TrayPill,
-    /// Nothing after a section: the next header keeps its 12 pt, loose tabs follow at once.
-    LabelOnly,
 }
 
 impl SectionStyle {
-    /// Whether the section wraps its content in a quiet recessed tray fill.
-    pub fn has_tray(self) -> bool {
-        matches!(self, Self::SoftTray | Self::TrayPill)
-    }
-
-    /// Whether the section replaces the in-flow Whisper header with a straddling top pill.
-    pub fn pill_header(self) -> bool {
-        matches!(self, Self::TrayPill)
-    }
-
-    /// Whether a horizontal hairline marks the end of the section.
-    pub fn line(self) -> bool {
-        matches!(self, Self::Divider | Self::FadedHairline)
-    }
-
-    /// How far visual chrome (the straddling pill header) extends above `block[0]`.
-    pub fn top_overhang(self) -> f32 {
-        if self.pill_header() { PILL_HEAD_RISE } else { 0.0 }
-    }
-
-    /// Inner vertical padding `(top, bottom)` of the section's outer block.
-    pub fn pad_y(self, collapsed: bool) -> (f32, f32) {
-        match self {
-            Self::SoftTray => (2.0, if collapsed { 2.0 } else { 1.5 }),
-            Self::TrayPill => (if collapsed { 12.0 } else { 11.5 }, if collapsed { 6.0 } else { 2.0 }),
-            _ => (0.0, 0.0),
-        }
-    }
-
-    /// Resting `block[0]` when a section stands first in the list.
-    pub fn first_section_top(self) -> f32 {
-        REACH + self.top_overhang()
-    }
-
-    /// Top margin above a section block, given whether the preceding entry was also a section and
-    /// how far that entry's box extended past its last visual ground (`below`).
-    pub fn above(self, prev_is_section: bool, below: Option<f32>) -> f32 {
-        let Some(b) = below else {
-            return self.first_section_top();
-        };
-        match self {
-            Self::FadedHairline if prev_is_section => 0.0,
-            Self::SoftTray => if prev_is_section { 8.0 - b } else { 10.0 - b },
-            Self::TrayPill => 16.0 - b,
-            _ => SECTION_GAP - b,
-        }
+    /// Top margin above a section block, given how far the preceding entry's box extended past
+    /// its last visual ground (`below`).
+    pub fn above(self, below: Option<f32>) -> f32 {
+        below.map_or(REACH, |b| SECTION_GAP - b)
     }
 
     /// Distance from the section's last visual ground to `block[1]`.
     pub fn trail(self, collapsed: bool) -> f32 {
-        if collapsed || self.has_tray() { 0.0 } else { REACH }
+        if collapsed { 0.0 } else { REACH }
     }
 
     /// Bottom margin after a section's block, whose box extends `trail` past its last visual
     /// ground, before loose tabs (`next_tab`) or the next section.
     pub fn after(self, next_tab: bool, trail: f32) -> f32 {
-        match (self, next_tab) {
-            (Self::LabelOnly, true) => (REACH - trail).max(0.0),
-            (Self::FadedHairline, true) => 17.0 - trail - REACH,
-            (Self::FadedHairline, false) => 15.0 - trail,
-            (Self::SoftTray | Self::TrayPill, true) => 10.0 - REACH,
-            (Self::SoftTray | Self::TrayPill, false) => 0.0,
-            (_, true) => SECTION_GAP - trail - REACH,
-            (_, false) => 0.0,
-        }
+        if next_tab { SECTION_GAP - trail - REACH } else { 0.0 }
     }
 }
 
@@ -416,13 +345,12 @@ impl BlockPos {
         }
     }
 
-    /// Style-aware visual bounds `[top, bottom]`, including any straddling top pill overhang and
-    /// recessed tray bottom padding (excluding non-tray row trailing `REACH`).
+    /// Visual bounds `[top, bottom]` (excluding non-collapsed row trailing `REACH`).
     pub fn visual_span(&self, style: SectionStyle) -> [f32; 2] {
         match self {
             BlockPos::Tab(r) => r.pill,
             BlockPos::Section { block, collapsed, .. } => {
-                [block[0] - style.top_overhang(), block[1] - style.trail(*collapsed)]
+                [block[0], block[1] - style.trail(*collapsed)]
             }
         }
     }
@@ -464,14 +392,6 @@ impl Layout {
             _ => None,
         })
     }
-
-    /// Whether tab `uid` currently lies inside an expanded section.
-    pub fn in_section(&self, uid: &str) -> bool {
-        self.blocks.iter().any(|b| match b {
-            BlockPos::Section { rows, .. } => rows.iter().any(|r| r.uid == uid),
-            BlockPos::Tab(_) => false,
-        })
-    }
 }
 
 /// Exact positions of `items` inside `sidebar-sections-items`, matching `view/sidebar/sections`.
@@ -479,7 +399,6 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
     let mut blocks = Vec::with_capacity(items.len());
     let mut y = 0.0;
     let mut below: Option<f32> = None;
-    let mut prev_is_section = false;
     for (n, it) in items.iter().enumerate() {
         match it {
             Item::Tab(uid) => {
@@ -487,26 +406,16 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
                 let pill = [y + REACH, y + REACH + ROW_H];
                 y += SLOT_H;
                 below = Some(REACH);
-                prev_is_section = false;
                 blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill }));
             }
             Item::Section(sec) => {
-                y += style.above(prev_is_section, below);
+                y += style.above(below);
                 let block_top = y;
-                let (pt, pb) = style.pad_y(sec.collapsed);
-                y += pt;
-                let head = if style.pill_header() {
-                    [block_top - PILL_HEAD_RISE, block_top + PILL_HEAD_RISE]
-                } else {
-                    let h = [y, y + HEAD_H];
-                    y += HEAD_H;
-                    h
-                };
+                let head = [y, y + HEAD_H];
+                y += HEAD_H;
                 let mut rows = Vec::new();
                 if !sec.collapsed {
-                    if !style.pill_header() {
-                        y += REACH;
-                    }
+                    y += REACH;
                     for m in &sec.members {
                         let slot_top = y;
                         let pill = [y + REACH, y + REACH + ROW_H];
@@ -514,14 +423,12 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
                         rows.push(RowPos { uid: m.clone(), slot_top, pill });
                     }
                 }
-                y += pb;
                 let block_bottom = y;
                 let trail = style.trail(sec.collapsed);
                 if let Some(next) = items.get(n + 1) {
                     y += style.after(matches!(next, Item::Tab(_)), trail);
                 }
                 below = Some(trail);
-                prev_is_section = true;
                 blocks.push(BlockPos::Section {
                     id: sec.id.clone(),
                     collapsed: sec.collapsed,

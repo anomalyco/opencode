@@ -135,5 +135,5 @@ fn view(s: &App, p: &Pal) -> El {
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Sidebar/Peek", scene: |s| stage(s, view), knobs: &[super::PEEK_KNOBS], keys: KEYS, variants: &[("Peek", 0), ("Resize", 1), ("Switch lists", 2), ("Scroll lists", 3), ("Overflow", 4)] },
+    Story { path: "Sidebar/Peek", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: &[("Peek", 0), ("Resize", 1), ("Switch lists", 2), ("Scroll lists", 3), ("Overflow", 4)] },
 ]);

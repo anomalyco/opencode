@@ -1,7 +1,7 @@
 //! The OpenCode Go nameplate after a Go model's name in the composer (`Kimi K2.5 [GO] ⌄`), as the
 //! Go Ignition prototype's resting badge: a 25 × 16.5 pt plate with a top-lit 0.75 pt rim round a
 //! two-tone fill, and the blocky GO (`opencode-go.svg`'s G, `logo.tsx`'s O) 8 pt tall with its
-//! counters recessed at 28 %. ⌘⇧K › Composer chrome › Go badge hides it.
+//! counters recessed at 28 %.
 
 use rune::{Color, El, Icon, Shadow, el, icon};
 
