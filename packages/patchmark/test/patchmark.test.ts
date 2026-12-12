@@ -62,6 +62,26 @@ describe("patchmark streaming parser", () => {
     expect(renderBlocksToHtml(f3.blocks)).toContain('href="https://example.com/guide"')
   })
 
+  test("strikes through only ~~, never a pair of lone ~ (approximately, ranges)", () => {
+    const render = (source: string) => {
+      const stream = createMarkdownStream({ renderHtml: true })
+      stream.update(source, { streaming: false })
+      return renderBlocksToHtml(stream.finalize().blocks)
+    }
+    expect(render("~102.9M XRP (~€135M), ~31,890 ETH")).toBe("<p>~102.9M XRP (~€135M), ~31,890 ETH</p>\n")
+    expect(render("3~5 or 30~60%")).toBe("<p>3~5 or 30~60%</p>\n")
+    expect(render("~hi~ and ~~bye~~")).toBe("<p>~hi~ and <del>bye</del></p>\n")
+  })
+
+  test("does not heal a lone ~ on the streaming tail into strikethrough", () => {
+    const stream = createMarkdownStream({ renderHtml: true })
+    const f1 = stream.update("Scanned the most recent ~20 transcripts and more", { streaming: true })
+    expect(renderBlocksToHtml(f1.blocks)).toBe("<p>Scanned the most recent ~20 transcripts and more</p>\n")
+
+    const f2 = stream.update("Hello ~~world", { streaming: true })
+    expect(renderBlocksToHtml(f2.blocks)).toBe("<p>Hello <del>world</del></p>\n")
+  })
+
   test("streams open code fences in O(|delta|) and settles when fence closes", () => {
     const stream = createMarkdownStream()
     stream.append("Intro\n\n```ts\nconst a = 1;\n")

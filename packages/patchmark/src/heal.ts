@@ -145,7 +145,8 @@ export function computeTailHeal(input: string): TailHeal {
         !(isSingleStar && isAlnum(prev) && !wordHadEm)
       const canClose = !isSpace(prev) && !(isUnderscore && isAlnum(next))
       if (c === 0x2a && (run >= 2 || canOpen)) wordHadEm = true
-      if (c === 0x7e && run > 2) {
+      // Only heal `~~`: a lone `~` on the tail is almost always "approximately" (`~20`), not an opener.
+      if (c === 0x7e && run !== 2) {
         i += run
         continue
       }
