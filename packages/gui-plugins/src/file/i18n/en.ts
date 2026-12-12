@@ -60,4 +60,12 @@ export default {
   "comment.send": "Send comment",
   "comment.steer": "Steer comment",
   "comment.queue": "Queue comment",
+  "command.upload": "Upload files",
+  "command.download": "Download file",
+  "upload.overwrite.title": "Overwrite {{name}}?",
+  "upload.overwrite.description": "A file with this name already exists in the workspace.",
+  "upload.overwrite.confirm": "Overwrite",
+  "upload.done": "Files uploaded",
+  "upload.failed.title": "Upload failed",
+  "download.failed.title": "Download failed",
 }

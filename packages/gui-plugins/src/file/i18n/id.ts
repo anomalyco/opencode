@@ -53,4 +53,12 @@ export default {
   "search.failed": "Tidak dapat mencari berkas",
   "search.timeout": "Server terlalu lama menjawab",
   "search.offline": "Tidak dapat menjangkau server ini",
+  "command.upload": "Unggah berkas",
+  "command.download": "Unduh berkas",
+  "upload.overwrite.title": "Timpa {{name}}?",
+  "upload.overwrite.description": "Berkas dengan nama ini sudah ada di ruang kerja.",
+  "upload.overwrite.confirm": "Timpa",
+  "upload.done": "Berkas diunggah",
+  "upload.failed.title": "Gagal mengunggah",
+  "download.failed.title": "Gagal mengunduh",
 }
