@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "aa8a93ad90",
-  "post_1114_commit_count": 1880,
-  "post_1114_in_ledger": 581,
+  "rune_desktop_head": "0365e6845f",
+  "post_1114_commit_count": 1881,
+  "post_1114_in_ledger": 582,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 602,
+  "total_ledger_rows": 603,
   "status_counts": {
-    "have it": 423,
+    "have it": 424,
     "not applicable": 172,
     "differs on purpose": 1,
     "partly": 2,
@@ -16716,6 +16716,43 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3965"
+    },
+    {
+      "id": "UP-582",
+      "window": "post-1120",
+      "pr": 70491,
+      "sha": "8782b0cfaa",
+      "title": "fix(app): label the pay-as-you-go copy of Go models",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "tui",
+        "util"
+      ],
+      "main_files": [
+        "packages/util/src/go-models.ts",
+        "packages/app/src/providers/models/select-dialog.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/tui/src/component/dialog-model.tsx"
+      ],
+      "summary": "With OpenCode Go connected, labels OpenCode's paid pay-as-you-go copy of any model Go also serves with a Balance badge in the model picker dialog and drawer, shows a billing notice at the top of its effort flyout, and lists the Go copy directly ahead of the OpenCode copy in Favorites and Recent.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/en.json",
+        "crates/session-view/src/pickers/order.rs",
+        "crates/session-view/src/pickers/mod.rs",
+        "crates/session-view/src/pickers/host/models.rs",
+        "crates/session-view/src/pickers/dialog.rs",
+        "crates/session-view/src/pickers/drawer.rs",
+        "crates/session-view/src/pickers/flyout.rs",
+        "apps/desktop/src/dialogs/model_picker/story.rs"
+      ],
+      "status_evidence": "Ported in #3973 (0365e6845f): adds balance_twins and go_first in crates/session-view/src/pickers/order.rs; populates Item::balance and applies go_first to Favorites and Recent in crates/session-view/src/pickers/mod.rs and crates/session-view/src/pickers/host/models.rs; renders the Balance badge (and accessible description) in crates/session-view/src/pickers/dialog.rs (hashing item.balance in memo_model_row) and crates/session-view/src/pickers/drawer.rs; shows the model.balance.description notice above a separator at the top of the effort flyout in crates/session-view/src/pickers/flyout.rs; adds model.tag.balance and model.balance.description in sorted order to crates/opencode-i18n/locales/official/en.json; and adds the model-picker-balance-twin preview scene in apps/desktop/src/dialogs/model_picker/story.rs. TUI dialog wiring, SolidJS Components Lab previews, and JS/Playwright tests are N/A on Rune desktop.",
+      "depends_on": "UP-351",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3973"
     }
   ],
   "browser_security_review": {
