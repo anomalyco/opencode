@@ -1,4 +1,5 @@
 import { AmazonBedrockPlugin } from "./provider/amazon-bedrock.js"
+import { AntigravityPlugin } from "./provider/antigravity/index.js"
 import {
   CerebrasPlugin,
   KiloPlugin,
@@ -38,6 +39,7 @@ import type { PluginInternal } from "./internal.js"
 
 export const ProviderPlugins: PluginInternal.InternalPlugin[] = [
   AmazonBedrockPlugin,
+  AntigravityPlugin,
   AzurePlugin,
   CerebrasPlugin,
   ChatGPTPlugin,

@@ -300,8 +300,9 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
    */
-  const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
-    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
+  const promote = Effect.fn("SessionInbox.promote")(
+    (sessionID: SessionSchema.ID, scope: Promotable, defer?: (items: ReadonlyArray<Prompt>) => boolean) =>
+      serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer)),
   )
 
   return {
@@ -614,17 +615,25 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   return items.length
 })
 
-const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
+const promoteUnlocked = (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+  defer?: (items: ReadonlyArray<Prompt>) => boolean,
+) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
+    if (defer?.(next.items)) return undefined
     const promoted = yield* publish(db, bus, sessionID, next.items)
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
+    if (joined._tag !== "Promote" || defer?.(joined.items)) return promoted
+    return promoted + (yield* publish(db, bus, sessionID, joined.items))
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -633,9 +642,10 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   scope: Promotable,
+  defer?: (items: ReadonlyArray<Prompt>) => boolean,
 ) {
   const inbox = yield* Service
-  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
+  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer))
 })
 
 const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>

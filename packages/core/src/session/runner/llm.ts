@@ -2,7 +2,7 @@ export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Effect, Exit, FiberMap, Layer, Option, Schema } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -10,7 +10,11 @@ import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
 import { Flag } from "../../flag.js"
 import { LocationLifecycle } from "../../location-lifecycle.js"
+import { Location } from "../../location.js"
 import { Environments } from "../../environments.js"
+import { Agent } from "../../agent.js"
+import { FileAccess } from "../../file-access.js"
+import { ShellSelect } from "../../shell/select.js"
 import { SessionCwd } from "../cwd.js"
 import { InstructionState } from "../instruction-state.js"
 import { SessionCompaction } from "../compaction.js"
@@ -20,6 +24,7 @@ import { SessionEvent } from "../event.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
+import { KV } from "../../kv.js"
 import { SessionHistory } from "../history.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
@@ -42,6 +47,41 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
+import { Instructions } from "../../instructions/index.js"
+import { Skill } from "../../skill.js"
+import { SessionAcpTurn } from "../acp/turn.js"
+import { splitInput, transcript } from "../acp/history.js"
+import { AcpBackend } from "../acp/backend.js"
+import { backendOf } from "../acp/mapping.js"
+
+const ACP_INSTRUCTION_KEYS = new Set(["core/instructions", "core/reference-guidance", "core/agent"])
+const isAcpInstructionKey = (key: string) => ACP_INSTRUCTION_KEYS.has(key) || key.startsWith("api/")
+
+const renderAcpSkills = (skills: ReadonlyArray<Skill.Info>) => {
+  const available = skills
+    .filter(
+      (skill) =>
+        skill.description !== undefined && skill.autoinvoke !== false && skill.path && !Skill.isUri(skill.path),
+    )
+    .toSorted((a, b) => a.id.localeCompare(b.id))
+  if (available.length === 0) return undefined
+  return [
+    "Skills provide specialized instructions and workflows for specific tasks.",
+    "When a task matches a skill's description, read its SKILL.md file at the listed path before proceeding.",
+    "A skill already included in the user's message as <skill_content> does not need to be read again.",
+    "<available_skills>",
+    ...available.flatMap((skill) => [
+      "  <skill>",
+      `    <name>${skill.name}</name>`,
+      `    <description>${skill.description}</description>`,
+      `    <path>${skill.path}</path>`,
+      "  </skill>",
+    ]),
+    "</available_skills>",
+  ].join("\n")
+}
 
 const MAX_MEDIA_RECOVERIES = 4
 
@@ -50,6 +90,36 @@ const MAX_STEPS_PROMPT =
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+
+const AcpContextUsage = Schema.Struct({
+  contextSize: Schema.Number,
+  contextUsed: Schema.Number,
+})
+
+export const shouldAutoCompactAcp = (
+  messages: readonly SessionMessage.Info[],
+  backendID: string,
+  autoCeiling: (contextSize: number) => number | undefined,
+  configuredLimit = 0,
+) => {
+  const last = messages.at(-1)
+  if (!last || (last.type === "compaction" && last.status === "completed")) return false
+  // Find the last reply for this ACP backend, stopping at any completed compaction or failed
+  // automatic summary so switching to another provider and back still compacts a full ACP session
+  // without retrying a failed automatic summary on the next wake.
+  const reply = messages.findLast(
+    (message) =>
+      (message.type === "assistant" && backendOf(message) === backendID) ||
+      (message.type === "compaction" &&
+        (message.status === "completed" || (message.reason === "auto" && message.status === "failed"))),
+  )
+  if (reply?.type !== "assistant") return false
+  const usage = Option.getOrUndefined(Schema.decodeUnknownOption(AcpContextUsage)(reply.native?.acp))
+  if (!usage) return false
+  const contextSize = configuredLimit > 0 ? Math.min(configuredLimit, usage.contextSize) : usage.contextSize
+  const ceiling = autoCeiling(contextSize)
+  return ceiling !== undefined && usage.contextUsed >= ceiling
+}
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 
@@ -70,6 +140,11 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
+    const acp = yield* SessionAcpTurn.make
+    const models = yield* Model.Service
+    const backends = yield* AcpBackend.Service
+    const skills = yield* Skill.Service
+    const environment = yield* Environment.Service
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     const handoff = yield* ServerHandoff.Service
@@ -80,11 +155,12 @@ const layer = Layer.effect(
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
     // Completes an assistant whose step never published a terminal, so its row cannot stay open.
-    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID) =>
+    const settleAssistant = (sessionID: SessionSchema.ID, assistantMessageID: SessionMessage.ID, backend?: string) =>
       bus.publish(SessionEvent.Step.Failed, {
         sessionID,
         assistantMessageID,
         error: { type: "aborted", message: "Step interrupted" },
+        ...(backend === undefined ? {} : { native: { acpBackend: backend } }),
       })
 
     // Each drain is one turn and starts its own trace, whatever fiber woke it.
@@ -155,12 +231,29 @@ const layer = Layer.effect(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session, {
+                    const model = selected.session.model
+                    const backend = yield* acpBackend(model)
+                    if (model && backend) {
+                      const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
+                      const history = transcript(yield* store.context(sessionID, "local"))
+                      return yield* acp.compact({
+                        sessionID,
+                        model: target.model,
+                        backend,
+                        modelID: target.modelID,
+                        cwd: target.cwd,
+                        history,
+                        reason: "manual",
+                        inputID,
+                        unavailable: target.unavailable,
+                      })
+                    }
+                    const resolved = yield* context.resolveModel(selected.session, {
                       kind: "compaction",
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolved)
                     const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
@@ -168,7 +261,7 @@ const layer = Layer.effect(
                         session: selected.session,
                         agent: selected.agent,
                         tools: selected.tools,
-                        model,
+                        model: resolved,
                         initial: history.initial,
                         messages: history.messages,
                       },
@@ -217,13 +310,126 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
+                  const model = selected.session.model
+                  const backend = yield* acpBackend(model)
+                  const autoCompact =
+                    model && backend
+                      ? yield* Effect.gen(function* () {
+                          const priorMessages = transcript(yield* store.context(sessionID, "local"))
+                          const catalog = (yield* models.all()).filter((info) => !info.package)
+                          const matched = backend.resolve(catalog, model, selected.session.location.directory)
+                          const limit =
+                            matched?.limit ??
+                            catalog.find((info) => info.providerID === model.providerID && info.id === model.id)?.limit
+                          const configuredLimit = limit ? SessionCompaction.inputWindow(limit) : 0
+                          if (
+                            !shouldAutoCompactAcp(
+                              priorMessages,
+                              backend.id,
+                              compaction.autoCeiling,
+                              configuredLimit,
+                            )
+                          )
+                            return
+                          const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
+                          if (target.unavailable) return
+                          return { priorMessages, target }
+                        })
+                      : undefined
+                  const deferred = { compact: false }
                   // Delivery re-plans after preparation; only a fresh turn's entry may take a queued prompt.
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
+                    autoCompact
+                      ? (items) => {
+                          if (!items.some((item) => item.type === "user")) return false
+                          deferred.compact = true
+                          return true
+                        }
+                      : undefined,
                   )
+                  if (deferred.compact && autoCompact && backend) {
+                    const compacted = yield* acp.compact({
+                      sessionID,
+                      model: autoCompact.target.model,
+                      backend,
+                      modelID: autoCompact.target.modelID,
+                      cwd: autoCompact.target.cwd,
+                      history: promoted
+                        ? transcript(yield* store.context(sessionID, "local"))
+                        : autoCompact.priorMessages,
+                      reason: "auto",
+                      unavailable: autoCompact.target.unavailable,
+                    })
+                    // Recoverable compaction failures (e.g. peer disconnect, timeout, truncated/empty summary)
+                    // fall back to promoting the user prompt onto a fresh peer with bounded history.
+                    if (compacted.status === "failed" && !compacted.recoverable)
+                      return yield* new StepFailedError({ error: compacted.error })
+                    // Re-enter the outer loop so lifecycle closure, controls, and model changes are re-checked.
+                    return undefined
+                  }
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
+                  if (model && backend) {
+                    // Forced recovery can settle an interrupted transcript, but only new user
+                    // input may dispatch an external agent that can have performed side effects.
+                    if (!promoted) {
+                      if (at._tag !== "Continue") return DrainResult.Complete()
+                      at = { _tag: "Fresh", forced: false }
+                      return undefined
+                    }
+                    const messages = transcript(yield* store.context(sessionID, "local"))
+                    const batch = splitInput(messages, promoted)
+                    if (!batch?.current.some((message) => message.type === "user")) {
+                      // A background-only batch cannot dispatch ACP, but queued user input may follow.
+                      at = { _tag: "Fresh", forced: false }
+                      return undefined
+                    }
+                    const target = yield* resolveAcp(selected, sessionID, model, backend, "primary")
+                    const acpInstructions = target.unavailable
+                      ? undefined
+                      : yield* loadAcpInstructions(selected, sessionID)
+                    if (
+                      promoted > 0 &&
+                      !selected.session.parentID &&
+                      SessionTitle.isUntitled(selected.session) &&
+                      !target.unavailable
+                    ) {
+                      const firstUser = batch.current.find((message) => message.type === "user")
+                      if (firstUser?.type === "user" && firstUser.text.trim()) {
+                        yield* FiberMap.run(
+                          titles,
+                          sessionID,
+                          acp.title({
+                            sessionID,
+                            backend,
+                            cwd: target.cwd,
+                            modelID: target.modelID,
+                            text: firstUser.text,
+                          }),
+                          { onlyIfMissing: true },
+                        )
+                      }
+                    }
+                    return {
+                      _tag: "Acp" as const,
+                      activeCwd: target.active,
+                      input: {
+                        sessionID,
+                        agent: selected.agent.id,
+                        model: target.model,
+                        modelID: target.modelID,
+                        backend,
+                        cwd: target.cwd,
+                        onContextLimit: target.onContextLimit,
+                        instructions: acpInstructions,
+                        agentSystem: selected.agent.info.system,
+                        ...batch,
+                        unavailable: target.unavailable,
+                      },
+                    }
+                  }
                   if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
@@ -240,12 +446,79 @@ const layer = Layer.effect(
 
       while (true) {
         const next = yield* advanceToStep()
+        if (next._tag === "Acp") {
+          yield* acp.run(next.input).pipe(Effect.provideService(Environment.CurrentWorkingDirectory, next.activeCwd))
+          at = { _tag: "BetweenTurns" }
+          entering = false
+          continue
+        }
         if (next._tag !== "Ready") return next
         const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
       }
+    })
+
+    const acpBackend = Effect.fnUntraced(function* (model: Model.Ref | undefined) {
+      if (!model) return
+      const info = yield* models.get(model.providerID, model.id)
+      return yield* backends.get(model.providerID, Option.some(flags), info?.package)
+    })
+
+    const resolveAcp = Effect.fnUntraced(function* (
+      selected: Effect.Success<ReturnType<typeof context.select>>,
+      sessionID: SessionSchema.ID,
+      model: Model.Ref,
+      backend: AcpBackend.Descriptor,
+      kind: "primary" | "compaction",
+    ) {
+      const resolved = (yield* hooks.trigger("session", "experimental.model.resolve", {
+        sessionID,
+        agent: selected.agent.id,
+        kind,
+        model,
+      })).model
+      const active = yield* cwd.current(sessionID)
+      const enabled =
+        !selected.session.parentID &&
+        environment.local &&
+        (!active || active.environment.local) &&
+        (!backend.flag || (yield* flags.enabled(backend.flag)))
+      const sameProvider = resolved.providerID === model.providerID
+      const target =
+        enabled && sameProvider
+          ? backend.resolve(
+              (resolved.id === model.id ? yield* models.available() : yield* models.all()).filter(
+                (info) => !info.package,
+              ),
+              resolved,
+              selected.session.location.directory,
+            )
+          : undefined
+      return {
+        ...target,
+        model: resolved,
+        active,
+        cwd: active?.absolute ?? selected.session.location.directory,
+        unavailable: target
+          ? undefined
+          : enabled
+            ? (backend.unavailable?.(resolved) ?? `Model ${resolved.id} is unavailable for ${backend.name}`)
+            : "ACP is only available for enabled, local, top-level Sessions",
+      }
+    })
+
+    const loadAcpInstructions = Effect.fnUntraced(function* (
+      selected: Effect.Success<ReturnType<typeof context.select>>,
+      sessionID: SessionSchema.ID,
+    ) {
+      const portable = selected.instructions.filter((source) => isAcpInstructionKey(source.key))
+      const rendered = Instructions.join(yield* InstructionState.renderCurrent(db, sessionID, portable))
+      const policy = Permission.Policy.fromRules(selected.agent.info.permissions, selected.session.permissions ?? [])
+      const catalog = renderAcpSkills(Skill.available(yield* skills.list(), policy))
+      const combined = [rendered, catalog].filter((part): part is string => Boolean(part && part.trim())).join("\n\n")
+      return combined || undefined
     })
 
     const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
@@ -537,7 +810,7 @@ const layer = Layer.effect(
             executed: tool.executed === true,
           })
         }
-        yield* settleAssistant(sessionID, message.id)
+        yield* settleAssistant(sessionID, message.id, backendOf(message))
       }
     })
 
@@ -552,9 +825,18 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
+    KV.node,
+    Model.node,
+    AcpBackend.node,
+    Skill.node,
+    Permission.node,
     Environment.node,
+    FileAccess.node,
+    ShellSelect.node,
+    Agent.node,
     Flag.node,
     LocationLifecycle.node,
+    Location.node,
     Environments.node,
     aiClient,
     SessionContext.node,

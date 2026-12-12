@@ -82,6 +82,9 @@ export function ToolErrorCard(props: ToolErrorCardProps) {
       ["skill", "ui.tool.skill"],
       ["patch", "ui.tool.patch"],
       ["question", "ui.tool.questions"],
+      ["invoke_subagent", "ui.tool.launchSubagent"],
+      ["manage_subagents", "ui.tool.manageSubagents"],
+      ["manage_task", "ui.tool.manageTask"],
     ])
 
     const key = map.get(split.tool)

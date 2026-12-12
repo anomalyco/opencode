@@ -354,6 +354,9 @@ const source = {
   "ui.tool.agent": "{{type}} Agent",
   "ui.tool.agent.default": "Agent",
   "ui.tool.agent.delegating": "Delegating agent…",
+  "ui.tool.launchSubagent": "Launch subagent",
+  "ui.tool.manageSubagents": "Manage subagents",
+  "ui.tool.manageTask": "Manage task",
   "ui.tool.skill": "Skill",
   "ui.tool.other": "Tool",
 

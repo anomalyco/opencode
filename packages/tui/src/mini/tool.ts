@@ -22,7 +22,9 @@ import {
   finiteNumber,
   primitiveInputSummary,
   toolDisplayContent,
+  toolDisplayInput,
   toolDisplayMetadata,
+  toolDisplayTitle,
   webSearchProviderLabel,
 } from "../util/tool-display"
 import { formatPath } from "../util/path-format"
@@ -249,7 +251,7 @@ export function normalizeTool(tool: SessionMessageAssistantTool): SessionMessage
     name,
     state: {
       ...tool.state,
-      input: normalizeInput(name, tool.state.input),
+      input: normalizeInput(name, toolDisplayInput(name, tool.state.input, toolDisplayMetadata(tool.state))),
       metadata: normalizeMetadata(name, toolDisplayMetadata(tool.state)),
     },
   } as SessionMessageAssistantTool
@@ -296,6 +298,8 @@ function toolError(ctx: ToolFrame): string {
 }
 
 function fallbackStart(ctx: ToolFrame): string {
+  const title = toolDisplayTitle(ctx.name, ctx.meta)
+  if (title) return `⚙ ${title}`
   const extra = primitiveInputSummary(ctx.input)
   if (!extra) {
     return `⚙ ${ctx.name}`
@@ -313,12 +317,13 @@ function fallbackFinal(ctx: ToolFrame): string {
     return ctx.raw.trim()
   }
 
+  const label = toolDisplayTitle(ctx.name, ctx.meta) ?? ctx.name
   const time = span(ctx)
   if (!time) {
-    return `${ctx.name} completed`
+    return `${label} completed`
   }
 
-  return `${ctx.name} completed · ${time}`
+  return `${label} completed · ${time}`
 }
 
 export function toolPath(input?: string, opts: { home?: boolean; directory?: string } = {}): string {
@@ -334,6 +339,13 @@ function displayPath(p: ToolProps, input?: string, opts: { home?: boolean } = {}
 }
 
 function fallbackInline(ctx: ToolFrame): ToolInline {
+  const custom = toolDisplayTitle(ctx.name, ctx.meta)
+  if (custom) {
+    return {
+      icon: "⚙",
+      title: custom,
+    }
+  }
   const title = Object.keys(ctx.input).length > 0 ? JSON.stringify(ctx.input) : "Unknown"
 
   return {

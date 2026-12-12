@@ -3,7 +3,7 @@ export * as SessionTitle from "./title.js"
 import { isDeepStrictEqual } from "node:util"
 import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
-import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
+import { Context, Data, DateTime, Effect, Layer, Option, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -17,6 +17,13 @@ import type { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionUsage } from "./usage.js"
 import { SessionStore } from "./store.js"
+import { AcpBackend } from "./acp/backend.js"
+import { generateTitle } from "./acp/title.js"
+import { Environment } from "../environment/index.js"
+import { Environments } from "../environments.js"
+import { Flag } from "../flag.js"
+import { Model } from "../model.js"
+import { SessionCwd } from "./cwd.js"
 
 const MAX_LENGTH = 100
 const MAX_CONTEXT_LENGTH = 8_000
@@ -56,6 +63,11 @@ export const layer = Layer.effect(
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
+    const backends = yield* AcpBackend.Service
+    const environment = yield* Environment.Service
+    const flags = yield* Flag.Service
+    const models = yield* Model.Service
+    const cwd = yield* SessionCwd.make
     // Generations in flight per session; a rename committed meanwhile marks them stale, even when it keeps the same text.
     const inFlight = new Map<SessionSchema.ID, Set<{ renamed: boolean }>>()
     // Location layers are rebuilt; remove the projector with this layer so it does not outlive it.
@@ -129,6 +141,29 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
     })
 
+    const acpTitle = Effect.fnUntraced(function* (session: SessionSchema.Info, prompt: string) {
+      const model = session.model
+      if (!model || session.parentID || !environment.local) return
+      const active = yield* cwd.current(session.id)
+      if (active && !active.environment.local) return
+      const available = yield* models.available()
+      const info = yield* models.get(model.providerID, model.id)
+      const backend = yield* backends.get(model.providerID, Option.some(flags), info?.package)
+      if (!backend) return
+      const target = backend.resolve(
+        available.filter((item) => !item.package),
+        model,
+        session.location.directory,
+      )
+      if (!target) return
+      return yield* generateTitle({
+        backend,
+        modelID: target.modelID,
+        cwd: active?.absolute ?? session.location.directory,
+        prompt,
+      })
+    })
+
     const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -172,12 +207,12 @@ export const layer = Layer.effect(
           )
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
-      if (!selection) return
-      const title =
-        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
-        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
-          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
-          : undefined)
+      const title = selection
+        ? ((yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+          (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+            ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
+            : undefined))
+        : yield* acpTitle(session, text)
       if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
@@ -200,5 +235,16 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, aiClient, SessionContext.node, SessionStore.node, Database.node],
+  deps: [
+    Bus.node,
+    aiClient,
+    SessionContext.node,
+    SessionStore.node,
+    Database.node,
+    AcpBackend.node,
+    Environment.node,
+    Environments.node,
+    Flag.node,
+    Model.node,
+  ],
 })
