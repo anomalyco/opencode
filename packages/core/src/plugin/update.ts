@@ -1,6 +1,6 @@
 export * as PluginUpdate from "./update.js"
 
-import { Context, Effect, Exit, Layer, Option, PubSub, Stream } from "effect"
+import { Context, Deferred, Effect, Exit, Layer, Option, PubSub, Scope, Stream } from "effect"
 import { Npm } from "@opencode/util/npm"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -29,7 +29,9 @@ const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const npm = yield* Npm.Service
+    const scope = yield* Scope.Scope
     const locks = KeyedMutex.makeUnsafe<string>()
+    const running = new Map<string, Deferred.Deferred<void, Npm.InstallFailedError | EffectFlock.LockError>>()
     // A result stays fresh until its interval ends, however late in the interval it was checked. A fixed age from the
     // check would still be fresh when the next interval starts, skipping that interval's check.
     const status = new Map<string, { readonly outdated: boolean; readonly cycle: number }>()
@@ -62,24 +64,44 @@ const layer = Layer.effect(
             return value
           }),
         ),
-      // Serialize per target so a concurrent update cannot clear the in-progress flag of another still running.
+      // Callers that arrive while an update of the same target runs join it: every location sharing the target asks
+      // for the same release, so running it again after the first finished would only reinstall it. The update runs in
+      // the layer's scope, not in the fiber of whichever caller started it, so interrupting one caller only stops its
+      // own wait.
       update: (target) =>
-        locks.withLock(target)(
-          Effect.gen(function* () {
-            const outdated = status.get(target)?.outdated ?? false
-            yield* PubSub.publish(changes, { target, outdated, updating: true })
-            yield* npm.update(target).pipe(
-              Effect.tap(() => Effect.sync(() => status.delete(target))),
+        Effect.suspend(() => {
+          const pending = running.get(target)
+          if (pending) return Deferred.await(pending)
+          const done = Deferred.makeUnsafe<void, Npm.InstallFailedError | EffectFlock.LockError>()
+          running.set(target, done)
+          // Serialize per target so a concurrent check cannot interleave with the update.
+          const run = locks
+            .withLock(target)(
+              Effect.gen(function* () {
+                const outdated = status.get(target)?.outdated ?? false
+                yield* PubSub.publish(changes, { target, outdated, updating: true })
+                yield* npm.update(target).pipe(
+                  Effect.tap(() => Effect.sync(() => status.delete(target))),
+                  Effect.onExit((exit) =>
+                    PubSub.publish(changes, {
+                      target,
+                      outdated: Exit.isSuccess(exit) ? false : outdated,
+                      updating: false,
+                    }),
+                  ),
+                )
+              }),
+            )
+            .pipe(
               Effect.onExit((exit) =>
-                PubSub.publish(changes, {
-                  target,
-                  outdated: Exit.isSuccess(exit) ? false : outdated,
-                  updating: false,
+                Effect.sync(() => {
+                  running.delete(target)
+                  Deferred.doneUnsafe(done, exit)
                 }),
               ),
             )
-          }),
-        ),
+          return run.pipe(Effect.forkIn(scope, { startImmediately: true }), Effect.andThen(Deferred.await(done)))
+        }),
       changes: () => Stream.fromPubSub(changes),
       intervals: () => Stream.fromPubSub(intervals),
     })
