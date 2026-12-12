@@ -547,6 +547,13 @@ export function ActiveSessionComposerRegion(props: {
     ),
   )
 
+  const media = createMemo<SessionActivityItem[]>((previous = []) =>
+    reuseActivityItems(
+      previous,
+      props.model.region.state.background.media().map((task) => ({ ...task, key: task.id, target: task.id })),
+    ),
+  )
+
   const alignment = useComposerLaneAlignment()
   // Matches the server: the highest-priority document that sets `experimental` decides. Migrated V1 sessions keep their
   // old `todowrite` calls, so without this check their last plan would come back.
@@ -580,13 +587,13 @@ export function ActiveSessionComposerRegion(props: {
           ...(subagent.jobs ?? []).map(background.cancelJob),
         ]),
       ),
-      Match.when({ type: "script" }, (script) => background.cancelJob(script.target)),
-      Match.orElse((shell) =>
+      Match.when({ type: "shell" }, (shell) =>
         server.api.shell.remove({
           id: shell.target,
           location: { directory: data.shell.get(shell.target)?.location.directory ?? location().directory },
         }),
       ),
+      Match.orElse((job) => background.cancelJob(job.target)),
     )
 
     return request.then(
@@ -671,6 +678,7 @@ export function ActiveSessionComposerRegion(props: {
               subagents={subagents()}
               shells={shells()}
               scripts={scripts()}
+              media={media()}
               shell={shell}
               onOpen={(item) => {
                 const current = props.session.identity.params.id
