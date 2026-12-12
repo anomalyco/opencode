@@ -1,17 +1,18 @@
 ---
 title: "Effect AI"
-description: "Call AI models in an Effect program with @opencode/ai/effect."
+description: "Call models from an Effect program with @opencode/ai/effect, which returns typed Effects and Streams."
 ---
 
-`@opencode/ai/effect` exposes the same calls, returning Effects and Streams. Provide `AI.layerFetch` once when running the program.
+`@opencode/ai/effect` is the Effect-native API of `@opencode/ai`. Calls return
+typed Effects and Streams, and `AI.layerFetch` provides the HTTP client.
 
 ```sh
-bun add @opencode/ai effect@4.0.1
+bun add @opencode/ai effect@4.1.0
 ```
 
 ## Generate text
 
-Run a text call as an Effect and provide the fetch layer.
+`ai.text` returns an Effect. Provide `AI.layerFetch` when you run it.
 
 ```ts example="basics/text.effect.ts#docs"
 import { Effect } from "effect"
@@ -31,7 +32,7 @@ return Effect.runPromise(
 
 ## Stream text
 
-Filter and fold stream events with the Effect Stream operators.
+`ai.stream` returns an Effect `Stream` of events.
 
 ```ts example="basics/stream.effect.ts#docs"
 import { Effect, Stream } from "effect"
@@ -56,7 +57,8 @@ return Effect.runPromise(
 
 ## Call tools
 
-Define tools that return an Effect and collect the loop result.
+A tool's `execute` returns an Effect, and `ai.collect` folds the loop into its
+final message.
 
 ```ts example="tools/loop.effect.ts#docs"
 import { Effect, Schema } from "effect"

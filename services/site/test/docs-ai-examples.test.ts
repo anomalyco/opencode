@@ -10,8 +10,8 @@ const examples = await loadExamples()
 const pages = await Promise.all(pagesOf().map(async (page) => ({ page, source: await Bun.file(page).text() })))
 
 describe("@opencode/ai docs examples", () => {
-  test("verifies all four AI docs pages", () => {
-    expect(pages.map((p) => path.basename(p.page))).toEqual(["effect.mdx", "index.mdx", "media.mdx", "rust.mdx"])
+  test("covers every AI docs page", () => {
+    expect(pages.map((p) => path.basename(p.page))).toEqual(["effect.mdx", "index.mdx", "rust.mdx"])
   })
 
   test.each(pages.map((page) => [page.page.split("/content/")[1], page] as const))(

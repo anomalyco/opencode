@@ -1,11 +1,11 @@
 ---
 title: "Rust"
-description: "Call 38 AI providers from Rust with the opencode-ai crate."
+description: "Call models from Rust with opencode-ai, the Rust port of @opencode/ai."
 ---
 
-`opencode-ai` is the async Rust port of `@opencode/ai` (Rust 1.88+). Full API documentation is on [docs.rs](https://docs.rs/opencode-ai).
-
-Install the crate:
+`opencode-ai` is the Rust port of `@opencode/ai`, with the same providers. Its
+calls are async, so run them in a runtime such as Tokio. It needs Rust 1.88 or
+later.
 
 ```sh
 cargo add opencode-ai
@@ -13,7 +13,8 @@ cargo add opencode-ai
 
 ## Generate text
 
-Set `OPENAI_API_KEY`, create a client, and request a text response.
+`OpenAi::from_env()` reads `OPENAI_API_KEY`. Create a `Client` and pass a
+request to `client.text`:
 
 ```rust example="basics_text.rs#docs"
 use opencode_ai::providers::openai::OpenAi;
@@ -32,7 +33,8 @@ println!("{answer}");
 
 ## Stream text
 
-Iterate the event stream to print text deltas as they arrive.
+`client.stream` returns the response as events. Text arrives in
+`StreamEvent::TextDelta` events:
 
 ```rust example="basics_stream.rs#docs"
 use opencode_ai::providers::openai::OpenAi;
@@ -51,38 +53,4 @@ while let Some(event) = stream.next().await {
 }
 ```
 
-## Call tools
-
-Define a typed tool and run an agent loop until the model produces a final answer.
-
-```rust example="tools_loop.rs#docs"
-use opencode_ai::providers::openai::OpenAi;
-use opencode_ai::{Client, JsonSchema, Request, Result, Tool};
-use serde::{Deserialize, Serialize};
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WeatherInput {
-    city: String,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct WeatherOutput {
-    celsius: i32,
-}
-
-let client = Client::default_http();
-let model = OpenAi::from_env().model("gpt-4.1-mini");
-let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
-    .execute(|input, _ctx| async move {
-        Ok(WeatherOutput {
-            celsius: if input.city == "Paris" { 18 } else { 25 },
-        })
-    });
-
-let result = client
-    .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
-    .collect()
-    .await?;
-println!("{}", result.message.text());
-```
+See [docs.rs](https://docs.rs/opencode-ai) for tools, media, and the full API.

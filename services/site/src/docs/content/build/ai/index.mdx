@@ -1,9 +1,14 @@
 ---
 title: "AI overview"
-description: "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers with @opencode/ai."
+description: "Call text, image, speech, and video models from 38 providers with @opencode/ai."
 ---
 
-`@opencode/ai` calls language and media models across 38 providers through one TypeScript API, with [Effect](/build/ai/effect) and [Rust](/build/ai/rust) support.
+`@opencode/ai` calls text, image, speech, and video models from 38 providers
+through one TypeScript API. It is the library OpenCode uses for its own model
+calls.
+
+For Effect programs, see the [Effect guide](/build/ai/effect). For Rust, see the
+[Rust crate](/build/ai/rust).
 
 Install the package:
 
@@ -13,7 +18,8 @@ bun add @opencode/ai
 
 ## Generate text
 
-Set `OPENAI_API_KEY` and pass any provider model to `ai.text`. Swap the provider function to call another host.
+Each provider reads its API key from the environment, such as `OPENAI_API_KEY`.
+Create a model from a provider and pass it to `ai.text`:
 
 ```ts example="basics/text.ts#docs"
 import { ai } from "@opencode/ai"
@@ -30,7 +36,7 @@ console.log(answer)
 
 ## Stream text
 
-Iterate the stream to receive text deltas as they arrive.
+`ai.stream` returns the response as events. Text arrives in `text-delta` events:
 
 ```ts example="basics/stream.ts#docs"
 import { ai } from "@opencode/ai"
@@ -50,7 +56,9 @@ for await (const event of stream) {
 
 ## Call tools
 
-Define a tool with a schema and let `ai.loop` run tool calls until the model produces a final answer.
+`ai.loop` runs the model's tool calls and calls the model again until it
+answers. A tool's input is an Effect Schema, a Standard Schema such as Zod, or a
+JSON Schema object:
 
 ```ts example="tools/loop.ts#docs"
 import { Schema } from "effect"
@@ -76,4 +84,23 @@ const result = await ai.collect(
 console.log(Message.text(result.message))
 ```
 
-For all 38 providers, error handling, WebSocket mode, compaction, custom APIs, testing, and the full API reference, see the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md).
+## Generate images
+
+Media models have their own calls. `ai.image.generate` returns the images, and
+`ai.write` saves one to a file:
+
+```ts example="media/image.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { images } = await ai.image.generate({
+  model: openai().image("gpt-image-2"),
+  prompt: "A red lighthouse on a rock, flat illustration",
+  aspect: "1:1",
+})
+await ai.write(images[0], "lighthouse.png")
+```
+
+See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
+for every provider, speech, video, transcription, embeddings, and error
+handling.

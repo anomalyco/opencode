@@ -144,7 +144,6 @@ export const docsSections: DocsSection[] = [
         title: "AI",
         items: [
           { title: "Overview", slug: "build/ai" },
-          { title: "Media", slug: "build/ai/media" },
           { title: "Rust", slug: "build/ai/rust" },
         ],
       },
