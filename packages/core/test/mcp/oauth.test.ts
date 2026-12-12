@@ -12,9 +12,11 @@ import { McpTarget } from "@opencode/core/mcp/target"
 import { absurd, Cause, Effect, Exit, Layer, Logger, ManagedRuntime, Result, type Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
+import { waitUntil } from "../lib/eventually"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -523,6 +525,70 @@ const signIns: ReadonlyArray<{
         yield* authorization.submit(redirect().href)
         expect((yield* authorization.callback).expires).toBe(1_000 + 3_600_000)
       }).pipe(Effect.provide(TestClock.layer())),
+  },
+  {
+    // Reproduces #70008: an abandoned sign-in holding a fixed redirect_uri port must be released before rebinding.
+    name: "rebinds a fixed redirect_uri port when a new sign-in replaces an abandoned attempt",
+    run: (server) =>
+      Effect.gen(function* () {
+        const free = Bun.serve({ port: 0, fetch: () => new Response() })
+        const fixed = `http://127.0.0.1:${free.port}/mcp/oauth/callback`
+        free.stop(true)
+        const dir = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        )
+        const oauthTarget = target(remote(server.url, { client_id: "client", redirect_uri: fixed }))
+        const runtime = ManagedRuntime.make(
+          AppNodeBuilder.build(LayerNode.group([Integration.node, Credential.node]), [
+            Database.node.replace(Database.configured({ path: path.join(dir.path, "opencode.db") })),
+          ]),
+        )
+        yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()))
+        yield* Effect.promise(() =>
+          runtime.runPromise(
+            Effect.gen(function* () {
+              const integrations = yield* Integration.Service
+              const credentials = yield* Credential.Service
+              yield* integrations.transform((editor) =>
+                editor.method.update({
+                  integrationID,
+                  method: { id: methodID, type: "oauth", label: "test" },
+                  authorize: () =>
+                    McpOAuth.authorize({ name: "test", target: oauthTarget, integrationID, methodID }).pipe(
+                      Effect.provideService(Credential.Service, credentials),
+                    ),
+                }),
+              )
+
+              const first = yield* integrations.oauth.connect({ integrationID, methodID })
+              expect(new URL(first.url).searchParams.get("redirect_uri")).toBe(fixed)
+              // Leave a live keep-alive connection against the abandoned listener before starting the retry.
+              expect((yield* Effect.promise(() => fetch(fixed))).status).toBe(400)
+
+              const second = yield* integrations.oauth.connect({ integrationID, methodID })
+              expect(new URL(second.url).searchParams.get("redirect_uri")).toBe(fixed)
+              expect(yield* integrations.oauth.status({ integrationID, attemptID: first.attemptID })).toEqual({
+                status: "failed",
+                message: "Replaced by a newer sign-in attempt",
+                time: first.time,
+              })
+
+              const callback = new URL(fixed)
+              callback.searchParams.set("code", "accepted")
+              callback.searchParams.set("state", new URL(second.url).searchParams.get("state") ?? "")
+              expect((yield* Effect.promise(() => fetch(callback))).status).toBe(200)
+
+              yield* waitUntil(
+                integrations.oauth
+                  .status({ integrationID, attemptID: second.attemptID })
+                  .pipe(Effect.map((current) => current.status === "complete")),
+              )
+              expect(yield* credentials.list(integrationID)).toHaveLength(1)
+            }).pipe(Effect.scoped),
+          ),
+        )
+      }),
   },
 ]
 

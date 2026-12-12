@@ -49,9 +49,18 @@ export const listenLoopback = (options: LoopbackOptions) =>
     const server = createServer(options.handler)
     // Registered before listening so an interrupt between `listen` and "listening" still closes the port.
     yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        server.close()
-        if (options.closeConnections) server.closeAllConnections()
+      Effect.callback<void>((resume) => {
+        if (!server.listening) {
+          server.close()
+          resume(Effect.void)
+          return
+        }
+        server.close(() => resume(Effect.void))
+        if (options.closeConnections) {
+          server.closeAllConnections()
+          return
+        }
+        server.closeIdleConnections()
       }),
     )
     const listen = (port: number) =>

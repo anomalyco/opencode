@@ -1,10 +1,11 @@
 export * as Integration from "./integration.js"
 
-import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   Cause,
   Clock,
   Context,
+  Deferred,
   Duration,
   Effect,
   Equal,
@@ -14,6 +15,7 @@ import {
   Queue,
   Schema,
   Scope,
+  Semaphore,
   Stream,
   SynchronizedRef,
   Types,
@@ -308,12 +310,71 @@ type CommandAttemptEntry = PendingCommandAttempt | TerminalAttempt
 
 type AttemptRef<Pending> = SynchronizedRef.SynchronizedRef<Map<AttemptID, Pending | TerminalAttempt>>
 
+interface OAuthSlot {
+  readonly attemptID: AttemptID
+  readonly supersede: Effect.Effect<void>
+}
+
+interface OAuthCoordinatorInterface {
+  readonly withLock: <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  readonly supersede: (key: string) => Effect.Effect<void>
+  readonly register: (key: string, slot: OAuthSlot) => void
+  readonly unregister: (key: string, attemptID: AttemptID) => void
+}
+
+class OAuthCoordinator extends Context.Service<OAuthCoordinator, OAuthCoordinatorInterface>()(
+  "@opencode/Integration/OAuthCoordinator",
+) {}
+
+// Coordinates pending OAuth attempts across Locations in the same server process so starting a new
+// sign-in for the same method releases any fixed loopback listener held by an abandoned attempt.
+const oauthCoordinatorNode = makeGlobalNode({
+  service: OAuthCoordinator,
+  layer: Layer.sync(OAuthCoordinator, () => {
+    const locks = new Map<string, { readonly lock: Semaphore.Semaphore; count: number }>()
+    const active = new Map<string, OAuthSlot>()
+
+    const withLock: OAuthCoordinatorInterface["withLock"] = (key, effect) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const entry = locks.get(key) ?? { lock: Semaphore.makeUnsafe(1), count: 0 }
+          entry.count++
+          locks.set(key, entry)
+          return entry
+        }),
+        (entry) => entry.lock.withPermit(effect),
+        (entry) =>
+          Effect.sync(() => {
+            entry.count--
+            if (entry.count === 0 && locks.get(key) === entry) locks.delete(key)
+          }),
+      )
+
+    return OAuthCoordinator.of({
+      withLock,
+      supersede: (key) =>
+        Effect.suspend(() => {
+          const previous = active.get(key)
+          return previous ? previous.supersede : Effect.void
+        }),
+      register: (key, slot) => {
+        active.set(key, slot)
+      },
+      unregister: (key, attemptID) => {
+        if (active.get(key)?.attemptID === attemptID) active.delete(key)
+      },
+    })
+  }),
+  deps: [],
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const credentials = yield* Credential.Service
     const bus = yield* Bus.Service
     const processes = yield* AppProcess.Service
+    const coordinator = yield* OAuthCoordinator
     const scope = yield* Scope.Scope
     const attempts = SynchronizedRef.makeUnsafe(new Map<AttemptID, AttemptEntry>())
     const commandAttempts = SynchronizedRef.makeUnsafe(new Map<AttemptID, CommandAttemptEntry>())
@@ -648,6 +709,45 @@ const layer = Layer.effect(
     )
     const wakeCommand = yield* startScrubber(commandAttempts, (_, attempt) => close(attempt.scope))
 
+    const supersedeOAuth = Effect.fnUntraced(function* (
+      integrationID: ID,
+      attemptID: AttemptID,
+      attemptScope: Scope.Closeable,
+      closed: Deferred.Deferred<void>,
+    ) {
+      const outcome = yield* Effect.uninterruptible(
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const outcome = yield* SynchronizedRef.modify(attempts, (current) => {
+            const match = current.get(attemptID)
+            if (!match || match.status !== "pending") return ["closed" as const, current]
+            if (match.persisting) return ["persisting" as const, current]
+            return [
+              "superseded" as const,
+              new Map(current).set(attemptID, {
+                status: "failed",
+                integrationID: match.integrationID,
+                message: "Replaced by a newer sign-in attempt",
+                time: match.time,
+                removeAt: now + terminalRetention,
+              }),
+            ]
+          })
+          if (outcome !== "superseded") return outcome
+          wakeOAuth()
+          yield* Effect.logInfo("integration oauth attempt closed", {
+            integrationID,
+            attemptID,
+            reason: "superseded",
+          })
+          yield* Scope.close(attemptScope, Exit.void)
+          return outcome
+        }),
+      )
+      if (outcome === "closed") yield* Scope.close(attemptScope, Exit.void)
+      yield* Deferred.await(closed)
+    })
+
     const connectOAuth = Effect.fn("Integration.oauth.connect")(function* (input: {
       readonly integrationID: ID
       readonly methodID: MethodID
@@ -661,44 +761,64 @@ const layer = Layer.effect(
       const answer = input.answer ?? {}
       const invalid = answerError(method.method.form, answer)
       if (invalid) return yield* new AuthorizationError({ cause: new Error(invalid) })
-      const attemptScope = yield* Scope.fork(scope)
-      const authorization = yield* authorize(method.authorize(answer)).pipe(
-        Scope.provide(attemptScope),
-        Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(attemptScope, exit) : Effect.void)),
-      )
-      const id = AttemptID.create()
-      const created = yield* Clock.currentTimeMillis
-      const time = { created, expires: authorization.expiresAt ?? created + attemptLifetime }
-      yield* SynchronizedRef.update(attempts, (current) =>
-        new Map(current).set(id, {
-          status: "pending",
-          completing: authorization.mode === "auto",
-          persisting: false,
-          authorization,
-          integrationID: input.integrationID,
-          methodID: input.methodID,
-          label: input.label,
-          scope: attemptScope,
-          time,
+      const attemptKey = `${method.identity?.integrationID ?? input.integrationID}:${input.methodID}`
+      return yield* coordinator.withLock(
+        attemptKey,
+        Effect.gen(function* () {
+          yield* coordinator.supersede(attemptKey)
+          const id = AttemptID.create()
+          const attemptScope = yield* Scope.fork(scope)
+          const closed = Deferred.makeUnsafe<void>()
+          // Registered first so LIFO finalization runs this last, after listeners and fibers have closed.
+          yield* Scope.addFinalizer(
+            attemptScope,
+            Effect.sync(() => {
+              coordinator.unregister(attemptKey, id)
+              Deferred.doneUnsafe(closed, Exit.void)
+            }),
+          )
+          const authorization = yield* authorize(method.authorize(answer)).pipe(
+            Scope.provide(attemptScope),
+            Effect.onExit((exit) => (Exit.isFailure(exit) ? Scope.close(attemptScope, exit) : Effect.void)),
+          )
+          const created = yield* Clock.currentTimeMillis
+          const time = { created, expires: authorization.expiresAt ?? created + attemptLifetime }
+          yield* SynchronizedRef.update(attempts, (current) =>
+            new Map(current).set(id, {
+              status: "pending",
+              completing: authorization.mode === "auto",
+              persisting: false,
+              authorization,
+              integrationID: input.integrationID,
+              methodID: input.methodID,
+              label: input.label,
+              scope: attemptScope,
+              time,
+            }),
+          )
+          coordinator.register(attemptKey, {
+            attemptID: id,
+            supersede: supersedeOAuth(input.integrationID, id, attemptScope, closed),
+          })
+          wakeOAuth()
+          if (authorization.mode === "auto") {
+            yield* authorization.callback.pipe(
+              Effect.exit,
+              Effect.flatMap((exit) => settle(id, exit)),
+              Effect.forkIn(attemptScope, { startImmediately: true }),
+            )
+          }
+          return new Attempt({
+            attemptID: id,
+            url: authorization.url,
+            instructions: authorization.instructions,
+            ...(authorization.notice ? { notice: authorization.notice } : {}),
+            mode: authorization.mode,
+            ...(authorization.mode === "auto" && authorization.submit ? { paste: true } : {}),
+            time,
+          })
         }),
       )
-      wakeOAuth()
-      if (authorization.mode === "auto") {
-        yield* authorization.callback.pipe(
-          Effect.exit,
-          Effect.flatMap((exit) => settle(id, exit)),
-          Effect.forkIn(attemptScope, { startImmediately: true }),
-        )
-      }
-      return new Attempt({
-        attemptID: id,
-        url: authorization.url,
-        instructions: authorization.instructions,
-        ...(authorization.notice ? { notice: authorization.notice } : {}),
-        mode: authorization.mode,
-        ...(authorization.mode === "auto" && authorization.submit ? { paste: true } : {}),
-        time,
-      })
     })
 
     const connectCommand = Effect.fn("Integration.command.connect")(function* (input: {
@@ -958,5 +1078,5 @@ const answerError = (form: ReadonlyArray<Form.Field> | undefined, answer: Form.A
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Credential.node, Bus.node, AppProcess.node],
+  deps: [Credential.node, Bus.node, AppProcess.node, oauthCoordinatorNode],
 })
