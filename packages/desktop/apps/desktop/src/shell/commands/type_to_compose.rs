@@ -146,8 +146,13 @@ fn paste(s: &mut App, content: &ClipboardContent, draft: Option<String>, require
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(format) = clipboard_media(content.offered_types()) {
-            read_named_media(format, draft, require_focused, fallback, tx);
+        if let Some(format @ (_, mime, _)) = clipboard_media(content.offered_types()) {
+            // Hex offers a transcript alongside lazy audio. Use the text paste from
+            // `packages/app/src/composer/editor/interaction.ts` before requesting audio we can't send.
+            match fallback {
+                Some(text) if mime.starts_with("audio/") && !s.attachment_input().audio => text.apply(s, tx),
+                fallback => read_named_media(format, draft, require_focused, fallback, tx),
+            }
             return;
         }
         // When only a media format that Rune's standard read doesn't decode is on the clipboard,
