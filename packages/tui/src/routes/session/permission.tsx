@@ -10,6 +10,7 @@ import { useData } from "../../context/data"
 import { filetype } from "../../util/filetype"
 import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
+import { holdTypedInput } from "../../util/typing-hold"
 import { useConfig, useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"
 import { useInteractivity } from "../../context/interactivity"
@@ -497,7 +498,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   }))
 
   const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
-  useRenderer()
+  holdTypedInput(useRenderer())
 
   const content = () => (
     <box
