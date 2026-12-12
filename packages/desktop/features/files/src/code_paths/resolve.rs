@@ -31,7 +31,7 @@ fn absolute_path_exists(srv: &Server, dir: &str, path: &str) -> bool {
 pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> Option<ResolvedCodeLink> {
     if (path.starts_with("../") || path == "..")
         && !dir.is_empty()
-        && let Link::Outside { path: abs } = classify(path, "", dir, "")
+        && let Link::Outside { path: abs, .. } = classify(path, "", dir, "")
         && is_absolute_link(&abs)
         && absolute_path_exists(srv, dir, &abs)
     {

@@ -11,7 +11,7 @@ use crate::App;
 use crate::files::code_paths::{MediaProbe, reply_media_found};
 use crate::files::{FilesHost, Link, links, video};
 use crate::popup::{self, Item, Menu};
-use browser_policy::{destination_origin, file_url_within, is_file_scheme};
+use browser_policy::{destination_origin, is_file_scheme};
 use opencode_i18n::t;
 use rune::{PointerPress, Tx};
 
@@ -22,16 +22,14 @@ fn resolve_session<'a>(app: &'a App, session: Option<&'a str>) -> Option<&'a str
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetMode {
     /// Display-only pre-check (`media_preview`): zero disk/network I/O. Reads only already-cached
-    /// pinned roots (falling back to pure lexical root safety when uncached) and never runs
-    /// physical `file_url_within`.
+    /// pinned roots (falling back to pure lexical root safety when uncached) without probing the file.
     Display,
     /// Play-click resolution (`try_load_media`): uses any cached pinned root or resolves an
     /// uncached workspace root through pre-probe mount-protected `resolve_local_media_workspace_root`
-    /// before any `openat`, then verifies the file (including `file://` links inside the workspace)
+    /// before any `openat`, then verifies the file (including `file://` links)
     /// via `verify_local_regular_file` / `verify_local_regular_file_within_root`.
     MediaClick,
-    /// Strict right-click context menu (`menu`): pins the local workspace root and enforces
-    /// non-symlink `file_url_within` on `file://` URLs.
+    /// Strict right-click context menu (`menu`): verifies the full local path before offering actions.
     StrictMenu,
 }
 
@@ -85,14 +83,8 @@ fn target(app: &App, session: Option<&str>, href: &str, mode: TargetMode) -> Opt
         }
     }
     let file_path = if is_file_scheme(href) {
-        // This form names a file inside the workspace, never a foreign host or a path
-        // escaping its root through a symlink. Remote paths use the server's file route.
-        let decoded = browser_policy::local_file_path(href)?;
-        let root = pinned.as_deref()?;
-        if mode == TargetMode::StrictMenu && app.can_open_in() && !file_url_within(href, &[root.to_owned()]) {
-            return None;
-        }
-        Some(decoded)
+        // The menu verifies the entire path below, for both workspace and external files.
+        Some(browser_policy::local_file_path(href)?)
     } else {
         None
     };
@@ -126,9 +118,6 @@ fn target(app: &App, session: Option<&str>, href: &str, mode: TargetMode) -> Opt
     }
     #[cfg(not(target_os = "macos"))]
     let _ = file_path;
-    if is_file_scheme(href) && !matches!(link, Link::Inside { .. }) {
-        return None;
-    }
     let dir = pinned.clone().unwrap_or(raw_dir);
     Some(ResolvedTarget { dir, pinned, link })
 }
@@ -194,7 +183,7 @@ fn media_preview(app: &App, session: Option<&str>, href: &str, allow_audio: bool
                 Some((shown, MediaProbe::Within { root, path }))
             }
         }
-        Link::Outside { path } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
+        Link::Outside { path, .. } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
             // Pure lexical pre-check on display (zero disk/SMB/autofs I/O); full
             // `verify_local_regular_file` runs in `load_video` / `load_media` only when clicked.
             let shown = browser_policy::safe_local_reveal_path(&path).map(display_local_path)?;
@@ -368,7 +357,7 @@ fn try_load_media(app: &App, session: Option<&str>, href: &str, allow_audio: boo
                 .map(|verified| MediaResolution::Ready(verified.path))
                 .map_err(from_local_path_error)
         }
-        Link::Outside { path } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
+        Link::Outside { path, .. } if app.can_open_in() && !remote && is_playable_media(&path, allow_audio) => {
             browser_policy::verify_local_regular_file(&path)
                 .map(|verified| MediaResolution::Ready(verified.path))
                 .map_err(from_local_path_error)
@@ -543,7 +532,7 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     if !app.can_reveal_outside() { return false; }
     let Some(resolved) = target(app, None, href, TargetMode::StrictMenu) else { return false };
     let dir = resolved.dir;
-    let (inside, path) = match resolved.link {
+    let path = match resolved.link {
         // `target` gives the pinned physical root, or the session's own directory where
         // `pinned_local_root` refused it: that pin enforces the browser HTML preview scope
         // (`is_safe_workspace_root`, official `packages/gui-plugins/src/browser/disk/preview-scope.ts`)
@@ -552,8 +541,8 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
         // does for videos. `verify_local_path` below still walks every component of the file's
         // path (`O_NOFOLLOW`, local fixed drive / `MNT_LOCAL`), so a symlinked, UNC or network
         // root shows no file menu.
-        Link::Inside { path, .. } => (true, opencode_kit::path::absolute(&dir, &path)),
-        Link::Outside { path } => (false, path),
+        Link::Inside { path, .. } => opencode_kit::path::absolute(&dir, &path),
+        Link::Outside { path, .. } => path,
         _ => return false,
     };
     // Verify local fixed drive / MNT_LOCAL and zero reparse points BEFORE touching disk so
@@ -565,12 +554,11 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     let manager = crate::open_in::finder_label(app);
     let menu = if is_plain_dir {
         menu.item(Item::new("manager", t!("plugin.file.open.ariaLabel", app = manager)))
-    } else if inside && verified.is_file {
-        // Inside-workspace files open in the built-in viewer (never OS default-app execution).
+    } else if verified.is_file {
+        // Open uses the same in-app routing as a click, even for files outside the project.
         menu.item(Item::new("open", t!("ui.sessionReview.openFile")))
             .item(Item::new("manager", t!("plugin.file.view.reveal", app = manager)))
-    } else if verified.is_file || verified.is_dir {
-        // Outside-workspace files and bundles offer reveal only — never OS default-app execution.
+    } else if verified.is_dir {
         menu.item(Item::new("manager", t!("plugin.file.view.reveal", app = manager)))
     } else {
         return false;
@@ -578,7 +566,7 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
     let reveal_path = verified.path;
     let open_href = href.to_owned();
     popup::open(app, menu, press, tx, move |app, id, tx| match id {
-        Some("open") if inside => app.open_reply_link(&open_href, tx),
+        Some("open") => app.open_reply_link(&open_href, tx),
         Some("manager") if is_plain_dir && app.can_open_in() => app.open_in_at(crate::open_in::FINDER, &reveal_path),
         Some("manager") => crate::open_in::reveal_abs(app, reveal_path),
         _ => {}

@@ -67,7 +67,7 @@ fn normalize_outside_candidate(
     } else {
         home
     };
-    let Link::Outside { path } = classify(path_part, "", dir, effective_home) else {
+    let Link::Outside { path, .. } = classify(path_part, "", dir, effective_home) else {
         return None;
     };
     if let Some(p) = phys

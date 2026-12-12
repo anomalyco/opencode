@@ -64,7 +64,12 @@ pub fn label(href: &str, base: &str, dir: &str, home: &str, bare: Option<&[Strin
         Link::Inside { path, .. } if is_bare_word(&path) && bare.is_some_and(|b| !b.contains(&path)) => {
             opencode_i18n::t!("rune.files.link.nowhere").to_owned()
         }
-        Link::Inside { path, lines, heading } => {
+        Link::Inside { path, lines, heading } | Link::Outside { path, lines, heading } => {
+            let path = if path != home && opencode_kit::path::is_absolute(&path) {
+                opencode_kit::path::tilde(&path, home)
+            } else {
+                path
+            };
             let at = match (lines, heading) {
                 (Some((a, b)), _) if a == b => format!(":{a}"),
                 (Some((a, b)), _) => format!(":{a}-{b}"),
@@ -73,8 +78,6 @@ pub fn label(href: &str, base: &str, dir: &str, home: &str, bare: Option<&[Strin
             };
             [path.as_str(), at.as_str()].concat()
         }
-        Link::Outside { path } if path != home => opencode_kit::path::tilde(&path, home),
-        Link::Outside { path } => path,
         Link::Skill { path, lines: Some((a, b)) } | Link::Machine { path, lines: Some((a, b)) } if a == b => format!("{path}:{a}"),
         Link::Skill { path, lines: Some((a, b)) } | Link::Machine { path, lines: Some((a, b)) } => format!("{path}:{a}-{b}"),
         Link::Skill { path, lines: None } | Link::Machine { path, lines: None } => path,

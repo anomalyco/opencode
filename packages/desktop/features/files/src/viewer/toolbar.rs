@@ -393,9 +393,7 @@ fn artifact_menu(host: &dyn FilesHost, path: &str, source: bool, previewable: bo
         };
         menu = menu.item(Item::new("mode", label));
     }
-    // A file outside the session's folder (`links::open_outside_file`) can be shown in the file
-    // manager where the server shares this machine's files, and nothing else: no app opens it
-    // and the browser pane does not take it.
+    // Workspace previews take relative paths only.
     let outside = crate::data::is_outside(path);
     if !outside && host.opens_as_page(path) {
         menu = menu.item(Item::new("open-browser", opencode_i18n::t!("plugin.file.view.openInBrowser")));

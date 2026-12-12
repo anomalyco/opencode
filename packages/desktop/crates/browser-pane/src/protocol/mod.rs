@@ -151,11 +151,26 @@ pub enum PreviewKindTag {
     Artifact,
 }
 
+/// The host authorizes every server-backed read, including requests for page resources.
+/// The engine has no disk access for either scope and uses the same remote wire format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteScope {
+    #[default]
+    Document,
+    Workspace,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PreviewSpec {
     Local { root: String, document: String },
-    Remote { root: String, session_prefix: String, document: String },
+    Remote {
+        root: String,
+        session_prefix: String,
+        document: String,
+        #[serde(skip)]
+        scope: RemoteScope,
+    },
     Artifact { artifact_id: String, path: String },
 }
 

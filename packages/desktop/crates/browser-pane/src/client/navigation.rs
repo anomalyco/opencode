@@ -6,7 +6,7 @@ use crate::address::resolve_address;
 use crate::installer::EngineStatus;
 #[cfg(feature = "engine")]
 use crate::machine::{EngineEffect, EngineEvent};
-use crate::protocol::{ContextKind, HostMsg, PickedElement, PreviewSpec};
+use crate::protocol::{ContextKind, HostMsg, PickedElement, PreviewSpec, RemoteScope};
 
 use super::BrowserHost;
 
@@ -538,8 +538,13 @@ impl BrowserHost {
                 if engine_preview {
                     ("about:blank".into(), Some(spec))
                 } else {
-                    if let PreviewSpec::Local { document, .. } = spec {
-                        self.unsupported_local_previews.push((tab_id, document));
+                    match spec {
+                        PreviewSpec::Local { document, .. } => self.unsupported_local_previews.push((tab_id, document)),
+                        PreviewSpec::Remote { root, document, scope: RemoteScope::Document, .. } => {
+                            // Files needs the absolute path, not a same-named workspace file.
+                            self.unsupported_local_previews.push((tab_id, format!("{root}/{document}")));
+                        }
+                        _ => {}
                     }
                     t.abort_pending_open("browser.preview.unsupported");
                     skip_open = true;

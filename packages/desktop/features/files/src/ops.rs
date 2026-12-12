@@ -341,8 +341,8 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
             // workspace directory (`packages/app/src/workspaces/files/model.tsx`), so fall back to
             // `directory` (matching `boot.rs`'s markdown image fetch); `video::source` still enforces
             // strict `browser_policy::verify_within_root` (`O_NOFOLLOW`/non-reparse, local fixed
-            // drive, existing regular file strictly inside `video_dir`), so refused symlink/junction,
-            // UNC/autofs, and missing paths remain rejected.
+            // drive) for relative paths and verifies absolute files directly. Symlink/junction,
+            // UNC/autofs and missing paths remain rejected.
             let video_dir = if server.is_local() {
                 host.session_physical_directory(session_id).unwrap_or_else(|| directory.clone())
             } else {
@@ -597,8 +597,7 @@ fn open_workspace_file_in_viewer(
     }
     ensure_file_loaded(host, sid, path);
     watch::watch(host, sid, path);
-    // A file outside the session's folder (`links::open_outside_file`), and a skill's virtual
-    // file, is not in its tree.
+    // Absolute paths and virtual files have no row in the session's tree.
     let outside = crate::data::is_outside(path);
     let ws = host.files_mut().sessions.entry(sid.to_owned()).or_default();
     ws.narrow = ws.narrow.step(narrow::NarrowFilesEvent::Opened);

@@ -7,7 +7,7 @@
 //! | `https:`, `mailto:`, `opencode-rune:`, any scheme but `file:` | The browser or the app that owns it (live runs only) |
 //! | `docs/plan.md`, `./x.md`, `../x.md`, `/abs/in/folder`, `~/…`, `file://…` | The file's tab, at `#L12`, `#L12-L20`, `:12` or `:12-20`; a `#heading` scrolls a rendered file to it |
 //! | An HTML file in the session's folder, on the app's own server with the browser on and the window wide | A page in the browser pane (`fileOrPage`, [`FilesHost::opens_as_page`]) |
-//! | A file outside the session's folder | Revealed in the file manager on a local fixed drive (never executed; UNC/device paths refused before touching disk) |
+//! | A file outside the session's folder | The usual viewer, with a single-document browser preview for HTML (UNC/device paths refused) |
 //! | `skill://<id>/<file>`, a skill's virtual file | The file's tab, read through the server, at `:12` or `:12-20` |
 //! | `lnx:/home/kit/a.md`, `win:C:\a.png`, a machine's file (`opencode_kit::machine_path`) | The file's tab, read through the server's machine route, at `#L12`, `:12` or `:12-20` |
 //! | A file that isn't there | A toast naming it |
@@ -29,7 +29,7 @@ use file::open_file_link;
 pub(crate) use file::finish_file_link;
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
-use reveal::{open_outside_file, reveal_reply_file};
+use reveal::reveal_reply_file;
 pub use reveal::reveal_outside_file;
 
 /// Where a link goes.
@@ -42,7 +42,7 @@ pub enum Link {
     /// A file in the session's folder, relative to it.
     Inside { path: String, lines: Option<(u32, u32)>, heading: Option<String> },
     /// A file outside the session's folder, absolute (or as written, when there's no folder).
-    Outside { path: String },
+    Outside { path: String, lines: Option<(u32, u32)>, heading: Option<String> },
     /// A skill's virtual file, `skill://<id>/<file>` (`data::is_virtual_skill`): read through
     /// the server and shown in the viewer as any file (official
     /// `gui-plugins/src/file/resolve-link.ts:27-29`, `:109-120`).
@@ -117,6 +117,9 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         if rest.is_empty() { base.to_owned() } else { [base, "/", rest].concat() }
     } else if is_absolute(&path) {
         path
+    } else if is_absolute(base) {
+        // Links in a document outside the project start in that document's own folder.
+        opencode_kit::path::absolute(base, &path)
     } else {
         let base = base.trim_matches('/');
         let rel = if base.is_empty() { path } else { [base, "/", path.as_str()].concat() };
@@ -127,11 +130,11 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
     if !dir.is_empty() {
         return match data::relative_path(&norm, dir) {
             Some(path) => Link::Inside { path, lines, heading },
-            None => Link::Outside { path: norm },
+            None => Link::Outside { path: norm, lines, heading },
         };
     }
     if abs || norm.starts_with("../") || norm == ".." {
-        return Link::Outside { path: norm };
+        return Link::Outside { path: norm, lines, heading };
     }
     Link::Inside { path: norm, lines, heading }
 }
@@ -222,7 +225,7 @@ pub fn click_reply_link(host: &mut dyn FilesHost, href: &str, click: ReplyFileCl
             let abs = opencode_kit::path::absolute(&root, &path);
             reveal_outside_file(host, &abs);
         }
-        Link::Outside { path } if !is_file_uri => reveal_outside_file(host, &path),
+        Link::Outside { path, .. } if !is_file_uri => reveal_outside_file(host, &path),
         Link::Inside { .. } | Link::Outside { .. } | Link::Skill { .. } | Link::Machine { .. } => {
             host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
         }
@@ -295,9 +298,19 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
             host.open_workspace_preview(sid, &path, tx);
         }
         Link::Inside { path, lines, heading } => open_file_link(host, sid, &path, lines, heading, tx),
-        // Never hand a file outside the workspace to the OS shell (`ours.md` §4): it opens in
-        // the viewer, a raw `file://` URL too.
-        Link::Outside { path } => open_outside_file(host, sid, &path, tx),
+        Link::Outside { path, lines, heading } => {
+            let drive = path.as_bytes().get(1) == Some(&b':');
+            if !is_absolute(&path) || browser_policy::is_unc_or_device_path_for(&path, drive) {
+                host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path);
+                return;
+            }
+            // packages/gui-plugins/src/file/renderer.tsx rejects even readable temp reports.
+            // Preview just the clicked document; a line reference always goes to source.
+            if lines.is_none() && !data::is_virtual(&path) && host.try_open_outside_html(sid, &path, tx) {
+                return;
+            }
+            open_file_link(host, sid, &path, lines, heading, tx);
+        }
         Link::Skill { path, lines } | Link::Machine { path, lines } => open_file_link(host, sid, &path, lines, None, tx),
     }
 }

@@ -245,7 +245,7 @@ fn video_mut<'a>(host: &'a mut dyn FilesHost, sid: &str, path: &str) -> Option<&
 /// Folds each open video's playback into its overlay, and moves a playing one's time on.
 pub fn poll(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    let loaded_changed = auth::drain(host);
+    let loaded_changed = auth::drain(host, tx);
     #[cfg(target_arch = "wasm32")]
     let loaded_changed = false;
     if host.files().sessions.values().all(|ws| ws.videos.is_empty()) {

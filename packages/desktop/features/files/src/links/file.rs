@@ -5,7 +5,7 @@ use rune::Tx;
 use super::is_bare_word;
 use crate::{FilesHost, LinkOpen, markdown, ops};
 
-/// Opens `path` (in session `sid`'s folder) in the viewer once it's known to exist, at
+/// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
 /// `lines` or `heading`; says so when it doesn't.
 pub(super) fn open_file_link(
     host: &mut dyn FilesHost,

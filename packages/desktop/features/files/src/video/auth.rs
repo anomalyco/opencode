@@ -126,7 +126,7 @@ impl AuthVideoDownloads {
 
 /// Installs every download that landed, or falls back to a plain read when it failed; returns
 /// whether any open video or document changed.
-pub(super) fn drain(host: &mut dyn FilesHost) -> bool {
+pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
     let mut loaded_changed = false;
     while let Some((sid, path, attempt, res)) = host.files().auth_videos.take() {
         let waker = host.files().waker.clone();
@@ -147,7 +147,13 @@ pub(super) fn drain(host: &mut dyn FilesHost) -> bool {
                     let mut doc = wrap.doc(&path, "");
                     doc.set_binary(0);
                     ws.docs.insert(path.clone(), doc);
-                    ws.videos.insert(path, clip);
+                    ws.docs_rev = ws.docs_rev.wrapping_add(1);
+                    // A ticket or download finishes here instead of in poll::land_read.
+                    let link = ws.link_opens.remove(&path);
+                    ws.videos.insert(path.clone(), clip);
+                    if let Some(link) = link {
+                        crate::links::finish_file_link(host, &sid, &path, link, tx);
+                    }
                     loaded_changed = true;
                 }
             }

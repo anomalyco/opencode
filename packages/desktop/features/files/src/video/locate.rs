@@ -37,11 +37,10 @@ pub fn remote_read_request(directory: &str, path: &str) -> (String, String) {
 
 /// Workspace movie source shared by the file viewer and chat; never fetch the entire file, never
 /// embed credentials (`auth_token`) in URLs (`packages/app/src/runtime/server/api.ts:45-56`), and
-/// verify local files stay inside `directory` without symlinks/junctions before handing a local
-/// path to `rune::Player`. On native local servers (or with no server), a rejected path returns
-/// `None` with no fallback to `/api/fs/read/...` so symlinks and junctions cannot bypass
-/// confinement. On password-protected remote servers, returns `None` so callers download media
-/// via `Authorization` headers (`TempMediaFile`) instead.
+/// verify the whole local path before handing it to `rune::Player`. On native local servers
+/// (or with no server), a rejected path returns `None` with no fallback to `/api/fs/read/...`
+/// so symlinks and junctions cannot bypass confinement. On password-protected remote servers,
+/// returns `None` so callers download media via `Authorization` headers (`TempMediaFile`) instead.
 pub fn source(server: Option<&opencode_kit::client::Server>, directory: &str, path: &str) -> Option<String> {
     let stream_url = |s: &opencode_kit::client::Server| {
         let (req, _) = remote_read_request(directory, path);
@@ -59,6 +58,11 @@ pub fn source(server: Option<&opencode_kit::client::Server>, directory: &str, pa
     {
         if let Some(s) = server.filter(|s| !s.is_local()) {
             return stream_url(s);
+        }
+        // As in packages/app/src/workspaces/files/model.tsx, an absolute video names
+        // the file itself. Verify it just like an absolute PDF, without granting a folder.
+        if opencode_kit::path::is_absolute(path) {
+            return browser_policy::verify_local_path(path).ok().filter(|v| v.is_file).map(|v| v.path);
         }
         let candidate = std::path::Path::new(directory).join(path).to_string_lossy().into_owned();
         browser_policy::verify_within_root(&candidate, directory, true)

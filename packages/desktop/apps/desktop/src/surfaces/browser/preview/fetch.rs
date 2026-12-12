@@ -177,7 +177,7 @@ fn dispatch_preview_fetch(
     };
     let (route, max_bytes, prefer_server_mime, mime_hint, is_artifact_entry, is_artifact) =
         match (req.kind, spec) {
-            (PreviewKindTag::Remote, Some(PreviewSpec::Remote { root, document, .. })) => {
+            (PreviewKindTag::Remote, Some(PreviewSpec::Remote { root, document, scope, .. })) => {
                 let is_win = root_is_windows(&root);
                 // `PreviewFetch.path` arrives per-segment percent-encoded from the engine (#281);
                 // decode ONCE to validate and re-encode ONCE so paths are never double-encoded.
@@ -186,6 +186,11 @@ fn dispatch_preview_fetch(
                 else {
                     return reject_head(&responder, req.req_id, 403);
                 };
+                // A click on a report outside the workspace authorizes that file alone.
+                // Never forward sibling requests to the server, even in a shared temp folder.
+                if scope == browser_pane::protocol::RemoteScope::Document && decoded_rel != document {
+                    return reject_head(&responder, req.req_id, 403);
+                }
                 let encoded = encode_rel_path(&decoded_rel);
                 let query = opencode_kit::integration::location_query(Some(&root));
                 (

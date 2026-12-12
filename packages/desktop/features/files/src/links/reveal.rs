@@ -1,10 +1,7 @@
 //! Revealing files in the file manager: a reply's file link when Settings asks for it, and a file
 //! outside the session's folder.
 
-use opencode_kit::path::is_absolute;
-use rune::Tx;
-
-use super::{Link, classify, link_directory, open_file_link};
+use super::{Link, classify, link_directory};
 use crate::FilesHost;
 
 /// [`super::ReplyFileClick::FileManager`]: a reply's file link, in the session's folder or outside it, is
@@ -46,35 +43,12 @@ pub(super) fn reveal_reply_file(host: &mut dyn FilesHost, sid: &str, href: &str)
             reveal_outside_file(host, &opencode_kit::path::absolute(&root, &path));
             true
         }
-        Link::Outside { path } => {
+        Link::Outside { path, .. } => {
             reveal_outside_file(host, &path);
             true
         }
         Link::Web(_) | Link::Heading(_) | Link::Skill { .. } | Link::Machine { .. } => false,
     }
-}
-
-/// A file outside the session's folder opens in the viewer as Desktop's does (`file/renderer.tsx`
-/// `open` -> `openSource`): read through the server with its own folder as the Location, so it
-/// works on a remote server too and nothing is handed to the OS. Refused before the server is
-/// asked anything: a UNC or device path, and one `~` could not expand; an HTML file gets
-/// Desktop's words (`preview.outside`). A video stays with the file manager, where a file
-/// outside the folder plays.
-pub(super) fn open_outside_file(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
-    let drive = path.as_bytes().get(1) == Some(&b':');
-    if !is_absolute(path) || browser_policy::is_unc_or_device_path_for(path, drive) {
-        host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path.to_owned());
-        return;
-    }
-    let ext = path.rsplit_once('.').map_or("", |(_, e)| e);
-    if ["html", "htm"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
-        host.toast_fail(opencode_i18n::t!("plugin.file.preview.outside").to_owned(), String::new());
-        return;
-    }
-    if crate::video::is_video(path) {
-        return reveal_outside_file(host, path);
-    }
-    open_file_link(host, sid, path, None, None, tx);
 }
 
 /// A file outside the session's folder: NEVER executes or opens with the default OS app, and
