@@ -760,6 +760,13 @@ function modalities(values: readonly string[]) {
   return [...new Set(values.map(modality))]
 }
 
+// Audio APIs advertise exact accepted MIME types. Preserve those formats so Core can reject
+// attachments a provider would otherwise reject, while keeping broad "audio" for older catalogs
+// and custom models that do not specify formats.
+function inputModalities(values: readonly string[]) {
+  return [...new Set(values.map((value) => (value.startsWith("audio/") ? value : modality(value))))]
+}
+
 function modelInfo(
   providerID: Provider.ID,
   provider: { readonly packageName: string; readonly baseURL?: string },
@@ -801,7 +808,7 @@ function modelInfo(
     capabilities: {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
-      input: modalities(model.modalities.input),
+      input: inputModalities(model.modalities.input),
       output: modalities(model.modalities.output),
       temperature: model.capabilities.temperature,
     },
