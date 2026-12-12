@@ -37,4 +37,9 @@ export default {
   "web.reset.title": "从服务器重新加载",
   "web.reset.description": "清除已保存的应用副本，并加载服务器上的当前版本",
   "web.reset.action": "从服务器重新加载",
+  "action.unavailable": "更新不可用",
+  "installOnQuit.title": "退出时安装更新",
+  "installOnQuit.description": "退出 OpenCode 时自动安装已下载的更新",
+  "installOnQuit.pendingMac": "本次退出时仍会安装已下载的更新。以后的更新将不再自动安装。",
+  "check.unavailable": "此版本通过 OpenCode 以外的方式更新，例如通过软件包管理器。",
 }
