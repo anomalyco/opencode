@@ -1023,6 +1023,8 @@ export const layer = (options?: Options) =>
 
       const source = options?.url || defaultSource
       const fetch = options?.fetch ?? true
+      const background = fetch && !process.argv.includes("--get-yargs-completions")
+      const scope = yield* Effect.scope
       const useKV = !options?.file
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
@@ -1060,10 +1062,18 @@ export const layer = (options?: Options) =>
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
-        const value = yield* kv.get(key)
-        if (value === undefined) return
+        const value = yield* kv.get(key, { onInvalid: null })
         const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isNone(cached) || cached.value.version !== app.version) {
+        if (Option.isNone(cached)) {
+          const meta = yield* kv.get(metaKey)
+          if (value === undefined && meta === undefined) return
+          yield* evictCache()
+          // Startup refresh may already have trusted this metadata. Repair while serving the bundled snapshot.
+          if (meta !== undefined && background && options?.snapshot !== false)
+            yield* refresh(true).pipe(Effect.forkIn(scope))
+          return
+        }
+        if (cached.value.version !== app.version) {
           yield* evictCache()
           return
         }
@@ -1168,7 +1178,7 @@ export const layer = (options?: Options) =>
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
-      const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+      const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1219,8 +1229,7 @@ export const layer = (options?: Options) =>
           )
       })
 
-      if (fetch && !process.argv.includes("--get-yargs-completions"))
-        yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
       return Service.of({ get, refresh })
     }),
