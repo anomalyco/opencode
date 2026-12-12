@@ -21,7 +21,7 @@ pub struct Migration {
 
 /// `ConfigMigration.run`. `Ok(None)` when there is nothing to migrate.
 pub fn run(file: &Path, config: &Path, state: &Path) -> io::Result<Option<Migration>> {
-    if file.exists() {
+    if file.try_exists()? {
         let text = crate::read_text(file)?;
         let Some(updated) = rewrite(&text) else { return Ok(None) };
         let Some(info) = cli_config::decode_text(&updated) else { return Ok(None) };

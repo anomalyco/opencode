@@ -608,14 +608,15 @@ fn cli_config_files_match_typescript() {
         Scenario {
             name: "broken",
             files: vec![("config/opencode/cli.json", "{ \"theme\": ")],
-            overlay: None,
+            overlay: Some("{\"mouse\":true}"),
             ops: json!([{"get": true}, {"update": [[["mouse"], false]]}]),
         },
         Scenario {
             name: "schema failure",
             files: vec![("config/opencode/cli.json", "{\n  \"mouse\": 1\n}\n")],
             overlay: None,
-            ops: json!([{"get": true}, {"update": [[["theme", "name"], "x"]]}]),
+            // Not even an update that would correct the file is written to it.
+            ops: json!([{"get": true}, {"update": [[["theme", "name"], "x"]]}, {"update": [[["mouse"], true]]}]),
         },
         Scenario {
             name: "overlay",
@@ -799,6 +800,37 @@ fn typescript_waits_for_the_rust_locks() {
     }
     let written: Map<String, Value> = serde_json::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
     assert_eq!(written.get("mouse"), Some(&json!(false)));
+}
+
+/// A reload fails on a `cli.json` it cannot read or decode, so the TUI keeps its config; without a file it is `{}`.
+#[test]
+fn a_reload_fails_on_a_broken_config() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = paths(home.path());
+    fs::create_dir_all(&paths.config).unwrap();
+    let config = CliConfig::with_content(&paths, None);
+    let reload = || config.reload().ok().map(|info| info.to_value());
+    for (text, expected) in [
+        ("{ \"mouse\": false }", Some(json!({ "mouse": false }))),
+        ("{ \"mouse\":", None),
+        ("{ \"mouse\": 1 }", None),
+        ("", None),
+        ("{}", Some(json!({}))),
+    ] {
+        fs::write(config.path(), text).unwrap();
+        assert_eq!(reload(), expected, "{text}");
+    }
+    fs::remove_file(config.path()).unwrap();
+    assert_eq!(reload(), Some(json!({})));
+    // A symlink loop is there but cannot be read: the V1 files are not migrated over it.
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(&paths.state).unwrap();
+        fs::write(paths.state.join("kv.json"), "{ \"animations_enabled\": false }").unwrap();
+        std::os::unix::fs::symlink(config.path(), config.path()).unwrap();
+        assert_eq!(reload(), None);
+        assert!(config.path().is_symlink());
+    }
 }
 
 /// `Global.layer` creates the config directory at startup, so the TS watcher sees a `cli.json` that
