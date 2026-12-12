@@ -381,6 +381,15 @@ export type JobStatus = "running" | "completed" | "error" | "cancelled"
 
 export type JobTime = { started: number; completed?: number }
 
+export type JobProgress = {
+  progress?: number
+  total?: number
+  message?: string
+  phase?: string
+  etaSeconds?: number
+  previews?: Array<string>
+}
+
 export type FormMetadata1 = { [x: string]: any }
 
 export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number | boolean }
@@ -1125,6 +1134,7 @@ export type JobShell = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   shellID: string
   command: string
 }
@@ -1136,6 +1146,7 @@ export type JobSubagent = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   childSessionID: SessionID
   agent: string
   description: string
@@ -1148,6 +1159,7 @@ export type JobImage = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   path: string
   model: string
 }
@@ -1159,6 +1171,7 @@ export type JobVideo = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   path: string
 }
 
@@ -1169,6 +1182,7 @@ export type JobCodeMode = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
 }
 
 export type FormStringField1 = {

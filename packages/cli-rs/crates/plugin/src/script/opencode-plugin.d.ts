@@ -2391,6 +2391,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
   }
 
   export type JobImage = {
@@ -2400,11 +2401,21 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     path: string
     model: string
   }
 
   export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
+
+  export type JobProgress = {
+    progress?: number
+    total?: number
+    message?: string
+    phase?: string
+    etaSeconds?: number
+    previews?: string[]
+  }
 
   export type JobShell = {
     kind: "shell"
@@ -2413,6 +2424,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     shellID: string
     command: string
   }
@@ -2426,6 +2438,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     childSessionID: SessionID
     agent: string
     description: string
@@ -2443,6 +2456,7 @@ declare module "opencode:plugin" {
     status: JobStatus
     title?: string
     time: JobTime
+    progress?: JobProgress
     path: string
   }
 
