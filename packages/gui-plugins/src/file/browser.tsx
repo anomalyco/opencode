@@ -320,7 +320,7 @@ export function SessionFileBrowserTab(props: {
           transition={props.state.transition()}
           side={props.mobile ? undefined : props.state.side()}
           title={<span class="truncate font-[530]">{title()}</span>}
-          actions={openInShown() ? openInButton() : undefined}
+          actions={transferActions()}
           filter={filter()}
           onFilterChange={setFilter}
           onFilterKeyDown={onFilterKeyDown}
