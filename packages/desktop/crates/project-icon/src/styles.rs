@@ -2,7 +2,9 @@
 //! built from the palette's avatar colours, and drawn on the CPU into a rounded tile at the
 //! device size it shows at.
 
-use rune::Color;
+use std::collections::HashMap;
+
+use rune::{Color, Image};
 
 use crate::Palette;
 use crate::pixels::Buf;
@@ -479,4 +481,185 @@ fn quilt(h: u64, x: f32, y: f32) -> f32 {
     let (fx, fy) = (gx.fract(), gy.fract());
     let gap = 0.08;
     if fx < gap || fx > 1.0 - gap || fy < gap || fy > 1.0 - gap { 0.0 } else { 1.0 }
+}
+
+/// Seed identity for a rasterized mark tile in [`crate::Icons::marks`].
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) enum MarkSeed {
+    /// Single-character `Style::Desktop` monogram initial (zero heap allocation on lookup).
+    Initial(char),
+    /// Project name/id seed for procedural styles (`Gradient`, `Mesh`, `Pixel`, ...).
+    Seed(String),
+}
+
+/// Cache key for a rasterized mark tile in [`crate::Icons::marks`].
+#[derive(Hash, PartialEq, Eq)]
+pub(crate) struct MarkKey {
+    pub(crate) seed: MarkSeed,
+    pub(crate) dark: bool,
+    /// Chosen avatar colour (`0..8`) or neutral (`8`).
+    pub(crate) variant: usize,
+    /// Tile interior side in device pixels.
+    pub(crate) px: u32,
+    /// Symmetric shadow apron in device pixels (`canvas = px + 2 * pad_px`).
+    pub(crate) pad_px: u32,
+    /// Canonicalized `size_pt.to_bits()` so `0.5 pt` rims, grain, and shadows never collide.
+    pub(crate) pt_bits: u32,
+    /// Look `(style, saturation_q, grain_q)`.
+    pub(crate) look: (Style, i32, i32),
+    /// 64-bit hash of every palette colour consumed by this tile.
+    pub(crate) palette_hash: u64,
+}
+
+struct MarkEntry {
+    last_used: u64,
+    bytes: usize,
+    image: Image,
+}
+
+/// Bounded LRU cache of rasterized mark tiles (strictly capped by [`crate::MAX_MARKS`] and
+/// [`crate::MAX_MARKS_BYTES`]).
+#[derive(Default)]
+pub(crate) struct Marks {
+    entries: HashMap<MarkKey, MarkEntry>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+fn entry_bytes(img: &Image, canvas_px: u32) -> usize {
+    let base = (canvas_px as usize).saturating_mul(canvas_px as usize).saturating_mul(4);
+    let mip_reserve = base.saturating_add(base / 3).saturating_add(16);
+    img.decoded_bytes().max(mip_reserve)
+}
+
+impl Marks {
+    pub(crate) fn touch(&mut self, key: &MarkKey) -> Option<Image> {
+        let (image, grew) = {
+            let entry = self.entries.get_mut(key)?;
+            self.tick = self.tick.wrapping_add(1);
+            entry.last_used = self.tick;
+            let actual = entry.image.decoded_bytes();
+            let grew = actual > entry.bytes;
+            if grew {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.bytes).saturating_add(actual);
+                entry.bytes = actual;
+            }
+            (entry.image.clone(), grew)
+        };
+        if grew && self.total_bytes > crate::MAX_MARKS_BYTES {
+            self.evict_lru(crate::MAX_MARKS, crate::MAX_MARKS_BYTES * 3 / 4);
+            if self.total_bytes > crate::MAX_MARKS_BYTES {
+                self.entries.clear();
+                self.total_bytes = 0;
+            }
+            self.shrink_excess();
+        }
+        Some(image)
+    }
+
+    pub(crate) fn insert(&mut self, key: MarkKey, image: Image, canvas_px: u32) {
+        let incoming = entry_bytes(&image, canvas_px);
+        if incoming > crate::MAX_MARKS_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+        }
+        if !self.entries.is_empty()
+            && (self.entries.len() >= crate::MAX_MARKS
+                || self.total_bytes.saturating_add(incoming) > crate::MAX_MARKS_BYTES)
+        {
+            let target_len = if self.entries.len() >= crate::MAX_MARKS {
+                crate::MAX_MARKS * 3 / 4
+            } else {
+                self.entries.len()
+            };
+            let byte_goal = if self.total_bytes.saturating_add(incoming) > crate::MAX_MARKS_BYTES {
+                (crate::MAX_MARKS_BYTES * 3 / 4).saturating_sub(incoming)
+            } else {
+                crate::MAX_MARKS_BYTES.saturating_sub(incoming)
+            };
+            self.evict_lru(target_len, byte_goal);
+            if self.entries.len() >= crate::MAX_MARKS
+                || self.total_bytes.saturating_add(incoming) > crate::MAX_MARKS_BYTES
+            {
+                self.entries.clear();
+                self.total_bytes = 0;
+            }
+            self.shrink_excess();
+        }
+        self.tick = self.tick.wrapping_add(1);
+        self.total_bytes = self.total_bytes.saturating_add(incoming);
+        self.entries.insert(key, MarkEntry { last_used: self.tick, bytes: incoming, image });
+    }
+
+    pub(crate) fn trim(&mut self, max_entries: usize, max_bytes: usize) {
+        if self.entries.len() > max_entries || self.total_bytes > max_bytes {
+            self.evict_lru(max_entries, max_bytes);
+        }
+        self.shrink_excess();
+    }
+
+    fn evict_lru(&mut self, max_entries: usize, max_bytes: usize) {
+        let mut ages: Vec<(u64, usize)> = self.entries.values().map(|e| (e.last_used, e.bytes)).collect();
+        ages.sort_unstable_by_key(|&(t, _)| t);
+        let mut rem_len = ages.len();
+        let mut rem_bytes = self.total_bytes;
+        let mut cutoff: Option<u64> = None;
+        for &(t, b) in &ages {
+            if rem_len <= max_entries && rem_bytes <= max_bytes {
+                break;
+            }
+            cutoff = Some(t);
+            rem_len -= 1;
+            rem_bytes = rem_bytes.saturating_sub(b);
+        }
+        if let Some(cut) = cutoff {
+            self.entries.retain(|_, e| e.last_used > cut);
+            self.total_bytes = self.entries.values().map(|e| e.bytes).sum();
+        }
+    }
+
+    fn shrink_excess(&mut self) {
+        if self.entries.capacity() > self.entries.len().saturating_mul(2).saturating_add(32) {
+            self.entries.shrink_to(self.entries.len().max(32));
+        }
+    }
+
+    pub(crate) fn estimated_bytes(&self, add_image: &mut impl FnMut(&Image) -> usize) -> usize {
+        let mut total = self
+            .entries
+            .capacity()
+            .saturating_mul(std::mem::size_of::<MarkKey>() + std::mem::size_of::<MarkEntry>() + 1);
+        for (k, entry) in &self.entries {
+            let seed_bytes = match &k.seed {
+                MarkSeed::Initial(_) => 0,
+                MarkSeed::Seed(s) => s.capacity(),
+            };
+            total = total.saturating_add(seed_bytes).saturating_add(add_image(&entry.image));
+        }
+        total
+    }
+}
+
+fn mix_color(mut h: u64, c: Color) -> u64 {
+    for v in [c.r, c.g, c.b, c.a] {
+        let bits = if v == 0.0 { 0u32 } else { v.to_bits() };
+        h = (h ^ u64::from(bits)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+pub(crate) fn desktop_palette_hash(pal: &Palette, chosen: Option<usize>) -> u64 {
+    let Some(v) = chosen else { return 0 };
+    mix_color(mix_color(0xcbf2_9ce4_8422_2325u64, pal.avatars[v].0), pal.fg)
+}
+
+pub(crate) fn procedural_palette_hash(pal: &Palette, seed: &str, variant: usize) -> u64 {
+    let dir = if hash(seed) >> 8 & 1 == 0 { 1 } else { -1 };
+    let h = mix_color(0xcbf2_9ce4_8422_2325u64, pal.avatars[variant].0);
+    let h = mix_color(h, pal.avatars[variant].1);
+    let h = mix_color(h, pal.avatars[around(variant, dir)].0);
+    let h = mix_color(h, pal.avatars[around(variant, 2 * dir)].0);
+    mix_color(h, pal.fg)
 }

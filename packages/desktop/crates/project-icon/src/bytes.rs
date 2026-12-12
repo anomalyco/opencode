@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError};
 
 use rune::Image;
 
-use super::{AdaptedKey, Found, Icons, MarkKey, Shown};
+use super::{AdaptedKey, Found, Icons, Shown};
 
 impl Icons {
     /// Approximate heap bytes retained by decoded project icons, rasterized tiles, SVG sources,
@@ -19,12 +19,7 @@ impl Icons {
         let mut total = 0usize;
 
         if let Ok(marks) = self.marks.try_borrow() {
-            total = total.saturating_add(
-                marks.capacity().saturating_mul(size_of::<MarkKey>() + size_of::<Image>() + 1),
-            );
-            for (k, img) in marks.iter() {
-                total = total.saturating_add(k.0.capacity()).saturating_add(add_image(img));
-            }
+            total = total.saturating_add(marks.estimated_bytes(&mut add_image));
         }
         if let Ok(adapted) = self.adapted.try_borrow() {
             total = total.saturating_add(

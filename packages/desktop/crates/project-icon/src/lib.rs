@@ -97,7 +97,9 @@ const RECHECK: Duration = Duration::from_secs(120);
 /// Repo icons' pixels per side: 16 pt at 2× is the 32 px mip; the full level covers 32 pt.
 const PX: u32 = 64;
 /// Caps on previously unbounded per-`Icons` render and lookup caches.
-const MAX_MARKS: usize = 256;
+pub(crate) const MAX_MARKS: usize = 256;
+/// Hard decoded-pixel byte budget for [`Icons::marks`] (`2 MiB`), enforced alongside [`MAX_MARKS`].
+pub(crate) const MAX_MARKS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ADAPTED: usize = 64;
 const MAX_VECTORS: usize = 128;
 const MAX_FOUND: usize = 256;
@@ -145,8 +147,7 @@ fn trim_found(found: &mut HashMap<String, Found>, incoming: &str) {
     }
 }
 
-/// Seed, dark, colour, pixels, and look.
-type MarkKey = (String, bool, usize, u32, (Style, i32, i32));
+use styles::{MarkKey, MarkSeed, Marks, desktop_palette_hash, procedural_palette_hash};
 
 /// Content-addressed identity for theme-adapted monochrome icons (`Image::id()` BLAKE3 digest for
 /// rasters, precomputed byte digest for SVGs) so frames never hash pixel buffers.
@@ -165,7 +166,7 @@ pub struct Icons {
     look: Cell<Look>,
     finish: Cell<Finish>,
     inner: RefCell<Option<Inner>>,
-    marks: RefCell<HashMap<MarkKey, Image>>,
+    marks: RefCell<Marks>,
     adapted: RefCell<HashMap<(AdaptedKey, bool), Option<Image>>>,
     vectors: RefCell<HashMap<(u64, u32), Image>>,
     unread: RefCell<unread::Tiles>,
@@ -331,6 +332,14 @@ impl Icons {
     pub fn set_finish(&self, finish: Finish) { self.finish.set(finish); }
     pub fn finish(&self) -> Finish { self.finish.get() }
 
+    /// Trims cold rasterized mark tiles down to a compact warm working set and shrinks excess
+    /// table capacity at rest.
+    pub fn trim_unused(&self) {
+        if let Ok(mut marks) = self.marks.try_borrow_mut() {
+            marks.trim(MAX_MARKS / 4, MAX_MARKS_BYTES / 4);
+        }
+    }
+
     fn scale(&self) -> f32 {
         let s = self.scale.get();
         if s > 0.0 { s } else { 2.0 }
@@ -479,14 +488,85 @@ impl Icons {
         Some(keycap::tile(pal, body, size_pt))
     }
 
+    /// Single-quad pre-baked `Style::Desktop` monogram tile cached in [`Self::marks`].
+    ///
+    /// Collapses the 5-6 live primitives (surface rect + glyph + 2-segment radial dome + gradient
+    /// ring + light-mode drop shadow) into one device-pixel-aligned `Kind::Image` leaf so shrunk
+    /// unread tabs hit Rune's `InlineCutout` fast path and `image_fast` / 1:1 nearest promotion.
+    /// Returns `None` for forced-colors themes, invalid sizes, or while an off-thread decode is
+    /// still pending, falling back cleanly to [`keycap::tile`].
+    fn desktop_monogram(&self, pal: &Palette, ch: char, chosen: Option<usize>, size_pt: f32) -> Option<El> {
+        if pal.forced || !size_pt.is_finite() || size_pt <= 0.0 {
+            return None;
+        }
+        let scale = self.scale();
+        let px = (size_pt * scale).round().clamp(1.0, 1024.0) as u32;
+        let pad_px = keycap::desktop_pad_px(pal.dark, size_pt, scale);
+        let canvas = px.checked_add(pad_px.checked_mul(2)?)?;
+        let variant = chosen.unwrap_or(8);
+        let key = MarkKey {
+            seed: MarkSeed::Initial(ch),
+            dark: pal.dark,
+            variant,
+            px,
+            pad_px,
+            pt_bits: size_pt.to_bits(),
+            look: (Style::Desktop, 0, 0),
+            palette_hash: desktop_palette_hash(pal, chosen),
+        };
+        let img = if let Some(hit) = self.marks.borrow_mut().touch(&key) {
+            hit
+        } else {
+            let rgba = keycap::desktop_rgba(pal, ch, chosen, size_pt, px, pad_px)?;
+            let img = self.rgba_image(canvas, canvas, rgba);
+            self.marks.borrow_mut().insert(key, img.clone(), canvas);
+            img
+        };
+        if !img.is_ready() {
+            return None;
+        }
+        if pad_px == 0 {
+            // `desktop_rgba` already 4x4-supersamples the rounded squircle into alpha; omit GPU
+            // `.radius()` so corners are never double-antialiased.
+            return Some(el().size(size_pt, size_pt).pixels_fit(img.pixels(), SurfaceFit::Fill));
+        }
+        // Light mode bakes the soft `lift` drop shadow into a symmetric `pad_px` apron centred in
+        // the `size_pt × size_pt` box so layout stays exact without fractional-scale drift while
+        // emitting one `Kind::Image` leaf (`InlineCutout` + 1:1 texel alignment).
+        let canvas_pt = canvas as f32 / scale;
+        let offset_pt = (size_pt - canvas_pt) * 0.5;
+        Some(
+            el().size(size_pt, size_pt).child(
+                el().key("tile")
+                    .absolute(offset_pt, offset_pt)
+                    .size(canvas_pt, canvas_pt)
+                    .pixels_fit(img.pixels(), SurfaceFit::Fill),
+            ),
+        )
+    }
+
     /// A procedural mark's tile before its letter: one image per seed, look, colour and size
     /// (the flat avatar colour until it's ready).
     fn face(&self, pal: &Palette, seed: &str, variant: usize, look: Look, size_pt: f32) -> El {
         let px = self.pixel_size(size_pt);
-        let key = (seed.to_owned(), pal.dark, variant, px, look.key());
-        let img = cached_or(&self.marks, MAX_MARKS, key, || {
-            self.rgba_image(px, px, styles::draw(pal, seed, variant, &look, size_pt, px))
-        });
+        let pt_bits = if size_pt == 0.0 { 0 } else { size_pt.to_bits() };
+        let key = MarkKey {
+            seed: MarkSeed::Seed(seed.to_owned()),
+            dark: pal.dark,
+            variant,
+            px,
+            pad_px: 0,
+            pt_bits,
+            look: look.key(),
+            palette_hash: procedural_palette_hash(pal, seed, variant),
+        };
+        let img = if let Some(hit) = self.marks.borrow_mut().touch(&key) {
+            hit
+        } else {
+            let img = self.rgba_image(px, px, styles::draw(pal, seed, variant, &look, size_pt, px));
+            self.marks.borrow_mut().insert(key, img.clone(), px);
+            img
+        };
         let radius = size_pt * styles::RADIUS;
         if img.is_ready() {
             return el().size(size_pt, size_pt).radius(radius).pixels_fit(img.pixels(), SurfaceFit::Fill);
@@ -508,7 +588,14 @@ impl Icons {
             if let Some(num) = held {
                 return keycap::shortcut(pal, num, size_pt);
             }
-            return keycap::tile(pal, keycap::Body::Letter(desktop_initial(&project, seed), chosen.filter(|&v| v < 8)), size_pt);
+            let first = desktop_first_char(&project, seed);
+            let chosen_idx = chosen.filter(|&v| v < 8);
+            if let Some(ch) = keycap::desktop_monogram_char(first)
+                && let Some(baked) = self.desktop_monogram(pal, ch, chosen_idx, size_pt)
+            {
+                return baked;
+            }
+            return keycap::tile(pal, keycap::Body::Letter(initial_letter(first), chosen_idx), size_pt);
         }
         let variant = chosen.unwrap_or((styles::hash(seed) % 8) as usize);
         let tile = self.face(pal, seed, variant, look, size_pt);
@@ -547,9 +634,9 @@ fn swap(pal: &Palette, tile: El, content: Vec<El>, held: Option<&str>, label_bg:
 }
 fn initial_letter(first: Option<char>) -> String { first.map_or_else(|| "?".to_owned(), |c| c.to_uppercase().to_string()) }
 
-fn desktop_initial(project: &Project, seed: &str) -> String {
+fn desktop_first_char(project: &Project, seed: &str) -> Option<char> {
     let source = if project.name.is_empty() { opencode_kit::path::basename(project.directory) } else { project.name };
-    initial_letter(source.chars().next().or_else(|| seed.chars().next()))
+    source.chars().next().or_else(|| seed.chars().next())
 }
 
 /// Records what the lookup found for `dir`; true when what its tile shows changed.
