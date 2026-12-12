@@ -794,12 +794,34 @@ function jsonObject(input: Record<string, unknown>) {
   return Object.fromEntries(Object.entries(input).map(([key, value]) => [key, jsonValue(value)]))
 }
 
+const MAX_PLAIN_JSON_DEPTH = 32
+
+function isPlainJson(value: unknown, depth: number): value is JSONValue {
+  if (value === null) return true
+  if (typeof value === "string" || typeof value === "boolean") return true
+  if (typeof value === "number") return Number.isFinite(value) && !Object.is(value, -0)
+  if (typeof value !== "object" || depth > MAX_PLAIN_JSON_DEPTH) return false
+  if ("toJSON" in value && typeof value.toJSON === "function") return false
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (!isPlainJson(value[i], depth + 1)) return false
+    }
+    return true
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return false
+  const record = value as Record<string, unknown>
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    if (!isPlainJson(record[key], depth + 1)) return false
+  }
+  return true
+}
+
 function jsonValue(input: unknown): JSONValue {
   try {
+    if (isPlainJson(input, 0)) return input
     const encoded = JSON.stringify(input)
-    return encoded === undefined
-      ? null
-      : (Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))(encoded) as JSONValue)
+    return encoded === undefined ? null : (JSON.parse(encoded) as JSONValue)
   } catch {
     return stringify(input)
   }
