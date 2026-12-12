@@ -70,4 +70,18 @@ describe("toJsonValue", () => {
     const result = toJsonValue({ parts: [big] }) as { parts: string[] }
     expect(result.parts[0]).toBe(big)
   })
+
+  test("reuses large strings in a long list of entries", () => {
+    const content = "x".repeat(100_000)
+    const files = Array.from({ length: 1000 }, (_, i) => ({ path: `file${i}.txt`, content }))
+    const result = toJsonValue({ files }) as { files: { path: string; content: string }[] }
+    expect(result.files).toHaveLength(1000)
+    expect(result.files[999]).toEqual({ path: "file999.txt", content })
+    expect(result.files.every((file) => file.content === content)).toBe(true)
+  })
+
+  test("matches a JSON text round trip for deep nesting", () => {
+    const deep = Array.from({ length: 200 }).reduce<unknown>((inner) => ({ inner, n: undefined }), { leaf: 1 })
+    expect(toJsonValue(deep)).toStrictEqual(roundTrip(deep))
+  })
 })
