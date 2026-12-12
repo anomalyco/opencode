@@ -1,0 +1,470 @@
+---
+title: "图片 API"
+description: "通过控制台推理，使用 OpenAI、Google、xAI 和 OpenRouter 模型生成和编辑图片。"
+---
+
+控制台在各提供商的原生图片 API 上提供图片模型。图片生成不是任务。默认情况下，一次图片请求会返回一条 JSON 响应，其中包含 base64 图片字节。OpenAI 可以用 `stream: true` 流式返回，Google 可以用 `:streamGenerateContent` 流式返回，两者都在同一个响应内结束。视频生成则是任务，因此输出为视频时请先看[视频 API](/console/api/videos)。
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## 认证
+
+以 bearer 令牌的形式发送[个人 API 密钥](/console/api#personal-api-keys)或[服务账号密钥](/console/api#service-accounts)。图片模型属于付费的 OpenCode Models，费用从工作区余额中扣除。Go 订阅或免费层级都不包含这些模型。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google 也接受自家的 `x-goog-api-key` 请求头作为替代。本页的示例对所有提供商都使用 bearer 请求头。
+
+## 模型与端点
+
+[模型目录](/console/models#image-models)列出了当前的图片模型和价格。每个模型只通过一个原生 API 系列提供服务。
+
+| 系列          | 模型                                             | 端点                                                           |
+| ------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| OpenAI Images | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` 和 `/edits`     |
+| Google Gemini | `gemini-nano-banana-2.1`、`gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| xAI Images    | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` 和 `/edits`        |
+| OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+所有路径都以 `https://opencode.ai` 开头。请获取[实时模型列表](/console/api/models#inference-model-lists)。
+
+## 流式返回响应
+
+OpenAI 和 Google 可以把图片响应以 SSE（Server-Sent Events）的形式流式返回。最终图片仍然只计费一次，OpenAI 的部分预览不计费。
+
+OpenAI 需要设置 `stream: true`，还可以设置 `partial_images`，取值为 0 到 3。每个事件携带 base64 字节，完成事件携带用量。
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+编辑则改为流式返回 `image_edit.partial_image` 和 `image_edit.completed`。
+
+Google 则在模型路径上调用 `:streamGenerateContent`。控制台用原生候选数据块回应 SSE 的 `data:` 行。请读取内联数据和最后的 `usageMetadata`。
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+完成事件或 Google 的最后一个数据块还会携带[计费](#billing)一节所述的计费字段。图片数据块的 `inlineData.mimeType` 就是输出格式。
+
+## OpenAI Images
+
+OpenAI 图片模型返回 `b64_json` 字节。控制台从不返回图片 URL，因此请读取 `data[].b64_json`，并按图片所报告的格式解码。
+
+### 生成 OpenAI 图片
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| 字段                 | 必填 | 取值                                                      |
+| -------------------- | ---- | --------------------------------------------------------- |
+| `model`              | 是   | 目录中的 OpenAI 图片模型，例如 `gpt-image-2.5-sunburst`。 |
+| `prompt`             | 是   | 非空的图片描述。                                          |
+| `n`                  | 否   | 正整数。OpenAI 模型通常每次请求返回一张图片。             |
+| `size`               | 否   | `auto`，或 `1024x1024` 这样的精确 `WIDTHxHEIGHT`。        |
+| `quality`            | 否   | `auto`、`low`、`medium` 或 `high`。                       |
+| `background`         | 否   | `auto`、`opaque` 或 `transparent`。                       |
+| `output_format`      | 否   | `png`、`jpeg` 或 `webp`。                                 |
+| `output_compression` | 否   | 所选输出格式的压缩级别。                                  |
+| `moderation`         | 否   | `auto` 或 `low`。                                         |
+
+`response_format` 可选，且只接受 `"b64_json"`。请求 `"url"` 会被拒绝。
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+响应会报告实际渲染的尺寸和格式；当 `auto` 提供默认值时，它们可能与请求不同。
+
+### 编辑 OpenAI 图片
+
+编辑以 multipart 表单数据上传源图片。在 `image[]` 中发送 1 到 16 张参考图，`mask` 中最多放一个可选的 PNG 蒙版。
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+每张参考图必须是 PNG、JPEG 或 WebP。整个 multipart 请求（含开销）不得超过 20 MiB。蒙版必须是小于 4 MiB 的 PNG，且至少需要一张参考图。响应与生成时的 JSON 主体相同。
+
+## Google Gemini
+
+Google 图片模型使用 Gemini 原生的 `generateContent` 请求和响应。控制台把原生请求体发给 Google，并返回原生候选结果，其中的图片是内联 base64 part。
+
+### 生成 Gemini 图片
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| 字段                                            | 必填 | 取值                                                    |
+| ----------------------------------------------- | ---- | ------------------------------------------------------- |
+| `contents`                                      | 是   | 非空的 Gemini 内容对象数组。                            |
+| `contents[].parts[].text`                       | 是   | 提示词文本。                                            |
+| `generationConfig.responseModalities`           | 否   | 包含 `"IMAGE"`，让模型返回图片。                        |
+| `generationConfig.imageConfig.aspectRatio`      | 否   | 比例，例如 `"1:1"`、`"16:9"` 或 `"9:16"`。              |
+| `generationConfig.imageConfig.imageSize`        | 否   | 尺寸档位，例如 `"1K"` 或 `"2K"`。                       |
+| `generationConfig.seed`                         | 否   | 用于可重复结果的种子。                                  |
+| `generationConfig.thinkingConfig.thinkingLevel` | 否   | 在模型支持时可用 `MINIMAL`、`LOW`、`MEDIUM` 或 `HIGH`。 |
+
+Gemini 图片模型通常每次请求返回一张图片，但控制台会对每张返回的图片计费，因此请读取每个候选和非思考的内联 part。`n` 不是 Gemini 字段；需要另一张图片时请再发一次请求。
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+请从 `candidates[].content.parts[].inlineData` 读取每张最终图片 part。标记为 `thought: true` 的 part 是预览草稿，不是最终图片。非 `STOP` 的结束原因可能不带图片，而是给出文本说明。
+
+### 编辑 Gemini 图片
+
+把源图片作为 `inlineData` part 放在提示词旁边。数据是 base64，不是 data URL。将这段 JSON 以 POST 发送到 `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent`，并带上同一个 bearer 请求头。
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+响应的原生候选结构与生成时相同。
+
+## xAI Images
+
+无论请求的输出格式是什么，xAI 模型都返回带 base64 行的 JSON。控制台把 `response_format` 固定为 `b64_json`，因此无法获得 URL 响应。
+
+### 生成 xAI 图片
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| 字段           | 必填 | 取值                                                              |
+| -------------- | ---- | ----------------------------------------------------------------- |
+| `model`        | 是   | 目录中的 xAI 图片模型。                                           |
+| `prompt`       | 是   | 非空的图片描述。                                                  |
+| `n`            | 否   | 1 到 10 张图片。                                                  |
+| `aspect_ratio` | 否   | xAI 比例，例如 `"1:1"`、`"16:9"`、`"9:16"`、`"3:2"` 或 `"auto"`。 |
+| `resolution`   | 否   | `1k`、`1.5k` 或 `2k`。                                            |
+| `quality`      | 否   | `low`、`medium` 或 `auto`。                                       |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+xAI 可能因内容审核而扣下图片。被扣下的行带有 `respect_moderation: false`，且没有字节。只有实际交付的行才计费。`cost_in_usd_ticks` 是 xAI 自己报告的扣费元数据，不是控制台收取的金额；`cost` 和 `opencode` 字段才是控制台的计费字段。
+
+### 编辑 xAI 图片
+
+xAI 编辑使用 JSON 请求体。在 `image` 中发送一张参考图，或在 `images` 中发送多张。参考图是公开的 HTTPS URL 或 base64 data URL。
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+一次编辑接受 1 到 5 张参考图。`file_id` 形式的引用会被拒绝；请改用 URL 或 data URL。响应与生成时相同。
+
+## OpenRouter Images
+
+OpenRouter 图片 API 生成 Seedream 图片，并以内联的 base64 行返回。原生路径是 OpenRouter 基础 URL 上的 `/images`。控制台还提供兼容 OpenAI 的 `/images/generations` 路径，请求体相同。
+
+### 生成 Seedream 图片
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| 字段               | 必填 | 取值                                                                      |
+| ------------------ | ---- | ------------------------------------------------------------------------- |
+| `model`            | 是   | `seedream-5.5`。                                                          |
+| `prompt`           | 否   | 提示词，或至少一个 `input_references` 项。                                |
+| `input_references` | 否   | 最多 10 个 `{ "type": "image_url", "image_url": { "url": "..." } }` 项。  |
+| `resolution`       | 否   | `1K`、`1.5K` 或 `2K`。                                                    |
+| `aspect_ratio`     | 否   | OpenRouter 或 Seed 的比例，例如 `"1:1"`、`"16:9"`、`"9:16"` 或 `"auto"`。 |
+| `output_format`    | 否   | `png` 或 `jpeg`。                                                         |
+| `background`       | 否   | `auto`、`transparent` 或 `opaque`。                                       |
+| `n`                | 否   | 必须为 `1`。                                                              |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+带参考图就属于编辑，因此请在同一端点上用 `input_references` 发送。将这段 JSON 以 POST 发送到 `https://opencode.ai/inference/openrouter/api/v1/images`，并带上同一个 bearer 请求头。
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### 将 Seedream 图片拆分为图层
+
+Seedream 可以返回图层拆分结果。它需要且只需要一张输入参考图，`n` 设为 1 或省略，以及必填的 `max_images`，取值为 2 到 16。请省略 `background`，图层拆分不接受该字段。将这段 JSON 以 POST 发送到 `https://opencode.ai/inference/openrouter/api/v1/images`，并带上同一个 bearer 请求头。
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+每一行返回结果都包含 `b64_json`、`media_type`，以及包含 `z_index`、`name` 和 `background` 的 `layer` 对象。`z_index` 为 0 的是基础图像，之后的索引是前景图层。提供商返回这些信息时，图层还可能带有 `bounding_box`、`description` 和 `text_recognition`。
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+每个返回的图层都按一张图片计费。
+
+## 计费
+
+图片模型按完成的图片或图片 token 计费。OpenAI、xAI 和 OpenRouter 的计费字段在 `usage` 中，Gemini 在 `usageMetadata` 中。`opencode.tokens` 与同一响应中的 token 数量一致。OpenAI 会把每张图片的费用加到输入和输出 token 费用上；xAI 的示例不报告 token 数，因此其计数为零。token 数和金额仅作示例。请参阅[费用](/console/api/inference#cost)。
+
+## 错误
+
+缺少凭据时返回 `401`。OpenAI、xAI 和 OpenRouter 使用 OpenAI 风格的错误信封。
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+Google 使用自己的信封。
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| 状态码 | 含义                                             |
+| ------ | ------------------------------------------------ |
+| `400`  | 请求体或某个选项无效，或者模型不支持该请求。     |
+| `401`  | API 密钥缺失、无效或已过期。                     |
+| `402`  | 工作区余额不足以支付该请求。                     |
+| `403`  | 该密钥或工作区无法使用该模型，或被内容策略拦截。 |
+| `410`  | 模型已弃用。                                     |
+| `413`  | 请求体或编辑上传过大。                           |
+| `429`  | 请求超出了速率或用量限制。                       |
+| `502`  | 提供商失败，或没有返回可用的图片。               |
+| `503`  | 图片生成暂时不可用。                             |
+| `504`  | 上游图片请求超时。                               |
+
+失败的图片不会计费。控制台不存储生成的图片；请保留响应中的 base64 字节。
+
+## 相关
+
+- [Batch API](/console/api/batches#generate-images) 以批量价格，用支持批量的图片模型按提示词生成图片。
+- [`generate_image`](/tools#image-generate) 在 OpenCode 会话中使用图片模型。
+- [视频 API](/console/api/videos) 创建异步视频任务。

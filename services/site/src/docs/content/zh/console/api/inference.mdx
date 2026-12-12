@@ -3,7 +3,7 @@ title: "推理 API"
 description: "通过控制台推理服务，使用一个认证请求头调用兼容 OpenAI、Anthropic 和 Gemini 的模型。"
 ---
 
-控制台推理服务在 `https://opencode.ai/inference` 下提供兼容 OpenAI、Anthropic 和 Gemini 的 API。请根据模型所属的 API 系列，向对应的端点发送 JSON `POST` 请求。
+控制台推理服务在 `https://opencode.ai/inference` 下提供兼容 OpenAI、Anthropic 和 Gemini 的 API。对于文本模型，请向与模型 API 系列匹配的端点发送 JSON `POST` 请求，或使用 [AI SDK](/console/api/ai-sdk) 提供商。需要保持连接时请用 [Responses WebSocket](/console/api/responses-websocket)，需要生成媒体时请用 [图片](/console/api/images) 和 [视频](/console/api/videos) API。
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -25,17 +25,20 @@ Authorization: Bearer <token>
 
 ## 端点
 
-| API                     | 路径                                                      |
-| ----------------------- | --------------------------------------------------------- |
+| API                            | 端点                                                      |
+| ------------------------------ | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket     | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One（决策）  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [图片](/console/api/images) | 各提供商的原生 API |
+| [视频](/console/api/videos) | 各提供商的原生 API |
 
-每个模型只通过一个 API 系列提供服务。请参阅[模型端点](/console/models#endpoints)表格，或获取实时列表：
+每个文本模型只通过一个 API 系列提供服务。图片和视频则使用各提供商的原生 API。请参阅[模型端点](/console/models#endpoints)表格，或获取实时列表：
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -70,6 +73,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+要在多轮之间保持一条连接打开，请使用 [Responses WebSocket](/console/api/responses-websocket)。
 
 ### Anthropic Messages
 
@@ -132,6 +137,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 
 [Go](/console/go#endpoints) 会在 `/inference/go` 下的相同路径上提供其包含的决策和嵌入模型。
 
+要以折扣价发送大量 Messages、Chat Completions、Responses、Embeddings 或图片生成请求，并稍后再读取结果，请使用 [Batch API](/console/api/batches)。
+
 ## 费用
 
 每个响应都会在 API 本身返回的用量之外，报告该请求向你收取的费用：OpenAI 和 Anthropic 在 `usage` 中，Gemini 在 `usageMetadata` 中。流式响应会在携带最终用量的事件中报告费用：使用 `stream_options.include_usage` 的 Chat Completions 在最后的用量数据块中，Responses 在 `response.completed` 中，Messages 在 `message_delta` 中，Gemini 在最后一个数据块中。
@@ -158,4 +165,4 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 | `opencode.allowance`      | 仅限 Go：该请求计入[用量限额](/console/go#usage-limits)的金额，以套餐每月限额的美元数表示。 |
 | `opencode.tokens`         | 向你计费的 token。`input` 不含缓存读取和写入；`output` 包含 `reasoning`。                      |
 
-图片生成会在响应上报告这些字段，流式响应中则会在每张完成的图片上报告，并附上截至目前产生的费用。费用在响应结束时即已确定，早于余额或 Go 用量的更新。如果请求期间余额或 Go 限额耗尽，实际收取的金额可能少于报告值，但绝不会更多。
+[图片 API](/console/api/images) 会在响应上报告这些字段，流式响应中则会在每张完成的图片上报告，并附上截至目前产生的费用。费用在响应结束时即已确定，早于余额或 Go 用量的更新。如果请求期间余额或 Go 限额耗尽，实际收取的金额可能少于报告值，但绝不会更多。

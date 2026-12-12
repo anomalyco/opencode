@@ -1,0 +1,487 @@
+---
+title: "동영상 API"
+description: "xAI, OpenRouter, Google 모델로 Console 추론에서 비동기 동영상 작업을 생성하고 폴링하고 다운로드하세요."
+---
+
+동영상 생성은 비동기 작업입니다. 생성 요청은 작업 ID를 즉시 반환하고, 동영상은 제공자가 작업을 마친 뒤 나중 폴링에서 도착합니다. 생성 요청은 동영상 바이트를 반환하지 않습니다. [이미지 API](/console/api/images)는 대신 한 번의 요청으로 응답합니다.
+
+예제는 OpenCode Models의 유료 모델을 사용합니다. 동영상 작업은 워크스페이스 잔액에서 요금이 청구됩니다. 예제에 나오는 모델 JSON 값은 설명을 위한 예시입니다. [모델 카탈로그](/console/models#video-models)에는 xAI 동영상 모델과 가격이 나와 있습니다. [실시간 모델 목록](/console/api/models#inference-model-lists)은 모든 동영상 모델과 각 모델의 `api` 항목을 반환합니다.
+
+## 인증
+
+[개인 API 키](/console/api#personal-api-keys) 또는 [서비스 계정 키](/console/api#service-accounts)를 베어러 토큰으로 보내세요.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google은 `x-goog-api-key`도 받습니다. 예제는 모든 제공자에 베어러 헤더를 사용합니다.
+
+## 엔드포인트
+
+모든 경로는 `https://opencode.ai/inference`로 시작합니다. 아래 제공자 섹션에는 각 모델과 요청 예제가 나옵니다.
+
+| 계열       | 생성                               | 폴링                                   |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google은 `POST /google/v1beta/interactions/{id}/cancel`에서 실행 중인 상호작용을 취소합니다. Console에는 xAI나 OpenRouter 작업을 취소하거나 삭제하는 엔드포인트가 없습니다.
+
+모델은 xAI의 `grok-imagine-video-1.5`, `grok-imagine-video-1.5-lite`, OpenRouter의 `seedance-2.5`, `seedance-2.5-flash`, `veo-3.1`, `veo-3.1-fast`, Google의 `gemini-omni-1.2-flash`입니다. [실시간 모델 목록](/console/api/models#inference-model-lists)은 각 모델의 `api` 항목과 함께 현재 모델 집합을 반환합니다.
+
+## 작업 수명 주기
+
+1. 모델, 프롬프트, 필요한 프레임이나 참조를 담아 생성 요청을 보냅니다.
+2. 반환된 작업 ID를 보관하고 상태가 종료 상태가 될 때까지 폴링합니다.
+3. 종료 응답에서 동영상을 읽습니다. xAI와 OpenRouter는 다운로드 URL을 반환하고 Google은 인라인 base64를 반환합니다.
+
+몇 초마다 폴링하세요. 게이트웨이는 24시간이 지났는데도 활성 상태인 작업의 추적을 중단하고 실패로 보고하며 요금을 청구하지 않습니다. 이후 폴링은 실패 상태와 `task_stale` 사유를 담은 `200`을 반환합니다. xAI와 OpenRouter 작업은 취소 엔드포인트가 없으므로 업스트림에서 계속 실행될 수 있습니다. 실패, 취소, 만료된 작업도 요금이 청구되지 않습니다.
+
+게이트웨이는 생성 후 7일 동안 작업 기록을 보관하며, Google Omni 상호작용은 55일 동안 보관합니다. 그 이후의 폴링은 `404`를 반환합니다.
+
+| 계열       | 활성 상태                | 종료 상태                                                           |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action`은 더 이상 권장되지 않으며 게이트웨이는 이를 완료로 처리합니다. 게이트웨이의 24시간 중단은 `expired` 상태가 아닙니다. xAI는 `error.code: "task_stale"`을 유지하고, OpenRouter는 `error`에 메시지를 반환하며, Google은 코드가 `api_error`로 투영되고 메시지가 `Upstream request failed: [task_stale] Video task did not finish within 24 hours`인 `errors[]` 항목을 반환합니다.
+
+## xAI
+
+xAI의 Grok Imagine API는 작업을 실행하고 작업이 `done`에 도달할 때까지 진행률을 보고합니다. Console에는 xAI 작업을 취소하거나 삭제하는 엔드포인트가 없으므로 실행 중인 작업은 스스로 끝납니다. 게이트웨이는 24시간 기한에 추적을 중단합니다.
+
+### xAI 작업 생성
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| 필드               | 필수   | 비고                                                                         |
+| ------------------ | ------ | ---------------------------------------------------------------------------- |
+| `model`            | 예     | `grok-imagine-video-1.5` 또는 `grok-imagine-video-1.5-lite`.                 |
+| `prompt`           | 예     | 비어 있지 않은 동영상 설명.                                                  |
+| `image`            | 아니요 | `url`이 있는 객체. 아래 형태 예제를 참고하세요.                              |
+| `last_frame`       | 아니요 | `url`이 있는 객체. 아래 형태 예제를 참고하세요.                              |
+| `reference_images` | 아니요 | `{ "url": "..." }` 객체의 배열.                                              |
+| `reference_audios` | 아니요 | `{ "voice_id": "..." }` 객체의 배열. Grok Imagine Video 1.5에만 해당합니다.  |
+| `duration`         | 아니요 | 최대 15까지의 정수 초. 모델이 지원하지 않는 값은 거부합니다.                 |
+| `aspect_ratio`     | 아니요 | `"16:9"`, `"9:16"`, `"1:1"` 같은 비율.                                       |
+| `resolution`       | 아니요 | `480p`, `720p`, `1080p` 중 하나. 모델이 지원하지 않는 값은 xAI가 거부합니다. |
+| `generate_audio`   | 아니요 | `true` 또는 `false`.                                                         |
+
+생성 요청에서는 이 필드만 허용됩니다. `image`, `last_frame`, 각 `reference_images` 항목은 문자열이 아니라 `url`이 있는 객체입니다. `reference_audios`는 프리셋 `voice_id` 객체를 받으며, `file_id` 참조는 거부됩니다. 알 수 없는 최상위 필드는 거부되고, 모델이 지원하지 않는 duration이나 resolution 값은 작업이 시작되기 전에 오류를 반환합니다.
+
+이미지나 프레임은 `url`이 있는 객체입니다. `reference_images`는 이런 객체의 배열이고, `reference_audios`는 프리셋 음성 객체의 배열입니다.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5는 참조 기반 동영상과 오디오 참조를 지원한다고 문서에 나와 있습니다. Lite의 카탈로그 항목에는 텍스트와 이미지 입력만 있고 오디오는 없습니다.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### xAI 작업 폴링
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+폴링 응답은 별도 봉투 없이 작업 객체 자체입니다. 작업이 실행되는 동안 상태와 진행률을 보고합니다.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+완료된 작업은 동영상 URL과 전달된 초 수를 담습니다. URL에는 만료 시간이 있으므로 즉시 다운로드하거나, 새 URL을 받으려면 다시 폴링하세요.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage`에는 xAI가 보고하는 경우 제공자의 자체 카운트와 비용 필드도 들어 있습니다. `VIDEO_URL`을 `video.url` 값으로 설정하고 다운로드하세요.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+실패한 작업은 `status: "failed"`와 제공자의 코드와 메시지를 담은 오류 객체를 유지합니다.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+취소나 삭제 엔드포인트는 없습니다. 작업은 자체 종료 상태에 도달하거나 게이트웨이가 24시간 기한에 추적을 중단할 때까지 실행됩니다.
+
+## OpenRouter
+
+OpenRouter는 Seedance와 Veo 작업을 실행합니다. 생성 요청은 ID와 상태를 반환하고, 폴링은 작업이 완료될 때까지 작업 상태를 반환합니다. 게이트웨이는 자체 콘텐츠 경로로 출력을 제공하므로 같은 Console 키로 다운로드할 수 있습니다. Console에는 OpenRouter 작업을 취소하거나 삭제하는 엔드포인트가 없으므로 업스트림에서 작업이 `cancelled`로 끝날 수 있습니다.
+
+### OpenRouter 작업 생성
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| 필드               | 필수   | 비고                                                                                                                  |
+| ------------------ | ------ | --------------------------------------------------------------------------------------------------------------------- |
+| `model`            | 예     | 위의 OpenRouter 모델 중 하나.                                                                                         |
+| `prompt`           | 예     | 비어 있지 않은 동영상 설명.                                                                                           |
+| `frame_images`     | 아니요 | 프레임 객체의 배열. 아래 형태 예제를 참고하세요.                                                                      |
+| `input_references` | 아니요 | 이미지, 동영상, 오디오 참조 객체의 배열. 아래를 참고하세요.                                                           |
+| `duration`         | 아니요 | 모델이 지원하는 정수 초. Veo 3.1 모델은 4, 6, 8을 허용하며, 제공자는 지원하지 않는 값을 거부합니다. 기본값은 8입니다. |
+| `aspect_ratio`     | 아니요 | `"16:9"`, `"9:16"` 같은 비율.                                                                                         |
+| `resolution`       | 아니요 | `480p`, `720p`, `1080p`, `4K` 중 하나. 기본값은 720p이며, 모델이 지원하지 않는 값은 제공자가 거부합니다.              |
+| `generate_audio`   | 아니요 | 받기만 하고 무시합니다. 게이트웨이는 항상 `true`를 보냅니다.                                                          |
+| `seed`             | 아니요 | 모델이 받는 시드.                                                                                                     |
+| `provider`         | 아니요 | `provider.options` 아래의 모델 자체 옵션.                                                                             |
+
+`frame_images`는 배열입니다. 각 프레임은 `frame_type`이 `first_frame` 또는 `last_frame`인 이미지 객체입니다. `input_references`는 이미지, 동영상, 오디오 객체의 배열입니다.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+프레임과 이미지 참조는 인라인 데이터나 공개 HTTPS URL일 수 있습니다. 동영상과 오디오 참조는 공개 HTTPS URL이어야 합니다. Veo의 카탈로그 항목에는 텍스트와 이미지 입력이 나와 있고, Seedance는 동영상과 오디오 입력도 나와 있습니다. `callback_url`, `previous_job_id`, `size` 필드는 거부됩니다.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### OpenRouter 작업 폴링
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+실행 중인 작업은 상태를 보고하며, 진행률과 상태 세부 정보를 보고할 수도 있습니다.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+완료된 작업은 `unsigned_urls`에 게이트웨이 콘텐츠 URL을, Unix 초 단위의 만료 시간을 보고합니다. URL 개수는 출력 개수이며, 각 URL에는 자체 `index`가 있습니다.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage`는 청구된 비용과 xAI 예제와 같은 `opencode` 블록을 보고합니다. 같은 키로 출력을 다운로드하세요. 콘텐츠 경로는 작업 요금이 정산될 때까지 `404`를 반환하므로, 폴링이 `usage`를 보고한 뒤에 다시 시도하세요.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+`CONTENT_URL`은 `unsigned_urls` 값 중 하나로 설정하세요.
+
+실패한 작업은 상태와 `error` 문자열을 유지합니다. 안전 필터의 메시지는 `content policy`로 시작합니다.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+취소나 삭제 엔드포인트는 없습니다. 작업은 자체 종료 상태에 도달하거나 게이트웨이가 24시간 기한에 추적을 중단할 때까지 실행됩니다. Console에 취소 엔드포인트가 없어도 OpenRouter에서 `cancelled` 상태가 올 수 있습니다.
+
+## Google Omni
+
+Gemini Omni는 Interactions task API를 사용합니다. 생성은 백그라운드 상호작용을 시작하고, 폴링은 이를 읽으며, 완료된 상호작용은 동영상을 인라인 base64로 담습니다. Omni는 동영상과 함께 오디오를 생성하며, 이 오디오는 별도 필드가 아니라 동영상 출력의 일부입니다. 게이트웨이는 동영상을 인라인 base64로만 전달하며, `response_format.delivery`가 `"uri"`이면 거부합니다. 제공자 URI만 담은 완료 응답은 반환되지 않고 실패합니다.
+
+### Google 상호작용 생성
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| 필드                         | 필수   | 비고                                                                              |
+| ---------------------------- | ------ | --------------------------------------------------------------------------------- |
+| `model`                      | 예     | `gemini-omni-1.2-flash`.                                                          |
+| `input`                      | 예     | 텍스트, 이미지, 동영상 항목의 배열.                                               |
+| `response_format`            | 아니요 | `duration`, `resolution`, `aspect_ratio`를 선택적으로 지정할 수 있는 동영상 형식. |
+| `response_format.duration`   | 아니요 | `"6s"` 같은 duration 문자열.                                                      |
+| `response_format.resolution` | 아니요 | `"720p"` 같은 해상도.                                                             |
+| `generation_config`          | 아니요 | 프레임, 참조, 편집, 확장에 사용하는 `{ "video_config": { "task": "..." } }`.      |
+| `previous_interaction_id`    | 아니요 | 같은 워크스페이스에서 완료된 Omni 상호작용. 이어서 진행할 때 사용합니다.          |
+
+이미지 항목은 `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` 또는 `data` 대신 공개 `uri`를 쓰는 같은 항목입니다. 동영상 항목은 `"type": "video"`와 동영상 MIME 타입을 사용합니다. `data`와 `uri` 중 정확히 하나만 보내세요.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+base64 문자열을 이미지 데이터로 바꾸세요. task 값은 `text_to_video`, `image_to_video`, `reference_to_video`, `edit`, `extend` 다섯 가지입니다. 텍스트만 보내는 생성에서는 task를 생략할 수 있습니다. 입력에 프레임이나 참조가 있거나 동영상을 이어서 만들 때는 지정하세요.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+게이트웨이는 `background: true`와 `store: true`를 강제하며 동영상 작업을 스트리밍하지 않습니다. 두 필드는 직접 보내지 마세요.
+
+### Google 상호작용 폴링
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+폴링은 네이티브 상호작용을 반환합니다. 완료된 상호작용은 `model_output` 단계에 동영상을 담습니다.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+정산된 폴링 응답은 `usage`에 `cost`와 `opencode`를 추가합니다. 동영상 작업에서 `opencode.tokens`는 0이며, 모델 자체 토큰 수는 위에 나옵니다. `steps[].content[].data`를 base64에서 디코딩하고 `mime_type`을 유지하세요.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+실패하거나 미완료된 상호작용은 제공자가 사유를 제공하면 `errors`에 보고합니다. `incomplete` 상호작용은 동영상도 `errors`도 없이 끝날 수 있으므로, 성공으로 처리하기 전에 단계를 읽으세요.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Google 상호작용 취소
+
+실행 중인 상호작용은 POST로 취소합니다. 응답은 빈 객체입니다. 상호작용이 먼저 완료되지 않았다면 이후 폴링은 `cancelled`를 보고합니다. 취소와 경합한 완료가 이기며 요금이 청구됩니다.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+상호작용이 끝난 뒤의 취소는 아무것도 바꾸지 않습니다. 상호작용은 종료 상태의 형태를 유지합니다.
+
+## 오류
+
+키가 없는 생성 요청은 동영상 API의 오류 봉투와 함께 `401`을 반환합니다. 키가 없는 폴링, 취소, 콘텐츠 요청은 작업이 생성된 워크스페이스에 속하므로 알 수 없는 작업으로 처리되어 `404`를 반환합니다.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+알 수 없는 작업, 다른 워크스페이스에 속한 작업, 보존 기간이 지난 기록, 정산 전 콘텐츠 요청은 `404`를 반환합니다.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+API 메시지 텍스트는 `task`를 사용합니다.
+
+| 상태  | 의미                                                                                                   |
+| ----- | ------------------------------------------------------------------------------------------------------ |
+| `400` | 본문이나 옵션, 또는 요청한 duration이나 resolution이 유효하지 않습니다.                                |
+| `401` | 생성 요청에 키가 없거나 API 키가 유효하지 않거나 만료되었습니다.                                       |
+| `402` | 워크스페이스 잔액으로 생성 요청을 처리할 수 없습니다.                                                  |
+| `403` | 콘텐츠 규칙, 규정 준수 요건, 액세스 정책이 요청을 거부했습니다.                                        |
+| `404` | 작업을 알 수 없거나 다른 워크스페이스에 속하며, 기록이 만료되었거나 콘텐츠가 아직 정산되지 않았습니다. |
+| `410` | 모델이 더 이상 권장되지 않습니다.                                                                      |
+| `413` | 요청 본문이 너무 큽니다.                                                                               |
+| `426` | 요청에 요금제 업그레이드가 필요합니다.                                                                 |
+| `429` | 요청 한도나 사용 한도를 초과했습니다.                                                                  |
+| `502` | 제공자가 실패했거나 사용할 수 없는 작업을 반환했습니다.                                                |
+| `503` | 동영상 생성이나 작업 추적이 일시적으로 불가능합니다.                                                   |
+| `504` | 제공자 요청 시간이 초과되었습니다.                                                                     |
+
+생성 후 실패한 작업은 HTTP 오류가 아닙니다. 이후 폴링은 종료 상태와 해당 계열의 오류 형태를 담은 `200`을 반환하며, 요금이 청구되지 않습니다. 생성, 검증, 인증, 조회 실패는 위의 HTTP 상태를 그대로 사용합니다.
+
+## 관련 문서
+
+- [모델 카탈로그](/console/models#video-models)에는 xAI 동영상 모델과 가격이 나와 있습니다.
+- [실시간 모델 목록](/console/api/models#inference-model-lists)은 모든 동영상 모델과 각 모델의 `api` 항목을 반환합니다.
+- [추론 API](/console/api/inference)에는 인증과 공통 `cost`, `opencode` 필드가 설명되어 있습니다.
+- [이미지 API](/console/api/images)에는 동기 이미지 요청이 설명되어 있습니다.

@@ -1,22 +1,49 @@
 ---
 title: "Przegląd API"
-description: "Uwierzytelniaj się w API OpenCode Console osobistymi kluczami API lub kluczami kont usługowych i ograniczaj, co może robić każdy klucz."
+description: "Uwierzytelniaj się w API OpenCode Console osobistymi kluczami API lub kluczami kont usługowych i określaj, co może robić każdy klucz."
 ---
 
-API Console pozwala skryptom i integracjom wywoływać modele i eksportować użycie. Każde żądanie uwierzytelnia się
-kluczem API.
+API Console pozwala skryptom i integracjom wywoływać modele, eksportować użycie oraz zarządzać członkami obszaru
+roboczego, tagami, rolami i zaproszeniami. Każde żądanie uwierzytelnia się kluczem API.
 
 ```bash
 curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                       | Endpointy                                         |
-| ----------------------------------------- | ------------------------------------------------- |
-| [Modele](/console/api/models)             | `https://opencode.ai/console/api/v1/models`       |
-| [Inferencja](/console/api/inference)      | `https://opencode.ai/inference/...`               |
-| [Dostawcy](/console/api/providers)        | `https://opencode.ai/inference/custom/...`        |
-| [Eksport użycia](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| API                                                     | Endpointy                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [Modele](/console/api/models)                           | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [Inferencja](/console/api/inference)                    | `https://opencode.ai/inference/...`                                                                                            |
+| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Obrazy](/console/api/images)                           | Natywne API dostawców                                                                                                          |
+| [Wideo](/console/api/videos)                            | Natywne API dostawców                                                                                                          |
+| [API wsadowe](/console/api/batches)                     | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
+| [Dostawcy](/console/api/providers)                      | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Eksport użycia](/console/api/usage-export)             | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [Zasady budżetu](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Zarządzanie](/console/api/management)                  | `https://opencode.ai/console/api/v2/...`                                                                                       |
+
+## Odkrywanie
+
+Trzy publiczne adresy URL opisują API i żaden nie wymaga klucza:
+
+| URL                                               | Co zwraca                                                                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `https://opencode.ai/console/api/v2`              | Indeks JSON wszystkich endpointów dostępnych dla klucza, z jego `access` i `conditional_access`, oraz `links` wdrożenia. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | Dokumentacja referencyjna dla agentów w Markdown, dostępna też pod `https://opencode.ai/console/llms.txt`.               |
+| `https://opencode.ai/console/api/v2/openapi.json` | Dokument OpenAPI 3.1.                                                                                                    |
+
+Indeks i dokument OpenAPI podają, jaki zakres musi mieć klucz dla każdej operacji: `access` w indeksie
+i `x-required-access` w dokumencie. Zakres, którego operacja potrzebuje tylko w niektórych żądaniach, ma `conditional_access`
+w indeksie i `x-conditional-access` w dokumencie, oba to lista reguł `{ when, requires }`. Wartość odpowiedzi, której
+zbiór może rosnąć, np. `code` błędu, to otwarty ciąg znaków z wartościami z tego wydania w `x-known-values`.
+
+Każda odpowiedź pod `/console/api/v2` ma nagłówek `Link` wskazujący dokument OpenAPI i dokumentację dla agentów,
+a ścieżka, która nie pasuje do żadnego endpointu, zwraca `404 not_found` z tymi adresami URL w polu `hint`. Wszystkie
+trzy dokumenty obejmują API Console pod `/console/api/v1` i `/console/api/v2`, a nie API
+[inferencji](/console/api/inference) ani [API wsadowego](/console/api/batches).
 
 ## Klucze API
 
@@ -26,13 +53,13 @@ Klucze API mogą mieć zarówno członkowie obszaru roboczego, jak i konta usłu
 Authorization: Bearer oc_sk_...
 ```
 
-|                        | Osobisty klucz API                                     | Klucz konta usługowego                                                   |
-| ---------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ |
-| Tworzony przez         | Dowolnego członka, dla siebie                          | Właścicieli i administratorów                                            |
-| Tworzony w             | **Account › Personal API keys**                        | **Settings › Service accounts**                                          |
-| Działa jako            | Członek, który go utworzył                             | Konto usługowe                                                           |
-| Użycie liczone do      | [Budżetu członka](/console/budgets#member-budgets)     | [Budżetu konta usługowego](/console/budgets#service-account-budgets)     |
-| Najlepszy do           | Własnych skryptów i [harnessów](/console/harnesses)    | CI, współdzielonych maszyn i integracji                                  |
+|                     | Osobisty klucz API                                  | Klucz konta usługowego                                               |
+| ------------------- | --------------------------------------------------- | -------------------------------------------------------------------- |
+| Tworzony przez      | Dowolnego członka, dla siebie                       | Właścicieli i administratorów                                        |
+| Tworzony w          | **Account › Personal API keys**                     | **Settings › Service accounts**                                      |
+| Działa jako         | Członek, który go utworzył                          | Konto usługowe                                                       |
+| Użycie zaliczane do | [Budżetu](/console/budgets#member-budgets) członka  | [Budżetu](/console/budgets#service-account-budgets) konta usługowego |
+| Najlepszy do        | Własnych skryptów i [harnessów](/console/harnesses) | CI, współdzielonych maszyn i integracji                              |
 
 - Każdy klucz działa w jednym obszarze roboczym, wybranym przy tworzeniu. Nagłówek obszaru roboczego nie jest potrzebny.
 - Pełny klucz jest pokazywany tylko raz, zaraz po utworzeniu. Później Console pokazuje tylko jego prefiks.
@@ -41,8 +68,8 @@ Authorization: Bearer oc_sk_...
 
 ## Osobiste klucze API
 
-Osobisty klucz działa w Twoim imieniu: ma uprawnienia wynikające z Twojej roli i podlega Twoim
-[budżetom](/console/budgets#member-budgets) oraz zasadom dotyczącym modeli.
+Osobisty klucz działa w Twoim imieniu. Obowiązują go Twoja rola, [budżety](/console/budgets#member-budgets) i zasady
+dotyczące modeli.
 
 1. Otwórz **Account** z menu konta i znajdź **Personal API keys**.
 2. Kliknij **Add API key**.
@@ -54,17 +81,17 @@ Osobisty klucz działa w Twoim imieniu: ma uprawnienia wynikające z Twojej roli
 oc_sk_1a2b3c4d5e6f_...
 ```
 
-Klucz podlega Twojemu bieżącemu dostępowi do obszaru roboczego. Jeśli Twoja rola się zmieni, zmieni się też to, co może
-robić klucz. Jeśli obszar roboczy wymusza [SSO](/console/sso#sso-enforcement), klucz działa tylko wtedy, gdy masz aktywną
-sesję SSO, chyba że jesteś właścicielem.
+Klucz podlega Twojemu bieżącemu dostępowi do obszaru roboczego. Jeśli zmieni się Twoja rola, zmieni się też to, co może
+robić klucz. Jeśli obszar roboczy wymusza [SSO](/console/sso#sso-enforcement), klucz działa tylko wtedy, gdy masz
+aktywną sesję SSO, chyba że jesteś właścicielem.
 
 ## Konta usługowe
 
-Konto usługowe należy do obszaru roboczego tak jak członek, ale nie jest powiązane z konkretną osobą. Ma własne klucze API,
-odrębne statystyki użycia i własny [budżet](/console/budgets#service-account-budgets). Używaj go do automatyzacji, aby
-użycie nie było przypisane do konkretnej osoby. Kontami usługowymi zarządzają właściciele i administratorzy.
+Konto usługowe to członek obszaru roboczego niebędący osobą, z własnymi kluczami API, użyciem
+i [budżetem](/console/budgets#service-account-budgets). Używaj go do automatyzacji, aby użycie nie było przypisane do
+konkretnej osoby. Zarządzają nim właściciele i administratorzy.
 
-1. Otwórz **Settings › Service accounts** i kliknij **Add Service Account**, a następnie nadaj mu nazwę, na przykład
+1. Otwórz **Settings › Service accounts** i kliknij **Add Service Account**, a następnie nadaj mu nazwę, np.
    `CI Pipeline`.
 2. Otwórz konto usługowe i kliknij **Add API Key**.
 3. Wybierz **Key name**, opcjonalne **Expiration** i **Permissions**, a następnie kliknij **Create**.
@@ -79,65 +106,89 @@ w menu akcji klucza.
 
 ## Uprawnienia
 
-Każdy klucz ma poziom uprawnień wybierany w **Permissions** podczas tworzenia.
+Każdy klucz ma ustawienie uprawnień wybierane w **Permissions** podczas tworzenia.
 
-| Uprawnienia    | Pozwala                                                                              |
-| -------------- | ------------------------------------------------------------------------------------ |
-| **All**        | Wszystko, co może członek lub konto usługowe, z wyjątkiem **This account's API keys**. |
-| **Restricted** | Tylko wybrane przez Ciebie zasoby.                                                   |
-| **Read only**  | Dostęp do odczytu wszystkich zasobów. Klucz może wyświetlać modele, ale nie wywoływać ich. |
+| Uprawnienia     | Pozwala                                                                                                               |
+| --------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Models only** | Wyświetlanie i wywoływanie modeli — nic więcej. Każdy nowy klucz, osobisty czy konta usługowego, zaczyna tutaj.       |
+| **Read only**   | Dostęp do odczytu wszystkich zasobów. Klucz może wyświetlać modele, ale nie może ich wywoływać.                       |
+| **Full access** | Wszystko, co może członek lub konto usługowe, z wyjątkiem zapisów wymienionych w sekcji [Ograniczenia](#limitations). |
+| **Custom**      | Tylko wybrane przez Ciebie zasoby.                                                                                    |
+
+W przypadku [API zarządzania](/console/api/management) wybierz **Custom**, ponieważ zapisy zarządzania są dostępne tylko
+z nim. **Read only** i **Full access** obejmują odczyty.
 
 Klucz nigdy nie robi więcej niż osoba lub konto, w którego imieniu działa. Osobisty klucz jest ograniczony bieżącą rolą
-członka, a klucz konta usługowego tym, co [mogą robić konta usługowe](#limitations).
+członka, a klucz konta usługowego rolą administratora tego konta usługowego.
 
-### Klucze ograniczone
+### Klucze niestandardowe
 
-Ustaw każdy zasób na **None**, **Read** lub **Write**. **Write** obejmuje **Read**.
+Wybierz poziom dla każdego zasobu: **None**, **Read** lub **Write**; **Models** oferuje **Read** i **Request**, a poziom
+**Write** obejmuje **Read**.
 
-| Zasób                       | Poziomy               |
-| --------------------------- | --------------------- |
-| **Models**                  | **Read**, **Request** |
-| **Usage**                   | **Read**              |
-| **Budgets**                 | **Read**, **Write**   |
-| **Members**                 | **Read**, **Write**   |
-| **Providers**               | **Read**, **Write**   |
-| **Billing**                 | **Read**, **Write**   |
-| **Workspace settings**      | **Read**, **Write**   |
-| **SSO**                     | **Read**              |
-| **Service accounts**        | **Read**              |
-| **This account's API keys** | **Write**             |
+**Modele i środowisko uruchomieniowe**
+
+| Zasób      | Poziomy               |
+| ---------- | --------------------- |
+| **Models** | **Read**, **Request** |
+
+**Zarządzanie obszarem roboczym**
+
+| Zasób                       | Poziomy             |
+| --------------------------- | ------------------- |
+| **Usage**                   | **Read**            |
+| **Budgets**                 | **Read**, **Write** |
+| **Email threads**           | **Write**           |
+| **Members and invitations** | **Read**, **Write** |
+| **Member tags**             | **Write**           |
+| **Member roles**            | **Write**           |
+| **Providers**               | **Read**, **Write** |
+| **Billing**                 | **Read**, **Write** |
+| **Workspace settings**      | **Read**, **Write** |
+| **SSO**                     | **Read**            |
+| **Service accounts**        | **Read**            |
+| **This account's API keys** | **Write**           |
+
+Wiersze środowiska uruchomieniowego (**MCP servers**, **Skills and Instructions**, **Artifacts** i **Agents**) oraz
+**Email threads** (tylko klucze kont usługowych) pojawiają się tylko wtedy, gdy obszar roboczy włączy te funkcje.
+
+**Members and invitations**, **Member tags** i **Member roles** to zapisy zarządzania. Tylko klucz **Custom** może mieć
+ich poziom zapisu: **Full access** go pomija, a żaden inny zakres go nie obejmuje. **Member tags** i **Member roles** są
+oddzielone od **Members and invitations**, więc klucz, który może oznaczać osoby tagami, nie może ich zapraszać ani
+usuwać bez tego wiersza. **Member roles** mogą nadawać **Member** lub **Admin**, nigdy **Owner**. W interfejsie People
+tagi członków są widoczne jako **groups**.
 
 **Models › Read** wyświetla modele, a **Models › Request** dodatkowo je wywołuje przez API
-[Inferencja](/console/api/inference) i [Dostawcy](/console/api/providers). Na przykład klucz, który tylko wywołuje
+[inferencji](/console/api/inference) i [dostawców](/console/api/providers). Na przykład klucz, który tylko wywołuje
 modele, potrzebuje:
 
 ```text
-Permissions: Restricted
-Models:      Request
+Permissions: Models only
 ```
 
-Klucze utworzone jako **Inference only** przed wprowadzeniem uprawnień zakresowych są pokazywane jako **Restricted**
-z **Models** ustawionym na **Request**.
+Klucze utworzone jako **Inference only** przed wprowadzeniem uprawnień zakresowych są pokazywane jako **Models only**.
 
 ### Kto może przyznawać jakie uprawnienia
 
-- **Members** mogą tworzyć tylko osobiste klucze, które wyświetlają i wywołują modele. Console pokazuje wtedy
-  „This key can list and call models as you.” zamiast wyboru uprawnień.
-- **Owners and admins** mogą nadać swoim osobistym kluczom **All**, **Restricted** lub **Read only**, w granicach własnej
-  roli. Domyślnie jest to **Restricted** z **Models** ustawionym na **Request**. Jeśli później stracą rolę, ich klucze
-  zostaną odpowiednio ograniczone.
-- **Klucze kont usługowych** domyślnie mają **All**. Właściciele i administratorzy wybierają ich uprawnienia.
+- **Members** mogą tworzyć tylko osobiste klucze do własnego użytku: modele oraz zasoby środowiska uruchomieniowego
+  udostępniane przez ich obszar roboczy. Console pokazuje pola wyboru zamiast gotowych ustawień.
+- **Owners and admins** mogą nadać swoim osobistym kluczom **Models only**, **Read only**, **Full access** lub
+  **Custom**, w granicach własnej roli. Jeśli później stracą rolę, ich klucze zostaną odpowiednio ograniczone.
+- **Klucze kont usługowych** też zaczynają od **Models only**. Właściciele i administratorzy wybierają ich uprawnienia.
 
 ### Ograniczenia
 
-Niektóre działania zawsze wymagają osoby zalogowanej do Console, a tworzenie kluczy kluczem jest mocno ograniczone.
+Niektóre działania zawsze wymagają osoby zalogowanej do Console, a wrażliwe zapisy wymagają klucza **Custom**.
 
-- Żaden klucz API nie może zmieniać ustawień SSO ani usuwać obszaru roboczego.
-- Klucze kont usługowych nie mogą zapraszać członków, zmieniać ról, usuwać członków, zarządzać rozliczeniami, zmieniać
-  ustawień obszaru roboczego, zarządzać modelami ani tworzyć i usuwać kont usługowych, nawet z **All**.
-- **This account's API keys** jest dostępne tylko w kluczach kont usługowych, a **All** go nie obejmuje. Klucz z tym
-  uprawnieniem może tworzyć i unieważniać klucze wyłącznie dla swojego konta usługowego. Nowe klucze muszą być
-  **Restricted**, mieścić się w uprawnieniach klucza tworzącego i nie mogą obejmować **This account's API keys**.
+- Żaden klucz API nie może zmieniać ustawień SSO, usuwać obszaru roboczego, płacić, kupować środki ani zmieniać danych
+  rozliczeniowych lub metod płatności. Dotyczy to także osobistego klucza właściciela i klucza **Full access**.
+- Klucz konta usługowego nie może tworzyć ani usuwać kont usługowych ani tworzyć, ani unieważniać osobistych kluczy API.
+- **Full access** pomija pięć wrażliwych zapisów: `members:write`, `members:tags:write`, `members:roles:write`,
+  `keys:write` i `email:write`. Przydziel je w sekcji **Workspace management** klucza **Custom**. Zapraszanie lub
+  usuwanie osób, zmiana ich tagów lub ról, tworzenie kluczy i zapisywanie wątków e-mail zawsze wymagają jednego z nich.
+- **This account's API keys** jest dostępne tylko w kluczach kont usługowych i **Full access** go nie obejmuje. Klucz
+  z tym uprawnieniem może tworzyć i unieważniać klucze wyłącznie dla swojego konta usługowego. Nowe klucze muszą być
+  **Custom**, mieścić się w uprawnieniach klucza tworzącego i nie mogą obejmować **This account's API keys**.
 - Osobiste klucze nigdy nie mogą otrzymać **This account's API keys**, a żaden klucz API nie może tworzyć ani
   unieważniać osobistych kluczy API.
 
@@ -145,17 +196,19 @@ Niektóre działania zawsze wymagają osoby zalogowanej do Console, a tworzenie 
 
 ## Unieważnianie
 
-| Klucz               | Kto może go unieważnić | Gdzie                                                                             |
-| ------------------- | ---------------------- | --------------------------------------------------------------------------------- |
-| Osobisty klucz API  | Członek, do którego należy | **Account › Personal API keys**, następnie **Revoke**                         |
-| Osobisty klucz API  | Właściciele i administratorzy | Strona członka w **Settings › Members**, w sekcji **API Keys**              |
+| Klucz                  | Kto może go unieważnić        | Gdzie                                                                            |
+| ---------------------- | ----------------------------- | -------------------------------------------------------------------------------- |
+| Osobisty klucz API     | Członek, do którego należy    | **Account › Personal API keys**, następnie **Revoke**                            |
+| Osobisty klucz API     | Właściciele i administratorzy | Strona członka w **Settings › Members**, w sekcji **API Keys**                   |
 | Klucz konta usługowego | Właściciele i administratorzy | Strona konta usługowego w **Settings › Service accounts**, w sekcji **API Keys** |
 
 Klucze są też unieważniane automatycznie:
 
-- Odejście z obszaru roboczego, usunięcie z niego lub odebranie dostępu przez [SCIM](/console/scim) unieważnia każdy
-  klucz utworzony w nim przez tę osobę, w tym klucze kont usługowych. Inne klucze tego samego konta usługowego nadal
-  działają.
+- Odejście z obszaru roboczego, usunięcie z niego lub odebranie dostępu przez [SCIM](/console/scim) unieważnia osobiste
+  klucze tej osoby w tym obszarze.
+- Utworzone przez nią klucze kont usługowych pozostają po jej odejściu, chyba że wybierzesz ich unieważnienie przy
+  usuwaniu członka (albo przekażesz `revoke_team_keys: true` w [API zarządzania](/console/api/management#remove-a-member)).
+  Klucze utworzone przez inne osoby nadal działają.
 - Usunięcie konta usługowego unieważnia wszystkie jego klucze.
 
 Unieważnione i wygasłe klucze przestają działać natychmiast i zwracają HTTP `401`.

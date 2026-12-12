@@ -1,22 +1,47 @@
 ---
 title: "Panoramica dell'API"
-description: "Autenticati con l'API di OpenCode Console usando chiavi API personali o chiavi di account di servizio, e limita ciò che ogni chiave può fare."
+description: "Autenticati con l'API di OpenCode Console usando chiavi API personali o chiavi di account di servizio e limita ciò che ogni chiave può fare."
 ---
 
-Con l'API di Console, i tuoi script e le tue integrazioni possono inviare richieste ai modelli ed esportare i dati di utilizzo.
-Autentica ogni richiesta con una chiave API.
+Con l'API di Console, i tuoi script e le tue integrazioni possono chiamare i modelli, esportare i dati di utilizzo e gestire membri, tag, ruoli e inviti dello spazio di lavoro. Ogni richiesta si autentica con una chiave API.
 
 ```bash
 curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                       | Endpoint                                          |
-| ----------------------------------------- | ------------------------------------------------- |
-| [Models](/console/api/models)             | `https://opencode.ai/console/api/v1/models`       |
-| [Inference](/console/api/inference)       | `https://opencode.ai/inference/...`               |
-| [Providers](/console/api/providers)       | `https://opencode.ai/inference/custom/...`        |
-| [Usage export](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| API                                                     | Endpoint                                          |
+| ------------------------------------------------------- | ------------------------------------------------- |
+| [Modelli](/console/api/models)                          | `https://opencode.ai/console/api/v1/models`       |
+| [Inferenza](/console/api/inference)                     | `https://opencode.ai/inference/...`               |
+| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Immagini](/console/api/images)                         | API native specifiche di ogni provider            |
+| [Video](/console/api/videos)                            | API native specifiche di ogni provider            |
+| [API batch](/console/api/batches)                       | `https://opencode.ai/inference/v1/batches`        |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                       |
+| [Provider](/console/api/providers)                      | `https://opencode.ai/inference/custom/...`        |
+| [Esportazione dell'utilizzo](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| [Policy di budget](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Management API](/console/api/management)               | `https://opencode.ai/console/api/v2/...`          |
+
+## Rilevamento
+
+Tre URL pubbliche descrivono l'API e nessuna richiede una chiave:
+
+| URL                                               | Cosa restituisce                                                                                                          |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | Un indice JSON di ogni endpoint raggiungibile da una chiave, con `access` e `conditional_access` e i `links` del deployment. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | Il riferimento per agenti in Markdown, servito anche su `https://opencode.ai/console/llms.txt`.                           |
+| `https://opencode.ai/console/api/v2/openapi.json` | Il documento OpenAPI 3.1.                                                                                                 |
+
+L'indice e il documento OpenAPI indicano ciò che una chiave deve possedere per ogni operazione, come `access` nell'indice e
+`x-required-access` nel documento. Un ambito che un'operazione richiede solo in alcune richieste porta `conditional_access` nell'indice e
+`x-conditional-access` nel documento, entrambi una lista di regole `{ when, requires }`. Un valore di risposta
+il cui insieme può crescere, come il `code` di un errore, è una stringa aperta con i valori di questa release in `x-known-values`.
+
+Ogni risposta sotto `/console/api/v2` porta un header `Link` che nomina il documento OpenAPI e il riferimento per agenti,
+e un percorso che non corrisponde a nessun endpoint restituisce `404 not_found` con quegli URL nel suo `hint`. Tutti e tre i documenti coprono
+l'API di Console su `/console/api/v1` e `/console/api/v2`, non le API di [Inferenza](/console/api/inference) né le [API batch](/console/api/batches).
 
 ## Chiavi API
 
@@ -35,13 +60,13 @@ Authorization: Bearer oc_sk_...
 | Ideale per       | I tuoi script e i tuoi [harness](/console/harnesses)   | CI, macchine condivise e integrazioni                                    |
 
 - Ogni chiave funziona in un solo spazio di lavoro, scelto alla creazione. Non serve alcun header dello spazio di lavoro.
-- La chiave completa viene mostrata solo una volta, subito dopo la creazione. Dopo, Console mostra solo il suo prefisso.
+- La chiave completa si mostra una sola volta, subito dopo la creazione. Dopo, Console mostra solo il suo prefisso.
 - La **Expiration** è facoltativa: **Never**, **1 day**, **7 days**, **30 days** o **Custom** (da 1 a 365 giorni). Una chiave
   scaduta non può essere rinnovata, quindi creane una nuova.
 
 ## Chiavi API personali
 
-Una chiave personale opera a tuo nome: si applicano il tuo ruolo, i tuoi [budget](/console/budgets#member-budgets) e le regole sui modelli.
+Una chiave personale opera a tuo nome. Si applicano il tuo ruolo, i tuoi [budget](/console/budgets#member-budgets) e le regole sui modelli.
 
 1. Apri **Account** dal menu dell'account e trova **Personal API keys**.
 2. Fai clic su **Add API key**.
@@ -77,61 +102,87 @@ della chiave.
 
 ## Permessi
 
-Ogni chiave ha un livello di permessi, scelto in **Permissions** quando la crei.
+Ogni chiave ha un preset di permessi, scelto in **Permissions** quando la crei.
 
-| Permessi       | Consente                                                                             |
-| -------------- | ------------------------------------------------------------------------------------ |
-| **All**        | Tutto ciò che il membro o l'account di servizio può fare, tranne **This account's API keys**. |
-| **Restricted** | Solo le risorse che scegli.                                                          |
-| **Read only**  | Accesso in lettura a ogni risorsa. La chiave può elencare i modelli ma non chiamarli. |
+| Permessi        | Consente                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| **Models only** | Elencare e chiamare i modelli, e nient'altro. Ogni nuova chiave parte da qui, personale o di account di servizio. |
+| **Read only**   | Accesso in lettura a ogni risorsa. La chiave può elencare i modelli ma non chiamarli.                         |
+| **Full access** | Tutto ciò che il membro o l'account di servizio può fare, tranne le scritture elencate in [Limitazioni](#limitations). |
+| **Custom**      | Solo le risorse che scegli.                                                                                   |
 
-Una chiave non fa mai più di chi rappresenta. Una chiave personale è limitata dal ruolo attuale del membro, e una chiave di
-account di servizio da ciò che [gli account di servizio possono fare](#limitations).
+Per la [Management API](/console/api/management), scegli **Custom**, perché le scritture di gestione arrivano solo con quel preset.
+**Read only** e **Full access** coprono le letture.
 
-### Chiavi limitate
+Una chiave non fa mai più di chi rappresenta. Una chiave personale è limitata dal ruolo attuale del membro, e una chiave
+di account di servizio dal ruolo di amministratore del suo account di servizio.
 
-Imposta ogni risorsa su **None**, **Read** o **Write**. **Write** include **Read**.
+### Chiavi personalizzate
 
-| Risorsa                    | Livelli               |
-| -------------------------- | --------------------- |
-| **Models**                 | **Read**, **Request** |
-| **Usage**                  | **Read**              |
-| **Budgets**                | **Read**, **Write**   |
-| **Members**                | **Read**, **Write**   |
-| **Providers**              | **Read**, **Write**   |
-| **Billing**                | **Read**, **Write**   |
-| **Workspace settings**     | **Read**, **Write**   |
-| **SSO**                    | **Read**              |
-| **Service accounts**       | **Read**              |
-| **This account's API keys** | **Write**            |
+Scegli un livello per ogni risorsa: **None**, **Read** o **Write**, dove **Models** offre **Read** e **Request**,
+e un livello **Write** include **Read**.
 
-**Models › Read** elenca i modelli, e **Models › Request** li chiama anche tramite le API [Inference](/console/api/inference)
-e [Providers](/console/api/providers). Ad esempio, una chiave che chiama solo modelli richiede:
+**Models and runtime**
+
+| Risorsa    | Livelli               |
+| ---------- | --------------------- |
+| **Models** | **Read**, **Request** |
+
+**Workspace management**
+
+| Risorsa                     | Livelli             |
+| --------------------------- | ------------------- |
+| **Usage**                   | **Read**            |
+| **Budgets**                 | **Read**, **Write** |
+| **Email threads**           | **Write**           |
+| **Members and invitations** | **Read**, **Write** |
+| **Member tags**             | **Write**           |
+| **Member roles**            | **Write**           |
+| **Providers**               | **Read**, **Write** |
+| **Billing**                 | **Read**, **Write** |
+| **Workspace settings**      | **Read**, **Write** |
+| **SSO**                     | **Read**            |
+| **Service accounts**        | **Read**            |
+| **This account's API keys** | **Write**           |
+
+Le voci di runtime (**MCP servers**, **Skills and Instructions**, **Artifacts** e **Agents**) e **Email threads**
+(solo chiavi di account di servizio) compaiono solo quando lo spazio di lavoro attiva quelle funzionalità.
+
+**Members and invitations**, **Member tags** e **Member roles** sono le scritture di gestione. Solo una chiave **Custom** può
+avere il loro livello di scrittura: **Full access** le esclude, e nessun altro ambito le implica. **Member tags** e **Member
+roles** sono separati da **Members and invitations**, quindi una chiave che può applicare tag alle persone non può invitarle o rimuoverle senza
+anche quella voce. **Member roles** può concedere **Member** o **Admin**, mai **Owner**. Nell'interfaccia People, i tag dei membri compaiono
+come **groups**.
+
+**Models › Read** elenca i modelli, e **Models › Request** li chiama anche tramite le API [Inferenza](/console/api/inference)
+e [Provider](/console/api/providers). Ad esempio, una chiave che chiama solo modelli richiede:
 
 ```text
-Permissions: Restricted
-Models:      Request
+Permissions: Models only
 ```
 
-Le chiavi create come **Inference only** prima dell'introduzione dei permessi per risorsa compaiono come **Restricted** con **Models** impostato su **Request**.
+Le chiavi create come **Inference only** prima dei permessi per risorsa compaiono come **Models only**.
 
 ### Chi può concedere cosa
 
-- **Members** possono creare solo chiavi personali che elencano e chiamano modelli. Console mostra «This key can list and call
-  models as you.» invece delle scelte di permessi.
-- **Owners and admins** possono dare alle proprie chiavi personali **All**, **Restricted** o **Read only**, fino al proprio ruolo.
-  Il valore predefinito è **Restricted** con **Models** impostato su **Request**. Se in seguito vengono declassati, le loro chiavi si riducono di conseguenza.
-- **Service account keys** hanno come valore predefinito **All**. I proprietari e gli amministratori scelgono i loro permessi.
+- I **Members** possono creare solo chiavi personali per il proprio uso: modelli, più le risorse di runtime che il loro spazio di lavoro
+  rende disponibili. Console mostra caselle di controllo invece dei preset di permessi.
+- Gli **Owners and admins** possono dare alle proprie chiavi personali **Models only**, **Read only**, **Full access** o **Custom**, fino
+  al proprio ruolo. Se in seguito vengono declassati, le loro chiavi si riducono di conseguenza.
+- Anche le **Service account keys** partono da **Models only**. I proprietari e gli amministratori scelgono i loro permessi.
 
 ### Limitazioni
 
-Alcune azioni richiedono sempre una persona con accesso a Console, e creare chiavi con una chiave è molto limitato.
+Alcune azioni richiedono sempre una persona con accesso a Console, e le scritture sensibili richiedono una chiave **Custom**.
 
-- Nessuna chiave API può cambiare le impostazioni SSO o eliminare lo spazio di lavoro.
-- Le chiavi degli account di servizio non possono invitare membri, cambiare ruoli, rimuovere membri, gestire la fatturazione, cambiare le impostazioni dello spazio di lavoro,
-  gestire i modelli o creare o rimuovere account di servizio, nemmeno con **All**.
-- **This account's API keys** è disponibile solo sulle chiavi degli account di servizio, e **All** non lo include. Una chiave che lo ha
-  può creare e revocare chiavi solo per il proprio account di servizio. Le nuove chiavi devono essere **Restricted**, restare nei
+- Nessuna chiave API può cambiare le impostazioni SSO, eliminare lo spazio di lavoro, pagare, acquistare crediti o cambiare i dati di fatturazione o i metodi
+  di pagamento. Vale anche per la chiave personale di un proprietario e per una chiave **Full access**.
+- Una chiave di account di servizio non può creare o rimuovere account di servizio, né creare o revocare chiavi API personali.
+- **Full access** esclude cinque scritture sensibili: `members:write`, `members:tags:write`, `members:roles:write`,
+  `keys:write` e `email:write`. Concedile in **Workspace management** su una chiave **Custom**. Invitare o rimuovere
+  persone, cambiarne i tag o i ruoli, creare chiavi e scrivere thread email richiedono sempre una di queste.
+- **This account's API keys** è disponibile solo sulle chiavi di account di servizio, e **Full access** non lo include. Una chiave
+  che lo ha può creare e revocare chiavi solo per il proprio account di servizio. Le nuove chiavi devono essere **Custom**, restare nei
   permessi della chiave che le crea e non possono includere **This account's API keys**.
 - Le chiavi personali non possono mai ottenere **This account's API keys**, e nessuna chiave API può creare o revocare chiavi API personali.
 
@@ -139,16 +190,19 @@ Le richieste fuori dai permessi di una chiave restituiscono HTTP `403`.
 
 ## Revoca
 
-| Chiave                    | Chi può revocarla      | Dove                                                                             |
-| ------------------------- | ---------------------- | -------------------------------------------------------------------------------- |
-| Chiave API personale      | Il membro che la possiede | **Account › Personal API keys**, poi **Revoke**                              |
-| Chiave API personale      | Proprietari e amministratori | La pagina del membro in **Settings › Members**, sotto **API Keys**         |
+| Chiave                  | Chi può revocarla      | Dove                                                                             |
+| ----------------------- | ---------------------- | --------------------------------------------------------------------------------- |
+| Chiave API personale    | Il membro che la possiede | **Account › Personal API keys**, poi **Revoke**                              |
+| Chiave API personale    | Proprietari e amministratori | La pagina del membro in **Settings › Members**, sotto **API Keys**       |
 | Chiave di account di servizio | Proprietari e amministratori | La pagina dell'account di servizio in **Settings › Service accounts**, sotto **API Keys** |
 
 Le chiavi vengono revocate anche automaticamente:
 
-- Se una persona lascia lo spazio di lavoro, ne viene rimossa o perde l'accesso tramite [SCIM](/console/scim), Console revoca tutte le chiavi
-  che ha creato nello spazio di lavoro, incluse quelle degli account di servizio. Le altre chiavi dello stesso account di servizio continuano a funzionare.
+- Lasciare uno spazio di lavoro, esserne rimossi o essere deprovisionati tramite [SCIM](/console/scim) revoca le chiavi
+  personali di quella persona al suo interno.
+- Le chiavi di account di servizio che ha creato restano quando se ne va, a meno che tu non scelga di revocarle rimuovendo il membro (o
+  passi `revoke_team_keys: true` nella [Management API](/console/api/management#remove-a-member)). Le chiavi create da altre persone
+  continuano a funzionare.
 - Rimuovere un account di servizio revoca tutte le sue chiavi.
 
 Le chiavi revocate e scadute smettono di funzionare subito e restituiscono HTTP `401`.
