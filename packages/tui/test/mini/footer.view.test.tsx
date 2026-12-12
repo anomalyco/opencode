@@ -177,6 +177,7 @@ async function renderFooter(
     onMiniSettingChange?: (change: MiniSettingChange) => void
     queuedPrompts?: FooterQueuedPrompt[]
     onQueuedPromptAction?: (action: QueuedPromptAction, inboxID: string) => Promise<void>
+    findFiles?: (query: string) => Promise<string[]>
   } = {},
 ) {
   const [view, setView] = createSignal<FooterView>(input.view ?? { type: "prompt" })
@@ -192,7 +193,7 @@ async function renderFooter(
       <Keymap.Provider config={config}>
         <RunFooterView
           directory={() => "/tmp"}
-          findFiles={async () => []}
+          findFiles={input.findFiles ?? (async () => [])}
           agents={() => input.agents ?? []}
           references={() => []}
           commands={() => input.commands ?? []}
@@ -1417,6 +1418,26 @@ test("undo leaves the queue and input alone when cancellation fails", async () =
     app.mockInput.pressKey("ESCAPE")
     await app.renderOnce()
     expect(app.captureCharFrame()).not.toContain("still queued")
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("mini applies the current line range to a file suggestion while a lookup is pending", async () => {
+  let pending = false
+  const app = await renderFooter({
+    // Once `pending` is set, lookups never resolve.
+    findFiles: () => (pending ? new Promise<string[]>(() => {}) : Promise.resolve(["notes.txt"])),
+  })
+  try {
+    await app.renderOnce()
+    await app.mockInput.typeText("explain @notes.txt#1")
+    await app.waitForFrame((frame) => frame.includes("@notes.txt#1"))
+    pending = true
+    app.mockInput.pressKey("2")
+    app.mockInput.pressTab()
+    await app.renderOnce()
+    expect(app.renderer.currentFocusedEditor?.plainText).toBe("explain @notes.txt#12 ")
   } finally {
     app.cleanup()
   }
