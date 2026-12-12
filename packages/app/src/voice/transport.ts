@@ -260,9 +260,12 @@ export class VoiceTransport {
       reasoning: { effort: "low" as const },
     }
 
-    const responses = this.inputOptions.delegatorModel
-      ? { model: this.inputOptions.delegatorModel, ...baseResponses }
-      : baseResponses
+    // OpenAI's own GPT-Live models keep their tuned voice and delegator; other live servers pick their own defaults.
+    const openai = /^(?:opencode\/)?gpt-live/.test(this.model)
+    const delegatorModel = this.inputOptions.delegatorModel ?? (openai ? "gpt-6.1-sol" : undefined)
+    const outputVoice = this.inputOptions.outputVoice ?? (openai ? "marin" : undefined)
+
+    const responses = delegatorModel ? { model: delegatorModel, ...baseResponses } : baseResponses
 
     const baseSession = {
       model: this.model,
@@ -270,9 +273,7 @@ export class VoiceTransport {
       delegation: { type: "responses" as const, responses },
     }
 
-    const session = this.inputOptions.outputVoice
-      ? { ...baseSession, audio: { output: { voice: this.inputOptions.outputVoice } } }
-      : baseSession
+    const session = outputVoice ? { ...baseSession, audio: { output: { voice: outputVoice } } } : baseSession
 
     const response = await this.inputOptions.voice.session(
       {
