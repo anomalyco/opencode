@@ -348,6 +348,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .key("session-header-overlay")
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
             .paint_order(1)
+            .corners([10.0, 10.0, 0.0, 0.0])
+            .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {
             wrap = wrap.scroll_bar_hover(&format!("scroll-{shown}"));
@@ -530,6 +532,12 @@ const PILL_WAIT: f32 = 0.3;
 pub(crate) fn story_session(s: &App, p: &Pal) -> El {
     let Route::Session { id, .. } = &*s.route else { return el() };
     session_body(s, p, id, "session", false)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+pub(crate) fn story_session_with_header(s: &App, p: &Pal) -> El {
+    let Route::Session { id, .. } = &*s.route else { return el() };
+    session_body(s, p, id, "session", true)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

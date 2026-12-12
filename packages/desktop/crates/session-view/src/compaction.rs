@@ -319,39 +319,30 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         0.0
     };
     let mut bar = col().key("bar").w_full().child(divider);
-    let mut out = col().w_full();
+    if expandable {
+        // Keep `bar` opaque before opening so opening at the pinned end never tweens its fill
+        // from transparent and lets rising summary lines bleed through `"Compacted"` (`style.rs`).
+        bar = bar.fill(p.bg_base);
+    }
     let mut bar_anchor = None;
     if open || shutting {
         // While open it sticks to the timeline's top until the summary scrolls past, so it shuts
         // from anywhere in it; the summary softens into its fill as a tool group's steps do.
-        // Shutting from there, the summary slides away under it, never over it. Absorb solid bottom
-        // room out of `summary_gap` with a matching negative bottom margin so scrolling lines never
-        // press against `Compacted` while unstuck and closing flow heights stay unchanged.
+        // Shutting from there, the summary slides away under it, never over it. Keep `bar`'s
+        // in-flow height (`over + WORDS + under`) invariant across Open, Shutting, Shut, and every
+        // `Over` variant; cover the bottom room with an out-of-flow opaque strip (matching
+        // `turns/view.rs`) so scrolling lines never press against `Compacted`.
         const STICKY_UNDER: f32 = 12.0;
         let pad_under = STICKY_UNDER.min(summary_gap);
         let sticky = crate::style::sticky_top();
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
-        bar = bar
-            .pb(pad_under)
-            .mb(-pad_under)
-            .fill(p.bg_base)
-            .sticky_top(sticky)
-            .stuck_shadow(soft);
-        // Stuck below the session header, the bar reaches up `rhythm::S` (16 pt, or the tighter
-        // stacked-divider gap) into the `L` (32 pt) room held by the row above so scrolling
-        // summary text stays covered above the words without changing unstuck row height.
-        if run.over == Over::Above {
-            let room = if run.above == Beside::Divider {
-                side(s, Beside::Divider) * 2.0
-            } else {
-                crate::timeline::rhythm::S
-            };
-            bar = bar.pt(room);
-            out = out.mt(-room);
+        bar = bar.fill(p.bg_base).sticky_top(sticky).stuck_shadow(soft);
+        if pad_under > 0.0 {
+            bar = bar.child(el().key("pad").pin(Some(0.0), Some(over + WORDS), Some(0.0), None).h(pad_under).fill(p.bg_base).inert().a11y_hidden());
         }
         (bar_anchor, bar) = crate::recall::track_sticky_header(&format!("{}/bar", Piece::Quiet.key(&c.id)), sticky, bar);
     }
-    let mut out = out.children(bar_anchor).child(bar);
+    let mut out = col().w_full().children(bar_anchor).child(bar);
     if open || shutting {
         let summary = col()
             .key("summary")

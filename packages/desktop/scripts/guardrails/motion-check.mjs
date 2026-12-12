@@ -8,10 +8,16 @@
 //      integer-point row stacking.
 //   3. `Drum::new(` inside `reasoning_in_row` must set `.pad_y(TRIGGER_INSET)` (or `.pad_y(6.0)`)
 //      so its vertical fade window fits flush inside 28 pt disclosure triggers, and disclosure
-//      header bindings (`head` / `trigger`) must not apply negative `.mt(-...)`.
+//      header/wrapper bindings (`head`, `trigger`, `bar`, `lane`, `out`) must not apply negative
+//      `.mt(-...)`.
 //   4. Every `.sticky_top(` in `crates/session-view/src/` must carry an opaque `.fill(` (rejecting
 //      `TRANSPARENT` / `.alpha(0.0)` / zero-alpha constructors) on the same chain or preceding
 //      assignment of that binding (opt out with `// motion-check: spacer`).
+//   5. Disclosure containers chaining `body_slot` / `steps-box` / `summary-box` must not set
+//      `.gap(` on the parent container, and `if open || shutting` / `if open || closing` blocks
+//      must not mutate in-flow vertical box geometry (`.pt(`, `.pb(`, `.py(`, `.mt(`, `.mb(`,
+//      `.my(`) on disclosure headers (`head`, `trigger`, `bar`, `lane`) or outer wrappers
+//      (`out`, `c`, `card`).
 //
 // Add `// motion-check: ok` on the flagged line (or immediately above it) to opt out intentionally.
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/motion-check.mjs
@@ -152,7 +158,62 @@ function hasOpaqueFill(text) {
   return false;
 }
 
-const QUICK_RE = /\.h\s*\(\s*0|body-wrap|steps-box|summary-box|\.virtual_rows\s*\(|Drum::new|\.mt\s*\(\s*-|\.sticky_top\s*\(/;
+// Replaces balanced `(...)`, `[...]`, `{...}` bodies with empty pairs so regexes only inspect
+// top-level method chains on the receiver itself, never nested `.child(...)` builders.
+function stripBalancedGroups(text) {
+  let out = "";
+  let dp = 0, db = 0, dk = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(") { if (dp === 0 && db === 0 && dk === 0) out += "("; dp++; }
+    else if (c === ")") { dp = Math.max(0, dp - 1); if (dp === 0 && db === 0 && dk === 0) out += ")"; }
+    else if (c === "{") { if (dp === 0 && db === 0 && dk === 0) out += "{"; db++; }
+    else if (c === "}") { db = Math.max(0, db - 1); if (dp === 0 && db === 0 && dk === 0) out += "}"; }
+    else if (c === "[") { if (dp === 0 && db === 0 && dk === 0) out += "["; dk++; }
+    else if (c === "]") { dk = Math.max(0, dk - 1); if (dp === 0 && db === 0 && dk === 0) out += "]"; }
+    else if (dp === 0 && db === 0 && dk === 0) out += c;
+  }
+  return out;
+}
+
+// Walks top-level chained `.method(...)` calls starting right after a receiver at `pos`,
+// returning `{ name, offset }` for every method call in the chain without descending into args.
+function walkMethodChain(src, pos) {
+  const methods = [];
+  let i = pos;
+  while (i < src.length) {
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (src[i] !== ".") break;
+    i++;
+    while (i < src.length && /\s/.test(src[i])) i++;
+    const nameStart = i;
+    while (i < src.length && /[A-Za-z0-9_]/.test(src[i])) i++;
+    if (i === nameStart) break;
+    const name = src.slice(nameStart, i);
+    while (i < src.length && /\s/.test(src[i])) i++;
+    if (src[i] === ":" && src[i + 1] === ":") {
+      i += 2;
+      if (src[i] === "<") {
+        let da = 1;
+        i++;
+        while (i < src.length && da > 0) {
+          if (src[i] === "<") da++;
+          else if (src[i] === ">" && src[i - 1] !== "-" && src[i - 1] !== "=") da--;
+          i++;
+        }
+      }
+      while (i < src.length && /\s/.test(src[i])) i++;
+    }
+    if (src[i] !== "(") break;
+    methods.push({ name, offset: nameStart });
+    const bal = extractBalanced(src, i, "(", ")");
+    if (!bal) break;
+    i = bal.endIdx;
+  }
+  return methods;
+}
+
+const QUICK_RE = /\.h\s*\(\s*0|body-wrap|steps-box|summary-box|body_slot|\bopen\s*\|\|\s*(?:shutting|closing)\b|\b(?:shutting|closing)\s*\|\|\s*open\b|\.virtual_rows\s*\(|Drum::new|\.mt\s*\(\s*-|\.sticky_top\s*\(/;
 const files = gitLsFiles(root, "crates/session-view/src/*.rs", "crates/session-view/src/**/*.rs");
 const violations = [];
 
@@ -281,14 +342,29 @@ for (const rel of files) {
     }
   }
   {
-    const negMtRe = /\b(head|trigger)\s*(?:=\s*\1)?[\s\S]{0,80}?\.mt\s*\(\s*-/g;
+    const checkNegMt = (binding, chainPos) => {
+      for (const meth of walkMethodChain(clean, chainPos)) {
+        if (meth.name !== "mt") continue;
+        const openParen = clean.indexOf("(", meth.offset);
+        const bal = openParen === -1 ? null : extractBalanced(clean, openParen, "(", ")");
+        if (!bal || !bal.content.trim().startsWith("-")) continue;
+        const lineNum = lineAt(meth.offset);
+        if (escapeOk(rawLines, lineNum)) continue;
+        violations.push(
+          `${rel}:${lineNum}: disclosure header/wrapper \`${binding}\` uses negative \`.mt(-...)\` (leaks outside header box)`
+        );
+      }
+    };
+    const recvRe = /\b(head|trigger|bar|lane|out)\b/g;
     let m;
-    while ((m = negMtRe.exec(clean)) !== null) {
-      const lineNum = lineAt(m.index);
-      if (escapeOk(rawLines, lineNum)) continue;
-      violations.push(
-        `${rel}:${lineNum}: disclosure header \`${m[1]}\` uses negative \`.mt(-...)\` (leaks outside header box)`
-      );
+    while ((m = recvRe.exec(clean)) !== null) {
+      const prev = m.index > 0 ? clean[m.index - 1] : "";
+      if (prev === "." || prev === ":") continue;
+      checkNegMt(m[1], m.index + m[0].length);
+    }
+    const initRe = /\blet\s+(?:mut\s+)?(head|trigger|bar|lane|out)\s*=\s*(?:col|row|el)\s*\(\s*\)/g;
+    while ((m = initRe.exec(clean)) !== null) {
+      checkNegMt(m[1], m.index + m[0].length);
     }
   }
 
@@ -327,6 +403,107 @@ for (const rel of files) {
         violations.push(
           `${rel}:${lineNum}: \`.sticky_top(\` without an opaque \`.fill(\` (add \`.fill(p.bg_base)\` or \`// motion-check: spacer\`)`
         );
+      }
+    }
+  }
+
+  // Rule 5a: Parent containers chaining `body_slot` / `steps-box` / `summary-box` must not set `.gap(`.
+  {
+    const boxVars = new Map();
+    const boxDeclRe = /\blet\s+(?:mut\s+)?([a-z_][a-z0-9_]*)\s*=[^;]*?\.key\s*\(\s*"(steps-box|summary-box)"\s*\)/g;
+    let bm;
+    while ((bm = boxDeclRe.exec(clean)) !== null) {
+      const fnScope = findEnclosingFnScope(clean, bm.index);
+      const list = boxVars.get(bm[1]) ?? [];
+      list.push({ kind: bm[2], fnStart: fnScope.start, fnEnd: fnScope.end });
+      boxVars.set(bm[1], list);
+    }
+    const childRe = /\.child(?:ren)?\s*\(/g;
+    let cm;
+    while ((cm = childRe.exec(clean)) !== null) {
+      const openParen = clean.indexOf("(", cm.index);
+      const bal = openParen === -1 ? null : extractBalanced(clean, openParen, "(", ")");
+      if (!bal) continue;
+      const arg = bal.content;
+      let slotKind = null;
+      if (/\bbody_slot\s*\(/.test(arg)) {
+        slotKind = "body_slot";
+      } else {
+        const directBox = arg.match(/"(steps-box|summary-box)"/);
+        if (directBox) {
+          slotKind = directBox[1];
+        } else {
+          for (const [vName, defs] of boxVars) {
+            if (!new RegExp(`\\b${vName}\\b`).test(arg)) continue;
+            const hit = defs.find((d) => cm.index >= d.fnStart && cm.index <= d.fnEnd);
+            if (hit) {
+              slotKind = hit.kind;
+              break;
+            }
+          }
+        }
+      }
+      if (!slotKind) continue;
+      const lineNum = lineAt(cm.index);
+      if (escapeOk(rawLines, lineNum)) continue;
+      const stmt = extractStmt(clean, cm.index);
+      let hasParentGap = /\.gap\s*\(/.test(stripBalancedGroups(stmt.text));
+      if (!hasParentGap) {
+        const target = stmt.text.trim().match(/^(?:let\s+(?:mut\s+)?\w+\s*=\s*)?(?:(\w+)\s*=\s*)?(\w+)\s*\./);
+        const varName = target?.[2];
+        if (varName && varName !== "col" && varName !== "el" && varName !== "row") {
+          const fnScope = findEnclosingFnScope(clean, cm.index);
+          const prefix = clean.slice(fnScope.start, stmt.start);
+          const declRe = new RegExp(`\\blet\\s+(?:mut\\s+)?${varName}\\b`, "g");
+          let lastDecl = -1;
+          let dm;
+          while ((dm = declRe.exec(prefix)) !== null) lastDecl = dm.index;
+          const scope = lastDecl >= 0 ? prefix.slice(lastDecl) : prefix;
+          const bindRe = new RegExp(`(?:\\blet\\s+(?:mut\\s+)?|\\b)${varName}\\s*=[^=][\\s\\S]*?;`, "g");
+          let vm;
+          while ((vm = bindRe.exec(scope)) !== null) {
+            if (/\.gap\s*\(/.test(stripBalancedGroups(vm[0]))) {
+              hasParentGap = true;
+              break;
+            }
+          }
+        }
+      }
+      if (hasParentGap) {
+        violations.push(
+          `${rel}:${lineNum}: disclosure parent chaining \`${slotKind}\` must not set \`.gap(\` (leaves a residual flex gap while closing)`
+        );
+      }
+    }
+  }
+
+  // Rule 5b: `if open || shutting` / `if open || closing` blocks must not mutate in-flow vertical
+  // box geometry (`.pt(`, `.pb(`, `.py(`, `.mt(`, `.mb(`, `.my(`) on disclosure headers
+  // (`head`, `trigger`, `bar`, `lane`) or outer wrappers (`out`, `c`, `card`).
+  {
+    const condRe = /\bif\b[^{;]*?(?:\bopen\s*\|\|\s*(?:shutting|closing)\b|\b(?:shutting|closing)\s*\|\|\s*open\b)[^{;]*?\{/g;
+    const vboxMethods = new Set(["pt", "pb", "py", "mt", "mb", "my"]);
+    let cm;
+    while ((cm = condRe.exec(clean)) !== null) {
+      const openBrace = cm.index + cm[0].length - 1;
+      const bal = extractBalanced(clean, openBrace, "{", "}");
+      if (!bal) continue;
+      const bodyStart = openBrace + 1;
+      const body = bal.content;
+      const recvRe = /\b(head|trigger|bar|lane|out|c|card)\b/g;
+      let rm;
+      while ((rm = recvRe.exec(body)) !== null) {
+        const prev = rm.index > 0 ? body[rm.index - 1] : "";
+        if (prev === "." || prev === ":") continue;
+        const methods = walkMethodChain(body, rm.index + rm[0].length);
+        for (const meth of methods) {
+          if (!vboxMethods.has(meth.name)) continue;
+          const lineNum = lineAt(bodyStart + meth.offset);
+          if (escapeOk(rawLines, lineNum)) continue;
+          violations.push(
+            `${rel}:${lineNum}: conditional in-flow \`.${meth.name}(\` on disclosure header/wrapper \`${rm[1]}\` inside \`if open || shutting/closing\` (causes single-frame jump on state transitions)`
+          );
+        }
       }
     }
   }

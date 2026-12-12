@@ -182,10 +182,12 @@ pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
 
 /// `row` is the first row with messages still to load above it: a divider takes no room over
 /// its words, since the row that lands above it brings that room (`Over::Waiting`).
-pub(super) fn wait(row: &mut RowContent) {
+pub(super) fn wait(row: &mut RowContent) -> bool {
     if let RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) = row {
         r.over = Over::Waiting;
+        return true;
     }
+    false
 }
 
 #[derive(Clone, Copy, PartialEq)]

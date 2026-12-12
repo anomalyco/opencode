@@ -158,13 +158,14 @@ impl Look {
         if shown == was.shown && !settled {
             return;
         }
-        if settled {
-            // At rest, nothing on screen moves: put both layers back on this state's place.
+        if settled && !was.shown {
+            // At rest while hidden (`fade == 0`), nothing shows: put both layers back on the hidden
+            // place so repeated crossings never drift without snapping `jump-rise` while visible.
             let rest = |live: &Live<[f32; 2]>, at: [f32; 2]| {
                 if live.get() != at { live.snap(at); }
             };
             rest(&self.rise_in, [0.0; 2]);
-            rest(&self.rise_out, [0.0, if was.shown { 0.0 } else { rise }]);
+            rest(&self.rise_out, [0.0, rise]);
         }
         if shown == was.shown {
             self.moved.set(Moved { rise, ..was });
@@ -652,7 +653,6 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     let executing = s.is_session_executing(id);
     let rim_attached = matches!(styles::placement(style), styles::Placement::ComposerRim { .. }) && s.composer_rim_card();
     let mut button = styles::face_styled(p, style, s.knobs(), executing, quiet, shown, rim_attached)
-        .live_opacity(look.fade.smooth_with(enter).rest_with(leave))
         .live_offset(look.rise_out.smooth_with(leave))
     .on_press(move |s: &mut S, tx: &mut Tx| {
         // Hidden, or fading out, it does nothing (`inert`, `virtualizer.tsx:1171`).
@@ -675,7 +675,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     // Hidden, it leaves the Tab order, accessibility tree and hit testing (`inert`), so clicks
     // pass through to the timeline while fading out; [`far`] rebuilds when `shown` flips back.
     if !shown { button = button.inert(); }
-    let button = el().key("jump-rise").shrink_by(0.0).live_offset(look.rise_in.smooth_with(enter)).child(button);
+    let button = el().key("jump-rise").shrink_by(0.0).live_opacity(look.fade.smooth_with(enter).rest_with(leave)).live_offset(look.rise_in.smooth_with(enter)).child(button);
     let has_pills = pill_count > 0 && !pills.is_empty();
     let align = s.lane_align();
     let pills_key = format!("activity-pills-{id}");

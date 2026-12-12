@@ -487,6 +487,12 @@ impl Marks {
         (h > 0.0).then_some(h)
     }
 
+    /// The height sticky header `header_key` drew last frame, once it has drawn.
+    pub fn header_height(&self, header_key: &str) -> Option<f32> {
+        let [_, _, _, h] = self.sticky.borrow().get(header_key)?.header.get();
+        (h > 0.0).then_some(h)
+    }
+
     /// Tracks a sticky disclosure header (`header_key`, e.g. `r-*/head`, `c-*/trigger`,
     /// `tail-*/lane`, `cm-*/bar`) together with a zero-height in-flow anchor at its natural top
     /// and its exact `sticky_top(inset)` value.

@@ -90,7 +90,9 @@ if [ "${OPENCODE_RUNE_SMOKE_HEADLESS:-0}" = "1" ]; then
   }
   run_motion_gate thinking "Timeline/Thinking toggle" "Fold above prompt" 3.6
   run_motion_gate tool-fold "Timeline/Tool row fold" "" 5.2
-  echo "OpenCode (Rune) headless motion gate passed (Timeline/Thinking toggle, Timeline/Tool row fold)."
+  run_motion_gate compacted-fold "Timeline/Compacted summary" "Expand and collapse" 3.6
+  run_motion_gate compacted-prepend "Timeline/Compacted summary" "Older page lands while stuck" 3.6
+  echo "OpenCode (Rune) headless motion gate passed (Timeline/Thinking toggle, Timeline/Tool row fold, Timeline/Compacted summary)."
   # Check the lazy office-engine configuration (or installed sidecar handshake).
   HOME="$home" "$exe" --office-check > "$home/office.log" 2>&1 || {
     cat "$home/office.log" >&2 || true

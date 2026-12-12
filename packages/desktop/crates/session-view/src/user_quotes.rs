@@ -224,7 +224,7 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
             }
         })
         .child(words.group_color(p.text));
-    Some(behind_bar(p, pending, button, false))
+    Some(behind_bar(p, pending, button, !open && tier == 0))
 }
 
 /// How many lines the quote `text` lays out to at `width`. Laid out, not `fold::lines`: that

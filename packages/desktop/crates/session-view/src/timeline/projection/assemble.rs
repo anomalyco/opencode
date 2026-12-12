@@ -59,6 +59,7 @@ impl Projection {
         // the same row before and after (official `packages/app/AGENTS.md`, "Rows that load
         // above the reader"). The session's first row keeps the room it starts the timeline with.
         if older && let Some(mut first) = p.get(0).cloned() {
+            let leading_gap = matches!(first.content, RowContent::Gap { .. });
             match &mut first.content {
                 RowContent::Gap { height, divider } => {
                     *height = 0.0;
@@ -75,6 +76,15 @@ impl Projection {
             match p.seams.first_mut().filter(|(at, _)| *at == 0) {
                 Some(seam) => seam.1 = first,
                 None => p.seams.insert(0, (0, first)),
+            }
+            // When `insert_gaps` placed a leading `Gap` ahead of row 1 (a divider/compaction with
+            // `has_above = true`), mark row 1 `Over::Waiting` until older rows actually land above it.
+            if leading_gap && let Some(mut second) = p.get(1).cloned() && dividers::wait(&mut second.content) {
+                let second = Rc::new(second);
+                match p.seams.binary_search_by_key(&1, |(at, _)| *at) {
+                    Ok(idx) => p.seams[idx].1 = second,
+                    Err(idx) => p.seams.insert(idx, (1, second)),
+                }
             }
         }
         p

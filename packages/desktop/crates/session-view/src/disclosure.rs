@@ -423,10 +423,17 @@ pub fn springing<S: TimelineHost>(s: &S) -> bool {
 /// row's drawn rect (`recall::Marks`, written by `drawn_rect_into`), which answers in a press
 /// handler where `rune::memo::layout_with` is always `None`.
 fn travel<S: TimelineHost>(s: &S, row: &str, hint: f32) -> f32 {
-    let drawn = s.active_session_id().and_then(|id| s.ends().recall.marks(id).height(row));
-    match drawn {
-        // Less the 28 pt header the row keeps while shut (`turns::group`, `compaction`).
-        Some(h) => (h - 28.0).max(0.0),
+    let Some(marks) = s.active_session_id().map(|id| s.ends().recall.marks(id)) else {
+        return hint;
+    };
+    let head = if row.starts_with("cmp-") {
+        marks.header_height(&format!("{row}/bar")).unwrap_or(crate::compaction::WORDS)
+    } else {
+        28.0
+    };
+    match marks.height(row) {
+        // Less the header the row keeps while shut (`bar`'s drawn `over + WORDS + under`, else 28 pt).
+        Some(h) => (h - head).max(0.0),
         None => hint,
     }
 }
