@@ -130,15 +130,50 @@ impl Quotes {
         }
     }
 
-    /// The comments to send, leaving the composer without them.
+    /// The comments to send, leaving the composer without them. A comment typed in the open
+    /// editor goes with its quote ([`Self::keep_typed`]).
     pub fn take(&mut self) -> Vec<PromptComment> {
+        self.keep_typed();
         self.comment = machine::Comment::Closed;
         std::mem::take(&mut self.items).into_iter().map(|q| q.comment).collect()
     }
 
-    /// The comments the next send carries.
+    /// The comments the next send carries, a comment typed in the open editor with its quote.
     pub fn quotes(&self) -> Vec<PromptComment> {
-        self.items.iter().map(|q| q.comment.clone()).collect()
+        self.items.iter().map(|q| self.with_typed(q)).collect()
+    }
+
+    /// What the open editor's draft says when it differs from its quote's saved comment: words
+    /// typed but not yet saved with Return or the tick. Not while its send is in flight, which
+    /// already carries them.
+    fn typed(&self, item: &Pending) -> Option<String> {
+        let (machine::Comment::Open { key, draft, .. } | machine::Comment::Failed { key, draft, .. }) = &self.comment else { return None };
+        let saved = item.quote().map(|q| q.comment.as_deref().unwrap_or("").trim())?;
+        let typed = draft.text.trim();
+        (*key == item.key && typed != saved).then(|| typed.to_owned())
+    }
+
+    fn with_typed(&self, item: &Pending) -> PromptComment {
+        let mut comment = item.comment.clone();
+        if let (Some(typed), Some(quote)) = (self.typed(item), comment.quote_mut()) {
+            quote.comment = Some(typed);
+        }
+        comment
+    }
+
+    /// The open editor's typed comment becomes its quote's, as its tick saves it: whatever
+    /// closes the editor other than Cancel or Escape (its card's click, a send from the
+    /// composer, the draft parked as its session is left) never drops what was written.
+    /// Deliberate difference: Desktop's card toggle and submit drop an unsaved draft
+    /// (`composer/editor/editor.tsx:957`, `composer/submit.ts`), which loses the words a reader
+    /// wrote once the editor has scrolled away with its text (Kit, t1564).
+    pub fn keep_typed(&mut self) {
+        let typed = self.items.iter().find_map(|item| self.typed(item).map(|t| (item.key, t)));
+        if let Some((key, typed)) = typed
+            && let Some(quote) = self.items.iter_mut().find(|q| q.key == key).and_then(|q| q.comment.quote_mut())
+        {
+            quote.comment = Some(typed);
+        }
     }
 
     pub fn any(&self) -> bool {

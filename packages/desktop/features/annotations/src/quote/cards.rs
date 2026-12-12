@@ -56,6 +56,8 @@ fn on_file_card_remove(host: &mut dyn QuoteHost, key: u64) {
 fn on_quote_card_press(host: &mut dyn QuoteHost, key: u64, tx: &mut Tx) {
     tx.instant();
     if host.quotes().comment.key() == Some(key) {
+        // The card's toggle closes the editor with what was typed in it, as its tick would.
+        host.quotes_mut().keep_typed();
         close_editor(host);
     } else {
         open_editor(host, key);
