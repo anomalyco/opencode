@@ -1,22 +1,18 @@
 //! Explicit per-window state machine for the periodic quiet memory sweep.
 //!
-//! On native desktop, visible sustained-drawing windows are driven by Rune's 30 s
+//! Visible sustained-drawing windows (native desktop and `wasm32`) are driven by Rune's 30 s
 //! `App::on_active_trim` hook (`RestEffect::TrimUnused`) with zero extra wake timers; `poll`
 //! falls back passively at `SWEEP_INTERVAL_SECS` (35 s) without arming `tx.wake_at` when a
-//! hidden or headless window stays active without drawing frames. `wasm32` (which has no desktop
-//! rest machine) and Linux's 5 s sharp live-heap drop release still arm `tx.wake_at`.
+//! hidden or headless window stays active without drawing frames. Only Linux's 5 s sharp live-heap
+//! drop release arms `tx.wake_at`.
 
-/// Periodic sweep cadence when `App::on_active_trim` does not drive the window (`wasm32` wakes at
-/// 30 s; native desktop gives Rune's 30 s `SUSTAINED_TRIM_AFTER` a 5 s margin so visible drawing
-/// windows never double-sweep with the passive hidden/headless fallback).
-#[cfg(target_arch = "wasm32")]
-const SWEEP_INTERVAL_SECS: f64 = 30.0;
-#[cfg(not(target_arch = "wasm32"))]
+/// Periodic passive fallback cadence when `App::on_active_trim` does not drive the window, giving
+/// Rune's 30 s `SUSTAINED_TRIM_AFTER` a 5 s margin so visible drawing windows never double-sweep
+/// with the passive hidden/headless fallback.
 const SWEEP_INTERVAL_SECS: f64 = 35.0;
 
 /// Window after an `input_waiting` poll during which `App::on_active_trim` defers so active typing
 /// or scrolling does not collect dirty plugin VMs mid-burst.
-#[cfg(not(target_arch = "wasm32"))]
 const INPUT_QUIET_SECS: f64 = 0.5;
 
 /// Window after an `input_waiting` poll during which `InputActivity` retains its timestamp.
@@ -24,7 +20,7 @@ const INPUT_QUIET_SECS: f64 = 0.5;
 /// quiescence while `ActiveTrim` keeps its `0.5 s` burst deferral.
 #[cfg(target_os = "windows")]
 const INPUT_RETENTION_SECS: f64 = 2.0;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
+#[cfg(not(target_os = "windows"))]
 const INPUT_RETENTION_SECS: f64 = INPUT_QUIET_SECS;
 
 /// Debounce delay (seconds) before running an accelerated post-drop sweep.
@@ -39,7 +35,6 @@ const PERIODIC_PURGE_MIN_GAP: std::time::Duration = std::time::Duration::from_se
 /// Explicit per-window recent-input state stored in a `Cell` on `SweepSlot` so keystrokes never
 /// bump `SWEEP`'s tracked version stamp and quiet intermediate polls do not erase the retention
 /// window (`0.5 s` for `ActiveTrim`, `2.0 s` on Windows for active `SegmentHeap` compaction).
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum InputActivity {
     #[default]
@@ -49,14 +44,12 @@ pub(super) enum InputActivity {
     },
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum InputEvent {
     Poll { now: f64, input_waiting: bool },
     Rested,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl InputActivity {
     fn is_within(self, now: f64, secs: f64) -> bool {
         matches!(self, Self::Recent { at } if now >= at && now - at < secs)
@@ -72,7 +65,6 @@ impl InputActivity {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn step_input_activity(state: &mut InputActivity, event: InputEvent) {
     *state = match (*state, event) {
         (_, InputEvent::Rested) => InputActivity::Quiet,
@@ -134,12 +126,11 @@ pub(crate) enum MemorySweep {
     /// Window is idle/rested; no periodic timer is armed until activity resumes.
     #[default]
     Rested,
-    /// Active; passive fallback (or `wasm32` wake) due at `due`.
+    /// Active; passive fallback due at `due`.
     Scheduled { due: f64 },
     /// `App::on_active_trim` arrived within `INPUT_QUIET_SECS` of user input; drains on the next
     /// `poll` or `App::on_active_trim` once input has been quiet for at least `INPUT_QUIET_SECS`
     /// (preventing mid-burst trims during typing and stalls on `only_loops` windows that skip `poll`).
-    #[cfg(not(target_arch = "wasm32"))]
     DeferredTrim,
     /// Accelerated post-drop sweep armed after a sharp live-heap drop (>= 16 MiB).
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
@@ -166,10 +157,8 @@ pub(super) enum SweepEvent {
     Poll {
         now: f64,
         active: bool,
-        #[cfg(not(target_arch = "wasm32"))]
         last_input: InputActivity,
     },
-    #[cfg(not(target_arch = "wasm32"))]
     ActiveTrim {
         now: f64,
         last_input: InputActivity,
@@ -184,11 +173,9 @@ pub(super) enum SweepEvent {
 
 pub(super) enum SweepEffect {
     None,
-    #[cfg(any(target_arch = "wasm32", not(any(target_os = "windows", target_os = "macos"))))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     Schedule(f64),
     Run,
-    #[cfg(target_arch = "wasm32")]
-    RunAndSchedule(f64),
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
     RunFastDrop {
         epoch: u64,
@@ -197,44 +184,25 @@ pub(super) enum SweepEffect {
 
 fn finish_due_run(state: &mut MemorySweep, now: f64, active: bool) -> SweepEffect {
     if active {
-        let next = now + SWEEP_INTERVAL_SECS;
-        *state = MemorySweep::Scheduled { due: next };
-        #[cfg(target_arch = "wasm32")]
-        {
-            SweepEffect::RunAndSchedule(next)
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            SweepEffect::Run
-        }
+        *state = MemorySweep::Scheduled { due: now + SWEEP_INTERVAL_SECS };
     } else {
         *state = MemorySweep::Rested;
-        SweepEffect::Run
     }
+    SweepEffect::Run
 }
 
 pub(super) fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEffect {
     match (*state, event) {
         (MemorySweep::Rested, SweepEvent::Poll { now, active: true, .. }) => {
-            let due = now + SWEEP_INTERVAL_SECS;
-            *state = MemorySweep::Scheduled { due };
-            #[cfg(target_arch = "wasm32")]
-            {
-                SweepEffect::Schedule(due)
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                SweepEffect::None
-            }
+            *state = MemorySweep::Scheduled { due: now + SWEEP_INTERVAL_SECS };
+            SweepEffect::None
         }
         (MemorySweep::Rested, SweepEvent::Poll { active: false, .. }) => SweepEffect::None,
-        #[cfg(not(target_arch = "wasm32"))]
         (MemorySweep::DeferredTrim, SweepEvent::Poll { now, active, last_input })
             if !last_input.is_recent(now) =>
         {
             finish_due_run(state, now, active)
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (MemorySweep::DeferredTrim, SweepEvent::Poll { .. }) => SweepEffect::None,
         (MemorySweep::Scheduled { due }, SweepEvent::Poll { now, active, .. })
             if now + 1e-6 >= due =>
@@ -263,18 +231,15 @@ pub(super) fn step_sweep(state: &mut MemorySweep, event: SweepEvent) -> SweepEff
             // Keep the armed 5 s fast-drop wake and cross-window lease intact while input is active.
             SweepEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (MemorySweep::DeferredTrim, SweepEvent::ActiveTrim { now, last_input })
             if last_input.is_recent(now) =>
         {
             SweepEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (_, SweepEvent::ActiveTrim { now, last_input }) if last_input.is_recent(now) => {
             *state = MemorySweep::DeferredTrim;
             SweepEffect::None
         }
-        #[cfg(not(target_arch = "wasm32"))]
         (_, SweepEvent::ActiveTrim { now, .. }) => {
             *state = MemorySweep::Scheduled { due: now + SWEEP_INTERVAL_SECS };
             SweepEffect::Run

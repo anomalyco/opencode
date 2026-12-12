@@ -44,6 +44,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 pub fn rest(s: &mut App, tx: &mut Tx) -> bool {
     App::rest(s, tx)
 }
+pub fn active_trim(s: &mut App, tx: &mut Tx) -> bool {
+    App::active_trim(s, tx)
+}
 pub fn storage_start() {
     crate::storage::start();
 }

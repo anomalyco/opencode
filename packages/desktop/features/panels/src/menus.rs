@@ -67,8 +67,8 @@ impl PosePaneTarget {
 
 /// Selects at most one visible pane across `{Side, Split, Bottom}` in the window to own the
 /// Phase 1 retained `PoseOnly` scroll layer (`POSE_MAX_ARMED_LAYERS == 1`), preferring
-/// `side.active_pane_focus` and declining fail-closed when geometry is unknown, zoomed (`!= 1.0`),
-/// or any pane resize / sidebar flight / tab close / tab drag is active.
+/// `side.active_pane_focus` and declining fail-closed when geometry is unknown, or any pane resize
+/// / sidebar flight / tab close / tab drag is active.
 pub fn designated_pose_pane(
     host: &dyn PanelsHost,
     reg: &ResolvedRegion,
@@ -76,11 +76,7 @@ pub fn designated_pose_pane(
     bottom_w: f32,
     geom_known: bool,
 ) -> Option<(SessionPane, PosePaneTarget)> {
-    if !geom_known
-        || (host.zoom() - 1.0).abs() > 1e-4
-        || host.settings_open()
-        || host.narrow()
-    {
+    if !geom_known || host.settings_open() || host.narrow() {
         return None;
     }
     let side = host.side_untracked();

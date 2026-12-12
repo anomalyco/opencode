@@ -25,9 +25,10 @@ use self::maintenance::{
     run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
     trim_media_after_tab_close,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use self::sweep::{InputActivity, InputEvent, step_input_activity};
-use self::sweep::{MemorySweep, SweepEffect, SweepEvent, step_sweep};
+use self::sweep::{
+    InputActivity, InputEvent, MemorySweep, SweepEffect, SweepEvent, step_input_activity,
+    step_sweep,
+};
 use crate::{App, Route, files, windows};
 
 /// Process-wide (UI-thread) mimalloc purge cadence and sharp-drop gate on Linux / other Unix.
@@ -53,13 +54,11 @@ pub(crate) struct SweepSlot {
     user_retain: UserRetainState,
     maintenance: MaintenanceState,
     closed_review: std::cell::Cell<trim::ClosedReviewState>,
-    #[cfg(not(target_arch = "wasm32"))]
     last_input: std::cell::Cell<InputActivity>,
 }
 
 pub(crate) static SWEEP: opencode_kernel::Slot<SweepSlot> = opencode_kernel::Slot::new();
 
-#[cfg(not(target_arch = "wasm32"))]
 fn record_input_activity(s: &mut App, event: InputEvent) -> InputActivity {
     if let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) {
         let prev = sl.last_input.get();
@@ -88,7 +87,6 @@ fn run_periodic_sweep(s: &mut App, now: f64, input_waiting: bool) {
 /// schedule (`RestEffect::TrimUnused`, zero idle wakeups). Rune only populates `Tx::input_waiting`
 /// inside `poll`, so recent-input deferral reads `SweepSlot::last_input`; shared plugin
 /// app-halves and Linux periodic purges deduplicate across windows (>= 25 s).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
     let now = tx.clock();
     let (prev, last_input) = s
@@ -100,7 +98,7 @@ pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
     let effect = step_sweep(&mut next, SweepEvent::ActiveTrim { now, last_input });
     if next != prev { commit_phase(s, prev, next, now); }
     if matches!(effect, SweepEffect::Run) {
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         if matches!(prev, MemorySweep::DropScheduled { .. }) { linux_purge::cancel_fast_sweep(); }
         run_periodic_sweep(s, now, false);
     }
@@ -108,9 +106,9 @@ pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool {
 }
 
 /// Quiet sweep hook called from `tick::poll`: tracks input quiescence, drains deferred trims,
-/// handles passive hidden/headless fallback (zero wake timers on native desktop), keeps `wasm32`'s
-/// 30 s wake, 5-minute maintenance checks, Linux's 5 s sharp live-heap drop release, and Windows
-/// all-window idle tracking.
+/// handles passive hidden/headless fallback (zero extra wake timers on desktop and `wasm32`),
+/// 5-minute maintenance checks, Linux's 5 s sharp live-heap drop release, and Windows all-window
+/// idle tracking.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     #[cfg(target_os = "windows")]
     let _ = win_compact::on_event(&Tracked::untracked(&s.window).id, false);
@@ -121,7 +119,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     if input_waiting {
         maintenance::note_windows_input_activity();
     }
-    #[cfg(not(target_arch = "wasm32"))]
     let last_input = record_input_activity(s, InputEvent::Poll { now, input_waiting });
     #[cfg(target_os = "windows")]
     maintenance::poll_windows_post_boot(s, now, input_waiting);
@@ -130,7 +127,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     let effect = step_sweep(&mut next, SweepEvent::Poll {
         now,
         active,
-        #[cfg(not(target_arch = "wasm32"))]
         last_input,
     });
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
@@ -150,14 +146,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
             sweep_all(s, SweepMode::Maintenance, now, false);
         }
         SweepEffect::None => {}
-        #[cfg(any(target_arch = "wasm32", not(any(target_os = "windows", target_os = "macos"))))]
+        #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::Schedule(due) => tx.wake_at(due),
         SweepEffect::Run => run_periodic_sweep(s, now, input_waiting),
-        #[cfg(target_arch = "wasm32")]
-        SweepEffect::RunAndSchedule(due) => {
-            run_periodic_sweep(s, now, input_waiting);
-            tx.wake_at(due);
-        }
         #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
         SweepEffect::RunFastDrop { epoch } if linux_purge::claim_fast_sweep(epoch) => {
             sweep_all(s, SweepMode::Active, now, input_waiting);
@@ -187,7 +178,6 @@ fn is_window_hidden(s: &App) -> bool {
 /// to `0 B`, clears `syntax_pool`, and drops evicted payloads synchronously before browser suspension;
 /// visible foreground idle rest keeps `WARM_BACKGROUND_TABS = 1` and warm thumbnails untouched.
 pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
-    #[cfg(not(target_arch = "wasm32"))]
     let _ = record_input_activity(s, InputEvent::Rested);
     reset_on_rest(s);
     #[cfg(target_arch = "wasm32")]

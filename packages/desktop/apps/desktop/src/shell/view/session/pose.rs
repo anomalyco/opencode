@@ -17,9 +17,8 @@ pub(crate) fn on_near_top(app: &mut App, session: &str, near_top: bool) -> bool 
 
 /// Returns the displayed session ID when the session timeline owns this window's single
 /// `PoseOnly` retained scroll layer (`POSE_MAX_ARMED_LAYERS == 1`), declining fail-closed during
-/// loading, zoom `!= 1.0`, Settings, fixture stages, assistive speech, settled pure-CPU software
-/// mode, active panel/sidebar resizes or flights, narrow non-conversation tabs, or empty
-/// transcripts.
+/// loading, Settings, fixture stages, assistive speech, settled pure-CPU software mode, active
+/// panel/sidebar resizes or flights, narrow non-conversation tabs, or empty transcripts.
 pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     let Route::Session { id, .. } = rune::Tracked::untracked(&app.route) else {
         return None;
@@ -29,7 +28,6 @@ pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     }
     let shown = app.displayed_session(id)?;
     if app.loading_session(id)
-        || (app.effective_zoom_untracked() - 1.0).abs() > 1e-4
         || app.settings_open()
         || app.fixture_run.stage.is_some()
         || crate::speech::listening(app)

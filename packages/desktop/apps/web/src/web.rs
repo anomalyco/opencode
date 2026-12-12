@@ -193,6 +193,7 @@ pub fn start(password: Option<String>) {
             icons::start_lazy_load(handle.clone());
         })
         .on_rest(web_api::rest)
+        .on_active_trim(web_api::active_trim)
         .run();
     }
     #[cfg(not(feature = "playground"))]
@@ -250,6 +251,7 @@ pub fn start(password: Option<String>) {
             icons::start_lazy_load(handle.clone());
         })
         .on_rest(web_api::rest)
+        .on_active_trim(web_api::active_trim)
         .on_quit(|s, _| {
             // Reversible, idempotent flush inside Rune's synchronous pagehide hook: lands
             // debounced tabs, routes, drafts, and terminals without destructive server teardown

@@ -475,11 +475,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 drag_regions: true,
             }),
     );
+    let app = app.on_active_trim(App::active_trim);
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
         .lazy_pua_fonts(lazy_pua_fonts())
-        .on_open_files(diag_viewer::on_open_files)
-        .on_active_trim(App::active_trim);
+        .on_open_files(diag_viewer::on_open_files);
     // Windows: a later launch's task flag from the Electron app's jump list (`deep_links::task`).
     #[cfg(windows)]
     let app = app.on_open_args(deep_links::open_args);
