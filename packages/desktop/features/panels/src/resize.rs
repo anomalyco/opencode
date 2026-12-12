@@ -132,14 +132,35 @@ impl SideState {
     }
 }
 
+/// Explicit flight state for a width slot (`side-region` / `header-side-slot`) that detaches
+/// `El::live_width` at rest so settled exterior shell nodes never trip Rune's
+/// `node_has_boundary_hazard` or block `ParkedSubtrees`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SlotPhase {
+    /// Settled at `width` with static `El::w(width)` and no `live_width` binding.
+    Resting(f32),
+    /// First commit entering a `SIDE_SPRING` flight from rest: `live_width` attaches at `from` so
+    /// Rune's initial `LatchOp::Snap` seeds `P_LIVE_W` at `from`, and an `on_layout_any` arming
+    /// handler publishes `slot.set(target)` on the next frame to launch the spring smoothly.
+    Arming { from: f32, target: f32 },
+    /// Actively animating on `SIDE_SPRING` toward `target` with `live_width` already latched.
+    Flying { target: f32 },
+    /// Actively tracking a resize drag with unsmoothed `El::live_width`.
+    Dragging,
+}
+
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
 /// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
     pub side_slot_w: rune::Live<f32>,
+    /// Per-window flight state machine for `side_slot_w`.
+    pub(crate) side_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
     /// Space in the chat header for the review toggle and its gap.
     pub header_slot_w: rune::Live<f32>,
+    /// Per-window flight state machine for `header_slot_w`.
+    pub(crate) header_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
     /// Inner `side-column` width (`w`).
     pub side_w: rune::Live<f32>,
     /// Lower split pane height (`split_h.round()`).
@@ -156,7 +177,9 @@ impl Default for PanelLiveSizes {
     fn default() -> Self {
         Self {
             side_slot_w: rune::Live::new(0.0),
+            side_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(0.0))),
             header_slot_w: rune::Live::new(36.0),
+            header_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(36.0))),
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),

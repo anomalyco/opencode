@@ -91,10 +91,12 @@ struct StoredSize {
     prop_bits: Option<u32>,
 }
 
-/// Per-divider `Live` handles for `ui.splitPane`: `size` drives `split-first`'s laid-out width or
-/// height in place via `El::live_width` / `El::live_height` under `Tx::live_only()` (0 view
-/// rebuilds per drag pixel), `rule_color` tints the rule on press, and JS `onResize` callbacks
-/// step on `RESIZE_CALLBACK_BUCKET_PX` (32 pt) boundaries with an exact flush on `Phase::Up`.
+/// Per-divider `Live` handles for `ui.splitPane`: attached only while actively dragging so
+/// settled split panes use static `El::w` / `El::h` with zero exterior layout-size hazards.
+/// During an active drag, `size` drives `split-first`'s laid-out width or height in place via
+/// `El::live_width` / `El::live_height` under `Tx::live_only()` (0 view rebuilds per drag pixel),
+/// `rule_color` tints the rule on press, and JS `onResize` callbacks step on
+/// `RESIZE_CALLBACK_BUCKET_PX` (32 pt) boundaries with an exact flush on `Phase::Up`.
 #[derive(Clone)]
 struct SplitLive {
     size: Live<f32>,
@@ -232,6 +234,7 @@ impl SplitPaneRuntime {
 pub(crate) fn dep_version(app: &App, full_key: &str) -> u64 {
     let rt = app.kernel.slots.untracked(&SPLIT_PANE);
     let mut h = DefaultHasher::new();
+    rt.is_dragging_key(full_key).hash(&mut h);
     rt.sizes.borrow().get(full_key).map(|s| (s.size.to_bits(), s.prop_bits)).hash(&mut h);
     rt.sync_gen.get().hash(&mut h);
     h.finish()
@@ -306,10 +309,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
             (laid, true, Some(lv))
         } else {
             let clamped = rt.live_size(&full_key, prop_size).clamp(min_s, max_s);
-            let lv = rt.live_for(&full_key, clamped, muted_color);
-            lv.size.snap(clamped);
-            lv.rule_color.snap(muted_color);
-            (clamped, false, Some(lv))
+            (clamped, false, None)
         }
     })
     .unwrap_or((prop_size.unwrap_or(DEFAULT_SIZE).max(min_size), false, None));
@@ -370,17 +370,21 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                     rt.reset_drag_meta();
                     rt.drag_start_prop.set(prop_bits);
                     let _ = rt.step_drag(SplitDragEvent::press(0.0, start, min_s, max_s), &SplitDragConfig::points());
-                    *rt.drag_target.borrow_mut() = rt
-                        .drag_state
-                        .get()
-                        .is_active()
+                    let active = rt.drag_state.get().is_active();
+                    *rt.drag_target.borrow_mut() = active
                         .then(|| DragTarget { plugin: drag_plugin.clone(), key: drag_key.clone() });
-                    // Prefer the mounted `SplitLive` handle captured at render time so >128 map
-                    // eviction never orphans a still-mounted divider.
-                    let lv = drag_live.clone().unwrap_or_else(|| rt.live_for(&drag_key, start, muted_color));
-                    lv.size.snap(start);
-                    lv.rule_color.snap(focus_color);
-                    tx.live_only();
+                    if active {
+                        // Prefer the mounted `SplitLive` handle captured at render time so >128 map
+                        // eviction never orphans a still-mounted divider. One instant commit binds
+                        // `live_width`/`live_height` + `live_fill` for the drag while every
+                        // `Phase::Move` pixel stays `Tx::live_only()`.
+                        let lv = drag_live.clone().unwrap_or_else(|| rt.live_for(&drag_key, start, muted_color));
+                        lv.size.snap(start);
+                        lv.rule_color.snap(focus_color);
+                        tx.instant();
+                    } else {
+                        tx.live_only();
+                    }
                 }
                 Phase::Move => {
                     if !rt.is_dragging_key(&drag_key) {
@@ -442,10 +446,10 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                                         cb.run(app, tx, vec![("size", Data::Number(f64::from(restore)))]);
                                     }
                                 } else {
-                                    tx.live_only();
+                                    tx.instant();
                                 }
                             } else {
-                                tx.live_only();
+                                tx.instant();
                             }
                         }
                         Some(SplitDragEffect::Commit { value, changed }) => {
@@ -475,10 +479,10 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
                                 tx.instant();
                             } else {
                                 rt.snap_size(drag_live.as_ref(), &drag_key, start);
-                                tx.live_only();
+                                tx.instant();
                             }
                         }
-                        _ => tx.live_only(),
+                        _ => tx.instant(),
                     }
                 }
             }

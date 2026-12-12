@@ -211,9 +211,11 @@ fn site_icon<S: TimelineHost>(s: &S, p: &Pal, site: &str, host: &str) -> El {
     };
     let token = |name: &str| crate::palette::token(p.dark, name);
     let ring = token("alpha-dark-12").unwrap_or(p.border);
-    let tile = el().size(16.0, 16.0).radius(8.0).fill(p.layer2).box_shadow(Shadow { spread: 0.5, color: ring, inset: true, ..Shadow::default() }).clip_rounded(8.0);
+    // Leaf `radius(8.0)` on both the tile fill and `pixels_fit` image rounds the circular
+    // favicon directly in the shader without ancestor `clip_rounded` (`Kind::Layer` slices).
+    let tile = el().size(16.0, 16.0).radius(8.0).fill(p.layer2).box_shadow(Shadow { spread: 0.5, color: ring, inset: true, ..Shadow::default() });
     match pixels {
-        Some(pixels) => tile.child(el().key("favicon").size(16.0, 16.0).pixels_fit(&pixels, rune::SurfaceFit::Fill).transition(rune::Transition::none())),
+        Some(pixels) => tile.child(el().key("favicon").size(16.0, 16.0).radius(8.0).pixels_fit(&pixels, rune::SurfaceFit::Fill).transition(rune::Transition::none())),
         None => tile,
     }
 }

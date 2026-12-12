@@ -374,15 +374,24 @@ pub fn mcp_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
                     readable(p, text(pretty).font(CHIP_FONT).color(p.text).wrap())
                 };
                 let inner = col().w_full().px(8.0).py(6.0).child(body_el);
+                // Axis-aligned `clip_soft(0.0)` + pinned inset ring avoids ancestor `clip_rounded`
+                // (`Kind::Layer` slices that veto `PoseOnly`), matching `tools/files.rs:stacked_section`.
                 col()
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
                     .radius(4.0)
                     .fill(p.bg_base)
-                    .box_shadow(Pal::ring_in(p.border))
-                    .clip_rounded(4.0)
+                    .clip_soft(0.0)
                     .child(crate::scroller::scroller(format!("json-{k}")).hidden(vp, inner))
+                    .child(
+                        el().key("border")
+                            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                            .radius(4.0)
+                            .box_shadow(Pal::ring_in(p.border))
+                            .inert()
+                            .a11y_hidden(),
+                    )
             } else {
                 let (s, ink) = match v {
                     Value::Null => ("null".into(), p.muted),

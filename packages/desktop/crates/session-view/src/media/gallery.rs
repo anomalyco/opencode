@@ -287,12 +287,13 @@ pub(crate) fn render_gallery<S: TimelineHost>(
                         directory: dir_owned.clone(),
                         src: resolved_src.clone(),
                     };
+                    // Leaf `radius(TILE_RADIUS)` rounds both the tile fill and `pixels_fit`
+                    // image quad directly in the shader without ancestor `clip_rounded`.
                     let tile = el()
                         .key(format!("img-{i}"))
                         .absolute(frame.x, frame.y)
                         .size(frame.width, frame.height)
                         .radius(TILE_RADIUS)
-                        .clip_rounded(TILE_RADIUS)
                         .fill(p.layer2)
                         .pixels_fit(image.pixels(), fit)
                         .role("button")

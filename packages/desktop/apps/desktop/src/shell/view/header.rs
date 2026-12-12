@@ -305,10 +305,12 @@ fn header_in_with_toggle(
         // Pulled back over its gap, so with the side region open it takes no room at all: the
         // actions end 12 from the header's end, as Desktop's do.
         .children(s.fixture_run.stage.is_none().then(|| {
-            el().key("header-side-slot")
-                .ml(-8.0)
-                .live_width(crate::panels::view::header_slot_width(s, reserve_side))
-                .h(28.0)
+            let slot = el().key("header-side-slot").ml(-8.0).h(28.0);
+            if scope.is_empty() {
+                crate::panels::view::header_slot_width(s, reserve_side, slot)
+            } else {
+                slot.w(if reserve_side { 36.0 } else { 0.0 })
+            }
         }));
     let bar = row()
         .key(header_key(scope))
