@@ -268,7 +268,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
-  it.effect("keeps the provider websocket policy out of model settings", () =>
+  it.effect("inherits provider transport in model settings with model overrides", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
@@ -294,7 +294,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
       const inherited = required(yield* models.get(Provider.ID.make("custom"), Model.ID.make("inherited")))
       const untouched = required(yield* models.get(Provider.ID.make("default"), Model.ID.make("untouched")))
       expect((yield* providers.get(Provider.ID.make("custom")))?.settings?.transport).toBe("http")
-      expect(inherited.settings).toEqual({ shared: "provider", model: true })
+      expect(inherited.settings).toEqual({ transport: "websocket", shared: "provider", model: true })
       expect(untouched.settings?.transport).toBeUndefined()
     }),
   )
@@ -322,7 +322,7 @@ describe("ConfigProviderPlugin.Plugin", () => {
         })
         yield* builtin.plugin.effect(host)
         expect((yield* providers.get(providerID))?.settings?.transport).toBe("websocket")
-        expect((yield* models.get(providerID, modelID))?.settings?.transport).toBeUndefined()
+        expect((yield* models.get(providerID, modelID))?.settings?.transport).toBe("websocket")
 
         yield* addPlugin([
           new Document({
@@ -339,8 +339,8 @@ describe("ConfigProviderPlugin.Plugin", () => {
         ])
 
         expect((yield* providers.get(providerID))?.settings?.transport).toBe("http")
-        expect((yield* models.get(providerID, modelID))?.settings?.transport).toBeUndefined()
-        expect((yield* models.get(providerID, Model.ID.make("override")))?.settings?.transport).toBeUndefined()
+        expect((yield* models.get(providerID, modelID))?.settings?.transport).toBe("http")
+        expect((yield* models.get(providerID, Model.ID.make("override")))?.settings?.transport).toBe("http")
       }),
     )
   }

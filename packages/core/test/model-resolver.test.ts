@@ -2112,6 +2112,89 @@ describe("ModelResolver", () => {
     }),
   )
 
+  it.effect("resolves provider transport fallback, model and variant overrides, and TLS", () =>
+    withConfigEnv({}, () =>
+      Effect.gen(function* () {
+        const providerID = Provider.ID.make("opencode-go")
+        const selection = model("@opencode/ai/providers/openai-compatible", {
+          providerID,
+          modelID: "deepseek-v4.1-flash",
+          settings: { baseURL: "https://transport.example/v1" },
+          variants: [
+            { id: VariantID.make("websocket"), settings: { transport: "websocket" } },
+            { id: VariantID.make("http"), settings: { transport: "http" } },
+            { id: VariantID.make("plain"), settings: { reasoningEffort: "high" } },
+          ],
+        })
+        const empty = Provider.Info.empty(providerID)
+        const resolve = (providerSettings: Info["settings"], modelSettings: Info["settings"], variant?: VariantID) => {
+          const provider = Provider.Info.make({
+            ...empty,
+            activation: "enabled",
+            package: selection.package ?? "",
+            settings: { baseURL: "https://transport.example/v1", ...providerSettings },
+          })
+          const selected = Info.make({ ...selection, settings: { ...selection.settings, ...modelSettings } })
+          const providers = Layer.mock(Provider.Service, { get: () => Effect.succeed(provider) })
+          const models = Layer.mock(Model.Service, { get: () => Effect.succeed(selected) })
+          const integrations = Layer.mock(Integration.Service, {
+            revision: () => 0,
+            connection: {
+              active: () => Effect.undefined,
+              resolve: () => Effect.die("unused"),
+              key: () => Effect.die("unused"),
+              external: () => Effect.die("unused"),
+              activate: () => Effect.die("unused"),
+              remove: () => Effect.die("unused"),
+              status: () => Effect.die("unused"),
+            },
+            oauth: {
+              connect: () => Effect.die("unused"),
+              status: () => Effect.die("unused"),
+              complete: () => Effect.die("unused"),
+              cancel: () => Effect.die("unused"),
+            },
+            command: {
+              connect: () => Effect.die("unused"),
+              status: () => Effect.die("unused"),
+              cancel: () => Effect.die("unused"),
+            },
+          })
+          const npm = Layer.mock(Npm.Service, {
+            add: () => Effect.die("unused"),
+            which: () => Effect.die("unused"),
+          })
+          const aisdk = Layer.mock(AISDK.Service, {
+            hook: { sdk: () => Effect.die("unused"), language: () => Effect.die("unused") },
+            model: () => Effect.die("unused"),
+          })
+          const layer = ModelResolver.layer.pipe(
+            Layer.provide(Layer.mergeAll(providers, models, integrations, npm, aisdk)),
+          )
+          return Effect.gen(function* () {
+            const resolver = yield* ModelResolver.Service
+            return (yield* resolver.resolveModel(selected, variant)).transport
+          }).pipe(Effect.provide(layer))
+        }
+
+        expect(yield* resolve({ transport: "websocket" }, {})).toBe("websocket")
+        expect(yield* resolve({ transport: "websocket" }, { transport: "http" })).toBe("http")
+        expect(yield* resolve({ transport: "http" }, { transport: "websocket" })).toBe("websocket")
+        expect(yield* resolve({ transport: "websocket", tls: { cert: "cert", key: "key" } }, {})).toBe("http")
+        expect(
+          yield* resolve({ transport: "websocket", tls: { cert: "cert", key: "key" } }, { transport: "websocket" }),
+        ).toBe("http")
+        expect(yield* resolve({ transport: "http" }, { transport: "http" }, VariantID.make("websocket"))).toBe(
+          "websocket",
+        )
+        expect(yield* resolve({ transport: "http" }, { transport: "websocket" }, VariantID.make("http"))).toBe("http")
+        expect(yield* resolve({ transport: "http" }, { transport: "websocket" }, VariantID.make("plain"))).toBe(
+          "websocket",
+        )
+      }),
+    ),
+  )
+
   it.effect("waits 10 minutes for headers from Gemini and DeepSeek models unless settings say otherwise", () =>
     Effect.gen(function* () {
       const timeout = (providerID: string, family: string | undefined, settings: Info["settings"] = {}) =>

@@ -1050,7 +1050,7 @@ describe("ChatGPTPlugin", () => {
       expect(model.enabled).toBe(true)
       expect(model.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
       expect(provider.settings?.transport).toBe("websocket")
-      expect(model.settings?.transport).toBeUndefined()
+      expect(model.settings?.transport).toBe("websocket")
       expect(direct.baseURL).toBe("https://api.openai.com/v1")
       expect(direct.headers).toEqual({})
       expect(direct.hasHttpHooks).toBe(false)
