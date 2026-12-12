@@ -808,6 +808,7 @@ impl FindInner {
                 self.reveal(tui, next);
             }
         }
+        self.transcript.recount_compactions(tui);
     }
 
     fn located(&self, matched: FindMatch, pattern_key: &str, row: RowLocator) {

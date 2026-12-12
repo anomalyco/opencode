@@ -2,6 +2,7 @@
 
 use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity};
 use opentui::input::MouseEventKind;
+use opentui::widget::ScrollCause;
 
 use super::grouping::DEFAULT_VERBOSITY;
 use super::messages::list::{ScrollAnchor, Transcript};
@@ -189,6 +190,12 @@ impl Inner {
         });
         self.transcript.scroll().content_view().on_resize(bind!(self.this, |inner, _, _| {
             if !inner.transcript.resizing() {
+                inner.update_away();
+            }
+        }));
+        // After the layout, the view can move back to the bottom, as when a compaction there opens.
+        self.transcript.scroll().on_scroll(bind!(self.this, |inner, _, event| {
+            if event.cause == ScrollCause::Program && inner.away.get() && !inner.transcript.resizing() {
                 inner.update_away();
             }
         }));

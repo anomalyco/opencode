@@ -596,10 +596,25 @@ impl Transcript {
         self.0.each_row(tui, Row::update_find, false);
     }
 
-    /// Leaves the compaction Find opened as if the reader had, so its match stays on screen once Find closes.
+    /// Updates the folded compactions whose line shows another count than Find's.
+    pub fn recount_compactions(&self, tui: &Tui) {
+        let recount = |row: &Row, cx: &Context<'_>, spec: &Spec| match &row.body {
+            Body::Compaction(view) if view.miscounts(cx) => row.update(cx, spec),
+            _ => {}
+        };
+        self.0.each_row(tui, recount, false);
+    }
+
+    /// Leaves the compaction Find opened as if the reader had, so its match stays on screen once Find closes. One that
+    /// shows without Find keeps following the settings.
     pub fn keep_found(&self, tui: &Tui) {
         let (Some(id), Some(session)) = (self.0.groups.found.take(), self.session()) else { return };
-        if tui.data.read(|state| matches!(state.message(&session, &id), Some(SessionMessageInfo::Compaction(_)))) {
+        let folds = self.0.model.borrow().settings.compaction_fold && !self.0.groups.compaction_expanded(&id);
+        let completed = |state: &State| {
+            let message = state.message(&session, &id);
+            matches!(message, Some(SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(_))))
+        };
+        if folds && tui.data.read(completed) {
             self.0.groups.set_expanded(id, true);
             tui.tabs.set_expanded_groups(&session.0, self.0.groups.expanded.borrow().clone());
         }
@@ -1178,25 +1193,17 @@ impl Inner {
         let ending = last.is_some_and(|spec| spec.key() == row);
         let (_, top) = self.scroll.scroll_position();
         let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
-        if ending && top >= bottom.floor() && model.at_end() && !model.navigating {
-            if matches!(row, RowKey::Group(_)) {
-                return;
-            }
-            crate::routes::session::scroll::after_layout(
-                &tui.app,
-                bind!(self.this, |inner| {
-                    if let Some(y) = inner.row_y(&row) {
-                        inner.scroll.scroll_to(0.0, y);
-                    }
-                }),
-            );
+        let followed = ending && top >= bottom.floor() && model.at_end() && !model.navigating;
+        if followed && matches!(row, RowKey::Group(_)) {
+            return;
         }
         drop(model);
-        self.stop_following(tui);
+        self.stop_following(tui, followed.then_some(row));
     }
 
-    /// Stops following the bottom and the tail until the next layout, after which a view at the bottom follows again.
-    fn stop_following(&self, tui: &Tui) {
+    /// Stops following the bottom and the tail until the next layout. After it, the row `top` goes to the top of the
+    /// view, and a view at the bottom follows again.
+    fn stop_following(&self, tui: &Tui, top: Option<RowKey>) {
         let mut model = self.model.borrow_mut();
         model.start = model.held();
         model.holds += 1;
@@ -1209,6 +1216,9 @@ impl Inner {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 if inner.model.borrow().holds != hold {
                     return;
+                }
+                if let Some(y) = top.and_then(|row| inner.row_y(&row)) {
+                    inner.scroll.scroll_to(0.0, y);
                 }
                 Transcript(inner.clone()).follow(&tui, true);
                 if inner.model.borrow().start == Start::Tail && !inner.resizing() {
@@ -1248,7 +1258,7 @@ impl Inner {
     fn unstick(&self, tui: &Tui) {
         let Some(row) = self.stuck.row() else { return };
         let Some(open) = self.rows.borrow().get(&row).and_then(Row::open) else { return };
-        self.stop_following(tui);
+        self.stop_following(tui, None);
         self.scroll.scroll_to(0.0, open.top - self.scroll.content_view().rect().screen_y);
         self.groups.set_expanded(open.name, false);
         self.receive(RowEvent::Toggled { held: None, closed: open.closed });

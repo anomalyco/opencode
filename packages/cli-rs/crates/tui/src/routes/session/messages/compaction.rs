@@ -110,6 +110,13 @@ impl Compaction {
         self.fold.borrow().is_some()
     }
 
+    /// Whether the folded line shows another count than Find's.
+    pub fn miscounts(&self, cx: &Context<'_>) -> bool {
+        let (fold, rendered) = (self.fold.borrow(), self.rendered.borrow());
+        let (Some((_, id)), Some(rendered), Some(find)) = (&*fold, &*rendered, cx.find) else { return false };
+        rendered.open == Some(false) && rendered.matches != find.matches(&FindPartKey::message(id))
+    }
+
     /// Opens or closes the summary, and keeps its line where it is on screen.
     pub fn toggle(&self) {
         let Some((key, id)) = self.fold.borrow().clone() else { return };
@@ -162,7 +169,7 @@ impl Compaction {
             SessionMessageCompaction::Unknown(_) => return,
         };
         let content = text.trim();
-        // A running one streams, and a failure shows its error.
+        // A running one shows no summary, and a failure shows its error.
         let foldable = cx.compaction_fold && status == Status::Completed && !content.is_empty();
         *self.fold.borrow_mut() = foldable.then(|| (key, message_id.to_owned()));
         self.line.mouse_pointer(if foldable { MousePointer::POINTER } else { MousePointer::DEFAULT });

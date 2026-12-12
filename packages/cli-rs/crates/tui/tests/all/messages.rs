@@ -174,13 +174,14 @@ fn each_completed_compaction_folds_on_its_own() {
 }
 
 /// The last compaction opens with its line at the top of the view. Further down, the first line shows a copy of it,
-/// with the rule on both sides; a click on the copy or the command closes the summary, back at the end.
+/// with the rule on both sides; a click on the copy or the command closes the summary, back at the end. A short one
+/// opens with the view still at the end.
 #[test]
 fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
     let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
     let summary: String = (0..40).map(|index| format!("Step {index}.\n\n")).collect();
     messages.push(compaction("msg_99", 99, &summary));
-    let h = open(24, session(json!({})), messages, Vec::new(), folding("low"));
+    let h = open(24, session(json!({})), messages.clone(), Vec::new(), folding("low"));
     h.wait_for("─ + Compaction ─");
     let folded = h.find("─ + Compaction ─");
     for command in [false, true] {
@@ -197,6 +198,13 @@ fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
         }
         assert_eq!(h.find("─ + Compaction ─"), folded, "{}", h.app.text());
     }
+    messages[20] = compaction("msg_99", 99, "Short summary");
+    let h = open(24, session(json!({})), messages, Vec::new(), folding("low"));
+    h.wait_for("─ + Compaction ─");
+    h.app.click(folded.0, folded.1);
+    h.app.render();
+    let screen = h.app.text();
+    assert!(screen.contains("Short summary") && !screen.contains("Jump to latest"), "{screen}");
 }
 
 #[test]
