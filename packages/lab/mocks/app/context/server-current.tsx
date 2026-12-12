@@ -15,6 +15,12 @@ const fallbackData = {
   location: {
     default: () => ({ directory: "/tmp/lab" }),
     syncInfo: async () => {},
+    // No flags until a server reports them, so experimental UI stays off.
+    flag: () => undefined,
+    flags: {
+      list: () => undefined,
+      sync: async () => {},
+    },
     agent: {
       list: () => undefined,
       sync: async () => {},

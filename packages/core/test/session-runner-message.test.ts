@@ -3,6 +3,7 @@ import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Credential } from "@opencode/schema/credential"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
 import { Skill } from "@opencode/schema/skill"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
@@ -376,6 +377,83 @@ Earlier work
           { type: "text", text: "<skill_content>Use Effect</skill_content>" },
           { type: "text", text: "<skill_content>Design APIs</skill_content>" },
           { type: "text", text: "Use @effect and @api-design" },
+        ],
+      }),
+    ])
+  })
+
+  test("names a pasted attachment's stored file, and offers types the model can't view as files", () => {
+    const image = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "cat.png",
+    })
+    const sheet = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "application/vnd.ms-excel",
+      source: { type: "inline" },
+      name: "data.xls",
+    })
+    const message = SessionMessage.User.make({
+      id: id("pasted"),
+      type: "user",
+      text: "Look",
+      files: [image, sheet],
+      time: { created },
+    })
+    // Keyed by the attachments the message holds, as the runner passes them.
+    const [held, heldSheet] = message.files as FileAttachment[]
+    const paths = new Map([
+      [held!, "/data/blobs/abc"],
+      [heldSheet!, "/data/blobs/def"],
+    ])
+
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted"),
+        role: "user",
+        content: [
+          TextPart.make("Look"),
+          TextPart.make(
+            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
+          TextPart.make(
+            'File "data.xls" is saved, read-only, at "/data/blobs/def" (application/vnd.ms-excel). Read it with your file tools when you need its contents. To edit or move it, copy it to a path ending in .xls and make the copy writable.',
+          ),
+        ],
+      }),
+    ])
+  })
+
+  test("combines an @-mention and stored blob path into one line", () => {
+    const message = SessionMessage.User.make({
+      id: id("pasted-mentioned"),
+      type: "user",
+      text: "Compare @cat.png",
+      files: [
+        FileAttachment.create({
+          data: Base64.make("aGVsbG8="),
+          mime: "image/png",
+          source: { type: "inline" },
+          name: "cat.png",
+          mention: { text: "@cat.png", start: 8, end: 16 },
+        }),
+      ],
+      time: { created },
+    })
+    const paths = new Map([[message.files![0]!, "/data/blobs/abc"]])
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted-mentioned"),
+        role: "user",
+        content: [
+          TextPart.make("Compare @cat.png"),
+          TextPart.make(
+            'The attached file "cat.png" (@cat.png) is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
         ],
       }),
     ])
@@ -1287,6 +1365,41 @@ Earlier work
     ])
   })
 
+  test("drops reasoning provider state after a credential switch but keeps it when either credential is unknown", () => {
+    const first = Credential.ID.make("cred_first")
+    const lower = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
+      toLLMMessages(
+        [
+          SessionMessage.Assistant.make({
+            id: id("assistant-credential"),
+            type: "assistant",
+            agent: build,
+            model,
+            credentialID: recorded,
+            content: [
+              SessionMessage.AssistantReasoning.make({
+                type: "reasoning",
+                text: "Visible thought",
+                native: { signature: "sig" },
+              }),
+            ],
+            finish: "stop",
+            time: { created, completed: created },
+          }),
+        ],
+        model,
+        undefined,
+        undefined,
+        current,
+      )[0]?.content
+    const native = { provider: { signature: "sig" } }
+
+    expect(lower(first, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    // A step recorded before credentials were, and a request served by an environment key.
+    expect(lower(undefined, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, undefined)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, Credential.ID.make("cred_second"))).toEqual([{ type: "reasoning", text: "Visible thought" }])
+  })
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [

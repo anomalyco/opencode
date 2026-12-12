@@ -90,13 +90,26 @@ fn attempt() -> Value {
     })
 }
 
-fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
+const GOOGLE_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2Foauth2callback&response_type=code&scope=openid+email+profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgenerative-language.peruserquota&code_challenge=p9FhV2s6wQ4tY7uZ1aB3cD5eF7gH9iJkLmNoPqRsTuVwXyZ0123456789&code_challenge_method=S256&state=v1B2n3M4k5L6j7H8g9F0eDcBa98ZyxWvuTsrQpoNmlKjIh&nonce=a1B2c3D4e5F6g7H8i9J0kLmNoPqRsTuVwXyZ0123456789";
+const GOOGLE_NOTICE: &str = "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and \
+     responses to improve its models, including through human review. \
+     https://ai.google.dev/gemini-api/terms#unpaid-services";
+
+fn google() -> Value {
+    json!([{
+        "id": "google-ai-plan", "name": "Google AI Ultra plan",
+        "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+        "connections": [],
+    }])
+}
+
+fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'static str) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (
             200,
             json!({ "directory": DIRECTORY, "project": { "id": "proj_app", "directory": DIRECTORY, "canonical": DIRECTORY } }),
         ),
-        ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.clone())),
+        ("GET", "/api/integration") => (200, list(DIRECTORY, integrations.lock().unwrap().clone())),
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", "/api/model") => (200, list(DIRECTORY, json!([support::model("openai", "m", "Model M")]))),
         ("GET", "/api/provider") => (
@@ -118,6 +131,19 @@ fn fake(integrations: Value, status: Arc<Mutex<Value>>, mode: &'static str) -> F
             if mode == "paste" {
                 attempt["paste"] = json!(true);
             }
+            // "google" carries the plan's notice; "google-none" is the same sign-in without one.
+            if mode.starts_with("google") {
+                attempt["mode"] = json!("auto");
+                attempt["paste"] = json!(true);
+                attempt["instructions"] = json!("Complete Google sign-in in your browser.");
+                if mode == "google" {
+                    attempt["notice"] = json!(GOOGLE_NOTICE);
+                }
+                if mode == "google-long" {
+                    attempt["notice"] = json!(GOOGLE_NOTICE);
+                    attempt["url"] = json!(GOOGLE_URL);
+                }
+            }
             (200, list(DIRECTORY, attempt))
         }
         ("POST", path) if path.ends_with("/connect/command") => {
@@ -135,6 +161,7 @@ fn pending() -> Value {
 
 struct Kit {
     harness: Harness,
+    integrations: Arc<Mutex<Value>>,
     status: Arc<Mutex<Value>>,
     log: Log,
     opened: Rc<RefCell<Vec<String>>>,
@@ -149,9 +176,14 @@ impl Kit {
     }
 
     fn with(integrations: Value, mode: &'static str) -> Self {
+        Self::sized(integrations, mode, 100, 40)
+    }
+
+    fn sized(integrations: Value, mode: &'static str, width: u16, height: u16) -> Self {
         let home = opencode_util::temp::tempdir().unwrap();
+        let integrations = Arc::new(Mutex::new(integrations));
         let status = Arc::new(Mutex::new(pending()));
-        let fake = fake(integrations, status.clone(), mode);
+        let fake = fake(integrations.clone(), status.clone(), mode);
         let log = fake.log();
         let deps = Deps {
             directory: DIRECTORY.into(),
@@ -160,7 +192,7 @@ impl Kit {
             route: Route::Home,
             ..support::deps(Arc::new(fake))
         };
-        let harness = support::mount_on(support::dark_app(100, 40), deps, Args::default());
+        let harness = support::mount_on(support::dark_app(width, height), deps, Args::default());
         // Never a browser: record what would open.
         let opened = Rc::new(RefCell::new(Vec::new()));
         {
@@ -170,7 +202,7 @@ impl Kit {
                 Ok(())
             });
         }
-        let kit = Self { harness, status, log, opened, _home: home };
+        let kit = Self { harness, integrations, status, log, opened, _home: home };
         kit.wait_for("Model M");
         // The integrations are read at startup, so the dialog opens on the list.
         let read = kit.app.wait_until(WAIT, || kit.tui.local.integrations().is_some());
@@ -260,8 +292,8 @@ fn integrations_match_typescript() {
     open(&["return"], "Connected accounts", "E.17a/accounts");
     open(&["down", "return"], "Connect OpenAI", "E.17a/methods");
     open(&["down", "return", "down", "return"], "Submit", "E.17a/key");
-    open(&["down", "down", "down", "down", "return"], "Deployment", "E.17a/form");
-    open(&["down", "down", "down", "down", "return", "return"], "Waiting for authorization", "E.17a/oauth");
+    open(&["down", "down", "down", "return"], "Deployment", "E.17a/form");
+    open(&["down", "down", "down", "return", "return"], "Waiting for authorization", "E.17a/oauth");
     open_with("code", &["down", "return", "return"], "Authorization code", "E.17a/oauth-code");
     open_with("paste", &["down", "return", "return"], "Redirect URL", "E.17a/oauth-paste");
 }
@@ -285,6 +317,107 @@ fn search_matches_integrations_by_id_as_well_as_name() {
     kit.app.type_text("google");
     kit.wait_gone("Acme");
     kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+}
+
+#[test]
+fn wraps_the_full_sign_in_notice_and_keeps_the_paste_prompt_whole() {
+    for (width, height) in [(100, 40), (80, 24)] {
+        let kit = Kit::sized(google(), "google", width, height);
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        kit.wait_for("Redirect URL");
+        let shown = kit.app.wait_until(WAIT, || {
+            let screen = kit.app.text();
+            screen.contains("human review")
+                && screen.contains("Unpaid Services Terms")
+                && screen.contains("Redirect URL")
+                && screen.contains("Submit")
+        });
+        assert!(shown, "the notice never showed at {width}x{height}:\n{}", kit.app.text());
+        let screen = kit.app.text();
+        assert!(screen.contains("Requests on your Google AI Ultra plan follow"), "{screen}");
+        assert!(screen.contains("Google logs prompts"), "{screen}");
+        assert!(screen.contains("https://ai.google.dev/gemini"), "{screen}");
+        assert!(screen.contains("terms#unpaid-services"), "{screen}");
+        assert!(screen.contains("https://github.com/login/device"), "{screen}");
+    }
+}
+
+#[test]
+fn fits_the_wrapped_notice_url_field_and_submit_at_60x20() {
+    let kit = Kit::sized(google(), "google", 60, 20);
+    kit.connect();
+    kit.wait_for("Google AI Ultra plan");
+    kit.app.press("return");
+    let shown = kit.app.wait_until(WAIT, || {
+        let screen = kit.app.text();
+        screen.contains("human review")
+            && screen.contains("Redirect URL")
+            && screen.contains("https://github.com/login/device")
+            && screen.contains("Submit")
+    });
+    assert!(shown, "the prompt never fitted at 60x20:\n{}", kit.app.text());
+}
+
+#[test]
+fn needs_17_rows_at_60_columns_to_show_the_field_and_submit() {
+    let open = |height| {
+        let kit = Kit::sized(google(), "google", 60, height);
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        kit.wait_for("Redirect URL");
+        let shown = kit.app.wait_until(WAIT, || kit.app.text().contains("human review"));
+        assert!(shown, "the notice never showed at 60x{height}:\n{}", kit.app.text());
+        kit
+    };
+    // 17 rows is the first height that fits the whole prompt at 60 columns.
+    assert!(open(17).app.text().contains("Submit"));
+    // One row short: the notice and the field are there, the footer is cut.
+    let short = open(16);
+    assert!(short.app.text().contains("Redirect URL"), "{}", short.app.text());
+    assert!(!short.app.text().contains("Submit"), "{}", short.app.text());
+}
+
+#[test]
+fn a_sign_in_without_a_notice_shows_no_notice_row() {
+    let kit = Kit::with(google(), "paste");
+    kit.connect();
+    kit.wait_for("Google AI Ultra plan");
+    kit.app.press("return");
+    let screen = kit.wait_for("Redirect URL");
+    assert!(!screen.contains("Unpaid Services Terms"), "{screen}");
+}
+
+#[test]
+fn caps_the_long_google_link_at_two_rows_while_the_prompt_stays_whole() {
+    for (width, height) in [(100, 40), (80, 24), (60, 20)] {
+        let kit = Kit::sized(google(), "google-long", width, height);
+        kit.connect();
+        kit.wait_for("Google AI Ultra plan");
+        kit.app.press("return");
+        let shown = kit.app.wait_until(WAIT, || {
+            let screen = kit.app.text();
+            screen.contains("https://accounts.google.com")
+                && screen.contains("human review")
+                && screen.contains("Redirect URL")
+                && screen.contains("Submit")
+        });
+        assert!(shown, "the prompt never fitted at {width}x{height}:\n{}", kit.app.text());
+        let screen = kit.app.text();
+        let rows: Vec<&str> = screen.lines().collect();
+        let first = rows.iter().position(|row| row.contains("https://accounts.google.com")).unwrap();
+        // The link keeps two rows, and the second carries an ellipsis because the URL is longer.
+        assert!(rows[first + 1].contains('…'), "{screen}");
+        // Only the two capped rows are drawn; the rest of the URL stays in the copy, open and hyperlink actions.
+        assert!(!screen.contains("nonce="), "{screen}");
+        // Skip the app visible to the dialog's left; both link rows start at the same column.
+        let column = rows[first].find("https").unwrap();
+        let second: String = rows[first + 1].chars().skip(column).collect();
+        assert!(rows[first].chars().skip(column).count() <= 54, "{screen}");
+        assert!(second.trim_end().chars().count() <= 54, "{screen}");
+    }
 }
 
 #[test]
@@ -339,7 +472,7 @@ fn a_rejected_key_shows_the_error_and_stays() {
 fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
     let kit = Kit::new();
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("return");
@@ -382,7 +515,7 @@ fn oauth_sends_the_form_answer_opens_the_sink_and_completes() {
 fn closing_a_pending_oauth_cancels_it() {
     let kit = Kit::new();
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("return");
@@ -396,7 +529,7 @@ fn closing_a_pending_oauth_cancels_it() {
     assert!(!kit.tui.dialogs.is_open());
     // Escape on the form's first field cancels the connect without a request.
     kit.connect();
-    kit.down(4);
+    kit.down(3);
     kit.app.press("return");
     kit.wait_for("Deployment");
     kit.app.press("escape");
@@ -508,6 +641,66 @@ fn removing_the_last_account_disconnects() {
     kit.wait_for("Disconnected OpenCode Console");
     assert!(!kit.tui.dialogs.is_open());
     assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_work", Value::Null)]);
+}
+
+#[test]
+fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
+    let mut list = integrations();
+    let mut acme = credential("cred_acme", "alice@acme.test", None);
+    acme["experimental"] = json!({ "identity": "Acme SSO" });
+    list[0]["connections"] = json!([acme]);
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    kit.app.press("return");
+    let shown = kit.wait_for("alice@acme.test");
+    assert!(!shown.contains("Add account") && !shown.contains("rename"), "{shown}");
+    kit.app.press("ctrl+r");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Press ctrl+d again to sign out of Acme SSO");
+    kit.app.press("ctrl+d");
+    kit.wait_for("Signed out of Acme SSO everywhere");
+    assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
+}
+
+#[test]
+fn claude_agent_is_listed_under_anthropic() {
+    let mut list = integrations();
+    list[4]["methods"] = json!([{ "type": "external", "id": "claude-login", "label": "Claude Agent" }]);
+    list[4]["connections"] = json!([credential("cred_claude", "Claude Agent", None)]);
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    let shown = kit.wait_for("Anthropic");
+    assert!(!shown.contains("Claude Agent"), "{shown}");
+    // Searching for the plan finds the row it is listed under.
+    kit.app.type_text("claude");
+    kit.wait_gone("Acme");
+    kit.app.press("return");
+    // Each integration has its own active account, so both are marked.
+    let accounts = kit.wait_for("Connected accounts");
+    for label in ["Claude Agent", "personal"] {
+        let line = accounts.lines().find(|line| line.contains(label)).unwrap_or_default();
+        assert!(line.contains('▪'), "{accounts}");
+    }
+    kit.app.press("return");
+    let methods = kit.wait_for("Connect Anthropic");
+    let claude = methods.find("Claude Agent").expect("the Claude Agent sign-in");
+    assert!(methods[claude..].contains("API key"), "{methods}");
+}
+
+#[test]
+fn connecting_says_who_signed_in_unless_named_after_the_integration() {
+    for (label, want) in
+        [("alice@acme.test", "Connected Claude Agent as alice@acme.test"), ("Claude Agent", "Connected Claude Agent")]
+    {
+        let kit = Kit::new();
+        opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID("claude-agent".into()), None);
+        kit.wait_for("Connect Claude Agent");
+        kit.app.type_text("sk-test");
+        kit.integrations.lock().unwrap()[4]["connections"] = json!([credential("cred_new", label, None)]);
+        kit.app.press("return");
+        let shown = kit.wait_for(want);
+        assert_eq!(shown.contains("Connected Claude Agent as"), label != "Claude Agent", "{shown}");
+    }
 }
 
 #[test]

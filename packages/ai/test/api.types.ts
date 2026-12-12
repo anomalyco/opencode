@@ -1,5 +1,6 @@
 import { Stream } from "effect"
 import { Api } from "../src/api.js"
+import { Api as PromiseApi } from "../src/promise-api.js"
 import type { DecisionModel } from "../src/decision.js"
 import type { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
@@ -18,6 +19,13 @@ const configured: "chat-completions" = OpenAIChat.api.with({ baseURL: "https://e
 
 const custom = Api.make({ name: "custom", kind: "language", stream: () => Stream.empty })
 const customName: "custom" = custom.name
+
+// An API from the Promise entry is a language API to the Effect entry's models.
+const promised = PromiseApi.make({ name: "promised", kind: "language", stream: async function* () {} })
+const promisedModel: LanguageModel = Provider.make({
+  id: "local",
+  apis: { language: promised.with({ baseURL: "https://local.test" }) },
+})().model("m")
 
 // @ts-expect-error kind is one of the API kinds, not any string
 Api.make({ name: "bad", kind: "lang", stream: () => Stream.empty })
@@ -64,4 +72,17 @@ const embedding: EmbeddingModel = provider.embedding("m", { api: "openai-embeddi
 // @ts-expect-error an image protocol is not a speech API
 Api.http({ name: "bad", kind: "speech", protocol: OpenAIImages.protocol, path: "/" })
 
-export { kind, language, name, configured, customName, imageKind, image, chat, providerImage, decision, embedding }
+export {
+  kind,
+  language,
+  name,
+  configured,
+  customName,
+  promisedModel,
+  imageKind,
+  image,
+  chat,
+  providerImage,
+  decision,
+  embedding,
+}

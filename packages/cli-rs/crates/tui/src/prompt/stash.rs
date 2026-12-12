@@ -150,21 +150,22 @@ pub fn layer(inner: &Rc<Inner>) -> KeymapLayer<FocusId> {
             prompt.set_mode(Mode::Normal);
             tui.dialogs.clear();
         })
-        .enabled(when(|prompt, _| !prompt.textarea.text().is_empty())),
+        .enabled(when(|prompt, _| prompt.shown() && !prompt.textarea.text().is_empty())),
         command("prompt.stash.pop", "Stash pop", |prompt, tui| {
             if let Some(entry) = tui.prompt.stash.pop(&tui.app) {
                 show(prompt, entry["prompt"].clone());
             }
             tui.dialogs.clear();
         })
-        .enabled(when(|_, tui| !tui.prompt.stash.is_empty())),
+        // A read-only child hides its prompt: nothing may fill it unseen.
+        .enabled(when(|prompt, tui| prompt.shown() && !tui.prompt.stash.is_empty())),
         command("prompt.stash.list", "Stash list", |prompt, tui| {
             crate::dialogs::stash::show(
                 tui,
                 Rc::new(bind!(prompt, |prompt, entry: &Value| show(&prompt, entry["prompt"].clone()))),
             );
         })
-        .enabled(when(|_, tui| !tui.prompt.stash.is_empty())),
+        .enabled(when(|prompt, tui| prompt.shown() && !tui.prompt.stash.is_empty())),
     ])
 }
 

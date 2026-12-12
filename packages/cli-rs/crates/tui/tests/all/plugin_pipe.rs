@@ -2012,13 +2012,13 @@ fn a_slot_of_no_rows_reserves_none_again() {
     tui.keymap.dispatch("lab.zero", None);
     quietly(&pipe, "the slot went", || !pipe.harness.app.text().contains("lab c="));
     pipe.settle();
-    let at = |pipe: &Pipe| support::at(&pipe.harness.app.text(), "Ask anything");
-    let before = at(&pipe);
+    let before = support::at(&pipe.harness.app.text(), "Ask anything");
     tui.navigate(Route::Plugin { id: twin::ID.to_owned(), name: "twin".to_owned() });
     pipe.settle();
     tui.navigate(Route::Home);
-    pipe.harness.app.render();
-    assert_eq!(at(&pipe), before, "the placeholder reserved rows:\n{}", pipe.harness.app.text());
+    // The frame the placeholder shows in: by the next, the JS host may have given the slot's tree.
+    let shown = pipe.harness.app.render().text();
+    assert_eq!(support::at(&shown, "Ask anything"), before, "the placeholder reserved rows:\n{shown}");
 }
 
 #[test]
@@ -2154,6 +2154,9 @@ fn a_disabled_plugin_is_not_set_up_until_enabled() {
     pipe.settle();
     assert_eq!(pipe.status(PROBE), Some(Status::Inactive));
     assert_eq!(setups(&log), 0, "a disabled plugin's setup ran");
+    // A JS host no plugin runs on ends, and enabling one starts another.
+    pipe.harness.app.advance(Duration::from_secs(10));
+    assert_eq!(pipe.scripts().pid(), None, "the JS host ran on with no plugin");
     let host = opencode_tui::plugins::host::host(&pipe.harness.tui);
     assert!(pipe.harness.tui.plugins.set_active(&host, PROBE, true));
     pipe.active(PROBE);

@@ -1,8 +1,7 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { ai, AIError, HttpContext, Message, RateLimitError } from "@opencode/ai/effect"
-import { classifyProviderFailure } from "@opencode/ai/internal"
+import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
@@ -323,7 +322,7 @@ describe("ChatGPTPlugin", () => {
                 response: { error: { code } },
               })
         const cause = new AIError({
-          reason: new RateLimitError({
+          reason: new AIError.RateLimit({
             message: "Rate limit exceeded",
             body,
             ...(source === "http"
@@ -345,7 +344,7 @@ describe("ChatGPTPlugin", () => {
         expect(input.retry).toBe(true)
         expect(yield* decide(input)).toEqual({ retry: false })
 
-        const other = new AIError({ reason: new RateLimitError({ message: "Rate limit exceeded", body: "{}" }) })
+        const other = new AIError({ reason: new AIError.RateLimit({ message: "Rate limit exceeded", body: "{}" }) })
         expect(yield* decide({ ...input, cause: other, error: toSessionError(other) })).toMatchObject({ retry: true })
       }),
     )
@@ -405,10 +404,12 @@ describe("ChatGPTPlugin", () => {
         ["subscription_sharing_user_unavailable", true],
       ] as const
       for (const [code, retry] of cases) {
+        // The AI package classifies `*_unavailable` codes as provider failures and leaves the rest unknown.
         const cause = new AIError({
-          reason: classifyProviderFailure({
+          reason: new AIError.Provider({
+            problem: code.endsWith("_unavailable") ? "internal" : "unknown",
             message: "Request failed",
-            rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
+            body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
         expect(cause.isRetryable).toBe(true)

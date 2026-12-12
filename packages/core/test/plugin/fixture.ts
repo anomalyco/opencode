@@ -21,6 +21,7 @@ import { Global } from "@opencode/util/global"
 import { Form } from "@opencode/core/form"
 import { Generate } from "@opencode/core/generate"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -37,6 +38,7 @@ import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SharedCache } from "@opencode/core/shared-cache"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -76,8 +78,10 @@ const generateLayer = Layer.succeed(
   Generate.Service,
   Generate.Service.of({
     text: () => Effect.succeed(""),
+    speech: () => Effect.die("unused"),
     image: () => Effect.die("unused"),
     decisions: () => Effect.die("unused"),
+    transcription: () => Effect.die("unused"),
     video: {
       start: () => Effect.die("unused"),
       status: () => Effect.die("unused"),
@@ -140,6 +144,7 @@ export const makePluginTestLayer = (
       ModelsDev.node,
       Command.node,
       InstructionDiscovery.node,
+      Identity.node,
       Integration.node,
       Job.node,
       KV.node,
@@ -147,6 +152,7 @@ export const makePluginTestLayer = (
       Mcp.node,
       SessionInbox.node,
       Session.node,
+      SessionRunnerModel.node,
       SharedCache.node,
       InstructionEntry.node,
       PersistentPty.node,

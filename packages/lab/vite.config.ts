@@ -51,6 +51,7 @@ export default defineConfig({
       { find: /^@\/providers\/models\/selection$/, replacement: path.resolve(mocks, "app/context/local.ts") },
       { find: /^@\/workspaces\/files\/model$/, replacement: path.resolve(mocks, "app/context/file.ts") },
       { find: /^@\/shell\/state\/layout$/, replacement: path.resolve(mocks, "app/context/layout.ts") },
+      { find: /^@\/session\/session-layout$/, replacement: path.resolve(mocks, "app/session-layout.ts") },
       { find: /^@\/workspaces\/location$/, replacement: path.resolve(mocks, "app/context/location.ts") },
       { find: /^@\/composer\/comments$/, replacement: path.resolve(mocks, "app/context/comments.ts") },
       { find: /^@\/shell\/commands\/command$/, replacement: path.resolve(mocks, "app/context/command.ts") },

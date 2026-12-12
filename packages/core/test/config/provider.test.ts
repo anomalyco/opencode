@@ -194,7 +194,9 @@ describe("ConfigProviderPlugin.Plugin", () => {
 
       const model = required(yield* models.get(Provider.ID.make("litellm"), Model.ID.make("claude-sonnet-5")))
       expect(model.compatibility).toEqual({ cacheFormat: "anthropic" })
-      expect((yield* ModelResolver.fromCatalogModel(model)).compatibility?.cacheFormat).toBe("anthropic")
+      expect((yield* ModelResolver.fromCatalogModel(model)).capabilities?.cache).toMatchObject({
+        explicit: { targets: ["tools", "system", "messages"] },
+      })
     }),
   )
 
@@ -1169,6 +1171,48 @@ describe("ConfigProviderPlugin.Plugin", () => {
         body: { reasoningEffort: "high" },
       })
     }),
+  )
+
+  it.effect("keeps external model transform edits on a configured canonical alias", () =>
+    withEnv({ CUSTOM_API_KEY: "secret" }, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        const models = yield* Model.Service
+        const providerID = Provider.ID.make("custom")
+        const modelID = Model.ID.make("chat")
+        yield* providers.transform((editor) => {
+          editor.update(Provider.ID.anthropic, (provider) => {
+            provider.package = "aisdk:@ai-sdk/anthropic"
+          })
+          editor.models.update(Provider.ID.anthropic, modelID, (model) => {
+            model.headers = { base: "yes" }
+          })
+        })
+        yield* models.transform((editor) => {
+          editor.update(providerID, modelID, (model) => {
+            model.headers = { ...model.headers, probe: "yes" }
+          })
+        })
+        yield* addPlugin([
+          new Document({
+            type: "document",
+            info: decode({
+              providers: {
+                custom: {
+                  canonical: "anthropic",
+                  env: ["CUSTOM_API_KEY"],
+                  models: { chat: { limit: { context: 32000 } } },
+                },
+              },
+            }),
+          }),
+        ])
+
+        const model = required(yield* models.get(providerID, modelID))
+        expect(model.headers).toEqual({ base: "yes", probe: "yes" })
+        expect(model.limit.context).toBe(32000)
+      }),
+    ),
   )
 
   it.effect("loads configured providers and applies later model overrides", () =>

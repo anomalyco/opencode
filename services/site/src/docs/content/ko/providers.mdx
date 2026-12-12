@@ -1,6 +1,6 @@
 ---
 title: "제공자"
-description: "OpenCode를 OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot, Ollama 같은 모델 제공자에 연결하거나 커스텀 제공자를 추가하세요."
+description: "OpenCode를 OpenCode Go, ChatGPT, Google AI Ultra 요금제, Amazon Bedrock, Google Vertex, GitHub Copilot, Ollama 같은 모델 제공자에 연결하거나 커스텀 제공자를 추가하세요."
 ---
 
 OpenCode에는 [models.dev](https://models.dev)의 제공자 및 모델 카탈로그가 포함되어 있습니다. 대부분의 제공자를
@@ -18,11 +18,11 @@ OpenCode에는 [models.dev](https://models.dev)의 제공자 및 모델 카탈�
 ## Go
 
 [OpenCode Go](/console/go)는 OpenCode 팀이 테스트한 코딩 모델을 이용할 수 있는 구독 요금제입니다. 필요할 때만 구독하면 됩니다.
-[Console](https://opencode.ai/console)에서 구독하고 API 키를 복사한 뒤 **OpenCode Go**로 연결하세요.
+[Console](https://opencode.ai/console)에서 구독한 다음 **OpenCode** 계정을 연결하세요.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -76,6 +76,18 @@ claude auth login
 ```
 
 자세한 내용은 [Claude Agent](/claude-agent)를 참고하세요.
+
+## Google
+
+OpenCode는 Google AI Ultra 요금제 또는 Gemini API 키로 Google의 Gemini 모델을 지원합니다. `/connect`를 실행하고
+Google AI Ultra plan을 선택한 뒤 Sign in with Google (AI Ultra)를 고르거나, Gemini API key를 선택하고
+[Google AI Studio](https://aistudio.google.com/apikey)의 키를 붙여 넣으세요.
+
+Google AI Ultra 요금제 로그인 기능은 시범 운영 중입니다. 모든 Gemini 모델이 공유하는 월별 사용 한도가 포함되며,
+다른 Google 앱의 한도와는 별개입니다. 이러한 요청에는 Google의
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services)가 적용됩니다. Google은 사람의 검토를
+포함해 모델을 개선할 목적으로 프롬프트, 코드, 도구 호출, 응답을 기록합니다. Google의 유료 데이터 약관이 필요하다면
+Gemini API 키를 사용하세요. 다른 앱에서 요금제를 사용하는 방법은 [자세히 알아보기](https://ai.dev/connect)를 참고하세요.
 
 ## 커스텀
 
@@ -184,11 +196,11 @@ API가 아직 카탈로그에 없는 제공자를 추가하세요. 다음 OpenAI
 
 ## 타임아웃
 
-HTTP 요청에서는 응답 헤더를 받기까지 최대 5분, 스트리밍 응답의 다음 청크를 받기까지 최대 15분 기다립니다. 제공자의
-`settings.headerTimeout`이나 `settings.chunkTimeout`에 밀리초 단위의 값을 지정하면 대기 시간을 바꿀 수 있습니다.
-`false`로 설정하면 해당 제한을 끕니다. `settings.timeout`은 요청을 보낸 시점부터 응답이 끝날 때까지 전체 시간을 제한합니다.
-기본값은 없습니다. 이 설정은 개별 모델이나 변형이 아니라 제공자 전체에 적용됩니다. WebSocket에서는 `chunkTimeout`이
-프레임 사이의 대기 시간을 제한하며 기본값은 30분입니다.
+HTTP 요청에서는 응답 헤더를 받기까지 최대 5분, Gemini와 DeepSeek 모델은 최대 10분 기다립니다. 스트리밍 응답의 다음
+청크를 받기까지는 최대 15분 기다립니다. 제공자의 `settings.headerTimeout`이나 `settings.chunkTimeout`에 밀리초 단위의
+값을 지정하면 대기 시간을 바꿀 수 있습니다. `false`로 설정하면 해당 제한을 끕니다. `settings.timeout`은 요청을 보낸
+시점부터 응답이 끝날 때까지 전체 시간을 제한합니다. 기본값은 없습니다. 이 설정은 개별 모델이나 변형이 아니라 제공자
+전체에 적용됩니다. WebSocket에서는 `chunkTimeout`이 프레임 사이의 대기 시간을 제한하며 기본값은 30분입니다.
 
 ```jsonc title="opencode.jsonc"
 {
@@ -358,9 +370,8 @@ az cognitiveservices account list \
   --output table
 ```
 
-Entra ID를 사용하려면 [Azure
-CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)를 설치하고 로그인한 뒤 Azure를 연결할 때
-**Microsoft Entra ID (Azure CLI)**를 선택하세요.
+Entra ID를 사용하려면 [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli)를 설치하고 로그인한 뒤
+Azure를 연결할 때 **Microsoft Entra ID (Azure CLI)**를 선택하세요.
 
 ```bash
 az login
@@ -541,6 +552,44 @@ company.ghe.com
 조직에 Copilot 시트 할당을 요청한 뒤 다시 연결하세요. OpenCode는 로그인 후와 활성 Copilot 계정이 바뀔 때마다
 계정의 현재 모델 목록을 가져옵니다.
 
+## Kong AI Gateway
+
+[AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) 또는 AI Proxy Advanced 플러그인을 기본 OpenAI 형식으로
+실행하는 Kong 라우트를 OpenCode에 지정하세요. Kong에서 제공하는 라우트 URL을 `/chat/completions` 없이 사용하세요.
+`/connect`를 실행하고 Kong AI Gateway를 선택한 뒤 라우트 URL과 키를 입력하세요. 구성이나 `KONG_BASE_URL`에 URL이
+설정되어 있으면 URL 입력을 건너뜁니다. OpenCode 서버에 `KONG_API_KEY`를 제공할 수도 있습니다. 키는 Kong의
+[key-auth](https://developer.konghq.com/plugins/key-auth/) 플러그인이 기본적으로 읽는 `apikey` 헤더로 전송됩니다.
+라우트의 `key_names`가 다른 헤더를 지정한다면 키를 저장하는 대신 `headers`에 해당 헤더를 설정하세요.
+
+Kong에는 모델을 나열하는 엔드포인트가 없습니다. 모델 목록이 필요한 클라이언트를 위한 Kong 가이드의 구성처럼 라우트가
+`GET <route>/models`에 OpenAI 모델 목록으로 응답하면 OpenCode가 해당 모델을 추가하고 10분마다 갱신합니다. 그렇지 않으면
+`models` 아래에 모델 ID를 나열하세요. AI Proxy에서 모델 하나를 고정한 라우트에는 해당 ID만 지정하세요.
+`gpt-5.2`나 `openai/gpt-5.2`처럼 models.dev가 아는 모델에는 해당 한도, 도구 및 이미지 지원, 추론 강도가 적용됩니다.
+구성한 값이 우선합니다.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+코딩 에이전트는 큰 요청을 보냅니다. 라우트에서 AI Proxy 플러그인의 `max_request_body_size`를 늘리세요. Kong 3.9의
+기본값은 8 KB이며 이를 넘는 요청은 "request body doesn't contain valid prompts" 오류로 실패합니다.
+
+탐색에는 채팅 요청과 같은 인증을 사용합니다. Kong의 OpenID Connect 플러그인 뒤에 있는 라우트라면 제공자의
+`identity`를 [ID](/enterprise#company-sign-in) 중 하나로 설정하세요. 그러면 `/connect`는 해당 로그인만 제공하고 탐색과
+채팅에서 그 토큰을 전송합니다. `"Authorization": "Bearer {env:KONG_TOKEN}"`처럼 `headers`에 토큰을 설정할 수도 있습니다.
+회사 로그인을 사용하는 Kong Konnect의 AI Gateway는 [AI 게이트웨이](/enterprise#kong-ai-gateway)를 참고하세요.
+
 ## Ollama
 
 Ollama를 시작하고 모델을 가져오세요. OpenCode는 `http://127.0.0.1:11434`에서 텍스트 생성 모델을 찾아 계정 연결 없이 `/models`에 추가합니다.
@@ -593,6 +642,60 @@ OpenCode는 LM Studio와 vLLM의 로컬 모델도 자동으로 찾습니다. 기
 LM Studio는 `/api/v1/models`에서 언어 모델을 찾습니다. vLLM은 `/health`를 확인한 뒤 `/v1/models`를 읽으며,
 탐색으로 도구 지원을 추론할 수 없으므로 발견된 vLLM 모델은 도구가 비활성화된 상태로 시작합니다. 다른 OpenAI 호환
 런타임에는 [커스텀 제공자](#custom) 방식을 사용하고 모델을 명시적으로 나열하세요.
+
+## Portkey
+
+<Callout type="warning">
+  Portkey 지원은 실험적이며 어떤 릴리스에서든 변경될 수 있습니다. 개발 빌드에서는 활성화되어 있습니다. 릴리스에서는
+  `"experimental": { "portkey": true }` 또는 `OPENCODE_FLAGS=portkey`로 활성화하세요.
+</Callout>
+
+`/connect`를 실행하고 Portkey를 선택한 뒤 Portkey API 키를 입력하세요. OpenCode는 해당 워크스페이스의
+[Model Catalog](https://portkey.ai/docs/product/model-catalog)에 있는 모델을 `portkey/@openai-prod/gpt-4o` 같은 전체
+ID로 나열합니다. Portkey Cloud에는 게이트웨이 URL을 비워 두세요. 자체 호스팅 또는 하이브리드 게이트웨이에는 `/v1` 포함
+여부와 관계없이 해당 URL을 입력하세요. OpenCode 서버에 `PORTKEY_API_KEY`와 `PORTKEY_BASE_URL`을 제공하거나 구성에
+설정할 수도 있습니다.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode는 키를 `x-portkey-api-key`와 베어러 토큰으로 전송합니다. 탐색은 채팅 요청과 같은 헤더로 `/v1/models`를
+읽으므로 `headers`에 설정된 키나 JWT는 `/connect` 없이도 동작합니다. config 또는 `x-portkey-provider` 헤더를 사용하면
+Portkey는 그 제공자 자체의 모델을 대신 [나열합니다](https://portkey.ai/docs/api-reference/inference-api/models/models).
+카탈로그 모델을 유지하려면 `"x-portkey-fetch-integrated-models": "true"`를 추가하세요. 키에는 `models.list` 또는
+`completions.write` 범위가 필요합니다. 거부된 키는 `/connect`에서 새 키가 필요한 것으로 표시됩니다.
+
+Portkey Enterprise는 ID 공급자의 JWT도 키로 허용합니다. `identities` 아래에 ID를 정의하고
+([회사 로그인](/enterprise#company-sign-in) 참고), 제공자의 `identity`로 해당 이름을 지정한 뒤 아래처럼 그 토큰을
+Portkey 헤더에 넣으세요. 헤더가 없으면 토큰이 베어러 토큰으로 전송되며 Portkey는 이 형식도 읽습니다. 탐색과 채팅은
+같은 토큰을 전송하고 `/connect`는 해당 ID의 **Sign in with**만 제공합니다. 로그아웃한 동안에는 탐색된 모델을 숨깁니다.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey의 목록에는 한도, 기능, 가격이 없으므로 OpenCode는 models.dev의 같은 모델에서 이를 가져오고 알려진 임베딩,
+이미지, 오디오 모델은 제외합니다. models.dev가 모르는 모델은 도구 호출을 활성화하고 텍스트만 받으며 기본 한도를
+사용합니다. Claude 모델에는 Anthropic 프롬프트 캐시 중단점이 적용됩니다. 목록은 10분마다, 그리고 키나 구성이 바뀔 때
+갱신됩니다. 장애 중에는 마지막 목록을 유지합니다. `models` 아래에서 모델을 재정의하세요. 사용자 값이 우선하며 나머지는
+탐색 결과에서 가져옵니다.
 
 ## 게이트웨이
 
@@ -647,6 +750,82 @@ OpenAI 호환 API를 제공하지만 별도의 모델 목록을 사용하는 게
 }
 ```
 
+## LiteLLM
+
+팀에서 사용하려면 모든 컴퓨터의 [시스템 구성](/config#locations)에 프록시 URL을 넣으세요. LiteLLM만 제공자로
+사용해야 한다면 [정책](/policies#providers)도 추가하세요.
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+각 개발자는 `/connect`를 실행하고 LiteLLM을 선택한 뒤 **Sign in with LiteLLM**을 고릅니다. 브라우저에서 프록시의
+로그인 페이지가 열립니다. LiteLLM에 SSO가 설정되어 있으면 ID 공급자가 열리고, 그렇지 않으면 LiteLLM의 사용자 이름과
+비밀번호를 사용합니다. 로그인한 뒤 팀을 선택하고 승인합니다. OpenCode는 해당 사용자와 팀이 사용할 수 있는 모델을
+나열하고 로그인을 자동으로 갱신하므로 키를 붙여 넣거나 매일 로그인할 필요가 없습니다. 연결을 제거하면 프록시에서도
+로그아웃됩니다.
+
+LiteLLM의 JWT 인증을 통해 사용자가 회사의 ID 공급자로 대신 로그인하게 하려면
+[AI 게이트웨이](/enterprise#litellm)를 참고하세요.
+
+브라우저 로그인에는 LiteLLM v1.99.0 이상이 필요합니다. 로그인 키의 유효 기간을 포함한 프록시 측 설정은 LiteLLM의
+[CLI 로그인](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) 문서를 참고하세요. LiteLLM의
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso)는 최대 5명까지 무료이며 그 이상에는 LiteLLM Enterprise
+라이선스가 필요합니다.
+
+시스템 구성이 없으면 `/connect`에서 먼저 프록시 URL을 묻습니다. 컴퓨터 한 대, CI 또는 이전 프록시에서는
+**LiteLLM API key**를 대신 선택하고 LiteLLM 키를 입력하세요. 가상 키에는 호출할 수 있는 모델만 표시됩니다.
+OpenCode 서버에 `LITELLM_API_KEY` 또는 `LITELLM_PROXY_API_KEY`와 `LITELLM_BASE_URL` 또는 `LITELLM_PROXY_URL`을
+제공하거나 구성에 설정할 수도 있습니다. URL은 `/v1` 포함 여부와 관계없이 동작합니다. 탐색은 채팅 요청과 같은 방식으로
+인증합니다. 로그인 또는 저장된 키, 제공자의 `env` 변수나 `settings.apiKey`, 그리고 제공자에 설정된 모든 `headers`를
+사용합니다.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode는 프록시의 `/v1/model/info`를 읽고 컨텍스트 및 출력 한도, 도구 호출, 이미지 및 PDF 입력, 추론 강도, 가격과
+함께 채팅 모델을 추가합니다. 임베딩, 이미지, 오디오와 기타 비채팅 모델은 제외합니다. LiteLLM이 보고하지 않은 모델의
+도구와 이미지 기능은 비활성화된 상태로 유지됩니다. Claude 모델에는 Anthropic 프롬프트 캐시 중단점이 적용됩니다.
+하나의 모델 이름에 여러 배포가 있으면 OpenCode는 그중 가장 작은 한도를 사용합니다. 모델 정보를 읽을 수 없는 키라면
+한도는 제공하지만 기능은 제공하지 않는 `/v1/models`로 대체합니다. 캐시 가격이 없으면 캐시된 토큰에 입력 가격을
+적용합니다. 목록은 10분마다, 그리고 키나 구성이 바뀔 때 갱신됩니다. 장애 중에는 마지막 목록을 유지합니다.
+
+탐색된 모델을 `models` 아래에서 재정의하세요. 사용자 값이 우선하며 나머지는 LiteLLM에서 가져옵니다. LiteLLM은 일부
+이미지 모델의 유형을 보고하지 않으므로 채팅 모델로 나타나는 모델은 다음과 같이 비활성화하세요.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## 오류
 
 제공자와 모델 오류는 보통 실패한 단계를 알려 줍니다. 패키지를 바꾸기 전에 서버 프로세스 환경과 정확한 모델 ID를
@@ -661,6 +840,7 @@ OpenAI 호환 API를 제공하지만 별도의 모델 목록을 사용하는 게
 | Vertex가 나타나지 않음 | 제공자 설정이나 지원되는 프로젝트 변수에 확인 가능한 프로젝트를 설정하세요. ADC만으로는 제공자가 활성화되지 않습니다. |
 | Bedrock이 나타나지 않음 | 프로필을 설정하거나 AWS 자격 증명 체인이 지원하는 다른 인증 정보를 제공하세요. `AWS_REGION`은 리전만 지정합니다. |
 | Ollama에 모델이 없음 | 서버가 `/api/tags`와 `/api/show`를 `baseURL`에서 유도한 경로로 노출하고 `/api/show`가 `completion` 기능을 보고하는지 확인하세요. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | 해당 요금제가 있는 Google Account로 로그인하거나 [ai.dev/ultra](https://ai.dev/ultra)에서 확인하세요. |
 | Copilot에 모델이 없음 | 활성 OAuth 계정에 Copilot Chat 접근 권한이 있는지 확인하세요. 모델 동기화 실패는 `failed to sync GitHub Copilot models`로 기록됩니다. |
 | `Claude Code is not installed` | Claude Code를 설치하거나 `OPENCODE_CLAUDE_PATH`를 해당 경로로 설정하세요. |
 | `Claude Code is not logged in` | `claude auth login`을 실행한 뒤 Claude Agent를 다시 연결하세요. `configDir`을 사용한다면 오류에 표시된 해당 폴더용 명령을 실행하세요. |

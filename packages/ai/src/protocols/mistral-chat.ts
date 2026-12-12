@@ -5,10 +5,7 @@ import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import {
   AIError,
-  InvalidProviderOutputError,
   StreamEvent,
-  ProviderInternalError,
-  UnknownProviderError,
   Usage,
   type FinishDetails,
   type LLMRequest,
@@ -18,6 +15,7 @@ import {
   type ToolMessage,
   type UserMessage,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
@@ -230,7 +228,7 @@ const lowerUser = Effect.fnUntraced(function* (message: UserMessage) {
 const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string): MistralAssistantToolCall => ({
   id: normalizeID(part.id),
   type: "function",
-  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input) },
+  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input) },
 })
 
 const lowerAssistant = Effect.fnUntraced(function* (
@@ -659,12 +657,14 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
     raw: choice.finish_reason,
   }
   if (finish.reason === "error") {
-    const details = {
-      message: `Mistral Chat stopped with ${finish.raw}`,
-      body: ProviderShared.encodeJson(event),
-    }
+    const body = ProviderShared.encodeJson(event)
     return yield* new AIError({
-      reason: finish.raw === "network_error" ? new ProviderInternalError(details) : new UnknownProviderError(details),
+      reason: new AIError.Provider({
+        message: `Mistral Chat stopped with ${finish.raw}`,
+        body,
+        code: reportedCode(body, undefined),
+        problem: finish.raw === "network_error" ? "internal" : "unknown",
+      }),
     })
   }
   const incomplete = finish.reason === "length" || finish.reason === "content-filter"
@@ -693,10 +693,9 @@ const step = Effect.fnUntraced(function* (state: ParserState, event: MistralEven
 const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   if (!state.finish)
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.Provider({
         message: "Mistral Chat stream ended without finish_reason",
-        classification: "incomplete-stream",
-        route: ADAPTER,
+        problem: "incomplete-stream",
       }),
     })
   const events: StreamEvent[] = []
@@ -711,9 +710,12 @@ const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   return events
 })
 
+export const nativeKeys = Object.keys(MistralOptions.fields)
+
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys,
   stream: {
     event: MistralStreamEvent,
     initial: (): ParserState => ({

@@ -66,7 +66,8 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
             row.push(Node::column(vec![version]).layout(Layout::default().shrink(false)));
         }
         let full = Layout::default().width(Width::Percent(100.0)).shrink(false);
-        Node::row(row).gap(2).padding(2, if height < 16 { 0 } else { 1 }).layout(full).with_id(ROOT)
+        let top = if height < 16 { 0 } else { 1 };
+        Node::row(row).gap(2).padding_sides(abi::Edges::new(top, 2, 0, 2)).layout(full).with_id(ROOT)
     }));
     Ok(())
 }

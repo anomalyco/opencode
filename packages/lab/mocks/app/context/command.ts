@@ -46,6 +46,9 @@ export function useCommand() {
       return () => undefined
     },
     trigger() {},
+    suspend() {
+      return () => undefined
+    },
     matches(id: string, event: KeyboardEvent) {
       return matchKeybind(parseKeybind(keybinds[id] ?? "none"), event)
     },

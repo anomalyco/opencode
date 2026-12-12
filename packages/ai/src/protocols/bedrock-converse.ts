@@ -25,7 +25,7 @@ import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import { claudeAtLeast, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -227,6 +227,7 @@ const textWithCache = (
   text: string,
   cache: CacheHint | undefined,
 ): Array<BedrockTextBlock | BedrockCache.CachePointBlock> => {
+  if (text.trim().length === 0) return []
   const cachePoint = BedrockCache.block(breakpoints, cache)
   return cachePoint ? [{ text }, cachePoint] : [{ text }]
 }
@@ -325,6 +326,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
     if (message.role === "system") {
       const part = yield* ProviderShared.wrappedSystemUpdate("Bedrock Converse", message)
       const content = textWithCache(breakpoints, part.text, part.cache)
+      if (content.length === 0) continue
       const previous = messages.at(-1)
       if (previous?.role === "user")
         messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
@@ -341,9 +343,12 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "media") {
           content.push(...(yield* BedrockMedia.lower(part, documentNames)))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
+      if (content.length === 0) continue
       const previous = messages.at(-1)
       if (previous?.role === "user")
         messages[messages.length - 1] = { role: "user", content: [...previous.content, ...content] }
@@ -377,6 +382,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "tool-call") {
           content.push(lowerToolCall(part, normalizeID))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
@@ -418,9 +425,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
 // System prompts share the cache-point convention: emit the text block, then
 // optionally a positional `cachePoint` marker.
 const lowerSystem = (breakpoints: BedrockCache.Breakpoints, system: ReadonlyArray<LLMRequest["system"][number]>) => {
-  const content = system
-    .filter((part) => part.text.length > 0)
-    .flatMap((part) => textWithCache(breakpoints, part.text, part.cache))
+  const content = system.flatMap((part) => textWithCache(breakpoints, part.text, part.cache))
   return content.length === 0 ? undefined : content
 }
 
@@ -436,10 +441,7 @@ const isHighReasoningEffort = Schema.is(
 )
 
 // Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models take effort beside a manual budget.
-const supportsAdaptiveThinking = (model: LanguageModel) => {
-  const version = claudeVersion(model.id)
-  return version !== undefined && (version.major > 4 || (version.major === 4 && version.minor >= 6))
-}
+const supportsAdaptiveThinking = (model: LanguageModel) => claudeAtLeast(model.id, 4, 6)
 
 const effortFields = (model: LanguageModel, effort: string) => {
   if (model.id.includes("anthropic")) return { output_config: { effort } }
@@ -893,6 +895,8 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
+  nativeKeys: Object.keys(Options.fields),
+  nativeField: "additionalModelRequestFields",
   stream: {
     event: BedrockEventStream.Frame.pipe(Schema.decodeTo(BedrockEvent)),
     initial: (request) => ({
@@ -917,6 +921,13 @@ const path = ({ body }: EndpointInput<BedrockConverseBody>) =>
   `/model/${encodeURIComponent(body.modelId)}/converse-stream`
 
 /** The Bedrock Converse API, which any host binds with its own regional base URL and auth. */
-export const api = Api.http({ name: "converse", kind: "language", protocol, path, framing, cachePolicy: "auto" })
+export const api = Api.http({
+  name: "converse",
+  kind: "language",
+  protocol,
+  path,
+  framing,
+  capabilities: { cache: { explicit: true } },
+})
 
 export * as BedrockConverse from "./bedrock-converse.js"

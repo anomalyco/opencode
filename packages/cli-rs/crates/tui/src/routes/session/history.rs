@@ -137,7 +137,8 @@ pub fn answer<T: Send + 'static>(
         Scan::Found(found) => return then(tui, found),
         scan => scan,
     };
-    let (client, session) = (tui.data.client().clone(), session.clone());
+    // Older prompts keep their files as `media:` refs, which a restore reads back, rather than their bytes.
+    let (client, session) = (tui.data.remote().media().clone(), session.clone());
     tui.app.spawn(
         async move { scan.finish(&client, &session, kind, pick).await },
         bind!(tui, |tui, _, result| match result {
@@ -161,7 +162,7 @@ impl Pages for Client {
 
 /// Feeds `feed` the messages of `session` older than its loaded ones, a page at a time and newest first, from the
 /// store's `cursor` (`State::older_messages`), or from the newest without one, until it breaks or none are left.
-/// A cursor whose pages list oldest first lists on from `previous`. `kind` keeps one type of message.
+/// `kind` keeps one type of message.
 pub async fn older<T>(
     pages: &impl Pages,
     session: &SessionID,
@@ -169,28 +170,40 @@ pub async fn older<T>(
     kind: Option<MessageListInputType>,
     mut feed: impl FnMut(Vec<SessionMessageInfo>) -> ControlFlow<T>,
 ) -> Result<Option<T>, Error> {
-    let asc = cursor.as_ref().is_some_and(|(_, asc)| *asc);
     loop {
-        let input = MessageListInput {
-            session_id: session.clone(),
-            limit: Some(200),
-            cursor: cursor.take().map(|(cursor, _)| cursor),
-            r#type: kind.clone(),
-            order: None,
-        };
-        let page = pages.page(input).await?;
-        let next = if asc { page.cursor.previous } else { page.cursor.next };
-        let next = next.flatten().filter(|_| !page.data.is_empty());
-        let mut data = page.data;
-        if asc {
-            data.reverse();
-        }
+        let (data, next) = page(pages, session, cursor, kind.clone()).await?;
         if let ControlFlow::Break(found) = feed(data) {
             return Ok(Some(found));
         }
         let Some(next) = next else { return Ok(None) };
-        cursor = Some((next, asc));
+        cursor = Some(next);
     }
+}
+
+/// One page of [`older`]: its messages, newest first, and the cursor of the next page, if any. A cursor whose pages
+/// list oldest first lists on from `previous`.
+pub async fn page(
+    pages: &impl Pages,
+    session: &SessionID,
+    cursor: Option<(String, bool)>,
+    kind: Option<MessageListInputType>,
+) -> Result<(Vec<SessionMessageInfo>, Option<(String, bool)>), Error> {
+    let asc = cursor.as_ref().is_some_and(|(_, asc)| *asc);
+    let input = MessageListInput {
+        session_id: session.clone(),
+        limit: Some(200),
+        cursor: cursor.map(|(cursor, _)| cursor),
+        r#type: kind,
+        order: None,
+    };
+    let page = pages.page(input).await?;
+    let next = if asc { page.cursor.previous } else { page.cursor.next };
+    let next = next.flatten().filter(|_| !page.data.is_empty());
+    let mut data = page.data;
+    if asc {
+        data.reverse();
+    }
+    Ok((data, next.map(|next| (next, asc))))
 }
 
 #[cfg(test)]

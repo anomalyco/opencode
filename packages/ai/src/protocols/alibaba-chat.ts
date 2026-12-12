@@ -1,11 +1,11 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
-import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
 import type { LanguageModelCompatibility, Capabilities } from "../schema/index.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 import { cacheControl } from "./utils/cache.js"
+import { QWEN } from "../cache-policy.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
 
 export type ReasoningEffort = OpenResponsesOptions.ReasoningEffort
@@ -49,35 +49,33 @@ export const compatibility = {
 
 export const capabilities = { tools: { strict: false } } satisfies Capabilities
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "alibaba-chat",
-  body: {
-    from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
-      return {
-        ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
-        enable_thinking: opts.enableThinking,
-        // Alibaba also rejects an explicit budget that is not below `max_completion_tokens`.
-        thinking_budget:
-          opts.thinkingBudget === undefined
-            ? undefined
-            : ProviderShared.fitThinkingBudget(opts.thinkingBudget, req.maxTokens),
-        preserve_thinking: opts.preserveThinking,
-        clear_thinking: opts.clearThinking,
-        thinking: opts.thinking,
-        tool_stream: opts.toolStream,
-        parallel_tool_calls:
-          opts.parallelToolCalls ??
-          (req.toolChoice?.disableParallelToolUse === undefined ? undefined : !req.toolChoice.disableParallelToolUse),
-        repetition_penalty: opts.repetitionPenalty,
-        top_k: req.topK,
-        response_format: opts.responseFormat,
-        enable_search: opts.enableSearch,
-        search_options: opts.searchOptions,
-      }
-    }),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("AlibabaChat.fromRequest")(function* (req) {
+    const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
+    return {
+      ...(yield* OpenAIChat.fromRequest(req, { cacheControl: cacheControl() })),
+      enable_thinking: opts.enableThinking,
+      // Alibaba also rejects an explicit budget that is not below `max_completion_tokens`.
+      thinking_budget:
+        opts.thinkingBudget === undefined
+          ? undefined
+          : ProviderShared.fitThinkingBudget(opts.thinkingBudget, req.maxTokens),
+      preserve_thinking: opts.preserveThinking,
+      clear_thinking: opts.clearThinking,
+      thinking: opts.thinking,
+      tool_stream: opts.toolStream,
+      parallel_tool_calls:
+        opts.parallelToolCalls ??
+        (req.toolChoice?.disableParallelToolUse === undefined ? undefined : !req.toolChoice.disableParallelToolUse),
+      repetition_penalty: opts.repetitionPenalty,
+      top_k: req.topK,
+      response_format: opts.responseFormat,
+      enable_search: opts.enableSearch,
+      search_options: opts.searchOptions,
+    }
+  }),
 })
 
 /** Alibaba's Chat Completions dialect. */
@@ -86,9 +84,9 @@ export const api = Api.http({
   kind: "language",
   protocol,
   path: OpenAIChat.PATH,
-  framing: Framing.sse,
-  capabilities,
-  cachePolicy: "qwen",
+  framing: OpenAIChat.framing,
+  capabilities: (modelID) =>
+    modelID.toLowerCase().startsWith("qwen") ? { ...capabilities, cache: { explicit: QWEN } } : capabilities,
 })
 
 export * as AlibabaChat from "./alibaba-chat.js"

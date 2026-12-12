@@ -1,9 +1,17 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
-import { AIError, NativeMetadata, NativeOptions, Usage, type BaseRequest } from "./schema/index.js"
+import {
+  AIError,
+  NativeMetadata,
+  NativeOptions,
+  Usage,
+  type BaseRequest,
+  type NativeOptionsOf,
+} from "./schema/index.js"
 import { AIService } from "./ai-service.js"
 
 // ---------------------------------------------------------------------------
@@ -40,7 +48,7 @@ const TranscriptionRequestSchema = Schema.Struct({
   /** Routes that cannot produce the requested granularity fail typed; routes may return more than asked. */
   timestamps: Schema.optional(TranscriptionTimestamps),
   diarize: Schema.optional(Schema.Boolean),
-  speakers: Schema.optional(Schema.Int),
+  speakers: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   native: Schema.optional(NativeOptions),
 })
 
@@ -49,9 +57,7 @@ export type TranscriptionRequest<Model extends TranscriptionModel = Transcriptio
   typeof TranscriptionRequestSchema.Type,
   "model" | "native"
 > &
-  BaseRequest<Model, TranscriptionModelOptions<Model>>
-
-export type TranscriptionModelOptions<Model> = Model extends TranscriptionModel<infer Options> ? Options : never
+  BaseRequest<Model, NativeOptionsOf<Model>>
 
 /** Input accepted by `Transcription.request` and the calls; a `TranscriptionRequest` is also a valid input. */
 export type TranscriptionRequestInput<Model extends TranscriptionModel = TranscriptionModel> = Omit<
@@ -60,7 +66,8 @@ export type TranscriptionRequestInput<Model extends TranscriptionModel = Transcr
 > & {
   /** An asset or plain data with a detectable type: bytes, an `ArrayBuffer`, a `URL`, or a data, http(s) or base64 string. */
   readonly audio: Media.Input
-  readonly native?: NoInfer<TranscriptionModelOptions<Model>>
+  /** Provider options. Keys the API types map to its own fields; any other key is sent as written. */
+  readonly native?: NoInfer<NativeOptionsOf<Model>>
 }
 
 // ---------------------------------------------------------------------------
@@ -132,10 +139,10 @@ export type TranscriptionEvent = Schema.Schema.Type<typeof TranscriptionEvent>
 /** Folds a finished transcription stream into its response. */
 export const collectTranscriptionResponse = (
   events: ReadonlyArray<TranscriptionEvent>,
-): Effect.Effect<TranscriptionResponse> => {
+): Effect.Effect<TranscriptionResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
-  // Every transcription protocol's `finish` emits the terminal event or fails, so a completed stream always has one.
-  if (finish === undefined) return Effect.die(new Error("The transcription stream completed without a finish event"))
+  if (finish === undefined)
+    return Effect.fail(incompleteStreamError("The transcription stream completed without a finish event"))
   const { type: _type, ...transcript } = finish
   return Effect.succeed(new TranscriptionResponse(transcript))
 }
@@ -178,7 +185,7 @@ export function stream(input: TranscriptionRequestInput, options?: AwaitOptions)
   )
 }
 
-/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `UnsupportedOperation`. */
+/** Submit a transcription and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
 export function start<const Model extends TranscriptionModel>(
   input: TranscriptionRequestInput<Model>,
 ): Effect.Effect<TranscriptionJob, AIError, AIService>
@@ -202,7 +209,7 @@ export const result = (
 ): Effect.Effect<TranscriptionResponse, AIError, AIService> =>
   AIService.use((ai) => ai.transcription.result(model, id, options))
 
-/** Ask the provider to stop the job; fails with `UnsupportedOperation` when the provider has no cancel call. */
+/** Ask the provider to stop the job; fails with `Unsupported` when the provider has no cancel call. */
 export const cancel = (
   model: TranscriptionModel,
   id: string,

@@ -109,7 +109,8 @@ const SettingsPanel = import.meta.env.DEV ? lazy(() => import("./settings-panel"
 const DesignMode = import.meta.env.DEV ? lazy(() => import("./design-mode")) : undefined
 const DevicePreview = import.meta.env.DEV ? lazy(() => import("./device-preview")) : undefined
 // The announcement's "banner" style, where it can open: production renders the default settings, so
-// while they keep it off the banner, its scripts and its CSS leave the build.
+// while they keep it off the banner, its scripts and its CSS leave the build. The development server
+// mounts it once that style is picked, so its CSS arrives with it.
 const SiteBanner =
   import.meta.env.DEV || (siteSettings.homeAnnouncement === "on" && siteSettings.announcementStyle === "banner")
     ? lazy(() => import("./site-banner").then((module) => ({ default: module.SiteBanner })))
@@ -1302,10 +1303,10 @@ export function Site(props: {
       </a>
       {/* The announcement's "banner" style, above everything on every page (site-banner.tsx). */}
       {SiteBanner && (
-        <>
+        <Show when={siteSettings.announcementStyle === "banner"}>
           <SiteBanner />
           <script innerHTML={bannerThemeColorScript} />
-        </>
+        </Show>
       )}
       {/* Hide the page before first paint when the Markdown view will replace it on mount. */}
       <script

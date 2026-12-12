@@ -195,11 +195,15 @@ impl History {
         &self.entries
     }
 
-    /// Puts `next` in the place of the last entry equal to `entry`.
+    /// Puts `next` in the place of the last entry equal to `entry`, or drops that entry when `next` repeats the one
+    /// before it, as a recalled prompt sent again does once its files are kept.
     pub fn replace(&mut self, entry: &Value, next: Value) {
-        if let Some(found) = self.entries.iter_mut().rev().find(|known| *known == entry) {
-            *found = next;
+        let Some(index) = self.entries.iter().rposition(|known| known == entry) else { return };
+        if index > 0 && jsonc::same(&self.entries[index - 1], &next) {
+            self.entries.remove(index);
+            return;
         }
+        self.entries[index] = next;
     }
 
     /// `append(item)` in memory: skips a repeat of the last entry and trims to the limit. Returns whether the
