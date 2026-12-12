@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4dd80d6d63",
-  "post_1114_commit_count": 1879,
-  "post_1114_in_ledger": 580,
+  "rune_desktop_head": "aa8a93ad90",
+  "post_1114_commit_count": 1880,
+  "post_1114_in_ledger": 581,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 601,
+  "total_ledger_rows": 602,
   "status_counts": {
-    "have it": 422,
+    "have it": 423,
     "not applicable": 172,
     "differs on purpose": 1,
     "partly": 2,
@@ -16691,6 +16691,31 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3968"
+    },
+    {
+      "id": "UP-581",
+      "window": "post-1120",
+      "pr": 70469,
+      "sha": "a95930292b",
+      "title": "feat(app): localize the Go price unit",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/*.ts"
+      ],
+      "summary": "Localizes the OpenCode Go monthly price unit across all 62 non-English desktop locale catalogs for the priced provider tagline, first-run choice card, and Go onboarding intro description.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/*.json"
+      ],
+      "status_evidence": "Ported in #3965 (aa8a93ad90): updates dialog.provider.opencodeGo.taglinePrice, onboarding.start.go.body, and go.onboarding.intro.description in sorted order across all 62 non-English crates/opencode-i18n/locales/official/*.json catalogs (en.json unchanged) to match upstream localized currency and monthly unit phrasing.",
+      "depends_on": "UP-577",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3965"
     }
   ],
   "browser_security_review": {
