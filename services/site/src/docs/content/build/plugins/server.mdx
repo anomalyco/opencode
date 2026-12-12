@@ -1733,6 +1733,7 @@ interface SessionRetryHook {
   readonly sessionID: string
   readonly agent: string
   readonly model: { providerID: string; id: string; variant?: string }
+  readonly kind: "primary" | "compaction" | "title" | "generate"
   readonly error: { type: string; message: string; status?: number }
   readonly attempt: number
   decision: RetryDecision

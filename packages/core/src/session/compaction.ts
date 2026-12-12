@@ -735,6 +735,7 @@ export const layer = Layer.effect(
           error,
           agent: context.agent.id,
           model: context.model.ref,
+          kind: "compaction",
           hook: prepared.retry,
           retry: cause.isRetryable,
         })

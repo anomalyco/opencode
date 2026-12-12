@@ -594,6 +594,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
         sessionID: session.id,
         agent: Agent.ID.make("build"),
         model: haiku,
+        kind: "primary",
         error: { type: "provider", message: "Anthropic is overloaded (529)" },
         attempt: 1,
         decision: { retry: true, delay: 1000 },
