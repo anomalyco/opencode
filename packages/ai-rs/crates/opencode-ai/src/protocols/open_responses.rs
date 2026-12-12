@@ -1456,7 +1456,9 @@ impl ParserState {
                     }));
                 }
             }
-            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta" => {
                 let Some(item_id) = self.route_item_id(obj) else {
                     return Err(AiError::invalid_output(
                         self.adapter.id(),
@@ -2655,6 +2657,29 @@ mod tests {
     use super::*;
     use crate::provider::{AuthSource, Provider};
     use crate::schema::tools::ToolChoice;
+
+    #[test]
+    fn streams_raw_reasoning_deltas_without_repeating_the_final_text() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        let mut step = |event: Value| parser.step(&event, &event.to_string()).unwrap();
+        step(
+            json!({ "type": "response.output_item.added", "item": { "type": "reasoning", "id": "rs_1" } }),
+        );
+        for delta in ["Think", "ing"] {
+            let events = step(
+                json!({ "type": "response.reasoning_text.delta", "item_id": "rs_1", "delta": delta }),
+            );
+            assert!(
+                matches!(events.as_slice(), [StreamEvent::ReasoningDelta(e)] if e.text == delta)
+            );
+        }
+        let done = step(
+            json!({ "type": "response.reasoning_text.done", "item_id": "rs_1", "text": "Thinking" }),
+        );
+        assert!(done.is_empty());
+    }
 
     #[test]
     fn omits_tool_choice_and_allowed_tools_without_tools() {

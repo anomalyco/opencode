@@ -89,6 +89,23 @@ describe("Open Responses completed item text", () => {
 })
 
 describe("Open Responses completed item reasoning", () => {
+  it.effect("streams raw reasoning deltas without repeating the final text", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "Think" },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "ing" },
+        { type: "response.reasoning_text.done", item_id: "rs_1", text: "Thinking" },
+        { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+        completed,
+      )
+      expect(response.events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "Think",
+        "ing",
+      ])
+      expect(response.reasoning).toBe("Thinking")
+    }),
+  )
   ;[
     {
       name: "summary",
