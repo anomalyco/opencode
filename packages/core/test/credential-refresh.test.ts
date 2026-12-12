@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import { Deferred, Effect, Exit, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/schema/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -97,6 +98,37 @@ describe("Credential.refresh", () => {
       expect(calls).toBe(1)
       const value = oauth("new-access", "new-refresh", 2)
       expect(yield* credentials.refresh(id, { stale: always, refresh: () => Effect.succeed(value) })).toEqual(value)
+    }),
+  )
+
+  it.effect("saves a refresh that answers after the caller gave up", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const id = yield* create
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const value = oauth("new-access", "new-refresh", Number.MAX_SAFE_INTEGER)
+      const caller = yield* credentials
+        .refresh(id, {
+          stale: always,
+          refresh: () =>
+            Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)), Effect.as(value)),
+        })
+        .pipe(Effect.exit, Effect.forkScoped)
+      yield* Deferred.await(entered)
+      yield* TestClock.adjust("31 seconds")
+      expect(Exit.isFailure(yield* Fiber.join(caller))).toBe(true)
+      expect((yield* credentials.get(id))?.value).toEqual(oauth("old-access", "old-refresh", 1))
+      yield* Deferred.succeed(release, undefined)
+      // The next caller waits for the running refresh and gets its result instead of refreshing the replaced token.
+      let calls = 0
+      const result = yield* credentials.refresh(id, {
+        stale: (current) => current.access === "old-access",
+        refresh: () => Effect.sync(() => calls++).pipe(Effect.as(oauth("other-access", "other-refresh", 2))),
+      })
+      expect(result).toEqual(value)
+      expect(calls).toBe(0)
+      expect((yield* credentials.get(id))?.value).toEqual(value)
     }),
   )
 })
