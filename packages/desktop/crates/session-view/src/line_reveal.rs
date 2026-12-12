@@ -143,6 +143,15 @@ impl Hold {
         self.drip.borrow().is_empty()
     }
 
+    /// App-clock deadline of an armed Adaptive Drip wake, or `None` when disarmed.
+    #[inline]
+    pub fn next_wake_due(&self) -> Option<f64> {
+        match self.wake.get() {
+            WakeState::Armed { due, .. } => Some(due),
+            WakeState::Disarmed => None,
+        }
+    }
+
     /// Narrow per-session drip progress stamp (`0` in O(1) for every idle or inactive tab).
     pub fn session_stamp(&self, session: &str) -> u64 {
         let drip = self.drip.borrow();

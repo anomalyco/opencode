@@ -2,14 +2,13 @@
 
 use rune::Tracked;
 
-/// Grace window (seconds) after live turn, transcript, disclosure, or media activity during
-/// which timeline-derive animations (Adaptive Drip, `Working` handoff/fades, fold springs, todo
-/// fills, partial projection climbs) keep running at full frame rate.
-const TIMELINE_QUIET_GRACE_SECS: f64 = 1.5;
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TimelineStamp {
-    transcripts: u64,
+    transcript_cell: u64,
+    displayed_transcript: u64,
+    active_summary: u64,
+    session_signal: (u64, u64),
+    sessions_lineage: u64,
     working: u64,
     line_hold: u64,
     expanded: u64,
@@ -18,17 +17,16 @@ pub(crate) struct TimelineStamp {
     live_ops: u64,
 }
 
-/// Explicit state machine tracking whether timeline animations / streaming / post-turn settles
-/// are active or settled into quiet scrolling.
-#[derive(Clone, Copy, Default)]
+/// Explicit state machine tracking whether timeline animations / due timers / active-session
+/// mutations are active or settled into quiet scrolling.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum TimelineQuiet {
     #[default]
     Initial,
     Active {
         stamp: TimelineStamp,
-        until: f64,
-        /// True when driven by live busy work or a post-boot stamp transition (false during
-        /// silent cold-boot grace so idle startup jobs retain their full slice budget).
+        /// True when driven by live animation/timer work or a post-boot stamp transition (false
+        /// during silent cold boot so idle startup jobs retain their full slice budget).
         animating: bool,
     },
     Quiet {
@@ -38,7 +36,6 @@ pub(crate) enum TimelineQuiet {
 
 #[derive(Clone, Copy)]
 pub(crate) struct TimelineQuietInput {
-    pub(crate) now: f64,
     pub(crate) busy: bool,
     pub(crate) stamp: TimelineStamp,
 }
@@ -48,32 +45,13 @@ pub(crate) fn step_timeline_quiet(state: &mut TimelineQuiet, i: TimelineQuietInp
     let next = match *state {
         TimelineQuiet::Initial => TimelineQuiet::Active {
             stamp: i.stamp,
-            until: i.now + TIMELINE_QUIET_GRACE_SECS,
             animating: i.busy,
         },
-        TimelineQuiet::Active { stamp, until, animating } => {
-            let clock_rewound = i.now + 1e-6 < until - TIMELINE_QUIET_GRACE_SECS;
-            if i.busy || i.stamp != stamp || clock_rewound {
-                TimelineQuiet::Active {
-                    stamp: i.stamp,
-                    until: i.now + TIMELINE_QUIET_GRACE_SECS,
-                    animating: i.busy || i.stamp != stamp || animating,
-                }
-            } else if i.now >= until {
-                TimelineQuiet::Quiet { stamp: i.stamp }
-            } else {
-                TimelineQuiet::Active { stamp, until, animating }
-            }
-        }
-        TimelineQuiet::Quiet { stamp } => {
+        TimelineQuiet::Active { stamp, .. } | TimelineQuiet::Quiet { stamp } => {
             if i.busy || i.stamp != stamp {
-                TimelineQuiet::Active {
-                    stamp: i.stamp,
-                    until: i.now + TIMELINE_QUIET_GRACE_SECS,
-                    animating: true,
-                }
+                TimelineQuiet::Active { stamp: i.stamp, animating: true }
             } else {
-                TimelineQuiet::Quiet { stamp }
+                TimelineQuiet::Quiet { stamp: i.stamp }
             }
         }
     };
@@ -85,13 +63,17 @@ pub(crate) fn step_timeline_quiet(state: &mut TimelineQuiet, i: TimelineQuietInp
     }
 }
 
-/// Samples untracked per-frame timeline animation work (`line_hold`, `working.fades`, settling
-/// handoff, media lightbox/playback, projection climb, splash, shell timers) plus structural
-/// versions (`transcripts`, `working`, `line_hold`, `expanded`, `media_store`, `route`,
-/// `running`/`pending`/`requests`/`inboxes`) so quiet spinner frames with zero deltas settle while
-/// any real mutation immediately re-arms `TimelineQuiet::Active`.
+/// Samples untracked per-frame timeline animation/timer predicates (`line_hold` due wake,
+/// `expanded` due fold/tail timer, `working` timers/handoff, `agent_rows` due timer, media
+/// lightbox/playback, projection climb, splash, shell timers) plus active-session-scoped
+/// structural versions so between-token and background-subagent frames settle immediately into
+/// `Quiet` while any active-session mutation or due timer wakes in `0 ms`.
 pub(crate) fn capture_timeline_quiet_input(s: &crate::App, now: f64) -> TimelineQuietInput {
     let working = Tracked::untracked(&s.timeline_fx.working);
+    working.sync_knobs_version(
+        (Tracked::id(&s.diag.knobs), Tracked::version(&s.diag.knobs)),
+        Tracked::untracked(&s.diag.knobs).as_ref(),
+    );
     let store = Tracked::untracked(&s.composer_ext.attach.store);
     let now_ms = *s.now_ms;
     let shells_busy = s
@@ -108,33 +90,67 @@ pub(crate) fn capture_timeline_quiet_input(s: &crate::App, now: f64) -> Timeline
         crate::Route::Session { id, .. } => Some(id.as_str()),
         _ => None,
     };
+    let displayed_sid = active_sid.and_then(|id| {
+        match Tracked::untracked(&s.opening).as_ref().filter(|o| o.id == id && !o.loading()) {
+            Some(o) => match &o.from {
+                crate::Route::Session { id: from, .. } => Some(from.as_str()),
+                _ => None,
+            },
+            None => Some(id),
+        }
+    });
     let agent_rows_due = s
         .kernel
         .slots
         .try_untracked(&crate::agent_rows::AGENT_ROWS)
         .is_some_and(|ar| ar.has_due_timer(now));
-    let busy = !Tracked::untracked(&s.timeline_fx.line_hold).is_empty()
+    let todos_filling = s
+        .kernel
+        .slots
+        .try_untracked(&crate::todos::TODO_TICKS)
+        .is_some_and(|t| t.has_active_fills(now));
+    let line_hold_due = Tracked::untracked(&s.timeline_fx.line_hold).next_wake_due().is_some_and(|due| {
+        now + super::rpc::LINE_REVEAL_EARLY_WAKE_GUARD >= due
+            || due - now > super::rpc::LINE_REVEAL_MAX_ARMED_SPAN
+    });
+    let disclosure_due = Tracked::untracked(&s.timeline_fx.expanded).has_due_timer(now);
+    let busy = line_hold_due
+        || disclosure_due
         || active_sid.is_some_and(|sid| working.settling_row_key(sid).is_some())
         || crate::working::has_due_timer(s, now)
         || agent_rows_due
+        || todos_filling
         || store.viewing.is_some()
         || store.zoom.gliding()
         || store.has_active_playback()
         || session_view::timeline::projection_climbing()
         || splash_active
         || shells_busy;
+    let transcript_cell = Tracked::id(&s.transcripts);
+    let session_signal = s.transcript_edits.session_signal_version(transcript_cell, Tracked::version(&s.transcripts));
+    let displayed_transcript = displayed_sid.map_or(0, |sid| s.own_transcript_version(sid));
+    let active_summary = match (active_sid, displayed_sid) {
+        (Some(a), Some(d)) if a == d => s.own_transcript_summary_version(a),
+        (Some(a), _) => s.own_transcript_version(a) ^ s.own_transcript_summary_version(a).rotate_left(19),
+        (None, _) => 0,
+    };
+    let lineage = crate::session_cost::sessions_lineage_version(s);
     let live_ops = Tracked::version(&s.running)
         ^ Tracked::version(&s.pending).rotate_left(13)
         ^ Tracked::version(&s.requests).rotate_left(29)
         ^ Tracked::version(&s.inboxes).rotate_left(47);
     let stamp = TimelineStamp {
-        transcripts: Tracked::version(&s.transcripts),
+        transcript_cell,
+        displayed_transcript,
+        active_summary,
+        session_signal,
+        sessions_lineage: lineage.0 ^ lineage.1.rotate_left(17),
         working: Tracked::version(&s.timeline_fx.working),
         line_hold: Tracked::version(&s.timeline_fx.line_hold),
         expanded: Tracked::version(&s.timeline_fx.expanded),
         media_store: Tracked::version(&s.composer_ext.attach.store),
-        route: Tracked::version(&s.route),
+        route: Tracked::version(&s.route) ^ Tracked::version(&s.opening).rotate_left(19),
         live_ops,
     };
-    TimelineQuietInput { now, busy, stamp }
+    TimelineQuietInput { busy, stamp }
 }

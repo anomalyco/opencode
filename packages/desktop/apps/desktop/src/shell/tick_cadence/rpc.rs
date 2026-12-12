@@ -49,36 +49,75 @@ pub(crate) struct LineRevealStamp {
     flags: u8,
 }
 
+/// Matches `session_view::line_reveal::wake::EARLY_WAKE_GUARD`.
+pub(crate) const LINE_REVEAL_EARLY_WAKE_GUARD: f64 = 1e-4;
+/// Matches `session_view::line_reveal::drip::MAX_ARMED_SPAN` (guards against backward clock jumps).
+pub(crate) const LINE_REVEAL_MAX_ARMED_SPAN: f64 = 0.25;
+
 /// Explicit settle state machine for `"line_reveal.poll"` (`SKIP_LINE_REVEAL_QUIET`).
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default)]
 pub(crate) enum LineRevealQuiet {
     #[default]
     Unsettled,
     Settled(LineRevealStamp),
+    Armed {
+        stamp: LineRevealStamp,
+        due: f64,
+    },
+}
+
+impl LineRevealQuiet {
+    /// True when `"line_reveal.poll"` is guaranteed to be a no-op at `(now, stamp, next_due)`
+    /// and can be skipped before entering `POLL_DERIVE_TIMELINE`.
+    #[inline]
+    pub(crate) fn can_skip(self, now: f64, stamp: LineRevealStamp, next_due: Option<f64>) -> bool {
+        match (self, next_due) {
+            (Self::Settled(s), None) => s == stamp,
+            (Self::Armed { stamp: s, due }, Some(live_due)) => {
+                s == stamp
+                    && live_due.to_bits() == due.to_bits()
+                    && now + LINE_REVEAL_EARLY_WAKE_GUARD < due
+                    && due - now <= LINE_REVEAL_MAX_ARMED_SPAN
+            }
+            _ => false,
+        }
+    }
+
+    /// True when post-tick `(stamp, next_due)` still matches the recorded quiet/armed state.
+    #[inline]
+    pub(crate) fn matches_post(self, stamp: LineRevealStamp, next_due: Option<f64>) -> bool {
+        match (self, next_due) {
+            (Self::Settled(s), None) => s == stamp,
+            (Self::Armed { stamp: s, due }, Some(live_due)) => {
+                s == stamp && live_due.to_bits() == due.to_bits()
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum LineRevealQuietEvent {
-    /// `line_reveal.poll` ran on this tick and finished with `(stamp, drip_active)`.
-    Polled { stamp: LineRevealStamp, drip_active: bool },
-    /// Inputs diverged or a drip became active while skipped.
+    /// `line_reveal.poll` ran on this tick and finished with `(stamp, next_due)`.
+    Polled { stamp: LineRevealStamp, next_due: Option<f64> },
+    /// Inputs diverged, a wake came due, or an armed wake changed while skipped.
     Invalidate,
 }
 
 #[inline]
 pub(crate) fn step_line_reveal_quiet(state: &mut LineRevealQuiet, event: LineRevealQuietEvent) {
     *state = match event {
-        LineRevealQuietEvent::Polled { stamp, drip_active: false } => {
-            LineRevealQuiet::Settled(stamp)
+        LineRevealQuietEvent::Polled { stamp, next_due: None } => LineRevealQuiet::Settled(stamp),
+        LineRevealQuietEvent::Polled { stamp, next_due: Some(due) } => {
+            LineRevealQuiet::Armed { stamp, due }
         }
-        LineRevealQuietEvent::Polled { drip_active: true, .. }
-        | LineRevealQuietEvent::Invalidate => LineRevealQuiet::Unsettled,
+        LineRevealQuietEvent::Invalidate => LineRevealQuiet::Unsettled,
     };
 }
 
-/// Captures `(stamp, drip_active)` for `"line_reveal.poll"` in strict O(1) time (zero scans,
-/// zero allocations, direct `Hold::is_empty()` check).
-pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, bool) {
+/// Captures `(stamp, next_wake_due)` for `"line_reveal.poll"` in strict O(1) time (zero scans,
+/// zero allocations, direct `Hold::next_wake_due()` read).
+pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, Option<f64>) {
     let drip_enabled = session_view::experiments::drip(Tracked::untracked(&s.diag.knobs).as_ref());
     let visible =
         drip_enabled && tx.window_visible() && session_view::TimelineHost::is_timeline_visible(s);
@@ -94,7 +133,7 @@ pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, b
     } else {
         None
     };
-    let drip_active = !Tracked::untracked(&s.timeline_fx.line_hold).is_empty();
+    let next_due = Tracked::untracked(&s.timeline_fx.line_hold).next_wake_due();
     let line_hold_ver = Tracked::version(&s.timeline_fx.line_hold);
     let Some((srv, sid)) = active_route else {
         return (
@@ -105,7 +144,7 @@ pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, b
                 liveness: [0; 8],
                 flags: u8::from(drip_enabled),
             },
-            drip_active,
+            next_due,
         );
     };
     let has_transcript = Tracked::untracked(&s.transcripts).contains_key(sid);
@@ -132,5 +171,5 @@ pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, b
         ],
         flags,
     };
-    (stamp, drip_active)
+    (stamp, next_due)
 }

@@ -401,6 +401,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
     b.register_slot(&WORKING_STAMP);
+    b.register_slot(&DOCK_MORPH_STAMP);
     b.register_slot(&crate::keep_awake::KEEP_AWAKE);
     b.add_visibility("perf.visibility", |s, shown, tx| crate::shell::perf::on_visibility(s, shown, tx));
     b.add_close("perf.closing", |s| crate::shell::perf::on_close(s));
@@ -536,13 +537,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .per_server(|s, _, tx| { crate::session_viewed::poll_retries(s, tx); false });
 
     // ── Phase 2: Derive ──────────────────────────────────────────────────────────────────────────
-    b.schedule(stage::DERIVE_TIMELINE, "timeline.dock_morph", |s, _, tx| {
-        session_view::dock::permission::sync(s);
-        if s.dock_face_changed_since_stream() {
-            s.morph(tx);
-        }
-        false
-    });
+    b.schedule(stage::DERIVE_TIMELINE, "timeline.dock_morph", |s, _, tx| poll_dock_morph(s, tx));
     // Known: `subagents.shells::followed` reads `expanded` before `disclosure.poll` drops closed folds.
     b.schedule(stage::DERIVE_TIMELINE, "disclosure.poll", crate::disclosure::poll).after("subagents.shells");
     // Known: `projection.rs` reads `expanded` updated by `disclosure.poll`.
@@ -683,10 +678,65 @@ fn working_stamp(s: &App) -> WorkingStamp {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DockMorphStamp {
+    route: u64,
+    pending: (u64, u64),
+    requests: (u64, u64),
+    permission_sent: (u64, u64),
+    composer_secrets: (u64, u64),
+    settings: u64,
+    dock: (u64, u64),
+    source: (u64, u64),
+}
+
+#[derive(Default)]
+struct DockMorphStampCell(std::cell::Cell<Option<DockMorphStamp>>);
+
+static DOCK_MORPH_STAMP: opencode_kernel::Slot<DockMorphStampCell> = opencode_kernel::Slot::new();
+
+fn dock_morph_stamp(s: &App) -> DockMorphStamp {
+    use rune::Tracked;
+    let sl = &s.kernel.slots;
+    DockMorphStamp {
+        route: Tracked::version(&s.route),
+        pending: cell_tv(&s.pending),
+        requests: cell_tv(&s.requests),
+        permission_sent: (sl.cell_id(&crate::permission::PERMISSION_SENT), sl.version(&crate::permission::PERMISSION_SENT)),
+        composer_secrets: (sl.cell_id(&crate::session::composer::secrets::COMPOSER_SECRETS), sl.version(&crate::session::composer::secrets::COMPOSER_SECRETS)),
+        settings: Tracked::version(&s.settings),
+        dock: (sl.cell_id(&crate::question::QUESTION), sl.version(&crate::question::QUESTION)),
+        source: cell_tv(&s.source),
+    }
+}
+
+/// Stamp-gates `permission::sync` + `dock_face_changed_since_stream` when `pending` is empty
+/// so steady frames skip redundant `dock_face_str()` evaluations while non-empty pending queues
+/// always reconcile `auto_accepts()` eligibility.
+fn poll_dock_morph(s: &mut App, tx: &mut rune::Tx) -> bool {
+    if rune::Tracked::untracked(&s.pending).is_empty() {
+        let cur = dock_morph_stamp(s);
+        if s.kernel.slots.untracked(&DOCK_MORPH_STAMP).0.get() == Some(cur) {
+            return false;
+        }
+    }
+    session_view::dock::permission::sync(s);
+    if s.dock_face_changed_since_stream() {
+        s.morph(tx);
+    }
+    let next = rune::Tracked::untracked(&s.pending).is_empty().then(|| dock_morph_stamp(s));
+    s.kernel.slots.untracked(&DOCK_MORPH_STAMP).0.set(next);
+    false
+}
+
 /// Stamp-gates `working::sync` so steady/animation/drip frames skip tracked-session scans and
 /// transcript-only SSE deltas inspect only edited session IDs via `TranscriptEdits`.
 fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
     let cur = working_stamp(s);
+    rune::Tracked::untracked(&s.timeline_fx.working).sync_knobs_version(
+        cell_tv(&s.diag.knobs),
+        rune::Tracked::untracked(&s.diag.knobs).as_ref(),
+    );
     let prev = s.kernel.slots.untracked(&WORKING_STAMP).0.get();
     let mode = match prev {
         None => WorkingSyncMode::Full,

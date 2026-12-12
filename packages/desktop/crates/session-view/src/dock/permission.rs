@@ -194,9 +194,8 @@ fn record_settled(
 }
 
 fn clear_settled(dock: &super::Dock) {
-    let mut slot = dock.permission_sync.borrow_mut();
-    if slot.is_some() {
-        *slot = None;
+    if dock.permission_sync.borrow().is_some() {
+        *dock.permission_sync.borrow_mut() = None;
     }
 }
 

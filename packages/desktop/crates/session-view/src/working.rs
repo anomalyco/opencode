@@ -74,6 +74,18 @@ pub struct Working {
     /// Non-invalidating cache of the active turn's `(run_key, reply_id)`, keyed by
     /// `(transcript_source_id, session, transcript_version, revert)`.
     turn_cache: std::cell::RefCell<Option<TurnInfoCache>>,
+    /// Cached `Timing` (`STATUS_SETTLE`, `STATUS_DWELL`) keyed by host-supplied knobs identity
+    /// and version so steady frames do zero `Knobs` map lookups.
+    timing_cache: std::cell::Cell<Option<CachedTiming>>,
+    /// Cached `Steady::due(timing)` app-clock deadline kept in sync by `step_steady` and
+    /// `sync_knobs_version`, letting `has_due_timer`, `idle_tick`, and `arm` read in O(1).
+    steady_due: std::cell::Cell<Option<f64>>,
+}
+
+#[derive(Clone, Copy)]
+struct CachedTiming {
+    knobs_key: (u64, u64),
+    timing: Timing,
 }
 
 
@@ -132,6 +144,21 @@ impl Working {
     /// Current poll/callback app clock, readable during view without subscribing to 60 Hz `clock`.
     pub fn poll_clock(&self) -> f64 {
         self.poll_clock.get()
+    }
+
+    /// Refreshes cached `Timing` and `steady_due` when the host's knobs identity/version moves
+    /// (O(1) integer compare on steady frames; zero `Knobs` map lookups when unchanged).
+    #[inline]
+    pub fn sync_knobs_version(&self, knobs_key: (u64, u64), knobs: &rune_knobs::Knobs) {
+        if self.timing_cache.get().is_some_and(|c| c.knobs_key == knobs_key) { return; }
+        let timing = Timing::of(knobs);
+        self.timing_cache.set(Some(CachedTiming { knobs_key, timing }));
+        self.steady_due.set(self.steady.borrow().due(timing));
+    }
+
+    #[inline]
+    fn timing_for(&self, knobs: &rune_knobs::Knobs) -> Timing {
+        self.timing_cache.get().map_or_else(|| Timing::of(knobs), |c| c.timing)
     }
 
     /// Monotonic generation of `Working` state transitions.
@@ -445,6 +472,19 @@ fn eval_sync<S: TimelineHost>(
     })
 }
 
+#[inline]
+fn steady_due_for<S: TimelineHost>(s: &S, w: &Working) -> Option<f64> {
+    if w.timing_cache.get().is_some() {
+        return w.steady_due.get();
+    }
+    let steady = w.steady.borrow();
+    if matches!(*steady, Steady::Settling { .. }) {
+        steady.due(Timing::of(s.knobs()))
+    } else {
+        None
+    }
+}
+
 /// True when any `Working` timer or handoff deadline (armed wake, steady label dwell, turn-end
 /// settle, fade exit, finishing sweep pass, resting landing, or row label settle) is due at `now`.
 pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
@@ -456,7 +496,7 @@ pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
         }
     };
     armed_due
-        || w.steady.borrow().due(Timing::of(s.knobs())).is_some_and(|u| now >= u)
+        || steady_due_for(s, w).is_some_and(|u| now >= u)
         || w.settle_deadline().is_some_and(|d| now >= d)
         || w.fades.due(now)
         || pass_end(s, w).is_some_and(|end| now >= end)
@@ -470,15 +510,20 @@ pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {
     let (clock, w) = (s.clock(), s.working_state());
     w.poll_clock.set(clock);
     let active_live = s.active_session_id().is_some_and(|id| w.since.contains_key(id));
-    let steady_due = w.steady.borrow().due(Timing::of(s.knobs())).is_some_and(|until| clock >= until);
-    let due = steady_due
-        || w.settle_deadline().is_some_and(|deadline| clock >= deadline)
+    let steady = steady_due_for(s, w);
+    let leaving = w.fades.leaving_until();
+    let pass = pass_end(s, w);
+    let settle = w.settle_deadline();
+    let turns_due = crate::turns::next_settle_due();
+    let due = steady.is_some_and(|until| clock >= until)
+        || settle.is_some_and(|deadline| clock >= deadline)
         || (!active_live && (!s.line_hold().is_empty() || matches!(w.handoff, Handoff::Active { .. })))
-        || w.fades.due(clock) || pass_end(s, w).is_some_and(|end| clock >= end)
+        || leaving.is_some_and(|u| clock >= u)
+        || pass.is_some_and(|end| clock >= end)
         || resting_landing_due(s)
-        || crate::turns::has_due_settle(clock);
+        || turns_due.is_some_and(|u| clock >= u);
     if due { return false; }
-    arm(s, clock, tx);
+    arm_due(w, clock, min_due([leaving, pass, steady, settle, turns_due]), None, tx);
     true
 }
 
@@ -597,11 +642,15 @@ fn step_steady<S: TimelineHost>(s: &S, clock: f64) -> bool {
     let heading = seen.filter(|(_, a)| *a == LiveActivity::Thinking).and_then(|(id, _)| {
         s.with_transcript(id, |t| crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)).flatten()
     });
-    steady::step(
-        &mut s.working_state().steady.borrow_mut(),
-        steady::Event::Seen { active: seen, heading, now: clock, timing: Timing::of(s.knobs()), separate, thought_folded },
-    )
-    .changed
+    let w = s.working_state();
+    let timing = w.timing_for(s.knobs());
+    let mut steady = w.steady.borrow_mut();
+    let fx = steady::step(
+        &mut steady,
+        steady::Event::Seen { active: seen, heading, now: clock, timing, separate, thought_folded },
+    );
+    w.steady_due.set(steady.due(timing));
+    fx.changed
 }
 
 /// When the pass a new label interrupted ends, on the app clock, while one is finishing:
@@ -632,11 +681,34 @@ fn relabeled<S: TimelineHost>(s: &S, w: &Working, session: &str, old: &'static s
 /// line's waiting activity may show, cancelling its keyed wake once no deadline remains.
 fn arm<S: TimelineHost>(s: &S, clock: f64, tx: &mut rune::Tx) { arm_with(s, clock, None, tx); }
 
+#[inline]
+fn min_due(vals: [Option<f64>; 5]) -> Option<f64> {
+    vals.into_iter().flatten().filter(|d| !d.is_nan() && *d < f64::INFINITY).reduce(f64::min)
+}
+
 fn arm_with<S: TimelineHost>(s: &S, clock: f64, fade_due: Option<f64>, tx: &mut rune::Tx) {
     let w = s.working_state();
-    let steady = w.steady.borrow().due(Timing::of(s.knobs()));
-    let due = [w.fades.leaving_until(), pass_end(s, w), steady, w.settle_deadline(), crate::turns::next_settle_due()]
-        .into_iter().flatten().filter(|d| !d.is_nan() && *d < f64::INFINITY).reduce(f64::min);
+    let due = min_due([w.fades.leaving_until(), pass_end(s, w), steady_due_for(s, w), w.settle_deadline(), crate::turns::next_settle_due()]);
+    arm_due(w, clock, due, fade_due, tx);
+}
+
+fn arm_due(w: &Working, clock: f64, due: Option<f64>, fade_due: Option<f64>, tx: &mut rune::Tx) {
+    if fade_due.is_none() {
+        let matched = match (w.wake.get(), due) {
+            (WakeState::Disarmed, None) => true,
+            (WakeState::Armed { due: armed, fade_check: None, .. }, Some(next)) => {
+                armed > clock + 1e-6 && (armed - next.max(clock)).abs() <= 1e-6
+            }
+            (WakeState::Armed { due: armed, fade_check: Some(fc), .. }, due) if clock + 1e-6 < fc => {
+                let target = due.map_or(fc, |d| d.min(fc));
+                armed > clock + 1e-6 && (armed - target.max(clock)).abs() <= 1e-6
+            }
+            _ => false,
+        };
+        if matched {
+            return;
+        }
+    }
     apply_wake(&w.wake, WakeEvent::Sync { now: clock, due, fade_due }, tx);
 }
 

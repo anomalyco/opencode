@@ -241,9 +241,9 @@ impl CadenceCells {
     }
 
     pub(crate) fn record_line_reveal(&self, s: &crate::App, tx: &Tx) {
-        let (stamp, drip_active) = rpc::capture_line_reveal_stamp(s, tx);
+        let (stamp, next_due) = rpc::capture_line_reveal_stamp(s, tx);
         let mut lr = self.line_reveal_quiet.get();
-        rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Polled { stamp, drip_active });
+        rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Polled { stamp, next_due });
         self.line_reveal_quiet.set(lr);
     }
 
@@ -287,10 +287,10 @@ impl CadenceCells {
             if crate::tabs::navigation::is_idle(s) {
                 decision.skip_mask |= SKIP_NAV_IDLE;
             }
-            let (lr_stamp, lr_active) = rpc::capture_line_reveal_stamp(s, tx);
-            if !lr_active && self.line_reveal_quiet.get() == rpc::LineRevealQuiet::Settled(lr_stamp) {
+            let (lr_stamp, lr_due) = rpc::capture_line_reveal_stamp(s, tx);
+            if self.line_reveal_quiet.get().can_skip(now, lr_stamp, lr_due) {
                 decision.skip_mask |= SKIP_LINE_REVEAL_QUIET;
-            } else if lr_active {
+            } else {
                 let mut lr = self.line_reveal_quiet.get();
                 rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
                 self.line_reveal_quiet.set(lr);
@@ -358,21 +358,18 @@ impl CadenceCells {
         };
         let mut recheck_now = false;
         if throttle {
-            let (post_lr, post_lr_active) = rpc::capture_line_reveal_stamp(s, tx);
-            if post_lr_active {
-                let mut lr = self.line_reveal_quiet.get();
-                rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
-                self.line_reveal_quiet.set(lr);
-                if (skipped_mask & SKIP_LINE_REVEAL_QUIET) != 0 && !app_changed {
-                    post_active_mask |= SKIP_LINE_REVEAL_QUIET;
-                }
-            } else if self.line_reveal_quiet.get() != rpc::LineRevealQuiet::Settled(post_lr) {
+            let (post_lr, post_lr_due) = rpc::capture_line_reveal_stamp(s, tx);
+            if !self.line_reveal_quiet.get().matches_post(post_lr, post_lr_due) {
                 // Either `line_reveal.poll` was skipped while inputs moved, or a later system
                 // (e.g. `restore.persist`) mutated route/transcript after `line_reveal.poll` ran.
                 let mut lr = self.line_reveal_quiet.get();
                 rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
                 self.line_reveal_quiet.set(lr);
-                recheck_now = true;
+                if (skipped_mask & SKIP_LINE_REVEAL_QUIET) != 0 && !app_changed {
+                    post_active_mask |= SKIP_LINE_REVEAL_QUIET;
+                } else {
+                    recheck_now = true;
+                }
             }
         }
         let (post_slash, post_slash_pending) = capture_slash_stamp(s);

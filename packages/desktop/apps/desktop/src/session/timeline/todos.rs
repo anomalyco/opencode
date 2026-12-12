@@ -13,7 +13,7 @@ use crate::keymap::Bind;
 use crate::{App, Route};
 
 pub(crate) static TODO_OPEN: Slot<bool> = Slot::new();
-static TODO_TICKS: Slot<Ticks> = Slot::new();
+pub(crate) static TODO_TICKS: Slot<Ticks> = Slot::new();
 
 impl TodosHost for App {
     fn is_session_running(&self, id: &str) -> bool {

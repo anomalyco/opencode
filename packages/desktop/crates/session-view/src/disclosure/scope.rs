@@ -133,6 +133,7 @@ fn clear_replaced(prev: Option<Disclosure>, key: &str) -> Effects<Effect> {
 pub(super) fn step_map(
     map: &mut HashMap<String, Disclosure>,
     scope: &mut SessionScope,
+    timers: &mut super::timers::Timers,
     owner: Option<&str>,
     key: &str,
     event: Event<'_>,
@@ -140,7 +141,9 @@ pub(super) fn step_map(
     match event {
         Event::Open => {
             scope.note_key(owner, key, false);
-            clear_replaced(map.insert(key.to_owned(), Disclosure::Open), key)
+            let prev = map.insert(key.to_owned(), Disclosure::Open);
+            timers.on_replace(prev.as_ref().and_then(Disclosure::due), None);
+            clear_replaced(prev, key)
         }
         Event::OpenTail { session, until, skip } => {
             scope.note_key(owner.or(Some(session)), key, false);
@@ -148,18 +151,22 @@ pub(super) fn step_map(
                 key.to_owned(),
                 Disclosure::OpeningTail { session: Arc::from(session), until, skip },
             );
+            timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
             let mut fx = clear_replaced(prev, key);
             fx.push(Effect::WakeAt(until));
             fx
         }
         Event::Shut { default_open: true } => {
             scope.note_key(owner, key, false);
-            clear_replaced(map.insert(key.to_owned(), Disclosure::Shut), key)
+            let prev = map.insert(key.to_owned(), Disclosure::Shut);
+            timers.on_replace(prev.as_ref().and_then(Disclosure::due), None);
+            clear_replaced(prev, key)
         }
         Event::Shut { default_open: false } | Event::Forget => {
             let prev = map.remove(key);
             if prev.is_some() {
                 scope.note_key(owner, key, true);
+                timers.on_replace(prev.as_ref().and_then(Disclosure::due), None);
             }
             clear_replaced(prev, key)
         }
@@ -169,49 +176,58 @@ pub(super) fn step_map(
                 _ => 0,
             };
             scope.note_key(owner, key, false);
-            let mut fx = clear_replaced(
-                map.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip }),
-                key,
-            );
+            let prev = map.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip });
+            timers.on_replace(prev.as_ref().and_then(Disclosure::due), Some(until));
+            let mut fx = clear_replaced(prev, key);
             fx.push(Effect::WakeAt(until));
             fx
         }
         Event::Tick { now } => {
             let mut effects = Effects::none();
             let mut changed: Vec<(String, bool)> = Vec::new();
-            map.retain(|k, d| match d {
-                Disclosure::OpeningTail { session, until, skip } if *until <= now + 1e-9 => {
-                    let (session, rise, skip) = (Arc::clone(session), until.to_bits(), *skip);
-                    changed.push((k.clone(), false));
-                    if skip > 0 {
-                        *d = Disclosure::SettlingTail { until: now + 1e-3 };
-                        effects.push(Effect::SettleTail { session, group: k.clone(), rise });
-                    } else {
-                        *d = Disclosure::Open;
-                        effects.push(Effect::ClearTail { session, group: k.clone() });
-                    }
-                    true
-                }
-                Disclosure::SettlingTail { until } if *until <= now + 1e-9 => {
-                    *d = Disclosure::Open;
-                    changed.push((k.clone(), false));
-                    true
-                }
-                Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => {
-                    changed.push((k.clone(), !*default_open));
-                    if *default_open {
-                        *d = Disclosure::Shut;
+            let mut remaining_timed = 0usize;
+            let mut next_due: Option<f64> = None;
+            map.retain(|k, d| {
+                let keep = match d {
+                    Disclosure::OpeningTail { session, until, skip } if *until <= now + 1e-9 => {
+                        let (session, rise, skip) = (Arc::clone(session), until.to_bits(), *skip);
+                        changed.push((k.clone(), false));
+                        if skip > 0 {
+                            *d = Disclosure::SettlingTail { until: now + 1e-3 };
+                            effects.push(Effect::SettleTail { session, group: k.clone(), rise });
+                        } else {
+                            *d = Disclosure::Open;
+                            effects.push(Effect::ClearTail { session, group: k.clone() });
+                        }
                         true
-                    } else {
-                        false
                     }
+                    Disclosure::SettlingTail { until } if *until <= now + 1e-9 => {
+                        *d = Disclosure::Open;
+                        changed.push((k.clone(), false));
+                        true
+                    }
+                    Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => {
+                        changed.push((k.clone(), !*default_open));
+                        if *default_open {
+                            *d = Disclosure::Shut;
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => true,
+                };
+                if keep && let Some(due) = d.due() {
+                    remaining_timed += 1;
+                    next_due = Some(next_due.map_or(due, |cur| cur.min(due)));
                 }
-                _ => true,
+                keep
             });
+            timers.set_exact(remaining_timed, next_due);
             for (k, removed) in changed {
                 scope.note_key(None, &k, removed);
             }
-            if let Some(due) = map.values().filter_map(Disclosure::due).reduce(f64::min) {
+            if let Some(due) = next_due {
                 effects.push(Effect::WakeAt(due));
             }
             effects

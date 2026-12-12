@@ -248,6 +248,8 @@ pub struct Ticks {
     session: String,
     seen: Rc<[Todo]>,
     growing: HashMap<usize, Fill>,
+    /// App-clock deadline of the latest unfinished fill in `growing`, cleared once settled.
+    active_until: Option<f64>,
     /// The host's clock as of the last poll, which a filling todo is drawn at.
     now: f64,
     /// Last checked `(running, has_transcript, summary_version, revert)` while `growing` is empty.
@@ -262,9 +264,19 @@ impl Default for Ticks {
             session: String::new(),
             seen: empty_todos(),
             growing: HashMap::new(),
+            active_until: None,
             now: 0.0,
             seen_ver: RefCell::new(None),
         }
+    }
+}
+
+impl Ticks {
+    /// True while at least one todo completion fill is still animating or awaiting its final
+    /// settled frame in [`sync`] (O(1); false once settled even while completed fills remain).
+    #[inline]
+    pub fn has_active_fills(&self, now: f64) -> bool {
+        self.active_until.is_some_and(|until| now <= until || self.now <= until)
     }
 }
 
@@ -275,6 +287,7 @@ impl Default for Ticks {
 struct Fill {
     from: Status,
     start: f64,
+    end_at: f64,
     secs: f32,
     bounce: f32,
     strike: Tween<[f32; 4]>,
@@ -288,9 +301,12 @@ impl Fill {
         // later never cuts a finished strike; it opens at zero halfway through the fill.
         let (from_w, to_w) = (-w / 2.0, WIDEST);
         let strike = Duration::from_secs_f32(secs * (to_w - from_w) / w);
+        let close = secs * SWEEP_SHARE;
+        let settle = rune::Spring::new(secs, bounce).settling_duration_from(1.0, KICK, 1.0, 0.002);
         Fill {
             from,
             start: now,
+            end_at: now + f64::from(close) + f64::from(settle) + 1e-4,
             secs,
             bounce,
             strike: Tween::linear([0.0, 0.0, from_w, TALLEST], [0.0, 0.0, to_w, TALLEST], strike),
@@ -386,7 +402,14 @@ pub fn sync(host: &mut dyn TodosHost, now: f64, tx: &mut Tx) -> bool {
     ticks.seen = Rc::clone(&todos);
     *ticks.seen_ver.borrow_mut() = Some((running, has_t, t_ver, revert_owned));
     ticks.growing.retain(|k, _| todos.get(*k).is_some_and(|t| t.status == Status::Completed));
-    let filling = ticks.growing.values().any(|f| f.at(now).is_some());
+    let mut active_until: Option<f64> = None;
+    for f in ticks.growing.values() {
+        if f.at(now).is_some() {
+            active_until = Some(active_until.map_or(f.end_at, |cur| cur.max(f.end_at)));
+        }
+    }
+    ticks.active_until = active_until;
+    let filling = active_until.is_some();
     if filling {
         tx.wake_after(Duration::ZERO);
     }
