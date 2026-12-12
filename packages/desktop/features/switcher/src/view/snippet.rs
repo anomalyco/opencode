@@ -16,13 +16,32 @@ pub(super) const SNIPPET_H: f32 = SNIPPET_PAD + LINE_H + SNIPPET_GAP + LINE_H + 
 pub(super) const SNIPPET_PAD: f32 = 7.0;
 pub(super) const SNIPPET_GAP: f32 = 2.0;
 pub(super) const LINE_H: f32 = 16.0;
+/// Precomputed query folding for [`snippet`], constructed once per dialog or section pass
+/// (`None` when full-text is empty or the query is blank).
+pub(super) struct SnippetQuery {
+    fold: opencode_search::SearchFold,
+    folded: String,
+}
+
+impl SnippetQuery {
+    pub(super) fn new(q: &str, fulltext: &[FullTextRow]) -> Option<Self> {
+        let trimmed = q.trim();
+        if fulltext.is_empty() || trimmed.is_empty() {
+            return None;
+        }
+        let fold = opencode_search::SearchFold::for_query(trimmed);
+        let folded = fold.fold(trimmed);
+        Some(Self { fold, folded })
+    }
+}
+
 /// The full text row a session's palette row shows under its title: when its messages matched
 /// and its title doesn't hold the query.
-pub(super) fn snippet<'a>(e: &Entry, q: &str, fulltext: &'a [FullTextRow]) -> Option<&'a FullTextRow> {
+pub(super) fn snippet<'a>(e: &Entry, sq: Option<&SnippetQuery>, fulltext: &'a [FullTextRow]) -> Option<&'a FullTextRow> {
+    let sq = sq?;
     let Action::Session(id) = &e.action else { return None };
     let found = fulltext.iter().find(|r| r.session == *id)?;
-    let fold = opencode_search::SearchFold::for_query(q.trim());
-    (!fold.fold(&e.title).contains(&fold.fold(q.trim()))).then_some(found)
+    (!sq.fold.fold(&e.title).contains(&sq.folded)).then_some(found)
 }
 
 /// A full text row's line of context (`UI_SMALL`, `text-faint`): what matched in the accent, an

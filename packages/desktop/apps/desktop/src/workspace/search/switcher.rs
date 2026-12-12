@@ -444,21 +444,17 @@ impl SwitcherHost for App {
     }
 
     fn palette_data_rev(&self) -> Option<u64> {
-        let ft_stamp = self
+        let ft_rev = self
             .kernel
             .slots
             .try_untracked(&crate::fulltext::FULLTEXT)
-            .map_or((0u8, 0usize, 0usize), |ft| match ft.shown(crate::fulltext::Surface::Palette) {
-                crate::fulltext::Shown::Nothing => (0, 0, 0),
-                crate::fulltext::Shown::Off => (1, 0, 0),
-                crate::fulltext::Shown::Rows(rows) => (2, Arc::as_ptr(&rows).cast::<()>().addr(), rows.len()),
-            });
+            .map_or(0, |ft| ft.displayed_rev(crate::fulltext::Surface::Palette));
         let mut h = DefaultHasher::new();
         (
             palette_command_stamp(self),
             Tracked::version(&self.project_state.used),
             Tracked::version(&self.project_state.closed),
-            ft_stamp,
+            ft_rev,
             slot_ver(self, &crate::settings::SETTINGS_PAGES),
             Tracked::version(&self.fixture_run.fixture),
         )
@@ -467,15 +463,14 @@ impl SwitcherHost for App {
     }
 
     fn palette_settings(&self, query: &str) -> Vec<PaletteSetting> {
-        crate::settings::search::palette(self, query, usize::MAX)
+        crate::settings::search::palette_settings(self, query)
             .into_iter()
-            .filter(|e| !e.entity && !e.id.starts_with("shortcut:"))
             .map(|e| PaletteSetting { id: e.id, title: e.title, where_: e.where_ })
             .collect()
     }
 
     fn reveal_setting(&mut self, id: &str, tx: &mut Tx) {
-        if let Some(e) = crate::settings::search::index(self).into_iter().find(|e| e.id == id) {
+        if let Some(e) = crate::settings::search::find_by_id(self, id) {
             crate::settings::search::reveal(self, &e, tx);
         }
     }

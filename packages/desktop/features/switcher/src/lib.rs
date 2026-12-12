@@ -314,6 +314,9 @@ pub struct Switcher {
     /// Cached ranked and presented entries keyed on `(query, mode, data_rev / versions)` so
     /// `poll` and `view::dialog` share one ranking pass per frame.
     pub(crate) matches_cache: RefCell<entries::MatchesCache>,
+    /// Cached full-text rows keyed on `host.palette_data_rev()` so `session_matches`, `dialog`,
+    /// and every `build_section_rows` retained region share one `Arc<[FullTextRow]>`.
+    pub(crate) fulltext_cache: RefCell<Option<(u64, Arc<[FullTextRow]>)>>,
     /// Per-section isolated retained boundaries for switcher rows (sticky headings stay outside).
     pub(crate) section_regions: [RetainedRegion; 6],
 }
@@ -388,6 +391,7 @@ impl Switcher {
         self.loaded_rev = self.loaded_rev.wrapping_add(1);
         self.files_settled_rev = self.files_settled_rev.wrapping_add(1);
         self.matches_cache.get_mut().clear();
+        *self.fulltext_cache.get_mut() = None;
         self.restore = match std::mem::take(&mut self.restore) {
             Restore::Restoring { session, fallback: Some(fallback), .. }
             | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
@@ -456,4 +460,29 @@ pub(crate) fn step_list_nav<T>(
 
 pub(crate) fn search_fold() -> rune_kit::search::Fold {
     rune_kit::search::Fold::for_language(opencode_i18n::locale().tag())
+}
+
+fn empty_fulltext() -> Arc<[FullTextRow]> {
+    static EMPTY: std::sync::OnceLock<Arc<[FullTextRow]>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(Vec::new())))
+}
+
+/// Returns the current palette full-text rows shared via `Arc<[FullTextRow]>`, cached per
+/// `host.palette_data_rev()` and short-circuited to an empty slice when `q` is blank.
+pub(crate) fn fulltext_rows_cached(host: &dyn SwitcherHost, q: &str) -> Arc<[FullTextRow]> {
+    if q.trim().is_empty() {
+        return empty_fulltext();
+    }
+    let Some(rev) = host.palette_data_rev() else {
+        return Arc::from(host.palette_fulltext_rows());
+    };
+    let sw = host.switcher();
+    if let Some((cached_rev, rows)) = sw.fulltext_cache.borrow().as_ref()
+        && *cached_rev == rev
+    {
+        return Arc::clone(rows);
+    }
+    let built: Arc<[FullTextRow]> = Arc::from(host.palette_fulltext_rows());
+    *sw.fulltext_cache.borrow_mut() = Some((rev, Arc::clone(&built)));
+    built
 }

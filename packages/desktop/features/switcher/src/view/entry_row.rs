@@ -1,5 +1,7 @@
 //! A palette row's own parts: the row, its words, and a file's path.
 
+use std::borrow::Cow;
+
 use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
@@ -7,8 +9,8 @@ use rune::{Color, Direction, El, PointerEvent, Spring, Transition, Tx, col, icon
 use rune_theme_opencode::file_icons;
 
 use super::parts::{command_keys, project_of, row_button, session_parts};
-use super::snippet::{LINE_H, SNIPPET_GAP, SNIPPET_H, SNIPPET_PAD, snippet, snippet_line};
-use super::{height, highlighted, stacked, width_in};
+use super::snippet::{LINE_H, SNIPPET_GAP, SNIPPET_H, SNIPPET_PAD, SnippetQuery, snippet, snippet_line};
+use super::{entry_height, highlighted, stacked, width_in};
 use crate::entries::{Action, Entry};
 use crate::{FullTextRow, SwitcherHost};
 
@@ -18,12 +20,22 @@ const LEAD_W: f32 = 16.0 + 8.0;
 /// A row (`PaletteRow`): 28 tall, 6 in, 6 pt corners, the hover overlay while highlighted in
 /// both schemes (`dialog.css:208-215, 232-234`), its lead and text 8 apart, and its time or keys
 /// at the end.
-pub(super) fn entry_row<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry, active: bool, q: &str, w: f32, fulltext: &[FullTextRow]) -> El {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn entry_row<H: SwitcherHost + 'static>(
+    s: &H,
+    p: &Pal,
+    e: &Entry,
+    active: bool,
+    q: &str,
+    sq: Option<&SnippetQuery>,
+    w: f32,
+    fulltext: &[FullTextRow],
+) -> El {
     let action = e.action.clone();
     let keyed = e.action.clone();
     let hover = e.key.clone();
     let unhide = row_button(s, p, e);
-    let r = entry_row_shell(s, p, e, active, q, w, fulltext, unhide)
+    let r = entry_row_shell(s, p, e, active, q, sq, w, fulltext, unhide)
         .on_key(move |s: &mut H, ev, tx: &mut Tx| crate::row_key(s, &keyed, ev, tx))
         // Only a moving pointer takes the row (`SearchList`'s `onMouseMove`), and not `on_hover`:
         // its commit would animate the highlight's fill from row to row.
@@ -40,7 +52,17 @@ pub(super) fn entry_row<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry, ac
 }
 
 #[allow(clippy::too_many_arguments)]
-fn entry_row_shell(s: &dyn SwitcherHost, p: &Pal, e: &Entry, active: bool, q: &str, w: f32, fulltext: &[FullTextRow], unhide: Option<(El, f32)>) -> El {
+fn entry_row_shell(
+    s: &dyn SwitcherHost,
+    p: &Pal,
+    e: &Entry,
+    active: bool,
+    q: &str,
+    sq: Option<&SnippetQuery>,
+    w: f32,
+    fulltext: &[FullTextRow],
+    unhide: Option<(El, f32)>,
+) -> El {
     let sw = s.switcher();
     let (lead, trailing) = match &e.action {
         Action::Session(id) => session_parts(s, p, e, id, s.project(&e.project), None),
@@ -53,7 +75,7 @@ fn entry_row_shell(s: &dyn SwitcherHost, p: &Pal, e: &Entry, active: bool, q: &s
         Action::Command(_) => (None, command_keys(p, e, active)),
         Action::File(_) | Action::Setting(_) => (None, None),
     };
-    let found_snippet = snippet(e, q, fulltext);
+    let found_snippet = snippet(e, sq, fulltext);
     let unhide_w = unhide.as_ref().map_or(0.0, |(_, uw)| uw + 8.0);
     let indent = if lead.is_some() { LEAD_W } else { 0.0 };
     let main = match &e.action {
@@ -76,7 +98,7 @@ fn entry_row_shell(s: &dyn SwitcherHost, p: &Pal, e: &Entry, active: bool, q: &s
     };
     let ends = |line: El| line.children(trailing.map(|(el, _)| el)).children(unhide.map(|(el, _)| el));
     let Some(found) = found_snippet else {
-        return ends(option_shell(p, e, active, row().h(height(s, e, q, fulltext)).gap(8.0).center_y()).child(main));
+        return ends(option_shell(p, e, active, row().h(entry_height(stacked(s, e))).gap(8.0).center_y()).child(main));
     };
     // Two lines on one grid: the title's line is a one-line row's (avatar, words, then the age or
     // the ring at the end), and the line of context starts under the title, its "+n" under the
@@ -152,12 +174,28 @@ fn row_text(p: &Pal, e: &Entry, q: &str, w: f32, archived: bool, words: Words) -
     words.child(highlighted(&e.description, q, UI, fade(p.faint), p.accent).truncate().grow(1.0).shrink().min_w(0.0).dir(described))
 }
 
+/// Zero-alloc split of a workspace file path into `(display_dir, basename)`, matching
+/// `format!("{}/", opencode_kit::path::parent(path))` byte for byte (`getDirectory`: the folder
+/// with its trailing `/`, or a bare `"/"` for a file at the root).
+pub(super) fn file_parts(path: &str) -> (Cow<'_, str>, &str) {
+    let (split_dir, name) = opencode_kit::path::split(path);
+    if split_dir.is_empty() {
+        return (Cow::Borrowed("/"), name);
+    }
+    let parent = opencode_kit::path::parent(path);
+    if parent.is_empty() {
+        return (Cow::Borrowed("/"), name);
+    }
+    if split_dir.len() == parent.len() + 1 && split_dir.as_bytes()[parent.len()] == b'/' {
+        return (Cow::Borrowed(split_dir), name);
+    }
+    (Cow::Owned(format!("{parent}/")), name)
+}
+
 /// A file's row: its coloured `FileIcon` badge, then its folder (`text-muted`, 440, cut first)
 /// and name (`text-base`, 440) as one path (`dialog.css:91-114`).
 fn file_main(p: &Pal, path: &str, q: &str) -> El {
-    let (dir, name) = (opencode_kit::path::parent(path), opencode_kit::path::basename(path));
-    // `getDirectory`: the folder with its slash, a bare "/" for a file at the root.
-    let dir = format!("{dir}/");
+    let (dir, name) = file_parts(path);
     row()
         .key("main")
         .grow(1.0)

@@ -111,6 +111,7 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     }
     let active = active_index(&list, s.settings_pages().find.highlighted.as_deref());
     let active_fill = if p.dark { rune::Color::WHITE.alpha(0.10) } else { p.hover };
+    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
     let mut body = col().key("settings-results-list").w_full().pt(6.0).px(6.0).pb(8.0);
     let mut at = 0;
     let groups: Vec<&'static str> = list.iter().map(category).fold(Vec::new(), |mut v, c| {
@@ -168,7 +169,7 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
                 };
                 r = r.child(el().size(16.0, 16.0).center().child(mark));
             }
-            r = r.child(highlight(p, &e.title, &query));
+            r = r.child(highlight(p, &fold, &e.title, &query));
             if e.where_ != e.title && !(e.entity && e.project.is_some()) {
                 r = r.child(text(e.where_.clone()).font(ROW).color(p.muted).shrink().min_w(0.0).truncate());
             }
@@ -199,10 +200,9 @@ pub fn results<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
 }
 
 /// A title with the query's first match in the accent (`SearchHighlight`).
-fn highlight(p: &Pal, title: &str, query: &str) -> El {
+fn highlight(p: &Pal, fold: &rune_kit::search::Fold, title: &str, query: &str) -> El {
     let t = text(title.to_owned()).font(ROW).color(p.text).truncate().shrink().min_w(0.0);
-    let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
-    match fold.find(title, query.trim()).first() {
+    match fold.find(title, query).first() {
         Some(r) => t.spans(vec![rune::Span::new(r.start, r.end).color(p.accent)]),
         None => t,
     }

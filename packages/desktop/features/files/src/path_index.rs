@@ -156,6 +156,13 @@ impl DirBinding {
         }
     }
 
+    pub(crate) fn version(&self) -> (usize, u64) {
+        match self {
+            Self::Unbound(paths) => (0, paths.version()),
+            Self::Shared(dir) => (Rc::as_ptr(dir).addr(), dir.borrow().paths.version()),
+        }
+    }
+
     fn shared_rc(&self) -> Option<Rc<RefCell<SharedDir>>> {
         match self {
             Self::Unbound(_) => None,
@@ -260,6 +267,7 @@ impl FilesPane {
                     ws.expanded_dirs.clear();
                 }
                 ws.dir_binding = DirBinding::default();
+                ws.clear_filtered_cache();
                 ws.tree_load.step(TreeLoadEvent::Reset);
                 ws.tree_refresh = TreeRefresh::Idle;
                 ws.tree_load_gen = ws.tree_load_gen.wrapping_add(1).max(1);
@@ -278,6 +286,7 @@ impl FilesPane {
             let hydrated = shared.root_listed();
             drop(shared);
             ws.dir_binding = DirBinding::Shared(rc);
+            ws.clear_filtered_cache();
             return hydrated;
         }
         let files = Arc::clone(&ws.known_files);
@@ -292,6 +301,7 @@ impl FilesPane {
         let rc = Rc::new(RefCell::new(shared));
         self.shared_dirs.insert(key, Rc::downgrade(&rc));
         ws.dir_binding = DirBinding::Shared(rc);
+        ws.clear_filtered_cache();
         false
     }
 

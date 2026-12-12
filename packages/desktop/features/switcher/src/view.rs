@@ -15,7 +15,7 @@ mod parts;
 mod snippet;
 
 use memo::memo_row;
-use snippet::{SNIPPET_H, snippet};
+use snippet::{SNIPPET_H, SnippetQuery, snippet};
 
 pub use opencode_ui::dialog::highlight_match as highlighted;
 pub use parts::relative_time;
@@ -41,8 +41,8 @@ fn entry_height(stacked: bool) -> f32 {
 }
 
 /// `e`'s row height: with its line of context, stacked, or one line.
-fn height(s: &dyn SwitcherHost, e: &Entry, q: &str, fulltext: &[FullTextRow]) -> f32 {
-    if snippet(e, q, fulltext).is_some() { SNIPPET_H.max(entry_height(false)) } else { entry_height(stacked(s, e)) }
+fn height(s: &dyn SwitcherHost, e: &Entry, sq: Option<&SnippetQuery>, fulltext: &[FullTextRow]) -> f32 {
+    if snippet(e, sq, fulltext).is_some() { SNIPPET_H.max(entry_height(false)) } else { entry_height(stacked(s, e)) }
 }
 
 /// Whether `e`'s row stacks its description under its title: the window is 640 pt or narrower
@@ -77,7 +77,8 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     let q = host.switcher().query();
     let rows = entries_cached(host);
     let lit_key = active(host, &rows);
-    let fulltext = host.palette_fulltext_rows();
+    let fulltext = crate::fulltext_rows_cached(host, q);
+    let sq = SnippetQuery::new(q, &fulltext);
     // Use the row already ranked for this frame; polling just to rediscover it used to run the
     // entire search a second time. Asked once per lit row (`prefetch`), not on every view.
     // A session on this window's server only: another server's isn't this one's to load.
@@ -115,7 +116,7 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
         let sec_top = content_h + if bare { 4.0 } else { dlg::COMPACT_SECTION_H + dlg::COMPACT_ROW_GAP };
         let mut sec_rows_h = 0.0_f32;
         for e in &rows[i..end] {
-            sec_rows_h += height(host, e, q, &fulltext) + dlg::COMPACT_ROW_GAP;
+            sec_rows_h += height(host, e, sq.as_ref(), &fulltext) + dlg::COMPACT_ROW_GAP;
         }
         sec_rows_h = (sec_rows_h - dlg::COMPACT_ROW_GAP).max(0.0);
         if let Some(region) = host.switcher().section_regions.get(sec_idx) {
@@ -154,7 +155,8 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
     let q = host.switcher().query();
     let rows = entries_cached(host);
     let lit_key = active(host, &rows);
-    let fulltext = host.palette_fulltext_rows();
+    let fulltext = crate::fulltext_rows_cached(host, q);
+    let sq = SnippetQuery::new(q, &fulltext);
     let window = host.switcher().band.window(max_h - dlg::COMPACT_HEAD_H - entry_height(false) + dlg::COMPACT_ROW_H);
     let mode = host.switcher().mode;
     let mut out = col().key(format!("sw-rows-{target_group}")).w_full().gap(dlg::COMPACT_ROW_GAP);
@@ -170,14 +172,14 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
             let size = end - i;
             let mut skipped = (0usize, 0.0_f32);
             for (n, e) in rows[i..end].iter().enumerate() {
-                let h = height(host, e, q, &fulltext);
+                let h = height(host, e, sq.as_ref(), &fulltext);
                 let lit = lit_key.as_deref() == Some(e.key.as_str());
                 if lit || (top < window.end && top + h > window.start) {
                     if skipped.0 > 0 {
                         out = out.child(gap_for(group, n, skipped));
                         skipped = (0, 0.0);
                     }
-                    out = out.child(memo_row(s, p, e, lit, q, w, (n + 1, size), &fulltext));
+                    out = out.child(memo_row(s, p, e, lit, q, sq.as_ref(), w, (n + 1, size), &fulltext));
                 } else {
                     skipped = (skipped.0 + 1, skipped.1 + h);
                 }
@@ -190,7 +192,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
             return out;
         }
         for e in &rows[i..end] {
-            top += height(host, e, q, &fulltext) + dlg::COMPACT_ROW_GAP;
+            top += height(host, e, sq.as_ref(), &fulltext) + dlg::COMPACT_ROW_GAP;
         }
         content_h = top - dlg::COMPACT_ROW_GAP + if last { 0.0 } else { SECTION_PB };
         i = end;

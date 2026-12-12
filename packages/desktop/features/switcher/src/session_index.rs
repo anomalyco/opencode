@@ -39,7 +39,7 @@ pub fn parse_session_id(text: &str) -> Option<&str> {
 pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
     let limit = if q.trim().is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let sw = host.switcher();
-    let fulltext = if !q.trim().is_empty() { host.palette_fulltext_rows() } else { Vec::new() };
+    let fulltext = crate::fulltext_rows_cached(host, q);
     let mut hits: Vec<(i32, i64, &SessionInfo)> = Vec::new();
     let titles = sw.mode == SwitcherMode::All;
     let scope = match listed {
@@ -103,7 +103,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     }
     // Then the sessions only their messages match (full text), in its order; each row shows
     // its line of context.
-    for r in &fulltext {
+    for r in fulltext.iter() {
         if !hits.iter().any(|(_, _, s)| s.id == r.session)
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
         {

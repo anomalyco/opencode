@@ -8,9 +8,9 @@ use opencode_ui::palette::Pal;
 use opencode_ui::style::touch_controls;
 use rune::{Color, El};
 
+use super::entry_row::{entry_row, file_parts};
 use super::parts::{project_of, relative_time};
-use super::entry_row::entry_row;
-use super::snippet::snippet;
+use super::snippet::{SnippetQuery, snippet};
 use super::stacked;
 use crate::entries::{Action, Entry};
 use crate::{FullTextRow, SwitcherHost, SwitcherMode};
@@ -18,30 +18,53 @@ use crate::{FullTextRow, SwitcherHost, SwitcherMode};
 /// A landing may change a few visible rows; re-use the rest, including their handlers. Use the
 /// actual age string and match spans, not a ticking clock or the generation of the whole list.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn memo_row<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry, lit: bool, q: &str, w: f32, place: (usize, usize), fulltext: &[FullTextRow]) -> El {
-    let hash = memo_hash(s, p, e, lit, q, w, place, fulltext);
-    rune::memo(format!("palette-row-{}", e.key), hash, || entry_row(s, p, e, lit, q, w, fulltext).position_in_set(place.0, place.1))
+pub(super) fn memo_row<H: SwitcherHost + 'static>(
+    s: &H,
+    p: &Pal,
+    e: &Entry,
+    lit: bool,
+    q: &str,
+    sq: Option<&SnippetQuery>,
+    w: f32,
+    place: (usize, usize),
+    fulltext: &[FullTextRow],
+) -> El {
+    let hash = memo_hash(s, p, e, lit, q, sq, w, place, fulltext);
+    rune::memo(format!("palette-row-{}", e.key), hash, || entry_row(s, p, e, lit, q, sq, w, fulltext).position_in_set(place.0, place.1))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn memo_hash(s: &dyn SwitcherHost, p: &Pal, e: &Entry, lit: bool, q: &str, w: f32, place: (usize, usize), fulltext: &[FullTextRow]) -> u64 {
+fn memo_hash(
+    s: &dyn SwitcherHost,
+    p: &Pal,
+    e: &Entry,
+    lit: bool,
+    q: &str,
+    sq: Option<&SnippetQuery>,
+    w: f32,
+    place: (usize, usize),
+    fulltext: &[FullTextRow],
+) -> u64 {
     let mut v = DefaultHasher::new();
     // Not the query itself: what the row draws from it, its highlights and its line of context, so
     // a row a new query leaves as it was is kept.
     (e, w.to_bits(), lit, place, stacked(s, e), touch_controls()).hash(&mut v);
     let mark = |t: &str| dlg::first_match_span(t, q, Color::TRANSPARENT).map(|m| (m.start, m.end));
     match &e.action {
-        Action::File(path) => (mark(&format!("{}/", opencode_kit::path::parent(path))), mark(opencode_kit::path::basename(path))).hash(&mut v),
+        Action::File(path) => {
+            let (dir, name) = file_parts(path);
+            (mark(&dir), mark(name)).hash(&mut v);
+        }
         _ => (mark(&e.title), mark(&e.description)).hash(&mut v),
     }
-    let found_snippet = snippet(e, q, fulltext);
+    let found_snippet = snippet(e, sq, fulltext);
     found_snippet.is_some().hash(&mut v);
     let sw = s.switcher();
     (sw.mode as u8, p.theme, p.generation, p.dark, p.forced, opencode_i18n::locale().id(), e.hint.map(|b| b.keycaps())).hash(&mut v);
-    let own = s.active_server();
-    let session = match &e.action {
-        Action::Session(id) => Some((&own, id, None)),
-        Action::RemoteSession { server, id } => Some((server, id, sw.remotes.iter().find(|r| r.server == *server))),
+    let own = matches!(e.action, Action::Session(_)).then(|| s.active_server());
+    let session = match (&e.action, own.as_ref()) {
+        (Action::Session(id), Some(server)) => Some((server, id, None)),
+        (Action::RemoteSession { server, id }, _) => Some((server, id, sw.remotes.iter().find(|r| r.server == *server))),
         _ => None,
     };
     if let Action::Project { server, .. } = &e.action {

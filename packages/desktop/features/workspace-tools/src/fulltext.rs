@@ -101,15 +101,38 @@ pub enum Surface {
     Home,
 }
 
+fn same_shown(a: &Shown, b: &Shown) -> bool {
+    match (a, b) {
+        (Shown::Nothing, Shown::Nothing) | (Shown::Off, Shown::Off) => true,
+        (Shown::Rows(ra), Shown::Rows(rb)) => Arc::ptr_eq(ra, rb),
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 pub struct FullText {
     state: State,
+    /// Monotonic counter incremented strictly when this surface's displayed rows/state change,
+    /// never on no-op polls or transitions that retain the previous displayed rows.
+    displayed_rev: u64,
     /// Answers from the storage thread, for the window's next poll.
     inbox: Arc<Mutex<Vec<Landed>>>,
     /// Lock-free flag mirroring `!inbox.is_empty()` so idle checks avoid locking the inbox mutex.
     has_inbox: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     surface: opencode_storage::native::search::SearchSurface,
+}
+
+impl FullText {
+    fn step(&mut self, event: Event) -> Option<Effect> {
+        let before = self.state.shown();
+        let effect = self.state.step(event);
+        let after = self.state.shown();
+        if !same_shown(&before, &after) {
+            self.displayed_rev = self.displayed_rev.wrapping_add(1);
+        }
+        effect
+    }
 }
 
 #[derive(Default)]
@@ -137,6 +160,11 @@ impl Surfaces {
         self.get(which).state.shown()
     }
 
+    /// Monotonic revision incremented only when `which`'s displayed results change.
+    pub fn displayed_rev(&self, which: Surface) -> u64 {
+        self.get(which).displayed_rev
+    }
+
     /// True when neither full-text surface has an active/answered query or queued reply to drain.
     pub fn is_idle(&self) -> bool {
         matches!(self.palette.state, State::Idle)
@@ -159,7 +187,9 @@ impl Surfaces {
     /// Shows `rows` on `which` as the whole answer for `query`, as if storage had found them
     /// (stories and fixtures, which have no search tables).
     pub fn stage(&mut self, which: Surface, query: &str, rows: Vec<Row>) {
-        self.get_mut(which).state = State::Answered { query: query.to_owned(), rows: Arc::from(rows), coverage: Coverage::Complete };
+        let ft = self.get_mut(which);
+        ft.state = State::Answered { query: query.to_owned(), rows: Arc::from(rows), coverage: Coverage::Complete };
+        ft.displayed_rev = ft.displayed_rev.wrapping_add(1);
     }
 
     pub fn row(&self, which: Surface, id: &str) -> Option<(Arc<[Row]>, usize)> {
@@ -197,10 +227,10 @@ pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
         };
         if let Some(Landed { query, hits }) = landed.into_iter().rev().find(|a| a.query == q) {
             let rows = hits.map(|(coverage, hits)| (coverage, fulltext_rank(host, which, &query, hits)));
-            host.fulltext_mut().get_mut(which).state.step(Event::Landed { query, rows });
+            host.fulltext_mut().get_mut(which).step(Event::Landed { query, rows });
             changed = true;
         }
-        let effect = host.fulltext_mut().get_mut(which).state.step(Event::Typed(q));
+        let effect = host.fulltext_mut().get_mut(which).step(Event::Typed(q));
         match effect {
             Some(Effect::Ask(q)) => fulltext_ask(host, which, q),
             Some(Effect::Cancel) => {

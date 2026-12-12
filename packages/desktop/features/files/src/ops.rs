@@ -6,10 +6,7 @@ use opencode_kit::client::Server;
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{
-    fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace, parse_path_and_line,
-    rank_file_query,
-};
+use crate::data::{fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace};
 use crate::{
     DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect, TreeRefreshEvent,
     code_paths, delimited, html, narrow, path_index, video, watch,
@@ -702,22 +699,10 @@ pub fn filtered_sidebar_files(host: &dyn FilesHost, session_id: &str) -> Vec<Str
 /// The files of `session_id`'s workspace whose path holds `query`, best first: the server's
 /// finds, then the files the tree has listed.
 pub fn filtered_files(host: &dyn FilesHost, session_id: &str, query: &str) -> Vec<String> {
-    let q = query.trim();
     let Some(ws) = host.files().sessions.get(session_id) else {
         return Vec::new();
     };
-    let mut pool: Vec<String> = ws.search.found().to_vec();
-    let (clean, _) = parse_path_and_line(q);
-    let local = ws.local_files(clean.trim(), 100);
-    if pool.is_empty() {
-        return local;
-    }
-    for f in local {
-        if !pool.contains(&f) {
-            pool.push(f);
-        }
-    }
-    rank_file_query(&pool, q)
+    ws.filtered_files_cached(query).to_vec()
 }
 
 pub fn submit_files_filter(host: &mut dyn FilesHost, tx: &mut Tx) {

@@ -28,8 +28,13 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
     query: &str,
     kinds: Option<Rc<HashMap<String, String>>>,
 ) -> El {
-    let filtered = ops::filtered_files(s, session_id, query);
-    if filtered.is_empty() {
+    let Some((filtered, version)) = s
+        .files()
+        .sessions
+        .get(session_id)
+        .map(|ws| ws.filtered_files_cached_versioned(query))
+        .filter(|(list, _)| !list.is_empty())
+    else {
         // `file/browser.tsx:313-315`: "No results found" as a status, inside the list's padding.
         return col()
             .key("files-filter-empty")
@@ -39,12 +44,16 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
             .px(16.0)
             .pt(18.0)
             .child(text(opencode_i18n::t!("palette.empty")).font(UI_SMALL).color(p.muted));
-    }
+    };
     let count = filtered.len();
-    // The keys are the paths found, so they're the version too.
-    let filtered = Rc::new(filtered);
-    let (keys_vec, version) = (filtered.clone(), filtered.clone());
-    let sid_rows = session_id.to_owned();
+    let matched_path: Option<String> = s
+        .files()
+        .sessions
+        .get(session_id)
+        .and_then(|w| w.highlighted_filter_path.as_deref())
+        .filter(|hp| filtered.iter().any(|p| p == hp))
+        .map(str::to_owned);
+    let keys_vec = Rc::clone(&filtered);
     let act_owned = active_path.map(str::to_owned);
     let pal = *p;
     let list = col()
@@ -58,15 +67,9 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
             count,
             LIST_ROW_H,
             move |_s: &H, i| Cow::Owned(format!("ff:{}", keys_vec[i])),
-            move |s: &H, i| {
+            move |_s: &H, i| {
                 let path = &filtered[i];
-                let highlighted = s
-                    .files()
-                    .sessions
-                    .get(&sid_rows)
-                    .and_then(|w| w.highlighted_filter_path.as_deref())
-                    .filter(|hp| filtered.iter().any(|p| p == hp))
-                    .map_or(i == 0, |hp| hp == path);
+                let highlighted = matched_path.as_deref().map_or(i == 0, |hp| hp == path);
                 let active = act_owned.as_deref() == Some(path.as_str());
                 let on = active || highlighted;
                 let trimmed = opencode_kit::path::trim(path);
