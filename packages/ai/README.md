@@ -691,9 +691,6 @@ Embedding models turn each value into a vector, returned in value order.
 <!-- example: media/embeddings#embeddings -->
 
 ```ts
-// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
-import { openai } from "@opencode/ai/providers"
-
 const response = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],

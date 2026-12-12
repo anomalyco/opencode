@@ -1,6 +1,9 @@
-import { Effect, Schema, Stream } from "effect"
+// #region docs
+import { Effect, Schema } from "effect"
 import { AI, ai, Message, tool } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
+// #endregion
+import { Stream } from "effect"
 
 // #region loop
 const weather = tool({
@@ -33,5 +36,31 @@ export const program = Effect.gen(function* () {
   const result = yield* collected
   return Message.text(result.message)
 })
+
+export function docsExample() {
+  // #region docs
+  const weather = tool({
+    name: "weather",
+    description: "Get the current temperature for a city.",
+    input: Schema.Struct({ city: Schema.String }),
+    execute: ({ city }) =>
+      Effect.succeed({ celsius: city === "Paris" ? 18 : 25 }),
+  })
+
+  const program = ai
+    .collect(
+      ai.loop({
+        model: openai().model("gpt-4.1-mini"),
+        prompt: "How warm is Paris?",
+        tools: [weather],
+      }),
+    )
+    .pipe(Effect.map((result) => Message.text(result.message)))
+
+  return Effect.runPromise(
+    program.pipe(Effect.provide(AI.layerFetch)),
+  )
+  // #endregion
+}
 
 if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))
