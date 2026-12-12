@@ -411,7 +411,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
     // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
     // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging {
+    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging || window_slots::has_right_edge(s) {
         cx.layout_size("window-main")
             .or_else(|| cx.layout_size("zoom"))
             .map_or(0.0, |[w, _]| w)

@@ -646,7 +646,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                             let next_side_w = s.side_width(laid_w);
                             let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                             side.live_size.side_w.snap(next_side_w);
-                            side.live_size.side_slot_w.snap(next_side_w + 8.0);
+                            side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
                         }
                         return tx.instant();
                     }
@@ -656,7 +656,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         let next_side_w = s.side_width(laid_w);
                         let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                         side.live_size.side_w.snap(next_side_w);
-                        side.live_size.side_slot_w.snap(next_side_w + 8.0);
+                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
                         if prev_side_w.to_bits() != next_side_w.to_bits() {
                             let threshold = prev_side_w < 96.0 || next_side_w < 96.0 || !crate::panels::view::toggle_in_strip(s);
                             let bucket = (crate::plugin_host::ui::panels::needs_drag_bucket_commits(s, crate::panels::SessionPane::Side)
@@ -709,7 +709,7 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
                         let next_side_w = s.side_width(laid_w);
                         let side = s.kernel.slots.untracked(&crate::panels::SIDE);
                         side.live_size.side_w.snap(next_side_w);
-                        side.live_size.side_slot_w.snap(next_side_w + 8.0);
+                        side.live_size.side_slot_w.snap(crate::panels::width::side_slot_width(next_side_w));
                     }
                     tx.instant();
                 }

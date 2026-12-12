@@ -157,6 +157,9 @@ pub struct PanelLiveSizes {
     pub side_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `side_slot_w`.
     pub(crate) side_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    /// Last `laid_w` observed by `side_region` so mid-flight width changes retarget even after
+    /// `shell()` refreshes `SideState::laid_w` earlier in the same view build.
+    pub(crate) side_slot_laid_w: Cell<f32>,
     /// Space in the chat header for the review toggle and its gap.
     pub header_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `header_slot_w`.
@@ -178,6 +181,7 @@ impl Default for PanelLiveSizes {
         Self {
             side_slot_w: rune::Live::new(0.0),
             side_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(0.0))),
+            side_slot_laid_w: Cell::new(0.0),
             header_slot_w: rune::Live::new(36.0),
             header_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(36.0))),
             side_w: rune::Live::new(0.0),

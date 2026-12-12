@@ -9,6 +9,13 @@ use crate::palette::Pal;
 use crate::plugin_host::WindowSlotRender;
 use crate::shell::perf::SlotEdge;
 
+/// Whether a global right-edge slot (`PerfPanel` or a running `window.right` plugin) currently
+/// narrows `window-main`, so `shell()` keeps `window-main` measured before any side panel mounts.
+pub(super) fn has_right_edge(s: &App) -> bool {
+    crate::shell::perf::active_edge(s) == Some(SlotEdge::Right)
+        || crate::plugin_host::has_running_slot(s, SlotName::WindowRight)
+}
+
 /// Resolves both global edge slots (`window.bottom` and `window.right`) plus the native
 /// `PerfPanel`, reading layout sizes strictly when a running plugin or visible native panel
 /// occupies that edge (zero resize cost while closed/dormant).
@@ -24,8 +31,7 @@ pub fn resolve_window_slots(
     let perf_edge = crate::shell::perf::active_edge(s);
     let want_bottom = crate::plugin_host::has_running_slot(s, SlotName::WindowBottom)
         || perf_edge == Some(SlotEdge::Bottom);
-    let want_right = crate::plugin_host::has_running_slot(s, SlotName::WindowRight)
-        || perf_edge == Some(SlotEdge::Right);
+    let want_right = has_right_edge(s);
     let zoom_sz = (want_bottom || want_right).then(|| cx.layout_size("zoom")).flatten();
     let bottom_dims = want_bottom
         .then_some(zoom_sz)
