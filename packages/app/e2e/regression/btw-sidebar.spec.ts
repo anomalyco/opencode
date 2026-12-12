@@ -337,3 +337,78 @@ test("answers /btw in the side panel without admitting a prompt", async ({ page 
   await expect(panel.getByText("exponential backoff", { exact: false })).toBeVisible()
   expect(ownerWarnings).toEqual([])
 })
+
+test("keeps a /btw answer after visiting a subagent", async ({ page }) => {
+  const parentID = "ses_btw_parent"
+  const childID = "ses_btw_child"
+  const parentTitle = "Parent with a side question"
+  const childTitle = "Inspect child work"
+  const question = "What should I check next?"
+  const answer = "Check the parent session's original answer."
+  const generations: string[] = []
+
+  const { editor } = await openSession(page, {
+    name: "BtwSubagent",
+    sessions: [
+      { id: parentID, title: parentTitle },
+      { id: childID, parentID, title: childTitle },
+    ],
+    seed: { tabs: [parentID] },
+    pageMessages: (sessionID) => ({
+      items:
+        sessionID === parentID
+          ? [
+              { id: "msg_btw_parent_user", type: "user", text: "Delegate an inspection.", time: { created: 1 } },
+              {
+                id: "msg_btw_parent_assistant",
+                type: "assistant",
+                agent: "build",
+                model: { id: "test", providerID: "opencode" },
+                time: { created: 2, completed: 3 },
+                finish: "stop",
+                content: [
+                  {
+                    type: "tool",
+                    id: "call_btw_subagent",
+                    name: "subagent",
+                    time: { created: 2, ran: 2, completed: 3 },
+                    state: {
+                      status: "completed",
+                      input: { description: childTitle, agent: "explore", prompt: "Inspect the work." },
+                      content: [{ type: "text", text: "Inspection complete." }],
+                      metadata: { sessionID: childID },
+                    },
+                  },
+                ],
+              },
+            ]
+          : [],
+    }),
+    generate(input) {
+      generations.push(input.sessionID)
+
+      return { text: answer }
+    },
+  })
+
+  await editor.fill("/btw " + question)
+  await editor.press("Enter")
+
+  const tab = page.getByRole("tab", { name: question, exact: true })
+  const panel = page.locator('[data-slot="session-btw-panel"]')
+  await expect(tab).toBeVisible()
+  await expect(panel.getByText(answer, { exact: true })).toBeVisible()
+
+  await page.locator(`a[href="${sessionHref(childID)}"]`).click()
+  await expect(page).toHaveURL(sessionHref(childID))
+  const parentLink = page.locator('[data-slot="session-title-parent"]')
+  await expect(parentLink).toHaveText(parentTitle)
+  await parentLink.click()
+  await expect(page).toHaveURL(sessionHref(parentID))
+  await expectSessionTitle(page, parentTitle)
+
+  await expect(tab).toBeVisible()
+  await tab.click()
+  await expect(panel.getByText(answer, { exact: true })).toBeVisible()
+  expect(generations).toEqual([parentID])
+})

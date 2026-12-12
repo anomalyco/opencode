@@ -1,6 +1,6 @@
 import { createMemo, lazy, onCleanup, Show, Suspense } from "solid-js"
 import { Icon } from "@opencode/ui/icon"
-import { Command, createKeyed, usePanel, type PanelTab, type Plugin } from "@opencode/plugin/gui"
+import { Command, createKeyed, usePanel, type PanelTab, type Plugin, type SessionRef } from "@opencode/plugin/gui"
 import { BuiltinPanel, onIdle } from "@opencode/plugin/gui/builtin"
 import type Btw from "./index"
 import type { BtwTabView } from "./machine"
@@ -17,6 +17,7 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
 
   // Tab objects per session, reused so strip updates and session switches do not rebuild a trigger.
   const tabs = new Map<string, Map<string, PanelTab>>()
+  const owners = new WeakMap<PanelTab, SessionRef>()
   const title = (view: BtwTabView) => (view.status === "ready" ? view.question : ctx.t("tab.title"))
 
   // Drops the tab objects and chats of sessions whose shell tab closed.
@@ -63,12 +64,23 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
     list: (input) => {
       if (input.open.length === 0) return []
 
-      const session = input.session
-      const cache = tabs.get(session.key) ?? new Map<string, PanelTab>()
-      tabs.set(session.key, cache)
+      // The strip is shared by the shell tab, but each question belongs to the session that asked it.
+      const routed = input.session
+
+      const candidates = [
+        routed,
+        ...sessions.list().filter((session) => session.tab === routed.tab && session.key !== routed.key),
+      ]
 
       return input.open.flatMap((id) => {
-        if (btw.tab(session, id).status === "missing") return []
+        const session =
+          candidates.find((candidate) => btw.tab(candidate, id).status === "ready") ??
+          candidates.find((candidate) => btw.tab(candidate, id).status === "loading")
+
+        if (!session) return []
+
+        const cache = tabs.get(session.key) ?? new Map<string, PanelTab>()
+        tabs.set(session.key, cache)
 
         const existing = cache.get(id)
 
@@ -82,11 +94,11 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
           get hidden() {
             return btw.tab(session, id).status === "loading"
           },
-          label: (state) => (
+          label: () => (
             <div class="flex min-w-0 items-center gap-1.5">
               <Icon name="comment" class="shrink-0" />
-              <span class="truncate">{title(btw.tab(state.session, id))}</span>
-              <Show when={btw.unread(state.session, id)}>
+              <span class="truncate">{title(btw.tab(session, id))}</span>
+              <Show when={btw.unread(session, id)}>
                 <span
                   role="img"
                   aria-label={ctx.t("tab.unread")}
@@ -98,26 +110,40 @@ const setup: Plugin.Setup<typeof Btw> = (ctx) => {
         }
 
         cache.set(id, tab)
+        owners.set(tab, session)
 
         return [tab]
       })
     },
     render: (props) => {
       const panel = usePanel()
+      const owner = () => owners.get(props.tab)
       createKeyed(
-        () => panel.visible() && props.tab.id,
-        (id) => btw.seen(props.session, id),
+        () => panel.visible() && props.tab,
+        (tab) => {
+          const session = owners.get(tab)
+
+          if (session) btw.seen(session, tab.id)
+        },
       )
 
       return (
-        <Suspense>
-          <SessionBtwPanel btw={btw} session={props.session} id={props.tab.id} />
-        </Suspense>
+        <Show when={owner()}>
+          {(session) => (
+            <Suspense>
+              <SessionBtwPanel btw={btw} session={session()} id={props.tab.id} />
+            </Suspense>
+          )}
+        </Show>
       )
     },
     close: (input) => {
-      btw.remove(input.session, input.tab.id)
-      tabs.get(input.session.key)?.delete(input.tab.id)
+      const session = owners.get(input.tab)
+
+      if (!session) return
+
+      btw.remove(session, input.tab.id)
+      tabs.get(session.key)?.delete(input.tab.id)
     },
   })
 }
