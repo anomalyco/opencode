@@ -24485,7 +24485,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Generate.VideoFile"
-            }
+            },
+            "description": "Provider-reported metadata for each finished video, in blob order"
           }
         },
         "required": ["id", "status", "blobs"],
@@ -24613,7 +24614,8 @@
             "enum": ["running"]
           },
           "progress": {
-            "type": "number"
+            "type": "number",
+            "description": "Normalized render progress from 0 to 1"
           },
           "window": {
             "type": "number"
@@ -24627,11 +24629,22 @@
           "etaSeconds": {
             "type": "number"
           },
+          "phase": {
+            "type": "string",
+            "description": "Provider-defined render phase, such as refining"
+          },
+          "refineStep": {
+            "type": "number"
+          },
+          "refineTotal": {
+            "type": "number"
+          },
           "previewUrls": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Progressive preview videos that can be played before the final render completes"
           }
         },
         "required": ["id", "status"],
@@ -33262,7 +33275,8 @@
                 "$ref": "#/components/schemas/Generate.VideoID"
               },
               "progress": {
-                "type": "number"
+                "type": "number",
+                "description": "Normalized render progress from 0 to 1"
               },
               "window": {
                 "type": "number"
@@ -33276,11 +33290,22 @@
               "etaSeconds": {
                 "type": "number"
               },
+              "phase": {
+                "type": "string",
+                "description": "Provider-defined render phase, such as refining"
+              },
+              "refineStep": {
+                "type": "number"
+              },
+              "refineTotal": {
+                "type": "number"
+              },
               "previewUrls": {
                 "type": "array",
                 "items": {
                   "type": "string"
-                }
+                },
+                "description": "Progressive preview videos that can be played before the final render completes"
               }
             },
             "required": ["id"],

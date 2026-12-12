@@ -226,6 +226,9 @@ describe("ai.video.status / result / cancel", () => {
                 total_windows: 5,
                 rendered_s: 13,
                 eta_s: 82,
+                phase: "refining",
+                refine_step: 2,
+                refine_total: 4,
                 preview_urls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
               }),
             ),
@@ -239,6 +242,9 @@ describe("ai.video.status / result / cancel", () => {
         totalWindows: 5,
         renderedSeconds: 13,
         etaSeconds: 82,
+        phase: "refining",
+        refineStep: 2,
+        refineTotal: 4,
         previewUrls: ["https://video.test/window-1.mp4", "https://video.test/window-2.mp4"],
       })
       const completed = yield* ai.video

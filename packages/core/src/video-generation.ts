@@ -130,15 +130,28 @@ const encode = Schema.encodeSync(Job)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
 const progress = (status: Extract<VideoStatus, { status: "running" }>): VideoProgress => ({
-  progress: status.progress,
-  window: status.window,
-  totalWindows: status.totalWindows,
-  renderedSeconds: status.renderedSeconds,
-  etaSeconds: status.etaSeconds,
-  previewUrls: status.previewUrls,
+  ...(status.progress === undefined ? {} : { progress: status.progress }),
+  ...(status.window === undefined ? {} : { window: status.window }),
+  ...(status.totalWindows === undefined ? {} : { totalWindows: status.totalWindows }),
+  ...(status.renderedSeconds === undefined ? {} : { renderedSeconds: status.renderedSeconds }),
+  ...(status.etaSeconds === undefined ? {} : { etaSeconds: status.etaSeconds }),
+  ...(status.phase === undefined ? {} : { phase: status.phase }),
+  ...(status.refineStep === undefined ? {} : { refineStep: status.refineStep }),
+  ...(status.refineTotal === undefined ? {} : { refineTotal: status.refineTotal }),
+  ...(status.previewUrls === undefined ? {} : { previewUrls: status.previewUrls }),
 })
 
-const PROGRESS_KEYS = ["progress", "window", "totalWindows", "renderedSeconds", "etaSeconds", "previewUrls"] as const
+const PROGRESS_KEYS = [
+  "progress",
+  "window",
+  "totalWindows",
+  "renderedSeconds",
+  "etaSeconds",
+  "phase",
+  "refineStep",
+  "refineTotal",
+  "previewUrls",
+] as const
 
 /**
  * Each job is a record in kv under `video:<id>`, written once the provider accepted it, so a restart resumes polling.
@@ -239,9 +252,9 @@ const layer = Layer.effect(
         blobs: written,
         files: videos.map((video) => ({
           mime: video.mime,
-          durationSeconds: video.durationSeconds,
-          width: video.width,
-          height: video.height,
+          ...(video.durationSeconds === undefined ? {} : { durationSeconds: video.durationSeconds }),
+          ...(video.width === undefined ? {} : { width: video.width }),
+          ...(video.height === undefined ? {} : { height: video.height }),
         })),
       }
     })

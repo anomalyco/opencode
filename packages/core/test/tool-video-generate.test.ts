@@ -327,6 +327,9 @@ describe("generate_video", () => {
         totalWindows: 5,
         renderedSeconds: 13,
         etaSeconds: 82,
+        phase: "refining",
+        refineStep: 2,
+        refineTotal: 4,
         previewUrls: ["https://video.test/window-1.mp4"],
       }
       const result = yield* run({ prompt: "render five windows", duration: 30 })
@@ -347,10 +350,36 @@ describe("generate_video", () => {
           totalWindows: 5,
           renderedSeconds: 13,
           etaSeconds: 82,
+          phase: "refining",
+          refineStep: 2,
+          refineTotal: 4,
           previewUrls: ["https://video.test/window-1.mp4"],
         },
       })
       fixture.status = { status: "completed" }
+      expect(yield* notice(result)).toContain('state="completed"')
+    }),
+  )
+
+  it.effect("passes explicit video model variants through to VideoGeneration", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) =>
+        editor.models.update(Provider.ID.make("test"), Model.ID.make("director"), (model) => {
+          model.type = "video"
+          model.variants = [{ id: Model.VariantID.make("draft"), body: { quality: "draft" } }]
+        }),
+      )
+      const { run, notice } = yield* setup()
+      const result = yield* run({ prompt: "draft preview", duration: 30, model: "test/director#draft" })
+      expect(result.metadata).toMatchObject({ model: "test/director#draft", durationSeconds: 30 })
+      expect(fixture.starts[0]?.model).toEqual(
+        Model.Ref.make({
+          providerID: Provider.ID.make("test"),
+          id: Model.ID.make("director"),
+          variant: Model.VariantID.make("draft"),
+        }),
+      )
       expect(yield* notice(result)).toContain('state="completed"')
     }),
   )

@@ -47,6 +47,9 @@ const VideoStatus = Schema.Struct({
   total_windows: optionalNull(Schema.Number),
   rendered_s: optionalNull(Schema.Number),
   eta_s: optionalNull(Schema.Number),
+  phase: optionalNull(Schema.String),
+  refine_step: optionalNull(Schema.Number),
+  refine_total: optionalNull(Schema.Number),
   preview_urls: optionalNull(Schema.Array(Schema.String)),
   video: optionalNull(
     Schema.Struct({
@@ -171,6 +174,9 @@ const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
   const totalWindows = output.value.total_windows ?? undefined
   const renderedSeconds = output.value.rendered_s ?? undefined
   const etaSeconds = output.value.eta_s ?? undefined
+  const phase = output.value.phase ?? undefined
+  const refineStep = output.value.refine_step ?? undefined
+  const refineTotal = output.value.refine_total ?? undefined
   const previewUrls = output.value.preview_urls ?? undefined
   return {
     status: "running" as const,
@@ -179,6 +185,9 @@ const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
     ...(totalWindows === undefined ? {} : { totalWindows }),
     ...(renderedSeconds === undefined ? {} : { renderedSeconds }),
     ...(etaSeconds === undefined ? {} : { etaSeconds }),
+    ...(phase === undefined ? {} : { phase }),
+    ...(refineStep === undefined ? {} : { refineStep }),
+    ...(refineTotal === undefined ? {} : { refineTotal }),
     ...(previewUrls === undefined ? {} : { previewUrls }),
   }
 })

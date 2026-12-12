@@ -121,7 +121,7 @@ Returns: `GenerateDecisionsResponse`
 - `Generate.VideoFile`: `{ mime: string; durationSeconds?: number; width?: number; height?: number }`
 - `Generate.VideoJob`: `Generate.VideoRunning | Generate.VideoCompleted | Generate.VideoError`
 - `Generate.VideoResolution`: `"480p" | "720p" | "1080p" | "4k" | string`
-- `Generate.VideoRunning`: `{ id: string; status: "running"; progress?: number; window?: number; totalWindows?: number; renderedSeconds?: number; etaSeconds?: number; previewUrls?: string[] }`
+- `Generate.VideoRunning`: `{ id: string; status: "running"; progress?: number; window?: number; totalWindows?: number; renderedSeconds?: number; etaSeconds?: number; phase?: string; refineStep?: number; refineTotal?: number; previewUrls?: string[] }`
 - `GenerateDecisionsResponse`: `{ data: Generate.DecisionResult }`
 - `GenerateImageResponse`: `{ data: Generate.ImageResult }`
 - `GenerateTextResponse`: `{ data: { text } }`

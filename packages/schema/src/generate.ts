@@ -140,14 +140,17 @@ export type VideoErrorReason = typeof VideoErrorReason.Type
 
 export interface VideoProgress extends Schema.Schema.Type<typeof VideoProgress> {}
 export const VideoProgress = Schema.Struct({
-  progress: Schema.Finite.pipe(optional).annotate(description("Normalized render progress from 0 to 1")),
-  window: Schema.Finite.pipe(optional),
-  totalWindows: Schema.Finite.pipe(optional),
-  renderedSeconds: Schema.Finite.pipe(optional),
-  etaSeconds: Schema.Finite.pipe(optional),
-  previewUrls: Schema.Array(Schema.String)
-    .pipe(optional)
-    .annotate(description("Progressive preview videos that can be played before the final render completes")),
+  progress: Schema.optionalKey(Schema.Finite).annotate(description("Normalized render progress from 0 to 1")),
+  window: Schema.optionalKey(Schema.Finite),
+  totalWindows: Schema.optionalKey(Schema.Finite),
+  renderedSeconds: Schema.optionalKey(Schema.Finite),
+  etaSeconds: Schema.optionalKey(Schema.Finite),
+  phase: Schema.optionalKey(Schema.String).annotate(description("Provider-defined render phase, such as refining")),
+  refineStep: Schema.optionalKey(Schema.Finite),
+  refineTotal: Schema.optionalKey(Schema.Finite),
+  previewUrls: Schema.optionalKey(Schema.Array(Schema.String)).annotate(
+    description("Progressive preview videos that can be played before the final render completes"),
+  ),
 }).annotate({ identifier: "Generate.VideoProgress" })
 
 export interface VideoRunning extends Schema.Schema.Type<typeof VideoRunning> {}
@@ -160,9 +163,9 @@ export const VideoRunning = Schema.Struct({
 export interface VideoFile extends Schema.Schema.Type<typeof VideoFile> {}
 export const VideoFile = Schema.Struct({
   mime: Schema.String,
-  durationSeconds: Schema.Finite.pipe(optional),
-  width: Schema.Finite.pipe(optional),
-  height: Schema.Finite.pipe(optional),
+  durationSeconds: Schema.optionalKey(Schema.Finite),
+  width: Schema.optionalKey(Schema.Finite),
+  height: Schema.optionalKey(Schema.Finite),
 }).annotate({ identifier: "Generate.VideoFile" })
 
 export interface VideoCompleted extends Schema.Schema.Type<typeof VideoCompleted> {}
@@ -172,9 +175,9 @@ export const VideoCompleted = Schema.Struct({
   blobs: Schema.Array(BlobStore.Info).annotate(
     description("The finished videos, usually one. Read each with GET /api/experimental/blob/:blobID/content"),
   ),
-  files: Schema.Array(VideoFile)
-    .pipe(optional)
-    .annotate(description("Provider-reported metadata for each finished video, in blob order")),
+  files: Schema.optionalKey(Schema.Array(VideoFile)).annotate(
+    description("Provider-reported metadata for each finished video, in blob order"),
+  ),
 }).annotate({ identifier: "Generate.VideoCompleted" })
 
 export interface VideoError extends Schema.Schema.Type<typeof VideoError> {}

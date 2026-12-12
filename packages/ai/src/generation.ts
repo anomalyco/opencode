@@ -21,6 +21,10 @@ export type Status<Error = AIError> =
       readonly totalWindows?: number
       readonly renderedSeconds?: number
       readonly etaSeconds?: number
+      /** Provider-defined render phase (e.g. `"refining"`) and refinement step progress. */
+      readonly phase?: string
+      readonly refineStep?: number
+      readonly refineTotal?: number
       /** Progressive previews safe to play while the final result is still rendering. */
       readonly previewUrls?: readonly string[]
     }
@@ -98,6 +102,9 @@ export const ProgressEvent = Schema.Struct({
   totalWindows: Schema.optional(Schema.Number),
   renderedSeconds: Schema.optional(Schema.Number),
   etaSeconds: Schema.optional(Schema.Number),
+  phase: Schema.optional(Schema.String),
+  refineStep: Schema.optional(Schema.Number),
+  refineTotal: Schema.optional(Schema.Number),
   previewUrls: Schema.optional(Schema.Array(Schema.String)),
 }).annotate({ identifier: "Generation.Event.Progress" })
 
@@ -158,6 +165,9 @@ export const resultEvents = <Response, A>(
               totalWindows: status.totalWindows,
               renderedSeconds: status.renderedSeconds,
               etaSeconds: status.etaSeconds,
+              phase: status.phase,
+              refineStep: status.refineStep,
+              refineTotal: status.refineTotal,
               previewUrls: status.previewUrls,
             }),
           ),

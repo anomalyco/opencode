@@ -5958,6 +5958,49 @@ string_type!(GenerateVideoID, "`Generate.VideoID`");
 pub struct GenerateVideoRunning {
     pub id: GenerateVideoID,
     pub status: tag::Running,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub window: Option<f64>,
+    #[serde(
+        rename = "totalWindows",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_windows: Option<f64>,
+    #[serde(
+        rename = "renderedSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rendered_seconds: Option<f64>,
+    #[serde(
+        rename = "etaSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub eta_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(
+        rename = "refineStep",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refine_step: Option<f64>,
+    #[serde(
+        rename = "refineTotal",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refine_total: Option<f64>,
+    #[serde(rename = "previewUrls", default, skip_serializing_if = "Option::is_none")]
+    pub preview_urls: Option<Vec<String>>,
 }
 
 /// Output of `Client::experimental_generate_video_create`.
@@ -6237,10 +6280,28 @@ impl BlobInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateVideoFile {
+    pub mime: String,
+    #[serde(
+        rename = "durationSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub duration_seconds: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GenerateVideoCompleted {
     pub id: GenerateVideoID,
     pub status: tag::Completed,
     pub blobs: Vec<BlobInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<GenerateVideoFile>>,
 }
 
 literal_enum! {
@@ -9232,6 +9293,8 @@ pub struct JobShell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
     #[serde(rename = "shellID")]
     pub shell_id: String,
     pub command: String,
@@ -9247,6 +9310,8 @@ pub struct JobSubagent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
     #[serde(rename = "childSessionID")]
     pub child_session_id: SessionID,
     pub agent: String,
@@ -9263,6 +9328,8 @@ pub struct JobImage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub path: String,
     pub model: String,
 }
@@ -9277,6 +9344,8 @@ pub struct JobVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub path: String,
 }
 
@@ -9290,6 +9359,8 @@ pub struct JobCodeMode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
 }
 
 /// `Job.Info`, tagged by `kind`.
@@ -9423,6 +9494,18 @@ impl JobInfo {
         }
     }
 
+    /// The `metadata` field, of the members that have it.
+    pub fn metadata(&self) -> Option<&IndexMap<String, serde_json::Value>> {
+        match self {
+            Self::Shell(value) => value.metadata.as_ref(),
+            Self::Subagent(value) => value.metadata.as_ref(),
+            Self::Image(value) => value.metadata.as_ref(),
+            Self::Video(value) => value.metadata.as_ref(),
+            Self::Codemode(value) => value.metadata.as_ref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
     /// The `path` field, of the members that have it.
     pub fn path(&self) -> Option<&str> {
         match self {
@@ -9449,6 +9532,67 @@ pub struct ExperimentalJobUpdated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
     pub data: ExperimentalJobUpdatedData,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalVideoProgressData {
+    pub id: GenerateVideoID,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub window: Option<f64>,
+    #[serde(
+        rename = "totalWindows",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub total_windows: Option<f64>,
+    #[serde(
+        rename = "renderedSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rendered_seconds: Option<f64>,
+    #[serde(
+        rename = "etaSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub eta_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(
+        rename = "refineStep",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refine_step: Option<f64>,
+    #[serde(
+        rename = "refineTotal",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub refine_total: Option<f64>,
+    #[serde(rename = "previewUrls", default, skip_serializing_if = "Option::is_none")]
+    pub preview_urls: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalVideoProgress {
+    pub id: EventID,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub created: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub r#type: tag::ExperimentalVideoProgress,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<LocationRef>,
+    pub data: ExperimentalVideoProgressData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -10067,6 +10211,7 @@ pub enum V2Event {
     ShellExited(ShellExited),
     ShellDeleted(ShellDeleted),
     ExperimentalJobUpdated(ExperimentalJobUpdated),
+    ExperimentalVideoProgress(ExperimentalVideoProgress),
     FormCreated(FormCreated),
     FormReplied(FormReplied),
     FormCancelled(FormCancelled),
@@ -10187,6 +10332,7 @@ impl V2Event {
             Some("shell.exited") => raw.variant().map(Self::ShellExited),
             Some("shell.deleted") => raw.variant().map(Self::ShellDeleted),
             Some("experimental.job.updated") => raw.variant().map(Self::ExperimentalJobUpdated),
+            Some("experimental.video.progress") => raw.variant().map(Self::ExperimentalVideoProgress),
             Some("form.created") => raw.variant().map(Self::FormCreated),
             Some("form.replied") => raw.variant().map(Self::FormReplied),
             Some("form.cancelled") => raw.variant().map(Self::FormCancelled),
@@ -10303,6 +10449,7 @@ impl V2Event {
             Self::ShellExited(value) => value.r#type.as_str(),
             Self::ShellDeleted(value) => value.r#type.as_str(),
             Self::ExperimentalJobUpdated(value) => value.r#type.as_str(),
+            Self::ExperimentalVideoProgress(value) => value.r#type.as_str(),
             Self::FormCreated(value) => value.r#type.as_str(),
             Self::FormReplied(value) => value.r#type.as_str(),
             Self::FormCancelled(value) => value.r#type.as_str(),
@@ -10417,6 +10564,7 @@ impl V2Event {
             Self::ShellExited(value) => value.id.as_str(),
             Self::ShellDeleted(value) => value.id.as_str(),
             Self::ExperimentalJobUpdated(value) => value.id.as_str(),
+            Self::ExperimentalVideoProgress(value) => value.id.as_str(),
             Self::FormCreated(value) => value.id.as_str(),
             Self::FormReplied(value) => value.id.as_str(),
             Self::FormCancelled(value) => value.id.as_str(),
@@ -10531,6 +10679,7 @@ impl V2Event {
             Self::ShellExited(value) => Some(value.created),
             Self::ShellDeleted(value) => Some(value.created),
             Self::ExperimentalJobUpdated(value) => Some(value.created),
+            Self::ExperimentalVideoProgress(value) => Some(value.created),
             Self::FormCreated(value) => Some(value.created),
             Self::FormReplied(value) => Some(value.created),
             Self::FormCancelled(value) => Some(value.created),
@@ -10644,6 +10793,7 @@ impl V2Event {
             Self::ShellExited(value) => value.metadata.as_ref(),
             Self::ShellDeleted(value) => value.metadata.as_ref(),
             Self::ExperimentalJobUpdated(value) => value.metadata.as_ref(),
+            Self::ExperimentalVideoProgress(value) => value.metadata.as_ref(),
             Self::FormCreated(value) => value.metadata.as_ref(),
             Self::FormReplied(value) => value.metadata.as_ref(),
             Self::FormCancelled(value) => value.metadata.as_ref(),
@@ -10758,6 +10908,7 @@ impl V2Event {
             | Self::ShellExited(_)
             | Self::ShellDeleted(_)
             | Self::ExperimentalJobUpdated(_)
+            | Self::ExperimentalVideoProgress(_)
             | Self::FormCreated(_)
             | Self::FormReplied(_)
             | Self::FormCancelled(_)
@@ -10872,6 +11023,7 @@ impl V2Event {
             | Self::ShellExited(_)
             | Self::ShellDeleted(_)
             | Self::ExperimentalJobUpdated(_)
+            | Self::ExperimentalVideoProgress(_)
             | Self::FormCreated(_)
             | Self::FormReplied(_)
             | Self::FormCancelled(_)
@@ -10986,6 +11138,7 @@ impl V2Event {
             | Self::ShellExited(_)
             | Self::ShellDeleted(_)
             | Self::ExperimentalJobUpdated(_)
+            | Self::ExperimentalVideoProgress(_)
             | Self::FormCreated(_)
             | Self::FormReplied(_)
             | Self::FormCancelled(_)
@@ -11102,6 +11255,7 @@ pub enum EventKind {
     ShellExited,
     ShellDeleted,
     ExperimentalJobUpdated,
+    ExperimentalVideoProgress,
     FormCreated,
     FormReplied,
     FormCancelled,
@@ -11131,7 +11285,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// How many kinds there are, `Unknown` included.
-    pub const COUNT: usize = 108;
+    pub const COUNT: usize = 109;
 
     /// The kind an event whose `type` is `tag` decodes to.
     pub fn from_tag(tag: &str) -> Self {
@@ -11219,6 +11373,7 @@ impl EventKind {
             "shell.exited" => Self::ShellExited,
             "shell.deleted" => Self::ShellDeleted,
             "experimental.job.updated" => Self::ExperimentalJobUpdated,
+            "experimental.video.progress" => Self::ExperimentalVideoProgress,
             "form.created" => Self::FormCreated,
             "form.replied" => Self::FormReplied,
             "form.cancelled" => Self::FormCancelled,
@@ -11340,6 +11495,7 @@ impl V2Event {
             Self::ShellExited(_) => EventKind::ShellExited,
             Self::ShellDeleted(_) => EventKind::ShellDeleted,
             Self::ExperimentalJobUpdated(_) => EventKind::ExperimentalJobUpdated,
+            Self::ExperimentalVideoProgress(_) => EventKind::ExperimentalVideoProgress,
             Self::FormCreated(_) => EventKind::FormCreated,
             Self::FormReplied(_) => EventKind::FormReplied,
             Self::FormCancelled(_) => EventKind::FormCancelled,
@@ -15590,10 +15746,10 @@ pub mod tag {
         ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
         ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
         ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
-        Expired = "expired", External = "external", Failed = "failed", File = "file",
-        FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled", FormCreated = "form.created",
-        FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image", Incompatible = "incompatible",
-        Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
+        ExperimentalVideoProgress = "experimental.video.progress", Expired = "expired", External = "external",
+        Failed = "failed", File = "file", FilesystemChanged = "filesystem.changed", FormCancelled = "form.cancelled",
+        FormCreated = "form.created", FormReplied = "form.replied", Git = "git", Idle = "idle", Image = "image",
+        Incompatible = "incompatible", Inline = "inline", InstallationUpdateAvailable = "installation.update-available",
         InstallationUpdated = "installation.updated", Integer = "integer", IntegrationUpdated = "integration.updated",
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
