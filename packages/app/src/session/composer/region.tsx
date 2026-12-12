@@ -195,10 +195,11 @@ export function createActiveSessionRegion(input: {
       return
     }
 
+    // An open menu owns its keys: a letter moves its typeahead highlight and Enter runs the highlighted item.
     if (
       path.some((item) => item instanceof HTMLElement && item.closest("[data-prevent-autofocus]") !== null) ||
       editable(target) ||
-      (active && (active.closest("[data-prevent-autofocus]") || editable(active))) ||
+      (active && (active.closest('[data-prevent-autofocus], [role="menu"]') || editable(active))) ||
       dialog.active
     ) {
       return
