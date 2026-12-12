@@ -826,6 +826,143 @@ describe("image and decision generation", () => {
   )
 })
 
+describe("queued image retry safety", () => {
+  const catalog = [
+    Info.make({
+      ...Info.default(Provider.ID.make("google"), ID.make("gemini-nano-banana-3")),
+      type: "image",
+      package: "@opencode/ai/providers/google/interactions-images",
+    }),
+    Info.make({
+      ...Info.default(Provider.ID.openai, ID.make("gpt-image-1-mini")),
+      type: "image",
+      package: "@opencode/ai/providers/openai/images",
+    }),
+  ]
+  const providers = Layer.mock(Provider.Service, {
+    get: (providerID) =>
+      Effect.succeed(
+        Provider.Info.make({
+          ...Provider.Info.empty(providerID),
+          activation: "enabled",
+          settings: { apiKey: `${providerID}-key` },
+        }),
+      ),
+  })
+  const models = Layer.mock(Model.Service, {
+    get: () => Effect.undefined,
+    available: (types) => Effect.succeed(catalog.filter((model) => (types ?? ["chat"]).includes(model.type ?? "chat"))),
+  })
+  const makeLayer = (handler: (request: { readonly method: string; readonly url: string }) => Response) => {
+    const http = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => Effect.sync(() => HttpClientResponse.fromWeb(request, handler(request)))),
+    )
+    const resolver = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
+    return Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+    )
+  }
+
+  testEffect(Layer.empty).effect("does not resubmit a queued image job when a later status poll fails with 503", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      let polls = 0
+      const layer = makeLayer((request) => {
+        if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
+          submits++
+          return Response.json({ id: `int_${submits}`, status: "in_progress" })
+        }
+        polls++
+        return Response.json({ error: { message: "Service unavailable" } }, { status: 503 })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
+          prompt: "A lighthouse",
+        })
+      }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+
+      // Advance past internal GET read retries (and any outer retries if the bug is present).
+      for (let step = 0; step < 60; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("30 seconds")
+      }
+      const error = yield* Fiber.join(fiber)
+      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
+      expect(submits).toBe(1)
+      expect(polls).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  testEffect(Layer.empty).effect("retries a queued image initial submit that failed with 503 before being accepted", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      const layer = makeLayer((request) => {
+        if (request.method === "POST" && request.url.endsWith("/v1beta/interactions")) {
+          submits++
+          if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+          return Response.json({ id: "int_ok", status: "in_progress" })
+        }
+        return Response.json({
+          id: "int_ok",
+          status: "completed",
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "image", mime_type: "image/png", data: Buffer.from(PNG).toString("base64") }],
+            },
+          ],
+        })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.make("google"), id: ID.make("gemini-nano-banana-3") }),
+          prompt: "A lighthouse",
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      for (let step = 0; step < 5; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("10 seconds")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(submits).toBe(2)
+      expect(result.images).toHaveLength(1)
+    }),
+  )
+
+  testEffect(Layer.empty).effect("continues retrying transient 503 failures on inline image routes", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      const layer = makeLayer(() => {
+        submits++
+        if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+        return Response.json({ data: [{ b64_json: Buffer.from(PNG).toString("base64") }], output_format: "png" })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.image({
+          model: Ref.make({ providerID: Provider.ID.openai, id: ID.make("gpt-image-1-mini") }),
+          prompt: "A circle",
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      for (let step = 0; step < 5; step++) {
+        if (fiber.pollUnsafe() !== undefined) break
+        yield* TestClock.adjust("10 seconds")
+      }
+      const result = yield* Fiber.join(fiber)
+      expect(submits).toBe(2)
+      expect(result.images).toHaveLength(1)
+    }),
+  )
+})
+
 // Decision models decoded from models.dev data the way the catalog is, so `media_input` flows from the source.
 function decisionCatalog() {
   const model = (id: string, compatibility?: Record<string, string>) => ({
