@@ -319,6 +319,12 @@ impl Heard {
                     )
                     .saturating_add(
                         e.done
+                            .deleted_parent
+                            .as_ref()
+                            .map_or(0, String::capacity),
+                    )
+                    .saturating_add(
+                        e.done
                             .selected
                             .as_ref()
                             .map_or(0, |_| std::mem::size_of::<pickers::SelectedEvent>()),

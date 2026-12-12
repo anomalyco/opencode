@@ -216,11 +216,15 @@ pub(super) fn tool_row_action_version(app: &App, id: &str) -> u64 {
 pub(super) fn resolve_subagent<'a>(
     app: &'a App,
     parent: &str,
-    session: Option<&'a str>,
-    title: &str,
+    target: session_view::activity::events::SubagentTarget<'a>,
 ) -> Option<&'a str> {
     let _paused = rune::tracked::Paused::new();
-    subagents::child_of(app, parent, session, title)
+    if let session_view::activity::events::SubagentTarget::Unconfirmed(id) = target
+        && crate::session_state::is_missing(app, id)
+    {
+        return None;
+    }
+    subagents::resolve_target(app, parent, target)
 }
 
 #[inline]

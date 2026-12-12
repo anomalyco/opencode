@@ -484,8 +484,8 @@ pub trait TimelineHost: Sized + 'static {
         None
     }
     fn set_subagent_hover(&mut self, _call: Option<String>) {}
-    fn resolve_subagent<'a>(&'a self, _parent: &str, session: Option<&'a str>, _title: &str) -> Option<&'a str> {
-        session
+    fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
+        target.confirmed()
     }
     fn subagent_run(&self, _parent: &str, _call: &str, _child: Option<&str>, status: &ToolStatus) -> subagent_card::Run {
         subagent_card::Run::from_status(status)

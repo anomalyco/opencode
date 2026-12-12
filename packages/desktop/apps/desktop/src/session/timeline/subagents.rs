@@ -305,7 +305,10 @@ impl SubagentsHost for App {
     }
 
     fn open_subagent_session(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
-        if self.session(child).is_none() {
+        if crate::session_state::is_missing(self, child) {
+            crate::session_state::note_parent(self, child, parent);
+            self.fetch_info(child);
+        } else if self.session(child).is_none() {
             let from = self.session(parent).cloned().unwrap_or_default();
             self.sessions.push(SessionInfo {
                 id: opencode_kit::model::SharedStr::new(child),
@@ -442,9 +445,11 @@ impl Feature<App> for SubagentsFeature {
             EscapeLayer::<App>::new(
                 "escape.child_session",
                 crate::overlays::escape_band::FALLBACK,
-                |s| s.subagent_page().is_some() && s.has_parent(),
+                |s| (s.subagent_page().is_some() && s.has_parent()) || crate::session_state::can_return_to_parent(s),
                 |s, _, tx| {
-                    s.open_parent(tx);
+                    if !crate::session_state::try_return_to_parent(s, tx) {
+                        s.open_parent(tx);
+                    }
                 },
             )
             .after("escape.tool_step"),

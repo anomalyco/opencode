@@ -634,7 +634,7 @@ impl App {
         match &*self.route {
             Route::Draft(id) => self.tabs.iter().find(|t| t.id == *id).map(Tab::uid),
             Route::Session { id, server } => {
-                let root = self.root_of(id);
+                let root = crate::session_state::tab_root_of(self, server, id);
                 self.tabs.iter().find(|t| t.id == root && !t.is_draft() && t.server == *server).map(Tab::uid)
             }
             Route::Home | Route::Automations => None,

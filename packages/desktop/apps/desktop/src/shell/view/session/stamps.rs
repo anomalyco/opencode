@@ -252,9 +252,17 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             push_id(ids, overflow, shown, sid);
         }
     }
+    fn scan_tool(ids: &mut Vec<String>, overflow: &mut bool, shown: &str, tool: &opencode_kit::model::ToolPart) {
+        let sum = tool.payload.summary();
+        if let Some(sid) = sum.subagent_session() {
+            push_id(ids, overflow, shown, sid);
+        } else if let Some(err) = sum.error() {
+            scan_text(ids, overflow, shown, err);
+        }
+    }
     fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
         let agent_rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        (sid, agent_rows.child_stamp(sid), agent_rows.is_child_running(sid).then(|| agent_rows.polled_ms())).hash(h);
+        (sid, crate::session_state::is_missing(s, sid), agent_rows.child_stamp(sid), agent_rows.is_child_running(sid).then(|| agent_rows.polled_ms())).hash(h);
         if let Some(i) = s.session_untracked(sid) {
             (
                 true,
@@ -425,9 +433,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                             }
                                         }
                                         Part::Tool(tool) => {
-                                            if let Some(sid) = tool.payload.summary().subagent_session() {
-                                                push_id(&mut entry.ids, &mut entry.overflow, shown, sid);
-                                            }
+                                            scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool);
                                             TailCursor { part_idx: pi as u32, part_gen, append_epoch: 0, scanned_bytes: 0 }
                                         }
                                     };
@@ -451,20 +457,14 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
                                                 scan_text(&mut entry.ids, &mut entry.overflow, shown, &text.as_cow());
                                             }
                                         }
-                                        Part::Tool(tool) => {
-                                            if let Some(sid) = tool.payload.summary().subagent_session() {
-                                                push_id(&mut entry.ids, &mut entry.overflow, shown, sid);
-                                            }
-                                        }
+                                        Part::Tool(tool) => scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool),
                                     }
                                 }
                             }
                             Message::Note { step, .. } => {
                                 for part in &step.parts {
-                                    if let Part::Tool(tool) = part
-                                        && let Some(sid) = tool.payload.summary().subagent_session()
-                                    {
-                                        push_id(&mut entry.ids, &mut entry.overflow, shown, sid);
+                                    if let Part::Tool(tool) = part {
+                                        scan_tool(&mut entry.ids, &mut entry.overflow, shown, tool);
                                     }
                                 }
                             }
@@ -489,7 +489,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         };
         if overflow {
             let mut h = std::hash::DefaultHasher::new();
-            (true, crate::session_cost::sessions_structural_version(s)).hash(&mut h);
+            (true, crate::session_cost::sessions_structural_version(s), rune::Tracked::version(&s.services.session_states)).hash(&mut h);
             return h.finish();
         }
         if ids_ref.is_empty() && inbox_ids.is_empty() {

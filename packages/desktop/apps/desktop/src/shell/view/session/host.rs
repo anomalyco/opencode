@@ -408,8 +408,12 @@ impl session_view::TimelineHost for App {
     fn can_open_subagent(&self) -> bool {
         true
     }
-    fn resolve_subagent<'a>(&'a self, parent: &str, session: Option<&'a str>, title: &str) -> Option<&'a str> {
-        state::resolve_subagent(self, parent, session, title)
+    fn resolve_subagent<'a>(
+        &'a self,
+        parent: &str,
+        target: session_view::activity::events::SubagentTarget<'a>,
+    ) -> Option<&'a str> {
+        state::resolve_subagent(self, parent, target)
     }
     fn subagent_run(
         &self,

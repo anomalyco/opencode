@@ -39,9 +39,20 @@ pub fn unreachable(server: &ServerKey) -> bool {
     matches!(h, Some(Health::Stopped)) || health::is_failed(h.as_ref()) && !runtime::signed_out(server)
 }
 
+/// How a session or draft state panel dismisses itself: closes a root/draft tab, or returns from a
+/// child session back to its parent session without closing the parent tab.
+#[derive(Clone, Copy, Debug)]
+pub enum Dismiss<'a> {
+    CloseTab(&'a str),
+    BackToParent { child: &'a str, parent: &'a str },
+}
+
 /// The panel for `cover` over a route on `server`; `close` names the tab its Close tab button closes.
 pub fn panel(p: &Pal, cover: Cover, server: &ServerKey, close: Option<&str>) -> El {
-    match cover { Cover::SignedOut => signed_out(p, server), Cover::Incompatible => unavailable(p, Reason::Incompatible, server, close) }
+    match cover {
+        Cover::SignedOut => signed_out(p, server),
+        Cover::Incompatible => unavailable(p, Reason::Incompatible, server, close.map(Dismiss::CloseTab)),
+    }
 }
 
 /// `SessionStatePanel`'s frame: centred, 24 in from the sides, 168 clear below, 16 up (`h-full px-6 pb-42 -mt-4 ... gap-4`).
@@ -55,16 +66,34 @@ fn heading(p: &Pal, title: String, description: String) -> El {
         .child(text(description).font(BODY).color(p.v1_text_weak).max_w(448.0).wrap().align(rune::Align::Center))
 }
 
-fn close_tab(p: &Pal, tab: &str) -> El {
-    let tab = tab.to_owned();
-    crate::widgets::button(t!("session.error.notFound.closeTab"), ButtonVariant::Neutral).icon(&ic::XMARK_SMALL)
-        .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&tab, tx)).build(&crate::palette::kit(p)).key("session-state-close")
+fn dismiss_button(p: &Pal, dismiss: Dismiss<'_>) -> El {
+    let kit = crate::palette::kit(p);
+    match dismiss {
+        Dismiss::CloseTab(tab) => {
+            let tab = tab.to_owned();
+            crate::widgets::button(t!("session.error.notFound.closeTab"), ButtonVariant::Neutral)
+                .icon(&ic::XMARK_SMALL)
+                .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&tab, tx))
+                .build(&kit)
+                .key("session-state-close")
+        }
+        Dismiss::BackToParent { child, parent } => {
+            let (child, parent) = (child.to_owned(), parent.to_owned());
+            crate::widgets::button(t!("session.child.backToParent"), ButtonVariant::Neutral)
+                .icon(&ic::ARROW_LEFT)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    crate::session_state::return_to_parent(s, &child, &parent, tx);
+                })
+                .build(&kit)
+                .key("session-state-back")
+        }
+    }
 }
 
 /// `ServerUnavailablePanel`: the hexagonal warning in the danger ink, why, an actionable
 /// recovery control ("Sign in / Reload" on SSO/proxy interception or "Reconnect" on unreachable),
-/// and Close tab.
-pub fn unavailable(p: &Pal, reason: Reason, server: &ServerKey, close: Option<&str>) -> El {
+/// and Close tab (or Main session for a child route).
+pub fn unavailable(p: &Pal, reason: Reason, server: &ServerKey, dismiss: Option<Dismiss<'_>>) -> El {
     let name = runtime::label(server);
     let intercepted = reason == Reason::Unreachable && is_server_intercepted(server);
     let (key, title, description) = match reason {
@@ -93,8 +122,8 @@ pub fn unavailable(p: &Pal, reason: Reason, server: &ServerKey, close: Option<&s
             .key("session-state-recover");
         actions.push(btn);
     }
-    if let Some(tab) = close {
-        actions.push(close_tab(p, tab));
+    if let Some(d) = dismiss {
+        actions.push(dismiss_button(p, d));
     }
     if actions.len() == 1 {
         children.extend(actions);
@@ -278,10 +307,10 @@ fn saved_url(key: &ServerKey) -> Option<String> {
     crate::servers::list().into_iter().find(|x| opencode_servers::ServerConn::http_server(&x.url).is_some_and(|c| c.key() == *key)).map(|x| x.url)
 }
 
-/// `SessionNotFoundPanel`: the server's name and the session's id, and Close tab.
-pub fn not_found(p: &Pal, server: &ServerKey, id: &str, close: &str) -> El {
+/// `SessionNotFoundPanel`: the server's name and the session's id, and Close tab (or Main session for a child route).
+pub fn not_found(p: &Pal, server: &ServerKey, id: &str, dismiss: Dismiss<'_>) -> El {
     let ident = col().items_center().gap(4.0).child(text(runtime::label(server)).font(BODY).color(p.text))
         .child(text(id.to_owned()).font(ID).color(p.v1_text_base).fill(p.text.alpha(0.08)).radius(4.0).px(4.0).py(2.0));
     let heading = heading(p, t!("session.error.notFound").to_owned(), t!("session.error.notFound.description").to_owned());
-    frame("session-not-found", vec![heading, ident, close_tab(p, close)])
+    frame("session-not-found", vec![heading, ident, dismiss_button(p, dismiss)])
 }

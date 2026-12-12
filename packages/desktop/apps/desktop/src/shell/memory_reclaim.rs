@@ -387,12 +387,18 @@ pub(crate) fn on_tab_closed(
                 || other_shown.iter().any(|r| r == sid)
         };
         if !kept_here(&id) {
-            let subagents: Vec<String> = s.transcripts.keys()
+            let mut subagents: Vec<String> = s.transcripts.keys()
+                .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
                 .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
                 .cloned()
                 .collect();
+            subagents.sort_unstable();
+            subagents.dedup();
             for sid in std::iter::once(id.clone()).chain(subagents) {
                 crate::restore::clear_boot_preview(s, &active_server, &sid);
+                if Tracked::untracked(&s.services.session_states).get(active_server.as_str(), &sid).is_some() {
+                    s.services.session_states.forget(active_server.as_str(), &sid);
+                }
                 if !other_unreported {
                     s.pages.forget(&sid);
                     if let Some(t) = s.transcript_edits.remove(&mut s.transcripts, &sid) { dropped_transcripts.push(t); }
@@ -425,6 +431,9 @@ pub(crate) fn on_tab_closed(
         && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
     {
         crate::restore::clear_boot_preview(s, server, &id);
+        if Tracked::untracked(&s.services.session_states).get(server.as_str(), &id).is_some() {
+            s.services.session_states.forget(server.as_str(), &id);
+        }
     }
     // Drop server-agnostic per-window slots only for sessions not open under another server key.
     let other_all_shown = if !other_unreported && !dropped_ids.is_empty() {

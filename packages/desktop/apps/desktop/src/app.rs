@@ -637,15 +637,15 @@ impl App {
     /// schedule (`RestEffect::TrimUnused`, zero idle wakeups). Returns `false` (no redraw).
     pub(crate) fn active_trim(s: &mut App, tx: &mut rune::Tx) -> bool { crate::shell::memory_reclaim::active_trim(s, tx) }
 
-    /// `id` and its loaded parents, up to 32 steps.
+    /// `id` and its loaded (or `session_states`-remembered) parents, up to 32 steps.
     pub(crate) fn ancestors<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a str> {
-        std::iter::successors(Some(id), |cur| self.session_untracked(cur)?.parent.as_deref()).take(33)
+        crate::session_state::ancestors_here(self, id)
     }
 
-    /// The first session in `id`'s parent chain (itself included) that isn't loaded, so a
-    /// running subagent can be traced to its tab.
+    /// The first session in `id`'s parent chain (itself included) that isn't loaded or known missing,
+    /// so a running subagent or restored child can be traced to its tab.
     pub(crate) fn missing_ancestor(&self, id: &str) -> Option<String> {
-        self.ancestors(id).take(32).last().filter(|cur| self.session_untracked(cur).is_none()).map(str::to_owned)
+        self.ancestors(id).take(32).find(|cur| self.session_untracked(cur).is_none() && !crate::session_state::is_missing(self, cur)).map(str::to_owned)
     }
 
     pub fn session(&self, id: &str) -> Option<&SessionInfo> { let _ = &*self.sessions; self.session_untracked(id) }

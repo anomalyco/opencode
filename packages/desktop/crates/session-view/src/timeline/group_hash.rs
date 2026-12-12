@@ -608,7 +608,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 3], u64, [u64; 2]);
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 6], u16, u64);
-pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
+pub(super) type SubagentRowStamp = (Option<String>, bool, u64, Option<(u8, Option<i64>, bool)>);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, u64);
 
 #[inline]
@@ -717,19 +717,26 @@ pub(super) fn events_tile_stamp<S: TimelineHost>(
     Some(h.finish())
 }
 
+fn hash_opt_str(v: Option<&str>) -> u64 {
+    v.map_or(0, |s| {
+        let mut h = DefaultHasher::new();
+        s.hash(&mut h);
+        h.finish().max(1)
+    })
+}
+
 pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &Step<'_>) -> SubagentRowStamp {
     let can_open = s.can_open_subagent();
-    if !s.timeline_tiles() {
-        let resolved = can_open
-            .then(|| crate::activity::label::step_event(step))
-            .flatten()
-            .and_then(|e| s.resolve_subagent(session, e.session.as_deref(), e.title.as_deref().unwrap_or("")).map(str::to_owned));
-        return (resolved, can_open, None);
-    }
     let event = crate::activity::label::step_event(step);
-    let resolved = event
-        .as_ref()
-        .and_then(|e| s.resolve_subagent(session, e.session.as_deref(), e.title.as_deref().unwrap_or("")).map(str::to_owned));
+    let resolved = event.as_ref().and_then(|e| s.resolve_subagent(session, e.subagent_target()).map(str::to_owned));
+    if !s.timeline_tiles() {
+        let err = step.tool_ref().and_then(|t| {
+            let e = event.as_ref().filter(|e| e.error.is_none() && e.verb != crate::activity::events::Verb::Stopped)?;
+            let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
+            (e.failed || run.state == crate::subagent_card::State::Failed).then_some(run.error).flatten()
+        });
+        return (can_open.then_some(resolved).flatten(), can_open, hash_opt_str(err.as_deref()), None);
+    }
     if let Some(t) = step.tool_ref() {
         let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
         let waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
@@ -743,14 +750,14 @@ pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &S
             .as_ref()
             .is_some_and(|e| crate::activity::event_row::subagent_timer_live(e, run.state, waiting));
         let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
-        (resolved, can_open, Some((tag, ms, waiting)))
+        (resolved, can_open, hash_opt_str(run.error.as_deref()), Some((tag, ms, waiting)))
     } else {
         let ms = resolved
             .as_deref()
             .map(|c| s.subagent_run(session, "", Some(c), &ToolStatus::Completed))
             .filter(|run| run.state != crate::subagent_card::State::Running)
             .and_then(|run| run.ms);
-        (resolved, can_open, Some((0, ms, false)))
+        (resolved, can_open, 0, Some((0, ms, false)))
     }
 }
 

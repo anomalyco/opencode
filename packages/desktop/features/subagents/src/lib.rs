@@ -286,6 +286,55 @@ pub fn child_of<'a>(host: &'a dyn SubagentsHost, parent: &str, named: Option<&'a
     })
 }
 
+/// Whether `child` is a confirmed child session of `parent`: either via a server-backed
+/// `SessionInfo` (or fixture entry when offline) whose `parent == Some(parent)`, or via an
+/// earlier server-confirmed call or report in `parent`'s own transcript.
+pub fn is_known_child(host: &dyn SubagentsHost, parent: &str, child: &str) -> bool {
+    if let Some(info) = host.session_info(child) {
+        if info.parent.as_deref() != Some(parent) {
+            return false;
+        }
+        if info.created > 0 || info.updated > 0 || host.server_scope().is_empty() {
+            return true;
+        }
+    }
+    let Some(t) = host.transcript(parent) else { return false };
+    t.messages.iter().any(|m| match m {
+        opencode_kit::model::Message::Assistant(a) => a.parts.iter().any(|p| {
+            matches!(p, opencode_kit::model::Part::Tool(tool)
+                if matches!(tool.name.as_str(), "task" | "subagent")
+                    && tool.payload.summary().meta_session_id() == Some(child))
+        }),
+        opencode_kit::model::Message::Note { step, .. } => step.parts.iter().any(|p| {
+            matches!(p, opencode_kit::model::Part::Tool(tool)
+                if matches!(tool.name.as_str(), "task" | "subagent")
+                    && tool.payload.summary().meta_session_id() == Some(child))
+        }),
+        opencode_kit::model::Message::Notice(n) => {
+            matches!(&n.kind, opencode_kit::model::NoticeKind::Finished(f)
+                if f.subagent && f.child.as_deref() == Some(child))
+        }
+        _ => false,
+    })
+}
+
+/// Resolves a timeline subagent event's [`SubagentTarget`](session_view::activity::events::SubagentTarget)
+/// against `host`, refusing to link failed calls to unverified `input.sessionID` values or
+/// sibling title-prefix guesses.
+pub fn resolve_target<'a>(
+    host: &'a dyn SubagentsHost,
+    parent: &str,
+    target: session_view::activity::events::SubagentTarget<'a>,
+) -> Option<&'a str> {
+    use session_view::activity::events::SubagentTarget;
+    match target {
+        SubagentTarget::Confirmed(id) => Some(id),
+        SubagentTarget::Unconfirmed(id) => is_known_child(host, parent, id).then_some(id),
+        SubagentTarget::ByTitle(description) => child_of(host, parent, None, description),
+        SubagentTarget::None => None,
+    }
+}
+
 /// Toggles the activity capsule popover and notifies the host and popover motion system when
 /// open state actually changed.
 pub fn toggle_activity(host: &mut dyn SubagentsHost, tx: &mut Tx) {
