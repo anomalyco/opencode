@@ -160,6 +160,7 @@ async function renderFooter(
     currentAgent?: string
     currentModel?: RunInput["model"]
     currentVariant?: string
+    variants?: string[]
     subagents?: FooterSubagentState
     width?: number
     height?: number
@@ -200,7 +201,7 @@ async function renderFooter(
           currentAgent={() => input.currentAgent ?? "Build"}
           currentAgentID={() => input.currentAgent?.toLowerCase() ?? "build"}
           currentModel={() => input.currentModel}
-          variants={() => []}
+          variants={() => input.variants ?? []}
           currentVariant={() => input.currentVariant}
           state={state}
           view={view}
@@ -612,6 +613,38 @@ test.each([56, 160])("exit confirmation replaces routine footer details at %i co
     app.setState((state) => ({ ...state, exit: 0 }))
     await app.renderOnce()
     expect(app.captureCharFrame()).toBe(initial)
+  } finally {
+    app.cleanup()
+  }
+})
+
+test("clicking the statusline variant opens the variant picker", async () => {
+  const app = await renderFooter({
+    height: 12,
+    providers: [provider()],
+    currentModel: { providerID: "opencode", modelID: "gpt-5" },
+    currentVariant: "high",
+    variants: ["high", "minimal"],
+  })
+  try {
+    await app.renderOnce()
+    const clickStatus = async (needle: string) => {
+      const lines = app.captureCharFrame().split("\n")
+      const row = lines.findIndex((line) => line.includes(needle))
+      expect(row).toBeGreaterThan(-1)
+      await app.mockMouse.click(lines[row]!.indexOf(needle) + 1, row)
+      await app.flush()
+      await app.renderOnce()
+    }
+
+    // The model name is not the variant, so clicking it leaves the composer alone.
+    await clickStatus("GPT-5")
+    expect(app.captureCharFrame()).not.toContain("Select variant")
+
+    await clickStatus("[high]")
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("Select variant")
+    expect(frame).toContain("minimal")
   } finally {
     app.cleanup()
   }

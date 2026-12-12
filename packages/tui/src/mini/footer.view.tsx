@@ -10,7 +10,7 @@
 /** @jsxImportSource @opentui/solid */
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
-import { RGBA, TextBuffer, TextBufferView } from "@opentui/core"
+import { RGBA, TextBuffer, TextBufferView, type MouseEvent, type TextRenderable } from "@opentui/core"
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { OneCellSpinner } from "../component/one-cell-spinner"
 import { WORK_SPINNERS, SEED_LAUNCH, SEED_MONO } from "../ui/one-cell-motion"
@@ -32,7 +32,7 @@ import { promptAppend } from "./prompt.shared"
 import { RunPermissionBody } from "./footer.permission"
 import { RunFormBody } from "./footer.form"
 import { createFormBodyState, type FormBodyState } from "./form.shared"
-import { footerStatuslinePolicy } from "./footer.width"
+import { footerStatuslinePolicy, type FooterStatuslineGroup } from "./footer.width"
 import { Keymap } from "../context/keymap"
 import type { ClipboardService } from "../context/clipboard"
 import { modelInfo } from "./variant.shared"
@@ -523,6 +523,32 @@ export function RunFooterView(props: RunFooterViewProps) {
     props.onRows(promptRows() + (!panel() && !menu() && !inspecting() ? statusRows() : 0) - 1)
   })
 
+  let statusline: TextRenderable | undefined
+
+  // A left click on the model's variant segment opens the variant picker. Only a
+  // one-row statusline maps screen columns onto parts unambiguously, so wrapped
+  // statuslines stay inert.
+  const onStatuslineMouseDown = (event: MouseEvent) => {
+    const node = statusline
+    if (!node || event.button !== 0 || statusRows() !== 1 || props.variants().length === 0) return
+    const column = event.x - node.x
+    if (column < 0) return
+    const separator = props.mono ? " - " : " \u00b7 "
+    let offset = 0
+    for (const [index, section] of statusSections().entries()) {
+      const parts: FooterStatuslineGroup["parts"] =
+        index === 0 ? section.parts : [{ text: separator, tone: "muted" }, ...section.parts]
+      for (const part of parts) {
+        const partWidth = stringWidth(part.text)
+        if (column >= offset && column < offset + partWidth) {
+          if (part.action === "variant") openVariant()
+          return
+        }
+        offset += partWidth
+      }
+    }
+  }
+
   createEffect(() => {
     props.onRequestExit?.(composer.requestExit)
   })
@@ -971,7 +997,17 @@ export function RunFooterView(props: RunFooterViewProps) {
                   </box>
                 </Show>
                 <Show when={statusSections().length > 0}>
-                  <text fg={statusColor()} wrapMode="word" width={statusWidth()} flexShrink={0} height={statusRows()}>
+                  <text
+                    ref={(node) => {
+                      statusline = node
+                    }}
+                    fg={statusColor()}
+                    wrapMode="word"
+                    width={statusWidth()}
+                    flexShrink={0}
+                    height={statusRows()}
+                    onMouseDown={onStatuslineMouseDown}
+                  >
                     <For each={statusSections()}>
                       {(section, index) => (
                         <>
