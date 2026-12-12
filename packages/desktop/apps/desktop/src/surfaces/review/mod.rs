@@ -106,9 +106,11 @@ impl App {
         show(self, sid, tx);
     }
 
-    /// The changes show somewhere: the side region open, or a narrow window's Changes view.
+    /// A review summary or diff surface is active: the side region is open (so the Review tab
+    /// badge, `+` menu, or `Files` git indicators may read summary counts) or a Review diff surface
+    /// (`review:changes`, narrow Changes, or a visible plugin `ui.diffView`) is visible on screen.
     pub fn review_shown(&self) -> bool {
-        self.side_open() || (self.narrow() && self.narrow_view().starts_with("review"))
+        self.side_open() || self.review_surface_visible()
     }
 
     fn builtin_review_visible(&self) -> bool {

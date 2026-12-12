@@ -549,9 +549,8 @@ pub(super) fn summary<H: ReviewHost + 'static>(p: &Pal, m: &ReviewFileMeta, touc
 
 /// Refreshes any `Pending` incremental syntax highlight chunks across open review diffs.
 pub(crate) fn poll_syntax(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if opencode_code_view::step_wasm_slice() {
-        tx.wake_after(std::time::Duration::from_millis(4));
+    if !host.review_surface_visible() {
+        return false;
     }
     let any = host
         .review()
@@ -560,6 +559,10 @@ pub(crate) fn poll_syntax(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         .any(|sr| sr.diffs.has_pending_highlights() || sr.narrow.has_pending_highlights());
     if !any {
         return false;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if opencode_code_view::step_wasm_slice() {
+        tx.wake_after(std::time::Duration::from_millis(4));
     }
     let mut changed_sids = Vec::new();
     for (sid, sr) in &mut host.review_mut().sessions {

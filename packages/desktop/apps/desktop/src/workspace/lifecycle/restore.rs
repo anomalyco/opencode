@@ -67,6 +67,7 @@ impl RestoreHost for App {
         fn storage_is_ready(&self) -> bool = is_ready;
         fn storage_json(&self, namespace: &str, key: &str) -> Option<Value> = json;
         fn storage_set_json(&mut self, namespace: &str, key: &str, value: &Value) = set_json;
+        fn storage_set_json_owned(&mut self, namespace: &str, key: &str, value: Value) = set_json_owned;
         fn storage_delete(&mut self, namespace: &str, key: &str) = delete;
         fn storage_update_json(&mut self, namespace: &str, key: &str, edit: &mut dyn FnMut(&mut Map<String, Value>)) = update;
         fn storage_window_rows(&self, window_id: &str) -> BTreeMap<String, Arc<str>> = window_rows;
@@ -262,6 +263,7 @@ impl RestoreHost for App {
     fn side_stamp_where(&self, pred: &dyn Fn(&str) -> bool) -> Option<(u64, u64)> { Some(self.kernel.slots.untracked(&crate::panels::SIDE).stamp_hash_where(pred)) }
     fn side_stamp(&self) -> u64 { self.kernel.slots.version(&crate::panels::SIDE) }
     fn side_resizing(&self) -> bool { crate::tick::is_resize_dragging(self) }
+    fn persist_frame_busy(&self) -> bool { crate::tick::can_throttle(self) && crate::tick::is_persist_frame_busy() }
     fn take_side_resize_only(&self, is_hot: &dyn Fn(&str) -> bool) -> Option<(u64, u64, bool)> {
         let (bumps, ok) = self.kernel.slots.untracked(&crate::panels::SIDE).take_resize_only(is_hot);
         Some((self.kernel.slots.version(&crate::panels::SIDE), bumps, ok))

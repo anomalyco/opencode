@@ -178,6 +178,11 @@ impl PreviewRouteDebounce {
 pub(crate) const PERSIST_SETTLE_SECS: f64 = 1.0;
 /// Maximum delay from the first unpersisted change during continuous drag, typing, or streaming.
 pub(crate) const PERSIST_MAX_WAIT_SECS: f64 = 2.0;
+/// Short deferral applied when a due flush lands on an actively scrolling/animating or
+/// already-mutated frame so persistence never stacks onto heavy burst redraws.
+pub(crate) const PERSIST_BUSY_DEFER_SECS: f64 = 0.032;
+/// Hard upper bound from `first_dirty` after which a busy-deferred flush runs unconditionally.
+pub(crate) const PERSIST_BUSY_MAX_WAIT_SECS: f64 = 5.0;
 
 /// Explicit debounce state machine for scheduled `restore.persist` version changes.
 /// Stored in a `Cell` on [`Restore`](super::Restore) so tracking dirty windows never bumps the tracked slot.
@@ -189,7 +194,7 @@ pub(crate) enum PersistDebounce {
 }
 
 pub(crate) enum PersistDebounceEvent {
-    Poll { current: RestoreVersions, persisted: Option<RestoreVersions>, deferred_ready: bool, now: f64 },
+    Poll { current: RestoreVersions, persisted: Option<RestoreVersions>, deferred_ready: bool, busy: bool, now: f64 },
     Flushed,
 }
 
@@ -224,16 +229,28 @@ impl PersistDebounce {
                 *self = Self::Pending { seen: current, first_dirty: now, due, wake_armed: due };
                 PersistDebounceEffect::WakeAt(due)
             }
-            (Self::Pending { seen, first_dirty, due, wake_armed }, PersistDebounceEvent::Poll { current, now, .. }) => {
+            (Self::Pending { seen, first_dirty, due, wake_armed }, PersistDebounceEvent::Poll { current, busy, now, .. }) => {
                 let origin = first_dirty.min(now);
                 let next_due = if current == seen && now >= first_dirty {
                     due
                 } else {
-                    (now + PERSIST_SETTLE_SECS).min(origin + PERSIST_MAX_WAIT_SECS)
+                    (now + PERSIST_SETTLE_SECS).min(origin + PERSIST_MAX_WAIT_SECS).max(due)
                 };
                 if now + 1e-6 >= next_due {
-                    *self = Self::Clean;
-                    PersistDebounceEffect::FlushNow
+                    let hard_cap = origin + PERSIST_BUSY_MAX_WAIT_SECS;
+                    if busy && now + 1e-6 < hard_cap {
+                        let defer_due = (now + PERSIST_BUSY_DEFER_SECS).min(hard_cap);
+                        if wake_armed > now + 1e-6 && wake_armed <= defer_due + 1e-6 {
+                            *self = Self::Pending { seen: current, first_dirty: origin, due: defer_due, wake_armed };
+                            PersistDebounceEffect::Skip
+                        } else {
+                            *self = Self::Pending { seen: current, first_dirty: origin, due: defer_due, wake_armed: defer_due };
+                            PersistDebounceEffect::WakeAt(defer_due)
+                        }
+                    } else {
+                        *self = Self::Clean;
+                        PersistDebounceEffect::FlushNow
+                    }
                 } else if wake_armed > now + 1e-6 && wake_armed <= next_due + 1e-6 {
                     *self = Self::Pending { seen: current, first_dirty: origin, due: next_due, wake_armed };
                     PersistDebounceEffect::Skip

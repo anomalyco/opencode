@@ -159,6 +159,8 @@ impl NarrowHost for App {
         }
         if view == "terminal:main" && self.active_session_id() == Some(session_id) {
             self.first_terminal(tx);
+        } else if view.starts_with("review") && self.active_session_id() == Some(session_id) {
+            crate::plugin_host::native::diff::open_review(self, session_id);
         }
     }
 

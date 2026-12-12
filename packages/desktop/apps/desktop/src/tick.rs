@@ -84,6 +84,7 @@ thread_local! {
     static CURRENT_POLL_MODE: Cell<PollMode> = const { Cell::new(PollMode::Full) };
     static CURRENT_INTERACTIVE_FRAME: Cell<bool> = const { Cell::new(false) };
     static CURRENT_SCROLL_OR_DRAG: Cell<bool> = const { Cell::new(false) };
+    static CURRENT_FRAME_CHANGED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// True during a `PollMode::Full` tick or outside `tick::poll`.
@@ -99,6 +100,13 @@ pub(crate) fn is_scroll_or_anim_active() -> bool {
     CURRENT_INTERACTIVE_FRAME.get()
 }
 
+/// True when the current tick is actively scrolling/animating or an earlier scheduler stage
+/// already mutated UI state on this frame (`restore.persist` defers its flush off active frames).
+#[inline]
+pub(crate) fn is_persist_frame_busy() -> bool {
+    CURRENT_INTERACTIVE_FRAME.get() || CURRENT_FRAME_CHANGED.get()
+}
+
 /// True during `PollMode::{Quiet, Drag, SameFrame}` or scroll-inertia runs crossing an `80 ms`
 /// `Full` flush (excludes `TimelineQuiet`'s unbounded running/pending/request/lightbox flags).
 #[cfg(target_arch = "wasm32")]
@@ -107,7 +115,7 @@ pub(crate) fn is_scroll_or_drag_active() -> bool {
     CURRENT_SCROLL_OR_DRAG.get()
 }
 
-struct PollModeGuard(PollMode, bool, bool);
+struct PollModeGuard(PollMode, bool, bool, bool);
 
 impl PollModeGuard {
     #[inline]
@@ -116,6 +124,7 @@ impl PollModeGuard {
             CURRENT_POLL_MODE.replace(mode),
             CURRENT_INTERACTIVE_FRAME.replace(interactive),
             CURRENT_SCROLL_OR_DRAG.replace(scroll_or_drag),
+            CURRENT_FRAME_CHANGED.replace(false),
         )
     }
 }
@@ -125,6 +134,7 @@ impl Drop for PollModeGuard {
         CURRENT_POLL_MODE.set(self.0);
         CURRENT_INTERACTIVE_FRAME.set(self.1);
         CURRENT_SCROLL_OR_DRAG.set(self.2);
+        CURRENT_FRAME_CHANGED.set(self.3);
     }
 }
 
@@ -643,7 +653,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 Some(entry) => batch.run_system(entry, || run(s, now, tx)),
                 None => run(s, now, tx),
             };
-            if changed { active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK; }
+            if changed {
+                active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK;
+                CURRENT_FRAME_CHANGED.set(true);
+            }
             changed
         });
         let perf_changed = run_poll_tail_profiled(&mut batch, s, tx, app_changed);
@@ -655,11 +668,18 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             scheduler.run_all_indexed(s, now, tx, &mut |idx, s, now, tx, run| {
                 if is_skipped(skip_plan.as_ref(), idx, active_skip_mask) { return false; }
                 let changed = run(s, now, tx);
-                if changed { active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK; }
+                if changed {
+                    active_skip_mask &= !QUIET_DYNAMIC_CLEAR_MASK;
+                    CURRENT_FRAME_CHANGED.set(true);
+                }
                 changed
             })
         } else {
-            scheduler.run_all(s, now, tx)
+            scheduler.run_all_indexed(s, now, tx, &mut |_, s, now, tx, run| {
+                let changed = run(s, now, tx);
+                if changed { CURRENT_FRAME_CHANGED.set(true); }
+                changed
+            })
         };
         (app_changed, run_poll_tail(s, tx, app_changed))
     };

@@ -46,7 +46,11 @@ pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
 
 /// Lands the reads in flight; reads again after file events while the changes show.
 pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
-    let mut changed = if opencode_code_view::any_pending_docs() { crate::mobile::poll_syntax(host, tx) } else { false };
+    let mut changed = if host.review_surface_visible() && opencode_code_view::any_pending_docs() {
+        crate::mobile::poll_syntax(host, tx)
+    } else {
+        false
+    };
     if let Some((server_base, dkey, vcs)) = host.review().vcs_fetch.take()
         && apply_fetched_vcs(host, server_base, dkey, vcs)
     {
@@ -90,6 +94,10 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         Refresh::Idle => {
             host.review().wake_due.set(None);
             RefreshEffect::None
+        }
+        Refresh::Waiting(_) if !host.review_surface_visible() => {
+            host.review().wake_due.set(None);
+            host.review_mut().refresh.step(RefreshEvent::Clear)
         }
         Refresh::Waiting(due) if now < due => {
             let (delay, clock) = (due - now, host.clock());
@@ -157,17 +165,24 @@ pub fn show(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) {
 }
 
 /// Records an incoming server event that may invalidate session diffs and schedules a debounced
-/// or immediate refresh when the changes surface is visible.
+/// refresh when a Review diff surface is visible, or an immediate lightweight summary refresh on
+/// step/execution/revert events while the side pane or a Review surface is shown.
 pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     if !matches!(ty, "filesystem.changed" | "session.execution.succeeded" | "session.step.ended" | "session.revert.committed") {
         return false;
     }
-    host.review_mut().revision += 1;
-    if !host.review_shown() || (host.is_live() && !event_matches_active(host, data)) {
+    if host.is_live() && !event_matches_active(host, data) {
         return false;
     }
+    host.review_mut().revision += 1;
     if ty == "filesystem.changed" && host.is_live() {
+        if !host.review_surface_visible() {
+            return false;
+        }
         host.review_mut().refresh.step(RefreshEvent::Debounced(Instant::now()));
+        return false;
+    }
+    if !host.review_shown() {
         return false;
     }
     host.review_mut().refresh.step(RefreshEvent::Immediate) == RefreshEffect::WakeNow
@@ -259,15 +274,22 @@ fn spawn_file_text_fetch(host: &mut dyn ReviewHost, srv: Server, sid: String, pa
     });
 }
 
-/// Re-hydrates a reclaimed or summary-only session (`Load::Loading`, or `Load::Ready` with
-/// `DiffPayloads::SummaryOnly`, when no full diff fetch is in flight and not waiting on server
-/// listing) once Review, narrow Changes, or a mounted `ui.diffView` is visible for `sid`.
+/// Re-hydrates a reclaimed, summary-only, or stale-revision session (when no full diff fetch is
+/// in flight and not waiting on server listing) once Review, narrow Changes, or a mounted
+/// `ui.diffView` is visible for `sid`.
 pub fn rehydrate_if_reclaimed(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx) -> bool {
     let needs = {
         let r = host.review();
         let full_in_flight = r.diff_fetch.is_pending()
             && r.asked.as_ref().is_some_and(|(_, _, _, scope)| *scope == ReviewFetchScope::Full);
-        !full_in_flight && !r.waiting.contains(sid) && r.sessions.get(sid).is_some_and(SessionReview::needs_full_hydration)
+        let idle_refresh = matches!(r.refresh, Refresh::Idle);
+        let rev = r.revision;
+        !full_in_flight
+            && !r.waiting.contains(sid)
+            && r.sessions.get(sid).is_some_and(|sr| {
+                sr.needs_full_hydration()
+                    || (idle_refresh && !sr.satisfies_read(sr.mode, rev, ReviewFetchScope::Full))
+            })
     };
     if !needs || (host.is_live() && host.session_directory(sid).is_none_or(str::is_empty)) {
         return false;

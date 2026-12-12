@@ -347,6 +347,12 @@ pub struct Restore {
     pub(crate) active_draft_key: RefCell<Option<ActiveDraftKey>>,
     /// Order-independent hash of the last open-tab + routed-session ID set used for `side`/`side.rest`.
     pub(crate) hot_side_hash: Cell<Option<u64>>,
+    /// Last observed `(tabs, route)` version pair so opening/closing a tab between debounced
+    /// flushes latches `side_rest_dirty` even if the hot set returns to its previous hash.
+    pub(crate) last_seen_hot_ver: Cell<Option<(u64, u64)>>,
+    /// Set whenever hot-set membership may have changed between debounced flushes, forcing the
+    /// next `sync_side_restore` to re-verify `side.rest`.
+    pub(crate) side_rest_dirty: Cell<bool>,
     /// Last verified 128-bit stamp of `side.rest`'s persisted non-hot sessions + `shared_open`
     /// while hydrated (`None` before first hydrated diff or after invalidation).
     pub(crate) side_rest_stamp: Cell<Option<(u64, u64)>>,
@@ -501,6 +507,8 @@ impl Restore {
         self.full_drafts_ver.set(None);
         *self.active_draft_key.borrow_mut() = None;
         self.hot_side_hash.set(None);
+        self.last_seen_hot_ver.set(None);
+        self.side_rest_dirty.set(false);
         self.side_rest_stamp.set(None);
         self.side_rest_ver.set(None);
         self.side_deferred.set(false);

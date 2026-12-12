@@ -315,6 +315,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Scheduled polls defer `side` / `side.rest` persistence while `true`; forced flushes
     /// (`poll_restore_now`, hide, close, quit) still persist unconditionally.
     fn side_resizing(&self) -> bool { false }
+    /// Whether this frame is actively scrolling/animating or already ran a UI mutation, so
+    /// scheduled `restore.persist` flushes should defer briefly (bounded by a hard cap) off
+    /// active redraw frames.
+    fn persist_frame_busy(&self) -> bool { false }
     /// Returns `(side_version, resize_only_bumps, all_targets_hot)` and resets the accumulated
     /// resize-target tracker so `side.rest` can skip re-hashing non-hot sessions when every
     /// `SideState` write since the last verified baseline was a resize-only write on a hot session.
@@ -333,6 +337,11 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn storage_json(&self, _namespace: &str, _key: &str) -> Option<Value> { None }
     /// Persists a JSON value under `(namespace, key)`.
     fn storage_set_json(&mut self, _namespace: &str, _key: &str, _value: &Value) {}
+    /// Persists an owned JSON value under `(namespace, key)`, allowing hosts to serialize JSON
+    /// off the UI thread without cloning.
+    fn storage_set_json_owned(&mut self, namespace: &str, key: &str, value: Value) {
+        self.storage_set_json(namespace, key, &value);
+    }
     /// Deletes `(namespace, key)` from persistent storage.
     fn storage_delete(&mut self, _namespace: &str, _key: &str) {}
     /// Updates a shared JSON object `(namespace, key)` in place and persists only if changed.

@@ -42,16 +42,22 @@ impl Queued {
         self.frames.iter().rev().find(|(i, _)| i == id).map(|(_, f)| *f).or_else(|| boot.frame(id))
     }
 
-    pub(super) fn apply(self, s: &Storage) {
-        for (name, key, value) in self.state {
+    /// Applies all boot-queued state/doc/frame/preview rows into `s` (only touches `Storage::cache`,
+    /// never re-enters `storage.rs`) so they land atomically before `PHASE` publishes `Ready`/`Early`.
+    pub(super) fn apply_rows(&mut self, s: &Storage) {
+        for (name, key, value) in std::mem::take(&mut self.state) {
             match value { Some(v) => { s.state().set(&name, &key, v); } None => { s.state().delete(&name, &key); } }
         }
-        for (key, value, rev) in self.docs { s.documents().set_rev(&key, value, rev); }
+        for (key, value, rev) in std::mem::take(&mut self.docs) { s.documents().set_rev(&key, value, rev); }
         #[cfg(not(target_arch = "wasm32"))]
-        for (id, frame) in self.frames { s.windows().set_frame(&id, frame); }
+        for (id, frame) in std::mem::take(&mut self.frames) { s.windows().set_frame(&id, frame); }
         #[cfg(not(target_arch = "wasm32"))]
-        for id in self.forgotten { s.windows().forget(&id); }
-        for (server, session, value) in self.previews { s.previews().set(&server, &session, value); }
+        for id in std::mem::take(&mut self.forgotten) { s.windows().forget(&id); }
+        for (server, session, value) in std::mem::take(&mut self.previews) { s.previews().set(&server, &session, value); }
+    }
+
+    /// Runs deferred `with_storage` tasks once `PHASE` has been released.
+    pub(super) fn apply_later(self, s: &Storage) {
         for f in self.later { f(s); }
     }
 }

@@ -339,11 +339,20 @@ impl ReviewPane {
         }) || self.asked_covers(sid, mode, self.revision, scope)
     }
 
-    /// Whether any session needs full diff hydration and no full diff fetch is already in flight.
+    /// Whether any session needs full diff hydration (reclaimed/summary-only) or a stale-revision
+    /// refresh (invalidated while hidden) once a Review diff surface becomes visible.
     pub fn needs_rehydrate_check(&self) -> bool {
         let full_in_flight = self.diff_fetch.is_pending()
             && self.asked.as_ref().is_some_and(|(_, _, _, scope)| *scope == ReviewFetchScope::Full);
-        !full_in_flight && self.sessions.values().any(SessionReview::needs_full_hydration)
+        if full_in_flight {
+            return false;
+        }
+        let idle_refresh = matches!(self.refresh, Refresh::Idle);
+        let rev = self.revision;
+        self.sessions.values().any(|sr| {
+            sr.needs_full_hydration()
+                || (idle_refresh && !sr.satisfies_read(sr.mode, rev, ReviewFetchScope::Full))
+        })
     }
 
     /// Session `sid`'s changes were wanted before the server listed it: what was said about it

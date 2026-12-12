@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 pub use self::drafts::{draft_document_of, draft_documents, draft_tab_key};
 use self::drafts::{drafts_now, sync_active_draft, sync_all_drafts, sync_all_drafts_stamped};
 pub(crate) use self::side::hot_side_hash;
-use self::side::{clear_side_rest_cache, side_rest_json, sync_side_restore};
+use self::side::{clear_side_rest_cache, note_hot_versions, side_rest_json, sync_side_restore};
 use crate::state::{
     Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
     RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str, digest_value,
@@ -224,7 +224,7 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
 fn save_window_if_changed(host: &mut dyn RestoreHost, key: &'static str, value: Value) {
     let digest = digest_value(&value);
     if host.restore().written.borrow().keys.get(key) != Some(&digest) {
-        doc::save_window_key(host, key, &value);
+        doc::save_window_key_owned(host, key, value);
         host.restore().written.borrow_mut().keys.insert(key, digest);
     }
 }
@@ -262,7 +262,7 @@ fn save_global_if_changed(host: &mut dyn RestoreHost, key: &'static str, value: 
                 }
             });
         }
-        _ => host.storage_set_json(GLOBAL, key, &value),
+        _ => host.storage_set_json_owned(GLOBAL, key, value),
     }
     host.restore().written.borrow_mut().keys.insert(key, digest);
 }
@@ -369,6 +369,7 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
     r.versions.set(after);
     r.full_drafts_ver.set(after.map(full_drafts_key));
     r.last_seen_route.set(after.map(|a| a.route));
+    r.last_seen_hot_ver.set(after.map(|a| (a.tabs, a.route)));
     RouteDraftDebounce::reset(&r.route_draft_debounce);
 }
 
@@ -468,6 +469,7 @@ fn poll_restore_debounced_with(
         mark_debounce_flushed(r);
         return Some(v);
     }
+    note_hot_versions(host, v);
     let mut persisted = host.restore().versions.get();
     if !polled_blobs && persisted.is_none_or(|p| p.attach != v.attach || p.restore != v.restore) {
         draft_doc::poll_draft_files(host);
@@ -479,6 +481,7 @@ fn poll_restore_debounced_with(
         current: v,
         persisted,
         deferred_ready,
+        busy: host.persist_frame_busy(),
         now,
     };
     match step_cell(&host.restore().debounce, event, PersistDebounce::step) {

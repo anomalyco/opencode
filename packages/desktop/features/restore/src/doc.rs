@@ -68,6 +68,20 @@ pub fn save_window_key(host: &mut dyn RestoreHost, key: &str, value: &Value) {
     }
 }
 
+/// Owned variant of [`save_window_key`] that hands `value` directly to
+/// [`RestoreHost::storage_set_json_owned`] so hosts can serialize JSON off the UI thread.
+pub fn save_window_key_owned(host: &mut dyn RestoreHost, key: &str, value: Value) {
+    let window_id = host.window_id();
+    if window_id.is_empty() {
+        return;
+    }
+    let ns = opencode_storage::window_namespace(window_id);
+    match value {
+        Value::Null => host.storage_delete(&ns, key),
+        v => host.storage_set_json_owned(&ns, key, v),
+    }
+}
+
 /// Sets (`Some`) or removes (`None`) tab `key`'s draft in window `host`.
 pub fn save_window_draft(host: &mut dyn RestoreHost, key: &TabKey, draft: Option<String>) {
     let window_id = host.window_id();

@@ -101,12 +101,31 @@ pub(super) fn side_rest_json(host: &dyn RestoreHost, is_rest: &dyn Fn(&str) -> b
 pub(super) fn clear_side_rest_cache(r: &crate::Restore) {
     r.side_rest_stamp.set(None);
     r.side_rest_ver.set(None);
+    r.side_rest_dirty.set(false);
+}
+
+/// Latches `side_rest_dirty` whenever `tabs` mutates or `route` leaves the last persisted hot set
+/// between debounced flushes, so a session entering and leaving the hot set before
+/// `PersistDebounce` flushes can never skip `side_stamp_where(&is_rest)`.
+pub(super) fn note_hot_versions(host: &dyn RestoreHost, v: RestoreVersions) {
+    let r = host.restore();
+    let cur = (v.tabs, v.route);
+    let Some((prev_tabs, prev_route)) = r.last_seen_hot_ver.replace(Some(cur)) else { return };
+    if prev_tabs != v.tabs {
+        r.side_rest_dirty.set(true);
+    } else if prev_route != v.route && !r.side_rest_dirty.get() {
+        let (tabs, route) = (host.tabs(), host.route());
+        if r.hot_side_hash.get() != Some(hot_side_hash(&tabs, &route)) {
+            r.side_rest_dirty.set(true);
+        }
+    }
 }
 
 pub(super) fn sync_side_restore(host: &mut dyn RestoreHost, prev: Option<RestoreVersions>, v: RestoreVersions, deferred: bool, now: bool) {
     let side_or_hydration = prev.is_none_or(|p| p.side != v.side || p.hydrated != v.hydrated);
     let hot_inputs_changed = prev.is_none_or(|p| p.tabs != v.tabs || p.route != v.route);
-    if !deferred && !side_or_hydration && !hot_inputs_changed { return; }
+    let rest_dirty = host.restore().side_rest_dirty.get();
+    if !deferred && !side_or_hydration && !hot_inputs_changed && !rest_dirty { return; }
     if !now && host.side_resizing() {
         let r = host.restore();
         r.side_deferred.set(true);
@@ -117,7 +136,7 @@ pub(super) fn sync_side_restore(host: &mut dyn RestoreHost, prev: Option<Restore
     let ids = hot_side_ids(&tabs, &route);
     let hash = hash_hot_ids(&ids);
     let hot_changed = host.restore().hot_side_hash.get() != Some(hash);
-    if deferred || side_or_hydration || hot_changed {
+    if deferred || side_or_hydration || hot_changed || rest_dirty {
         let is_hot = |k: &str| ids.binary_search(&k).is_ok();
         let side = host.side_json_where(&is_hot);
         save_window_if_changed(host, "side", side);
@@ -126,12 +145,16 @@ pub(super) fn sync_side_restore(host: &mut dyn RestoreHost, prev: Option<Restore
             let newly_hydrated = prev.is_none_or(|p| !p.hydrated);
             let snap = host.take_side_resize_only(&is_hot);
             let r = host.restore();
-            let resize_only_ok = !newly_hydrated && !hot_changed && r.side_rest_stamp.get().is_some()
-                && snap.zip(r.side_rest_ver.get()).is_some_and(|((cv, cb, all_hot), (pv, pb))| {
-                    all_hot && cv.checked_sub(pv).is_some_and(|dv| cb.checked_sub(pb) == Some(dv))
-                });
+            // Mutating an already-hot session's side panel cannot change `side.rest`; only
+            // forced flushes, hydration, hot-set membership changes (including between debounces),
+            // or an invalidated baseline can alter it.
+            let skip_rest = !now
+                && !newly_hydrated
+                && !hot_changed
+                && !r.side_rest_dirty.get()
+                && r.side_rest_stamp.get().is_some();
             let ver = snap.map(|(cv, cb, _)| (cv, cb));
-            if resize_only_ok {
+            if skip_rest {
                 if ver.is_some() { r.side_rest_ver.set(ver); }
             } else {
                 // `side_stamp_where(&is_rest)` filters `sessions` by `!is_hot(k)`, so any session
@@ -143,7 +166,9 @@ pub(super) fn sync_side_restore(host: &mut dyn RestoreHost, prev: Option<Restore
                     save_window_if_changed(host, "side.rest", side_rest);
                     host.restore().side_rest_stamp.set(rest_stamp);
                 }
-                host.restore().side_rest_ver.set(rest_stamp.and(ver));
+                let r = host.restore();
+                r.side_rest_ver.set(rest_stamp.and(ver));
+                r.side_rest_dirty.set(false);
             }
         } else {
             clear_side_rest_cache(host.restore());
