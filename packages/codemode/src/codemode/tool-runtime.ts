@@ -1032,8 +1032,8 @@ export const globals = <R>(
 
 /**
  * A tool argument as JSON, as `JSON.stringify` would give it, with a few departures so a mistake is not a silent `{}`:
- * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and a
- * Uint8Array asks to be encoded as text first. A `__proto__` key is dropped.
+ * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and
+ * typed arrays ask to be encoded first. A `__proto__` key is dropped.
  */
 const toJson = (value: unknown): Json | undefined => {
   if (value === undefined || typeof value === "function") return undefined
@@ -1048,6 +1048,14 @@ const toJson = (value: unknown): Json | undefined => {
     throw new HostFailure(
       "InvalidDataValue",
       "A Uint8Array cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(bytes)` or `bytes.toBase64()`.",
+    )
+  }
+  if (ArrayBuffer.isView(value)) {
+    const kind = value.constructor.name || "TypedArray"
+    const article = /^[AEIO]/.test(kind) ? "An" : "A"
+    throw new HostFailure(
+      "InvalidDataValue",
+      `${article} ${kind} cannot cross to a tool; pass plain values instead, e.g. \`Array.from(values)\`.`,
     )
   }
   const items = Array.isArray(value) ? value : value instanceof Set ? [...value] : undefined
