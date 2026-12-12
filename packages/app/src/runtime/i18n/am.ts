@@ -1071,7 +1071,7 @@ export const dict = {
   "session.goLimit.title": "የGo አጠቃቀም ገደብ ላይ ደርሷል።",
   "session.goLimit.titleNamed": "የGo {{name}} አጠቃቀም ገደብ ላይ ደርሷል።",
   "session.goLimit.reset": "በ{{time}} ዳግም ይጀምራል።",
-  "session.goLimit.extraUsage": "ተጨማሪ አጠቃቀምን አብራ",
+  "session.goLimit.extraUsage": "Use balanceን አብራ",
   "session.goLimit.switchFree": "ወደ ነፃ ሞዴል ቀይር",
   "session.goLimit.titleWindow": "{{product}} ዕቅድ የ{{name}} አጠቃቀም ገደብ ላይ ደርሷል።",
   "session.goLimit.window.fiveHour": "የ5 ሰዓት",

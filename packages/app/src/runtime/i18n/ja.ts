@@ -1136,7 +1136,7 @@ export const dict = {
   "session.goLimit.title": "Goの利用上限に達しました。",
   "session.goLimit.titleNamed": "Go {{name}}の利用上限に達しました。",
   "session.goLimit.reset": "{{time}}にリセットされます。",
-  "session.goLimit.extraUsage": "追加使用量を有効にする",
+  "session.goLimit.extraUsage": "Use balance を有効にする",
   "session.goLimit.switchFree": "無料モデルに切り替え",
   "session.goLimit.titleWindow": "{{product}} {{name}}の利用上限に達しました。",
   "session.goLimit.window.fiveHour": "5時間",

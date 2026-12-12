@@ -1119,7 +1119,7 @@ export const dict = {
   "session.goLimit.title": "به سقف مصرف Go رسیدید.",
   "session.goLimit.titleNamed": "به سقف مصرف ⁨{{name}}⁩ در Go رسیدید.",
   "session.goLimit.reset": "در ⁨{{time}}⁩ بازنشانی می‌شود.",
-  "session.goLimit.extraUsage": "فعال کردن مصرف اضافی",
+  "session.goLimit.extraUsage": "فعال کردن Use balance",
   "session.goLimit.switchFree": "رفتن به یک مدل رایگان",
   "session.goLimit.titleWindow": "به سقف مصرف ⁨{{name}}⁩ در {{product}} رسیدید.",
   "session.goLimit.window.fiveHour": "۵ ساعته",

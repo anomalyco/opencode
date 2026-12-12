@@ -1107,7 +1107,7 @@ export const dict = {
   "session.goLimit.title": "ຮອດຂີດຈຳກັດການນຳໃຊ້ Go ແລ້ວ.",
   "session.goLimit.titleNamed": "ຮອດຂີດຈຳກັດການນຳໃຊ້ Go {{name}} ແລ້ວ.",
   "session.goLimit.reset": "ຈະຣີເຊັດເວລາ {{time}}.",
-  "session.goLimit.extraUsage": "ເປີດການນຳໃຊ້ເພີ່ມເຕີມ",
+  "session.goLimit.extraUsage": "ເປີດ Use balance",
   "session.goLimit.switchFree": "ປ່ຽນເປັນຕົວແບບຟຣີ",
   "session.goLimit.titleWindow": "ຮອດຂີດຈຳກັດການນຳໃຊ້ {{product}} {{name}} ແລ້ວ.",
   "session.goLimit.window.fiveHour": "5 ຊົ່ວໂມງ",

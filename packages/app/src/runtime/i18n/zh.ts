@@ -1135,7 +1135,7 @@ export const dict = {
   "session.goLimit.title": "已达到 Go 用量上限。",
   "session.goLimit.titleNamed": "已达到 Go {{name}} 用量上限。",
   "session.goLimit.reset": "将于 {{time}} 重置。",
-  "session.goLimit.extraUsage": "开启额外用量",
+  "session.goLimit.extraUsage": "开启 Use balance",
   "session.goLimit.switchFree": "切换到免费模型",
   "session.goLimit.titleWindow": "已达到 {{product}} {{name}} 用量上限。",
   "session.goLimit.window.fiveHour": "5 小时",

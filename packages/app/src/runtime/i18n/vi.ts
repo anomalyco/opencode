@@ -1130,7 +1130,7 @@ export const dict = {
   "session.goLimit.title": "Đã đạt giới hạn sử dụng Go.",
   "session.goLimit.titleNamed": "Đã đạt giới hạn sử dụng Go {{name}}.",
   "session.goLimit.reset": "Giới hạn sẽ đặt lại lúc {{time}}.",
-  "session.goLimit.extraUsage": "Bật Mức sử dụng bổ sung",
+  "session.goLimit.extraUsage": "Bật Use balance",
   "session.goLimit.switchFree": "Chuyển sang mô hình miễn phí",
   "session.goLimit.titleWindow": "Đã đạt giới hạn sử dụng {{product}} {{name}}.",
   "session.goLimit.window.fiveHour": "5 giờ",

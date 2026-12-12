@@ -1174,7 +1174,7 @@ export const dict = {
   "session.goLimit.title": "Limite d’utilisation de Go atteinte.",
   "session.goLimit.titleNamed": "Limite d’utilisation {{name}} de Go atteinte.",
   "session.goLimit.reset": "Elle se réinitialise à {{time}}.",
-  "session.goLimit.extraUsage": "Activer l’utilisation supplémentaire",
+  "session.goLimit.extraUsage": "Activer Use balance",
   "session.goLimit.switchFree": "Passer à un modèle gratuit",
   "session.goLimit.titleWindow": "Limite d’utilisation {{name}} de {{product}} atteinte.",
   "session.goLimit.window.fiveHour": "sur 5 heures",

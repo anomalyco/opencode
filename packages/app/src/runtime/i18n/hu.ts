@@ -1127,7 +1127,7 @@ export const dict = {
   "session.goLimit.title": "Elérte a Go használati korlátját.",
   "session.goLimit.titleNamed": "Elérte a Go {{name}} használati korlátját.",
   "session.goLimit.reset": "Visszaállás: {{time}}.",
-  "session.goLimit.extraUsage": "Extra használat bekapcsolása",
+  "session.goLimit.extraUsage": "Use balance bekapcsolása",
   "session.goLimit.switchFree": "Váltás ingyenes modellre",
   "session.goLimit.titleWindow": "Elérte a {{product}} {{name}} használati korlátját.",
   "session.goLimit.window.fiveHour": "5 órás",

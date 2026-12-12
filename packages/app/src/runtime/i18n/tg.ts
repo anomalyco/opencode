@@ -1140,7 +1140,7 @@ export const dict = {
   "session.goLimit.title": "Ба ҳадди истифодаи Go расидед.",
   "session.goLimit.titleNamed": "Ба ҳадди истифодаи Go {{name}} расидед.",
   "session.goLimit.reset": "Он соати {{time}} барқарор мешавад.",
-  "session.goLimit.extraUsage": "Фаъол кардани истифодаи иловагӣ",
+  "session.goLimit.extraUsage": "Фаъол кардани Use balance",
   "session.goLimit.switchFree": "Гузариш ба модели ройгон",
   "session.goLimit.titleWindow": "Ба ҳадди истифодаи {{product}} {{name}} расидед.",
   "session.goLimit.window.fiveHour": "5-соата",

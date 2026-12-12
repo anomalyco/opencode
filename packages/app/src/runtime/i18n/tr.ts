@@ -1200,7 +1200,7 @@ export const dict = {
   "session.goLimit.title": "Go kullanım sınırına ulaşıldı.",
   "session.goLimit.titleNamed": "Go {{name}} kullanım sınırına ulaşıldı.",
   "session.goLimit.reset": "{{time}} itibarıyla sıfırlanır.",
-  "session.goLimit.extraUsage": "Ek Kullanımı aç",
+  "session.goLimit.extraUsage": "Use balance özelliğini aç",
   "session.goLimit.switchFree": "Ücretsiz bir modele geç",
   "session.goLimit.titleWindow": "{{product}} {{name}} kullanım sınırına ulaşıldı.",
   "session.goLimit.window.fiveHour": "5 saatlik",

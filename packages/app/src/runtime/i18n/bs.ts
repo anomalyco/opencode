@@ -1200,7 +1200,7 @@ export const dict = {
   "session.goLimit.title": "Dostignut limit potrošnje za Go.",
   "session.goLimit.titleNamed": "Dostignut limit potrošnje za Go {{name}}.",
   "session.goLimit.reset": "Resetuje se u {{time}}.",
-  "session.goLimit.extraUsage": "Uključi dodatnu potrošnju",
+  "session.goLimit.extraUsage": "Uključi Use balance",
   "session.goLimit.switchFree": "Prebaci na besplatni model",
   "session.goLimit.titleWindow": "Dostignut limit potrošnje za {{product}} {{name}}.",
   "session.goLimit.window.fiveHour": "5-satni",

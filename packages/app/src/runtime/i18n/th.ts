@@ -1159,7 +1159,7 @@ export const dict = {
   "session.goLimit.title": "ถึงขีดจำกัดการใช้งาน Go แล้ว",
   "session.goLimit.titleNamed": "ถึงขีดจำกัดการใช้งาน Go {{name}} แล้ว",
   "session.goLimit.reset": "จะรีเซ็ตเวลา {{time}}",
-  "session.goLimit.extraUsage": "เปิดการใช้งานเพิ่มเติม",
+  "session.goLimit.extraUsage": "เปิด Use balance",
   "session.goLimit.switchFree": "เปลี่ยนไปใช้โมเดลฟรี",
   "session.goLimit.titleWindow": "ถึงขีดจำกัดการใช้งาน {{product}} {{name}} แล้ว",
   "session.goLimit.window.fiveHour": "5 ชั่วโมง",

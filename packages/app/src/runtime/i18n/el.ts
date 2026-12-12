@@ -1154,7 +1154,7 @@ export const dict = {
   "session.goLimit.title": "Συμπληρώθηκε το όριο χρήσης του Go.",
   "session.goLimit.titleNamed": "Συμπληρώθηκε το όριο χρήσης Go {{name}}.",
   "session.goLimit.reset": "Επαναφέρεται στις {{time}}.",
-  "session.goLimit.extraUsage": "Ενεργοποίηση επιπλέον χρήσης",
+  "session.goLimit.extraUsage": "Ενεργοποίηση Use balance",
   "session.goLimit.switchFree": "Αλλαγή σε δωρεάν μοντέλο",
   "session.goLimit.titleWindow": "Συμπληρώθηκε το όριο χρήσης {{product}} {{name}}.",
   "session.goLimit.window.fiveHour": "5 ωρών",

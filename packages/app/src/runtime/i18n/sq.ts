@@ -1129,7 +1129,7 @@ export const dict = {
   "session.goLimit.title": "U arrit kufiri i përdorimit të Go.",
   "session.goLimit.titleNamed": "U arrit kufiri {{name}} i përdorimit të Go.",
   "session.goLimit.reset": "Rivendoset më {{time}}.",
-  "session.goLimit.extraUsage": "Aktivizo përdorimin shtesë",
+  "session.goLimit.extraUsage": "Aktivizo Use balance",
   "session.goLimit.switchFree": "Kalo te një model falas",
   "session.goLimit.titleWindow": "U arrit kufiri {{name}} i përdorimit të {{product}}.",
   "session.goLimit.window.fiveHour": "5-orësh",

@@ -1146,7 +1146,7 @@ export const dict = {
   "session.goLimit.title": "Pasiektas Go naudojimo limitas.",
   "session.goLimit.titleNamed": "Pasiektas Go {{name}} naudojimo limitas.",
   "session.goLimit.reset": "Jis atsinaujins {{time}}.",
-  "session.goLimit.extraUsage": "Įjungti papildomą naudojimą",
+  "session.goLimit.extraUsage": "Įjungti Use balance",
   "session.goLimit.switchFree": "Perjungti į nemokamą modelį",
   "session.goLimit.titleWindow": "Pasiektas {{product}} {{name}} naudojimo limitas.",
   "session.goLimit.window.fiveHour": "5 valandų",

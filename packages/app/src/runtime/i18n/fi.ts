@@ -1124,7 +1124,7 @@ export const dict = {
   "session.goLimit.title": "Go-käyttöraja saavutettu.",
   "session.goLimit.titleNamed": "Go-käyttöraja ({{name}}) saavutettu.",
   "session.goLimit.reset": "Se nollautuu {{time}}.",
-  "session.goLimit.extraUsage": "Ota lisäkäyttö käyttöön",
+  "session.goLimit.extraUsage": "Ota Use balance käyttöön",
   "session.goLimit.switchFree": "Vaihda ilmaiseen malliin",
   "session.goLimit.titleWindow": "Käyttöraja saavutettu: {{product}} ({{name}}).",
   "session.goLimit.window.fiveHour": "5 tunnin",

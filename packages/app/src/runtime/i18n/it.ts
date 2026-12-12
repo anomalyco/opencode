@@ -1152,7 +1152,7 @@ export const dict = {
   "session.goLimit.title": "Limite di utilizzo di Go raggiunto.",
   "session.goLimit.titleNamed": "Limite di utilizzo {{name}} di Go raggiunto.",
   "session.goLimit.reset": "Si azzera alle {{time}}.",
-  "session.goLimit.extraUsage": "Attiva Utilizzo extra",
+  "session.goLimit.extraUsage": "Attiva Use balance",
   "session.goLimit.switchFree": "Passa a un modello gratuito",
   "session.goLimit.titleWindow": "Limite di utilizzo {{name}} di {{product}} raggiunto.",
   "session.goLimit.window.fiveHour": "di 5 ore",

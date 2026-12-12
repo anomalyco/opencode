@@ -1126,7 +1126,7 @@ export const dict = {
   "session.goLimit.title": "Go-ს გამოყენების ლიმიტი ამოიწურა.",
   "session.goLimit.titleNamed": "Go {{name}}-ის გამოყენების ლიმიტი ამოიწურა.",
   "session.goLimit.reset": "განახლდება {{time}}-ზე.",
-  "session.goLimit.extraUsage": "დამატებითი გამოყენების ჩართვა",
+  "session.goLimit.extraUsage": "Use balance-ის ჩართვა",
   "session.goLimit.switchFree": "უფასო მოდელზე გადართვა",
   "session.goLimit.titleWindow": "{{product}} {{name}}-ის გამოყენების ლიმიტი ამოიწურა.",
   "session.goLimit.window.fiveHour": "5-საათიანი",

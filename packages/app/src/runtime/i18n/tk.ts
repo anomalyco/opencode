@@ -1119,7 +1119,7 @@ export const dict = {
   "session.goLimit.title": "Go ulanyş limitine ýetildi.",
   "session.goLimit.titleNamed": "Go {{name}} ulanyş limitine ýetildi.",
   "session.goLimit.reset": "Ol {{time}} täzelenýär.",
-  "session.goLimit.extraUsage": "Goşmaça ulanyşy açyň",
+  "session.goLimit.extraUsage": "Use balance-y aç",
   "session.goLimit.switchFree": "Mugt modele geçiň",
   "session.goLimit.titleWindow": "{{product}} {{name}} ulanyş limitine ýetildi.",
   "session.goLimit.window.fiveHour": "5 sagatlyk",

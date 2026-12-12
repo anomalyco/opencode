@@ -1119,7 +1119,7 @@ export const dict = {
   "session.goLimit.title": "Nýtslumarkið hjá Go er nátt.",
   "session.goLimit.titleNamed": "Nýtslumarkið hjá Go {{name}} er nátt.",
   "session.goLimit.reset": "Tað verður nullstillað kl. {{time}}.",
-  "session.goLimit.extraUsage": "Tendra eyka nýtslu",
+  "session.goLimit.extraUsage": "Tendra Use balance",
   "session.goLimit.switchFree": "Skift til eitt ókeypis modell",
   "session.goLimit.titleWindow": "Nýtslumarkið hjá {{product}} {{name}} er nátt.",
   "session.goLimit.window.fiveHour": "5 tíma",

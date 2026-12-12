@@ -1108,7 +1108,7 @@ export const dict = {
   "session.goLimit.title": "Notkunarhámarki Go náð.",
   "session.goLimit.titleNamed": "Notkunarhámarki Go {{name}} náð.",
   "session.goLimit.reset": "Það endurstillist {{time}}.",
-  "session.goLimit.extraUsage": "Kveikja á aukanotkun",
+  "session.goLimit.extraUsage": "Kveikja á Use balance",
   "session.goLimit.switchFree": "Skipta yfir í ókeypis líkan",
   "session.goLimit.titleWindow": "Notkunarhámarki {{product}} {{name}} náð.",
   "session.goLimit.window.fiveHour": "5 klukkustunda",

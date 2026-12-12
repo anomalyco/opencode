@@ -1112,7 +1112,7 @@ export const dict = {
   "session.goLimit.title": "Go kasutuslimiit on täis.",
   "session.goLimit.titleNamed": "Go {{name}} kasutuslimiit on täis.",
   "session.goLimit.reset": "See lähtestub kell {{time}}.",
-  "session.goLimit.extraUsage": "Lülita sisse lisakasutus",
+  "session.goLimit.extraUsage": "Lülita Use balance sisse",
   "session.goLimit.switchFree": "Vaheta tasuta mudelile",
   "session.goLimit.titleWindow": "{{product}} {{name}} kasutuslimiit on täis.",
   "session.goLimit.window.fiveHour": "5 tunni",

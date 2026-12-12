@@ -1126,7 +1126,7 @@ export const dict = {
   "session.goLimit.title": "Had penggunaan Go dicapai.",
   "session.goLimit.titleNamed": "Had penggunaan Go {{name}} dicapai.",
   "session.goLimit.reset": "Ia ditetapkan semula pada {{time}}.",
-  "session.goLimit.extraUsage": "Hidupkan Penggunaan Tambahan",
+  "session.goLimit.extraUsage": "Hidupkan Use balance",
   "session.goLimit.switchFree": "Tukar ke model percuma",
   "session.goLimit.titleWindow": "Had penggunaan {{product}} {{name}} dicapai.",
   "session.goLimit.window.fiveHour": "5 jam",

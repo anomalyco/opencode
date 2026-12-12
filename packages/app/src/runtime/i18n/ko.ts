@@ -1121,7 +1121,7 @@ export const dict = {
   "session.goLimit.title": "Go 사용 한도에 도달했습니다.",
   "session.goLimit.titleNamed": "Go {{name}} 사용 한도에 도달했습니다.",
   "session.goLimit.reset": "{{time}}에 초기화됩니다.",
-  "session.goLimit.extraUsage": "추가 사용량 켜기",
+  "session.goLimit.extraUsage": "Use balance 켜기",
   "session.goLimit.switchFree": "무료 모델로 전환",
   "session.goLimit.titleWindow": "{{product}} {{name}} 사용 한도에 도달했습니다.",
   "session.goLimit.window.fiveHour": "5시간",

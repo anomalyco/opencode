@@ -1132,7 +1132,7 @@ export const dict = {
   "session.goLimit.title": "Go دی ورتوں دی حد پوری ہو گئی۔",
   "session.goLimit.titleNamed": "Go ⁨{{name}}⁩ دی ورتوں دی حد پوری ہو گئی۔",
   "session.goLimit.reset": "ایہہ ⁨{{time}}⁩ تے ری سیٹ ہووے گی۔",
-  "session.goLimit.extraUsage": "اضافی ورتوں چالو کرو",
+  "session.goLimit.extraUsage": "Use balance چالو کرو",
   "session.goLimit.switchFree": "مفت ماڈل تے سوئچ کرو",
   "session.goLimit.titleWindow": "{{product}} ⁨{{name}}⁩ دی ورتوں دی حد پوری ہو گئی۔",
   "session.goLimit.window.fiveHour": "۵ گھنٹے دی",

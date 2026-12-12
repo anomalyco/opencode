@@ -1134,7 +1134,7 @@ export const dict = {
   "session.goLimit.title": "Go-ийн хэрэглээний хязгаарт хүрлээ.",
   "session.goLimit.titleNamed": "Go {{name}} хэрэглээний хязгаарт хүрлээ.",
   "session.goLimit.reset": "{{time}}-д шинэчлэгдэнэ.",
-  "session.goLimit.extraUsage": "Нэмэлт хэрэглээг асаах",
+  "session.goLimit.extraUsage": "Use balance-г асаах",
   "session.goLimit.switchFree": "Үнэгүй загвар руу шилжих",
   "session.goLimit.titleWindow": "{{product}} {{name}} хэрэглээний хязгаарт хүрлээ.",
   "session.goLimit.window.fiveHour": "5 цагийн",
