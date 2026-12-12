@@ -963,8 +963,11 @@ impl Transcript {
         tui.data.read(|state| state.transcript(&session)?.key(&anchor.message)).map(|key| anchor.row.with(key))
     }
 
-    pub fn row_y(&self, tui: &Tui, anchor: &ScrollAnchor) -> Option<f64> {
-        self.0.row_y(&self.row(tui, anchor)?)
+    /// The view's top that puts `anchor` back.
+    pub fn anchor_top(&self, tui: &Tui, anchor: &ScrollAnchor) -> Option<f64> {
+        let row = self.row(tui, anchor)?;
+        let screen_y = if self.0.folded_over(&row, anchor.screen_y) { 0.0 } else { anchor.screen_y };
+        Some(self.0.row_y(&row)? - screen_y)
     }
 
     /// Mounts [`BACKFILL_CHUNK`] rows on each side of the anchor's row (`restoreScrollPosition`). Returns whether
@@ -1193,7 +1196,9 @@ impl Inner {
         let ending = last.is_some_and(|spec| spec.key() == row);
         let (_, top) = self.scroll.scroll_position();
         let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
-        let followed = ending && top >= bottom.floor() && model.at_end() && !model.navigating;
+        // Navigation that needs no slack, as Find's, can end there too. Nothing then shows below the folded line.
+        let lowest = self.row_y(&row).is_some_and(|y| y + 1.0 >= top + f64::from(self.scroll.rect().height));
+        let followed = ending && top >= bottom.floor() && model.at_end() && (lowest || !model.navigating);
         if followed && matches!(row, RowKey::Group(_)) {
             return;
         }
@@ -1302,6 +1307,13 @@ impl Inner {
     fn row_y(&self, key: &RowKey) -> Option<f64> {
         let rect = self.rows.borrow().get(key)?.wrapper.rect();
         (rect.height > 0.0).then(|| rect.screen_y - self.scroll.content_view().rect().screen_y)
+    }
+
+    /// Whether a view with `row`'s top at `screen_y` was inside a summary that folded since: only the line and the gap
+    /// after it are left.
+    fn folded_over(&self, row: &RowKey, screen_y: f64) -> bool {
+        let rows = self.rows.borrow();
+        screen_y < -1.0 && matches!(rows.get(row).map(|row| &row.body), Some(Body::Compaction(view)) if view.folded())
     }
 
     /// Scrolls by what the rows mounted above added to the content, now `height` tall (`pinAbove`).
@@ -1449,7 +1461,11 @@ impl Inner {
                 inner.register(tui);
             }
             if groups || before != view {
+                let anchor = inner.anchor();
                 inner.render(tui, |_| true);
+                if let Some((row, _)) = anchor.filter(|(row, y)| inner.folded_over(row, *y)) {
+                    inner.stop_following(tui, Some(row));
+                }
             }
         }));
         self.hooks.borrow_mut().settings = Some(settings);

@@ -137,10 +137,7 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
-            // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
-            if inner.transcript.at_end() {
-                return;
-            }
+            // A verbosity that folds more can leave the rows shorter than the view, or move the view.
             after_layout(
                 &tui.app,
                 bind!(inner.this, |inner| {
@@ -578,11 +575,10 @@ impl Inner {
             &tui.app,
             bind!(self.this, |inner| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                let Some(y) = inner.transcript.row_y(&tui, &anchor) else {
+                let Some(target) = inner.transcript.anchor_top(&tui, &anchor) else {
                     inner.restored.set(true);
                     return inner.to_bottom(&tui);
                 };
-                let target = y - anchor.screen_y;
                 let content = f64::from(inner.transcript.scroll().content_view().rect().height);
                 let viewport = inner.height();
                 let max = (content - viewport).max(0.0);

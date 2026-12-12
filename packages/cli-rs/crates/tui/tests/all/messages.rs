@@ -147,8 +147,8 @@ fn compaction(id: &str, created: u64, summary: &str) -> Value {
 }
 
 fn folding(verbosity: &str) -> Info {
-    let info = json!({ "experimental": { "compaction_fold": true }, "session": { "verbosity": verbosity } });
-    support::decode(&info.to_string())
+    let experimental = json!({ "compaction_fold": true, "session-find": true });
+    support::decode(&json!({ "experimental": experimental, "session": { "verbosity": verbosity } }).to_string())
 }
 
 /// Completed compactions start folded below High. A click opens or closes its own, and the command the lowest one.
@@ -173,9 +173,9 @@ fn each_completed_compaction_folds_on_its_own() {
     }
 }
 
-/// The last compaction opens with its line at the top of the view. Further down, the first line shows a copy of it,
-/// with the rule on both sides; a click on the copy or the command closes the summary, back at the end. A short one
-/// opens with the view still at the end.
+/// The last compaction opens with its line at the top of the view, also after Find left the view at the end. Further
+/// down, the first line shows a copy of it, with the rule on both sides; a click on the copy or the command closes the
+/// summary, back at the end. A short one opens with the view still at the end.
 #[test]
 fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
     let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
@@ -184,6 +184,13 @@ fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
     let h = open(24, session(json!({})), messages.clone(), Vec::new(), folding("low"));
     h.wait_for("─ + Compaction ─");
     let folded = h.find("─ + Compaction ─");
+    h.leader("f");
+    h.app.type_text("prompt");
+    h.wait_for("1 of 20");
+    h.app.press("up");
+    h.wait_for("20 of 20");
+    h.app.press("escape");
+    h.wait("the view at the end", || h.app.text().contains("─ + Compaction ─"));
     for command in [false, true] {
         h.app.click(folded.0, folded.1);
         // The view moves in the frame after the one that lays the summary out.
@@ -205,6 +212,34 @@ fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
     h.app.render();
     let screen = h.app.text();
     assert!(screen.contains("Short summary") && !screen.contains("Jump to latest"), "{screen}");
+}
+
+/// A reader inside a summary that folds with the settings is left at its line, also when the session shows again later.
+#[test]
+fn a_summary_that_folds_around_the_reader_leaves_its_line_on_top() {
+    let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
+    let summary: String = (0..40).map(|index| format!("Step {index}.\n\n")).collect();
+    messages[10] = compaction("msg_10", 10, &summary);
+    for away in [false, true] {
+        let h = open(24, session(json!({})), messages.clone(), Vec::new(), folding("high"));
+        h.wait_for("Prompt");
+        h.wait("the summary's middle", || {
+            h.app.scroll(30, 10, false);
+            h.app.text().contains("Step 20.")
+        });
+        if away {
+            h.tui.navigate(Route::Home);
+            h.app.render();
+        }
+        opencode_tui::dialogs::settings::update(&h.tui, |draft| {
+            opencode_tui::dialogs::settings::set_path(draft, &["session", "verbosity"], json!("low"))
+        });
+        if away {
+            h.tui.navigate(support::session_route(ID));
+        }
+        h.wait_for_all(&["─ + Compaction ─", "Jump to latest"]);
+        assert_eq!(h.row("─ + Compaction ─"), 1, "{}", h.app.text());
+    }
 }
 
 #[test]

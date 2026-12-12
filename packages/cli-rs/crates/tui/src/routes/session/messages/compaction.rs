@@ -110,11 +110,15 @@ impl Compaction {
         self.fold.borrow().is_some()
     }
 
+    pub fn folded(&self) -> bool {
+        self.rendered.borrow().as_ref().is_some_and(|rendered| rendered.open == Some(false))
+    }
+
     /// Whether the folded line shows another count than Find's.
     pub fn miscounts(&self, cx: &Context<'_>) -> bool {
         let (fold, rendered) = (self.fold.borrow(), self.rendered.borrow());
         let (Some((_, id)), Some(rendered), Some(find)) = (&*fold, &*rendered, cx.find) else { return false };
-        rendered.open == Some(false) && rendered.matches != find.matches(&FindPartKey::message(id))
+        self.folded() && rendered.matches != find.matches(&FindPartKey::message(id))
     }
 
     /// Opens or closes the summary, and keeps its line where it is on screen.
