@@ -8,6 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -377,6 +378,33 @@ describe("MCP protocol quirks", () => {
         expect(server.seen.discovers).toBe(attempts)
       }),
     )
+
+  // Node's undici reports a network failure as "fetch failed" with the system error code on its cause.
+  it.effect("an undici network failure at connect is retried and keeps its code", () => {
+    let attempts = 0
+    const undici: typeof fetch = Object.assign(
+      () => {
+        attempts++
+        return Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp.invalid"), { code: "ENOTFOUND" }),
+          }),
+        )
+      },
+      { preconnect: () => {} },
+    )
+    return Effect.gen(function* () {
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote("http://mcp.invalid/mcp", { protocol: "legacy" }) },
+      })
+      while ((yield* place.status("fixture"))?.status === "pending") {
+        yield* Effect.promise(() => Bun.sleep(1))
+        yield* TestClock.adjust("100 millis")
+      }
+      expect(yield* place.status("fixture")).toEqual({ status: "failed", error: "fetch failed (ENOTFOUND)" })
+      expect(attempts).toBe(3)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, undici))
+  })
 
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
