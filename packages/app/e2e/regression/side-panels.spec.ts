@@ -449,3 +449,32 @@ test("Mod+F finds in Markdown and HTML previews with the code view's find bar", 
   await find.press("Escape")
   await expect(find).toHaveCount(0)
 })
+
+test("web file tree right-click offers Copy path and copies the absolute path", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+
+  const directory = "C:/OpenCode/CopyPath"
+  await openSession(page, {
+    name: "CopyPath",
+    directory,
+    fileList: (path) => (path ? [] : [fileNode(directory, "notes.md")]),
+    fileContent: () => ({ type: "text", content: "hello" }),
+  })
+
+  await page.getByRole("button", { name: "Toggle review" }).click()
+  const panel = page.locator("#review-panel")
+  await openFileLauncher(panel)
+
+  const tree = panel.locator('[data-component="file-tree-v2"]')
+  const row = tree.getByRole("treeitem", { name: "notes.md", exact: true })
+  await expect(row).toBeVisible()
+
+  await row.click({ button: "right" })
+  const menu = page.getByRole("menu")
+  await expect(menu.getByRole("menuitem", { name: "Copy path", exact: true })).toBeVisible()
+  await expect(menu.getByRole("menuitem")).toHaveCount(1)
+
+  await menu.getByRole("menuitem", { name: "Copy path", exact: true }).click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`${directory}/notes.md`)
+})
+
