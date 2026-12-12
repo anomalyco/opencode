@@ -92,7 +92,7 @@ export function normalizeProviderList(
         toolcall: model.capabilities.tools,
         input: {
           text: model.capabilities.input.includes("text"),
-          audio: model.capabilities.input.includes("audio"),
+          audio: model.capabilities.input.some((item) => item === "audio" || item.startsWith("audio/")),
           image: model.capabilities.input.includes("image"),
           video: model.capabilities.input.includes("video"),
           pdf: model.capabilities.input.includes("pdf"),
