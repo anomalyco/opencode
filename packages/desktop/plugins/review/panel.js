@@ -247,8 +247,27 @@ function counts(added, removed) {
     return ui.row({ key: "stats", gap: 8, align: "center" }, parts);
 }
 
+// Pre-blends `icon-base` at 35% alpha for disabled arrows instead of promoting the button row
+// into an offscreen opacity layer.
+function disabledArrowColor(env, themeKey) {
+    if (env._disabledArrowKey === themeKey && env._disabledArrowHex) {
+        return env._disabledArrowHex;
+    }
+    const raw = String(env.Theme.Resolve("icon-base") || "");
+    const hex = raw.startsWith("#") ? raw.slice(1) : raw;
+    if (hex.length >= 6) {
+        const baseA = hex.length >= 8 ? parseInt(hex.slice(6, 8), 16) : 255;
+        const a = Math.max(0, Math.min(255, Math.round((Number.isFinite(baseA) ? baseA : 255) * 0.35)));
+        const h = a.toString(16).padStart(2, "0");
+        env._disabledArrowKey = themeKey;
+        env._disabledArrowHex = `#${hex.slice(0, 6)}${h}`;
+        return env._disabledArrowHex;
+    }
+    return "icon-weaker";
+}
+
 // A file arrow: 36 × 28, 6 round, its 16 pt arrow; quiet and inert without changes.
-function arrow(env, view, key, icon, help, go) {
+function arrow(env, view, key, icon, help, go, themeKey) {
     const props = {
         key,
         w: 36,
@@ -266,10 +285,8 @@ function arrow(env, view, key, icon, help, go) {
         props.onPress = () => {
             go();
         };
-    } else {
-        props.opacity = 0.35;
     }
-    return ui.row(props, [ui.icon(icon, { size: 16, color: "icon-base" })]);
+    return ui.row(props, [ui.icon(icon, { size: 16, color: go ? "icon-base" : disabledArrowColor(env, themeKey) })]);
 }
 
 // Desktop's empty Review (`SessionReviewEmptyChangesV2`): the review icon, "No file changes yet"
@@ -494,7 +511,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
     const index = active != null ? order.indexOf(active) : -1;
     const expandMode = env.expand.Get().expandMode;
     const diffStyle = env.style.Get().diffStyle;
-    const look = `${env.I18n.Locale().id}:${String(view.dark)}`;
+    const themeKey = `${env.Theme.Current().id}:${String(view.dark)}`;
+    const look = `${env.I18n.Locale().id}:${themeKey}`;
     let shutMeta = "";
     if (!opened) {
         const totals = doc.Totals();
@@ -545,7 +563,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                     "review-prev-file",
                     "review-arrow-left",
                     `${env.I18n.T("ui.sessionReviewV2.previousFile")} \u2190`,
-                    step(-1)
+                    step(-1),
+                    themeKey
                 )
             );
             start.push(
@@ -555,7 +574,8 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, comp
                     "review-next-file",
                     "review-arrow-right",
                     `${env.I18n.T("ui.sessionReviewV2.nextFile")} \u2192`,
-                    step(1)
+                    step(1),
+                    themeKey
                 )
             );
             const segments = [];

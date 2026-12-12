@@ -19,6 +19,7 @@ const IMG_PREFIX_RE = /^image\//;
 // Bounded caches: active + recent sessions stay warm for instant tab switches without unbounded growth.
 const MAX_CACHED_SESSIONS = 6;
 const MAX_KNOWN_SEQ = 32;
+const BUSY_THROTTLE_MS = 500;
 // 1-entry cache for `usage?includeText=true` keyed by `${sessionID}:${throughSeq}`.
 let usageTextCache = null;
 let activeSid = "";
@@ -26,6 +27,7 @@ let snapRevSeq = 0;
 const knownSeq = Object.create(null);
 const knownSeqOrder = [];
 const dbOrder = [];
+const fetchCtrl = Object.create(null);
 
 function moveToBack(order, key) {
     const idx = order.indexOf(key);
@@ -58,12 +60,17 @@ function touchDbSession(dbStates, sid) {
     for (let i = 0; i < dbOrder.length && dbOrder.length > MAX_CACHED_SESSIONS; ) {
         const old = dbOrder[i];
         const entry = dbStates[old];
-        if (old === sid || (entry && entry.kind === "loading")) {
+        const ctrl = fetchCtrl[old];
+        if (old === sid || (entry && entry.kind === "loading") || (ctrl && ctrl.inFlight)) {
             i += 1;
             continue;
         }
         dbOrder.splice(i, 1);
         delete dbStates[old];
+        if (ctrl) {
+            clearFetchTimer(ctrl);
+            delete fetchCtrl[old];
+        }
         if (usageTextCache && usageTextCache.key.startsWith(`${old}:`)) {
             usageTextCache = null;
         }
@@ -151,7 +158,29 @@ function resolveLimit(win, session, models) {
     return catalog && catalog.contextLimit > 0 ? catalog.contextLimit : null;
 }
 
-function finalizeSnapshot(o, win, limit) {
+function computeContentSig(o, limit, compactionTrigger, reconcile, unattributedTok, buckets) {
+    const parts = [
+        `${o.sid}|${o.source}|${o.note || ""}|${o.measured}|${o.estTotal}|${limit || 0}|${compactionTrigger || 0}|${o.compacted ? 1 : 0}|${o.baseEstTok || 0}|${o.lastIn}|${o.lastRead}|${o.lastWrite}|${o.sessIn}|${o.sessRead}|${o.sessWrite}|${o.cacheMissCount}|${o.cacheStepCount}|${unattributedTok}|${reconcile.kind}|${reconcile.overPct || 0}`,
+        `${o.media.count}:${o.media.bytes}:${o.media.sampleDims.join(",")}:${o.media.mimes.join(",")}`,
+    ];
+    for (let i = 0; i < buckets.length; i++) {
+        const b = buckets[i];
+        parts.push(`B:${b.id}:${b.estTok}:${b.displayTok}:${b.count}:${b.inTok ?? ""}:${b.outTok ?? ""}:${b.items.length}`);
+        for (let j = 0; j < b.items.length; j++) {
+            const it = b.items[j];
+            const r = it.ref;
+            const rs = r ? `${r.kind || ""}:${r.messageID || ""}:${r.partID || ""}:${r.toolName || ""}:${r.source || ""}:${r.name || ""}:${r.index ?? ""}:${r.idx ?? ""}` : "";
+            parts.push(`I:${it.id || ""}:${it.label || ""}:${it.tokens}:${it.chars}:${it.inTok ?? ""}:${it.outTok ?? ""}:${rs}`);
+        }
+    }
+    for (let i = 0; i < o.steps.length; i++) {
+        const st = o.steps[i];
+        parts.push(`S:${st.index}:${st.prompt}:${st.delta}:${st.cacheRead}:${st.primaryCat}:${st.label}`);
+    }
+    return parts.join(";");
+}
+
+function finalizeSnapshot(o, win, limit, prevSnap) {
     const srvTrig = win ? num(win.compactionTrigger, 0) : 0;
     const srvRes = win ? num(win.reserve, 0) : 0;
     const compactionTrigger = srvTrig > 0 ? srvTrig : limit ? Math.max(1, limit - (srvRes > 0 ? srvRes : Math.max(16000, Math.round(limit * 0.15)))) : null;
@@ -167,6 +196,11 @@ function finalizeSnapshot(o, win, limit) {
         buckets.push({ id: b.id, estTok: b.estTok, displayTok: disp, shareUsed, count: b.count, inTok: b.inTok, outTok: b.outTok, items: b.items });
     }
     buckets.sort((a, b) => b.estTok - a.estTok);
+
+    // Structural deduplication: reuse the previous snapshot (preserving `rev` and object identity)
+    // when `/context/usage` returned identical content, so all ~80 `view.Memo`s hit in O(1).
+    const contentSig = computeContentSig(o, limit, compactionTrigger, reconcile, unattributedTok, buckets);
+    if (prevSnap && prevSnap.contentSig === contentSig) return prevSnap;
 
     const lastDenom = o.lastIn + o.lastRead + o.lastWrite;
     const cachePct = lastDenom > 0 ? Math.round((o.lastRead / lastDenom) * 100) : (measured > 0 ? Math.round((o.lastRead / measured) * 100) : 0);
@@ -184,13 +218,14 @@ function finalizeSnapshot(o, win, limit) {
         overflow: limit != null && measured > limit,
         compacted: !!o.compacted, baseEstTok: o.baseEstTok || 0,
         estTotal, reconcile, buckets, unattributedTok, media: o.media, steps: o.steps,
+        contentSig,
         rev: (snapRevSeq += 1),
         sig: `${o.sid}:${o.source}:${measured}:${estTotal}:${o.steps.length}:${o.media.count}:${limit || 0}`,
     };
 }
 
 // Direct single-pass mapping from slim `anomalyco/opencode#68429` `/context/usage` JSON.
-function snapshotFromServer(sid, srv, limit) {
+function snapshotFromServer(sid, srv, limit, prevSnap) {
     const byId = Object.create(null);
     const rawBuckets = [];
     const getOrCreate = (id) => {
@@ -294,7 +329,7 @@ function snapshotFromServer(sid, srv, limit) {
         sessIn: num(cs.input, lastIn), sessRead: num(cs.cacheRead, lastRead), sessWrite: num(cs.cacheWrite, lastWrite),
         cacheMissCount: num(c.misses, 0), cacheStepCount: steps.length,
         compacted: !!srv.compacted,
-    }, w, limit);
+    }, w, limit, prevSnap);
 }
 
 function emptySnapshot(sid, source, note, lastIn, lastRead, lastWrite, limit) {
@@ -334,23 +369,114 @@ async function getUsageWithText(env, sid, seqHint) {
     return srv;
 }
 
-function startUsageFetch(env, dbStates, sid, key, prev) {
+function usageSigOf(session) {
+    const u = session && session.usage;
+    if (!u) return "";
+    return `${num(u.input, 0)}:${num(u.output, 0)}:${num(u.reasoning, 0)}:${num(u.cacheRead, 0)}:${num(u.cacheWrite, 0)}`;
+}
+
+function clearFetchTimer(ctrl) {
+    if (ctrl && ctrl.timer != null) {
+        clearTimeout(ctrl.timer);
+        ctrl.timer = null;
+    }
+}
+
+function getFetchCtrl(sid) {
+    let ctrl = fetchCtrl[sid];
+    if (!ctrl) {
+        ctrl = { inFlight: false, lastStartMs: 0, lastUsageSig: "", timer: null, pending: null };
+        fetchCtrl[sid] = ctrl;
+    }
+    return ctrl;
+}
+
+function armTrailingFetch(sid, ctrl, delayMs) {
+    if (ctrl.timer != null) return;
+    ctrl.timer = setTimeout(() => {
+        const c = fetchCtrl[sid];
+        if (c) c.timer = null;
+        flushUsageFetch(sid);
+    }, Math.max(1, delayMs));
+}
+
+function flushUsageFetch(sid) {
+    const ctrl = fetchCtrl[sid];
+    if (!ctrl || ctrl.inFlight || !ctrl.pending) return;
+    clearFetchTimer(ctrl);
+    const job = ctrl.pending;
+    ctrl.pending = null;
+    ctrl.inFlight = true;
+    ctrl.lastStartMs = Date.now();
+    ctrl.lastUsageSig = job.usageSig;
+
+    const { env, dbStates, key, fallbackLimit } = job;
+    const existing = dbStates[sid];
+    const hadError = !!(existing && existing.kind === "error");
+    const prev = existing
+        ? (existing.kind === "ready" ? { srv: existing.srv, _snap: existing._snap, _snapKey: existing._snapKey } : existing.prev)
+        : job.prev;
     dbStates[sid] = { kind: "loading", key, prev };
+
     task.spawn(async () => {
-        const commit = (next) => { const cur = dbStates[sid]; if (cur && cur.key === key) { dbStates[sid] = next; env.refresh(); } };
+        const commit = (next, skipRefresh) => {
+            const cur = dbStates[sid];
+            if (cur && cur.key === key) {
+                dbStates[sid] = next;
+                if (!skipRefresh) env.refresh();
+            }
+        };
         try {
             const srv = await tryServerGet(env, `/api/experimental/session/${sid}/context/usage`, 8);
             if (srv && Array.isArray(srv.buckets)) {
                 const cur = dbStates[sid];
-                if (!cur || cur.key !== key) return;
-                if (srv.throughSeq != null) recordSeq(sid, srv.throughSeq);
-                return commit({ kind: "ready", key, srv });
+                if (cur && cur.key === key) {
+                    if (srv.throughSeq != null) recordSeq(sid, srv.throughSeq);
+                    const limit = srv.window && num(srv.window.limit, 0) > 0 ? num(srv.window.limit, 0) : fallbackLimit;
+                    const prevSnap = prev && prev._snap ? prev._snap : null;
+                    const snap = snapshotFromServer(sid, srv, limit, prevSnap);
+                    const sKey = `${sid}:${limit || 0}`;
+                    const unchanged = !!(prevSnap && snap === prevSnap);
+                    commit({ kind: "ready", key, srv, _snap: snap, _snapKey: sKey }, unchanged && !hadError);
+                }
+            } else {
+                commit({ kind: "error", key, reason: UPGRADE_SERVER_ERR, prev }, false);
             }
-            commit({ kind: "error", key, reason: UPGRADE_SERVER_ERR, prev });
         } catch (e) {
-            commit({ kind: "error", key, reason: String(e), prev });
+            commit({ kind: "error", key, reason: String(e), prev }, false);
+        } finally {
+            const c = fetchCtrl[sid];
+            if (c) {
+                c.inFlight = false;
+                if (c.pending) {
+                    const p = c.pending;
+                    const immediate = !p.busy || p.usageSig !== c.lastUsageSig;
+                    const elapsed = Date.now() - c.lastStartMs;
+                    if (immediate || elapsed >= BUSY_THROTTLE_MS) {
+                        flushUsageFetch(sid);
+                    } else {
+                        armTrailingFetch(sid, c, BUSY_THROTTLE_MS - elapsed);
+                    }
+                }
+            }
         }
     });
+}
+
+// Coalesce `/context/usage` to at most 1 in-flight request per session, throttling trailing
+// refreshes to 500 ms while `session.busy` holds and flushing immediately when `busy` clears
+// or `session.usage` token totals change.
+function startUsageFetch(env, dbStates, sid, key, prev, fallbackLimit, busy, usageSig) {
+    const ctrl = getFetchCtrl(sid);
+    ctrl.pending = { env, dbStates, key, prev, fallbackLimit, busy, usageSig };
+    if (ctrl.inFlight) return;
+    const immediate = !prev || !busy || usageSig !== ctrl.lastUsageSig;
+    const elapsed = Date.now() - ctrl.lastStartMs;
+    if (immediate || elapsed >= BUSY_THROTTLE_MS) {
+        flushUsageFetch(sid);
+    } else {
+        armTrailingFetch(sid, ctrl, BUSY_THROTTLE_MS - elapsed);
+    }
 }
 
 let lastEmptyKey = "";
@@ -372,12 +498,22 @@ function cachedEmptySnapshot(sid, source, note, session, models) {
 function load(env, dbStates, sid, session) {
     touchDbSession(dbStates, sid);
     const key = `${sid}:${session ? session.messagesVersion : 0}`;
+    const busy = !!(session && session.busy);
+    const usageSig = usageSigOf(session);
     const cur = dbStates[sid];
     if (sid && (!cur || cur.key !== key)) {
         const prev = cur
             ? (cur.kind === "ready" ? { srv: cur.srv, _snap: cur._snap, _snapKey: cur._snapKey } : cur.prev)
             : null;
-        startUsageFetch(env, dbStates, sid, key, prev);
+        const fallbackLimit = prev && prev._snap && prev._snap.limit ? prev._snap.limit : resolveLimit(null, session, env.Models);
+        startUsageFetch(env, dbStates, sid, key, prev, fallbackLimit, busy, usageSig);
+    } else if (sid) {
+        const ctrl = fetchCtrl[sid];
+        if (ctrl && ctrl.pending && !ctrl.inFlight && (!busy || usageSig !== ctrl.lastUsageSig)) {
+            ctrl.pending.busy = busy;
+            ctrl.pending.usageSig = usageSig;
+            flushUsageFetch(sid);
+        }
     }
     const st = dbStates[sid];
     const entry = st && st.kind === "ready" ? st : st && st.prev;
@@ -385,7 +521,7 @@ function load(env, dbStates, sid, session) {
         const limit = resolveLimit(entry.srv.window, session, env.Models);
         const sKey = `${sid}:${limit || 0}`;
         if (entry._snap && entry._snapKey === sKey) return entry._snap;
-        const snap = snapshotFromServer(sid, entry.srv, limit);
+        const snap = snapshotFromServer(sid, entry.srv, limit, entry._snap);
         entry._snap = snap;
         entry._snapKey = sKey;
         return snap;
@@ -393,6 +529,27 @@ function load(env, dbStates, sid, session) {
     if (sid && st && st.kind === "loading") return cachedEmptySnapshot(sid, "loading", null, session, env.Models);
     if (sid && st && st.kind === "error") return cachedEmptySnapshot(sid, "error", st.reason || UPGRADE_SERVER_ERR, session, env.Models);
     return cachedEmptySnapshot(sid, "empty", null, session, env.Models);
+}
+
+function refreshError(dbStates, sid) {
+    const st = sid ? dbStates[sid] : null;
+    return st && st.kind === "error" ? (st.reason || UPGRADE_SERVER_ERR) : null;
+}
+
+function retry(dbStates, sid) {
+    if (!sid) return;
+    const cur = dbStates[sid];
+    if (cur && cur.kind === "error" && cur.prev) {
+        dbStates[sid] = { kind: "ready", key: "", ...cur.prev };
+    } else {
+        delete dbStates[sid];
+    }
+    const ctrl = fetchCtrl[sid];
+    if (ctrl) {
+        clearFetchTimer(ctrl);
+        ctrl.pending = null;
+        ctrl.lastStartMs = 0;
+    }
 }
 
 async function fetchRawIndex(env, sid) {
@@ -436,7 +593,7 @@ function createMediaCollector() {
         const uri = typeof entry.uri === "string" ? entry.uri : "";
         const raw = entry.data || (entry.media && entry.media.data) || (uri.startsWith("data:") ? uri : "");
         const s = typeof raw === "string" ? raw : "";
-        if (!s && uri.startsWith("media:")) { unresolved = true; if (mime.startsWith("image/")) return; }
+        if (!s && uri.startsWith("media:") && mime.startsWith("image/")) return;
         const b64Len = s.startsWith("data:") ? Math.max(0, s.length - s.indexOf(",") - 1) : s.length;
         const bytes = b64Len > 0 ? Math.round(b64Len * 0.75) : 0;
         const name = String(entry.name || fallbackName || (mime.startsWith("image/") ? "image" : modOf(mime)));
@@ -584,4 +741,4 @@ async function fetchItemText(env, sid, item, throughSeq) {
     return { ok: false, error: UPGRADE_SERVER_ERR };
 }
 
-module.exports = { load, fetchItemText, fetchRawIndex, fmtTok, fmtBytes, fmtPct, bucketLabel };
+module.exports = { load, refreshError, retry, fetchItemText, fetchRawIndex, fmtTok, fmtBytes, fmtPct, bucketLabel };

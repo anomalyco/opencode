@@ -250,11 +250,12 @@ function panel(env, view, props) {
     const hatchImg = needHatch ? readyImageInfo(env, "shared-hatch", sprites.hatchState(env.Images, env.state.cache, pal)) : null;
     const dotImg = showSteps ? readyImageInfo(env, "shared-dot", sprites.dotMatrixState(env.Images, env.state.cache, pal)) : null;
     const totalImg = showSteps && timeMode === "total"
-        ? readyImageInfo(env, "time-total", sprites.totalCurveState(env.Images, env.state.cache, pal, snap.steps, snap.limit, snap.compactionTrigger, snap.sig))
+        ? readyImageInfo(env, "time-total", sprites.totalCurveState(env.Images, env.state.cache, pal, snap.steps, snap.limit, snap.compactionTrigger, snap.rev))
         : null;
+    const refreshErr = snap.source !== "error" ? analyze.refreshError(env.state.db, sid) : null;
 
     // Outer memo short-circuits the entire panel in 1 hit when an update only touched `rawDialog`.
-    const outerVer = `${snap.rev}:${pal.key}:${localeId}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
+    const outerVer = `${snap.rev}:${refreshErr || ""}:${pal.key}:${localeId}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
     const contentNode = view.Memo("ctx-panel-content", outerVer, () => {
         const { smallSet, showCache, cacheLow } = derived;
         const focusKey = hov || sel;
@@ -415,7 +416,7 @@ function panel(env, view, props) {
                 ui.text("Could not load breakdown", { ...LINE_MED, color: "text-chrome" }),
                 snap.note && ui.text(snap.note, { ...MICRO, color: "text-faint", wrap: true, w: "full", minW: 0, shrink: true }),
                 ui.row(
-                    { role: "button", h: 24, px: 10, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", label: "Retry", onPress: view.Handler(() => { delete env.state.db[sid]; bump(env); }) },
+                    { role: "button", h: 24, px: 10, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", label: "Retry", onPress: view.Handler(() => { analyze.retry(env.state.db, sid); bump(env); }) },
                     [ui.text("Retry", { ...MICRO, color: "text-chrome" })]
                 ),
             ])));
@@ -425,6 +426,22 @@ function panel(env, view, props) {
                 ui.text("Send a message to see what fills the window.", { ...SUB, color: "text-muted" }),
             ]));
         } else {
+            if (refreshErr) {
+                body.push(
+                    view.Memo("ctx-refresh-err", `${pal.key}:${refreshErr}`, () =>
+                        ui.row(
+                            { w: "full", minW: 0, px: 10, py: 6, gap: 8, align: "center", justify: "between", radius: 6, fill: "surface-1", border: "border-base", borderWidth: 0.5 },
+                            [
+                                ui.text(`Refresh failed: ${refreshErr}`, { ...MICRO, color: "status-warning", wrap: true, w: "full", minW: 0, shrink: true, grow: 1 }),
+                                ui.row(
+                                    { role: "button", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", shrink: false, label: "Retry", onPress: view.Handler(() => { analyze.retry(env.state.db, sid); bump(env); }) },
+                                    [ui.text("Retry", { ...MICRO, color: "text-chrome", noWrap: true })]
+                                ),
+                            ]
+                        )
+                    )
+                );
+            }
             if (showMap) {
                 body.push(charts.buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg));
             } else if (derived.suppressed) {

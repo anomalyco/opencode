@@ -309,6 +309,7 @@ pub(super) fn session_version_with(
     (
         &info.title,
         info.updated,
+        info.revert(),
         cost.to_bits(),
         messages,
         err_status,
@@ -327,7 +328,7 @@ pub(super) fn session_version_with(
     )
         .hash(&mut h);
     // The Context tab lists the inbox's waiting input too.
-    messages_version_for(app, Some(info.updated), t, id).hash(&mut h);
+    messages_version_for(app, info, t, last, id).hash(&mut h);
     h.finish()
 }
 
@@ -349,21 +350,31 @@ pub(super) fn resolve_project_id_fast<'a>(
 }
 
 /// What moves when session `id`'s newest messages or its inbox do, and not as Rune reads older
-/// pages or the reader scrolls: its newest message and whether it finished, the inbox's waiting
-/// input, and the server's last change.
+/// pages or the reader scrolls: its newest message and whether it finished, its message count,
+/// staged revert, last usage step, and the inbox's waiting input (falling back to `info.updated`
+/// only before the transcript is loaded).
 fn messages_version_for(
     app: &App,
-    updated: Option<i64>,
+    info: &opencode_kit::model::SessionInfo,
     t: Option<&opencode_kit::model::Transcript>,
+    last: Option<(&opencode_kit::model::Assistant, opencode_kit::model::Tokens)>,
     id: &str,
 ) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
-    updated.hash(&mut h);
-    if let Some(m) = t.and_then(|t| t.messages.last()) {
-        m.id().hash(&mut h);
-        if let opencode_kit::model::Message::Assistant(a) = m {
-            a.completed.hash(&mut h);
+    info.revert().hash(&mut h);
+    if let Some(t) = t {
+        t.total_message_count().hash(&mut h);
+        if let Some(m) = t.messages.last() {
+            m.id().hash(&mut h);
+            if let opencode_kit::model::Message::Assistant(a) = m {
+                a.completed.hash(&mut h);
+            }
         }
+        if let Some((a, k)) = last {
+            (&a.id, a.completed, k.input, k.output, k.reasoning, k.cache_read, k.cache_write).hash(&mut h);
+        }
+    } else {
+        info.updated.hash(&mut h);
     }
     if let Some(inbox) = app.inboxes.get(id) {
         inbox.items.iter().for_each(|i| i.id.hash(&mut h));
@@ -463,7 +474,7 @@ fn build_session(app: &App, id: &str) -> Option<spec::Session> {
         variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
         busy,
         version: (session_version(app, id) >> 11) as i64,
-        messages_version: (messages_version_for(app, Some(info.updated), t, &info.id) >> 11) as i64,
+        messages_version: (messages_version_for(app, info, t, last, &info.id) >> 11) as i64,
         cost: app.session_cost(id),
         usage,
         usage_provider_id,
