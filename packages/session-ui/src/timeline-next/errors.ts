@@ -1,5 +1,6 @@
 import type { SessionMessageAssistant } from "@opencode/client/promise"
 import { Effect, Option, Schema } from "effect"
+import { goAccess } from "../timeline/go-access"
 import type { TurnErrorInfo } from "../timeline/turn-phase-machine"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -25,6 +26,7 @@ export function errorInfo(message: Parameters<typeof usageLimit>[0]): TurnErrorI
     text: unwrapErrorMessage(message.error?.message ?? ""),
     ...usageLimit(message),
     ...budgetLimit(message),
+    ...goAccess(message),
   }
 }
 

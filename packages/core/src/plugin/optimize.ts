@@ -10,19 +10,18 @@ import PROMPT_GPT from "./system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "./system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "./system-prompt/gpt-astra.txt"
 import PROMPT_META from "./system-prompt/meta.txt"
+import PROMPT_KIMI from "./system-prompt/kimi.txt"
 import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
-const GPT_6_2 = [
-  "gpt-6.2",
-  "gpt-6-2",
-  "gpt-62",
-  "gpt-latest",
-  "gpt-sol-latest",
-  "gpt-astra-latest",
-  "gpt-terra-latest",
-]
+const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-astra-latest", "gpt-terra-latest"]
 
+type ModelMatch = { readonly id: string; readonly name?: string; readonly family?: string }
+
+const rules: Array<{
+  readonly optimize: (model: ModelMatch) => string | undefined
+  readonly mode: "override" | "append"
+}> = []
 export const OpenAIPlugin = make("opencode.prompt.openai", (model) => {
   const id = model.id.toLowerCase()
   // Derived from Codex's prompts, where GPT-6.2 Sol and Astra share the same core instructions.
@@ -49,8 +48,32 @@ export const MetaPlugin = make(
   (model) => (model.id.toLowerCase().includes("muse") ? PROMPT_META : undefined),
   "append",
 )
+export const KimiPlugin = make(
+  "opencode.prompt.kimi",
+  (model) => {
+    // models.dev families are kimi, kimi-code, kimi-pro and kimi-free. Some Kimi ids (k3, k3.1-pro, nw-large) carry
+    // no "kimi", while a model outside the family can (kimiko). A catalogued model is decided by its family alone;
+    // the id or name only covers models without one, such as custom providers.
+    const family = model.family?.toLowerCase()
+    if (family) return family.startsWith("kimi") ? PROMPT_KIMI : undefined
+    return `${model.id} ${model.name ?? ""}`.toLowerCase().includes("kimi") ? PROMPT_KIMI : undefined
+  },
+  "append",
+)
 
-export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin] as const
+export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin, KimiPlugin] as const
+
+/** Pure single-source-of-truth prompt transform matching the registered `make()` plugins above. */
+export function apply(base: string, model: ModelMatch, toolNames: readonly string[]): string {
+  let text = base
+  for (const rule of rules) {
+    const template = rule.optimize(model)
+    if (!template) continue
+    const rendered = SessionSystemPrompt.render(template, [...toolNames])
+    text = rule.mode === "append" ? `${text}\n\n${rendered}` : rendered
+  }
+  return text
+}
 
 const models = new WeakMap<SessionHooks["context"], Model.Info>()
 
@@ -68,9 +91,10 @@ export const resolveModel = (ctx: Context, event: SessionHooks["context"]) =>
 
 function make(
   id: string,
-  optimize: (model: Model.Info) => string | undefined,
+  optimize: (model: ModelMatch) => string | undefined,
   mode: "override" | "append" = "override",
 ) {
+  rules.push({ optimize, mode })
   return define({
     id,
     effect: Effect.fn(`OptimizePlugin.${id}`)(function* (ctx) {

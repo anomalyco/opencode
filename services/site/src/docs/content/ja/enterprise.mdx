@@ -13,9 +13,9 @@ description: "組織のユーザーが OpenCode で使用できるモデル、�
 | ---------------- | ----------------------------------------------------- |
 | macOS            | `/Library/Application Support/opencode/opencode.json` |
 | Linux            | `/etc/opencode/opencode.json`                         |
-| Windows          | `%ProgramData%\opencode\opencode.json`                |
+| Windows          | `C:\ProgramData\opencode\opencode.json`               |
 
-macOS では、MDM を使って `ai.opencode.managed` ドメインの管理対象の環境設定として配信することもできます。[設定の場所](/config#locations)を参照してください。
+macOS では、MDM を使って `ai.opencode.managed` ドメインの管理対象の環境設定として配信することもできます。Windows では、代わりに Intune または Group Policy を使い、`HKLM\SOFTWARE\Policies\opencode` の `Config` 文字列値として配信します。この値を変更できるのは管理者だけですが、権限を制限しない限り、`C:\ProgramData\opencode` にはすべてのユーザーが書き込めます。[設定の場所](/config#locations)を参照してください。
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -85,6 +85,372 @@ Console のワークスペースも無料モデルを提供できます。それ
 
 拒否されたプロバイダーは、誰かが認証情報を持っていても削除されます。[プロバイダー](/policies#providers)を参照してください。
 
+## 自社ドメインから設定を配信する
+
+OpenCode Console を使わずに、すべての開発者の OpenCode を社内 AI ゲートウェイ経由にします。`https://<company>/.well-known/opencode` でマニフェストをホストし、各開発者が一度サインインします。
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+OpenCode はマニフェストを取得してログインコマンドを実行し、その出力を開発者の認証情報として保存します。サインインしている間、マニフェストから配信された設定がそのマシンに適用されます。
+
+### マニフェスト
+
+マニフェストをステータス 200 の JSON として配信します。
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| フィールド              | 用途                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------- |
+| `auth.command`          | 必須。開発者の認証情報を出力するプログラムと引数です。                                       |
+| `auth.env`              | 必須。認証情報の参照に `{env:NAME}` が使用する名前です。                                      |
+| `config`                | `opencode.json` と同じ形式の OpenCode 設定です。                                              |
+| `remote_config.url`     | OpenCode 設定を直接、または `{ "config": { ... } }` として返す URL です。                     |
+| `remote_config.headers` | そのリクエストとともに送信するヘッダーです。                                                  |
+
+`config` と `remote_config` の両方を設定すると、リモート設定が一致する設定を上書きします。`auth` のないマニフェストは拒否され、`opencode auth login` は `No authentication method found` で失敗します。
+
+マニフェストは公開されるため、誰でも `config` を読み取れます。ゲートウェイ URL とポリシーは秘密ではなく、各開発者の認証情報は `{env:NAME}` で設定できるため、ほとんどの場合は `config` だけで十分です。設定自体が非公開の場合や、開発者またはチームごとに異なる場合は、URL とヘッダーに開発者の認証情報を含められる `remote_config` を使用します。
+
+マニフェストとリモート設定は、サインインしたすべてのマシンの OpenCode 設定を変更し、`remote_config` はその URL に認証情報を送信できます。どちらも自社で管理するサーバーから HTTPS で配信してください。
+
+### 認証情報
+
+OpenCode はシェルやターミナルを介さずに `auth.command` を直接実行するため、コマンドから入力を求めることはできません。
+
+- トリミングされた標準出力が認証情報になります。
+- 実行中の標準エラー出力は開発者に表示されます。
+- 0 以外の終了コード、空の出力、または 10 分を超える実行ではログインに失敗します。
+
+`auth.env` と名前が一致するすべての `{env:NAME}` は、`remote_config` と両方の設定内で認証情報に解決されます。プロバイダーのキーに使用してください。
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+OpenCode は認証情報を一度保存し、コマンドを再実行しません。キーの有効期限が切れたら、開発者は `opencode auth login` を再度実行します。
+
+### 動作
+
+- 設定は開発者がサインインしている間だけ適用されます。`opencode auth logout https://ai.company.example` を実行すると設定が削除され、再度サインインした後の最初の取得成功時に復元されます。
+- OpenCode はログインするたびにリモート設定を取得し、その後も約 10 分ごとにマニフェストとリモート設定を再取得します。
+- 更新に失敗した場合、OpenCode が最後に特定した設定が引き続き有効になります。
+- マニフェストに到達できない場合、再起動後も OpenCode は最後に取得したマニフェストを使用します。
+
+管理者の設定は開発者自身の設定より優先順位が低く、管理者のポリシーは開発者のポリシーより高くなります。
+
+- ユーザー設定とプロジェクト設定は管理者の設定を上書きしますが、管理者のポリシーを解除することはできません。
+- 管理設定は管理者の設定を上書きし、そのポリシーも管理者のポリシーより優先されます。
+
+ゲートウェイを唯一の選択肢にするには、このエンドポイントと管理対象ポリシーを組み合わせます。連携 ID は開発者がログインする URL です。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### 管理設定とエンドポイントの比較
+
+|              | 管理設定                                      | Well-known エンドポイント                  |
+| ------------ | --------------------------------------------- | ------------------------------------------ |
+| 配信         | 各マシン上のファイルまたは MDM profile       | 自社ドメインから HTTPS で配信              |
+| 更新         | すべてのマシンに再配信                        | 約 10 分以内に反映                         |
+| 認証情報     | 開発者が自分で用意                            | ログインコマンドから取得する開発者ごとの値 |
+| 強制         | ユーザーは変更も削除もできない                | 開発者がサインインしている間に適用         |
+
+すべてのマシンが従う必要のあるルールには管理設定を使い、ゲートウェイ設定と開発者ごとのキーを一元配布するにはエンドポイントを使います。
+
+### 例
+
+このマニフェストは、OpenCode を `ai.company.example` にある社内の OpenAI 互換ゲートウェイ経由にします。`company-ai token` は、開発者をサインインさせてキーを出力する自社ツールを表しています。
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` は標準出力にキーだけを出力し、進行状況は標準エラー出力に出力します。
+- 各 `models` キーは、ゲートウェイが提供するモデル ID です。その他のプロバイダーフィールドについては、[ゲートウェイ](/providers#gateways)を参照してください。
+- `policies` は他のすべてのプロバイダーを非表示にし、ユーザー設定やプロジェクト設定では解除できません。
+- ゲートウェイが別のヘッダーからキーを読み取る場合は、プロバイダーの `headers` に `{env:COMPANY_AI_KEY}` を指定します。
+
+## 会社のアカウントでサインインする
+
+API キーを貼り付ける代わりに、会社の ID プロバイダーを使って一度サインインできるようにします。その ID を指定したプロバイダーとリモート MCP サーバーは、すべてのリクエストでトークンを送信し、ゲートウェイが検証します。どの OpenID Connect プロバイダーでも利用できます。以下の [Okta](#okta) は動作確認済みの構成です。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+他の設定と同様に、システム設定ファイルまたは MDM（[配信](#deploy)を参照）で配信するか、マニフェストの `config`（[自社ドメインから設定を配信する](#serve-config-from-your-domain)を参照）で配信します。
+
+### サインイン
+
+- `/connect` では、その ID を使用する各プロバイダーに **Sign in with Acme SSO** だけが表示されます。その ID を使うリモート MCP サーバーにも、`/mcps` で同じサインインが表示されます。
+- 一度サインインすれば、その ID を使用するすべてのプロバイダーと MCP サーバーを利用できます。それぞれに `alice@acme.com · Acme SSO` として接続済みであることが表示されます。
+- OpenCode は有効期限が切れる前にトークンを更新します。`offline_access` を指定すると、ID プロバイダーから要求された場合にだけ再度サインインします。
+- いずれかからサインインを削除すると、すべてからサインアウトします。再度サインインするまで、リクエストは `Sign in to Acme SSO in /connect.` で失敗します。
+- OpenCode を SSH、コンテナ、またはリモートサーバー上で実行している場合、サインイン後のページは読み込まれません。その URL をコピーし、サインインプロンプトに貼り付けます。[別のマシン上のブラウザー](/mcp-servers#browser-on-another-machine)を参照してください。
+
+### ID
+
+`identities` 配下の各エントリは、トークンを取得する方法に名前を付けたものです。`oidc` ID は、PKCE を使った認可コードフローにより OpenID Connect でサインインします。
+
+| フィールド      | 用途                                                                                                               |
+| --------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `name`          | 必須。**Sign in with Acme SSO** などのサインイン画面やメッセージに表示されます。                                   |
+| `issuer`        | 必須。issuer URL です。OpenCode は `/.well-known/openid-configuration` からエンドポイントを読み取ります。          |
+| `client_id`     | 必須。ID プロバイダーに登録したクライアントです。public client として登録してください。                            |
+| `client_secret` | 必要とする ID プロバイダーでのみ指定します。                                                                       |
+| `scope`         | デフォルトは `openid` です。OpenCode がトークンを更新できるようにするには `offline_access` を追加します。          |
+| `token`         | `access`（デフォルト）はアクセストークンを、`id` は ID token を送信します。ID token を検証するゲートウェイ向けです。 |
+| `callback_port` | プロバイダーで固定ポートが必要な場合の `http://127.0.0.1:<port>/callback` リダイレクトのポートです。               |
+| `redirect_uri`  | 登録済みのリダイレクト URI が `http://127.0.0.1:<port>/callback` ではない場合に指定します。                         |
+
+`command` ID は、すでに配信しているツールでユーザーをサインインさせる場合に、トークンを出力するプログラムを実行します。`/connect` でのサインインは不要です。
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+プログラムはトークンだけを出力するか、`token` と省略可能な `expires_at`（ISO 8601 または Unix 秒）を含む JSON を出力します。OpenCode を実行するマシン上で、シェルを介さずに実行されます。OpenCode は `expires_at` までトークンを保持し、指定がない場合は 5 分間保持します。
+
+### ID を使用する
+
+- `providers.<id>.identity`：プロバイダーは、保存または設定されたキーの代わりに、ID のトークンを `Authorization: Bearer <token>` として送信します。
+- `mcp.servers.<name>.identity`：リモート MCP サーバーは、独自の OAuth の代わりに同じ方法でトークンを受け取ります。
+- プロバイダーまたはモデルの `headers` 内の `{identity:<id>}`：別のヘッダーからトークンを読み取るゲートウェイで使用します。`/connect` にサインインを表示するため、`identity` にも ID を指定してください。この場合、トークンはそのヘッダーだけで送信されます。
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+この構成は、以下の LiteLLM と Kong で動作確認済みです。Okta admin console で次のように設定します。
+
+1. **Native Application** タイプの OIDC app integration を作成し、**Authorization Code** と **Refresh Token** の grant を有効にして PKCE を必須にします。サインインリダイレクト URI に `http://127.0.0.1:51121/callback` を追加し、`callback_port` に同じポートを指定します。
+2. `api://ai-gateway` など、ゲートウェイの audience を指定した custom authorization server を作成します。その issuer である `https://<okta-domain>/oauth2/<auth-server-id>` を `issuer` に使用します。
+3. アプリに access policy を追加し、Authorization Code と Refresh Token の grant を許可するルールを設定します。
+4. アクセストークンに `email` と `groups` の claim を追加し、誰がサインインしたか、どのチームに所属しているかをゲートウェイが把握できるようにします。
+5. サインインを許可するグループにアプリを割り当てます。それ以外のユーザーは Okta によって「User is not assigned to the client application」として拒否されます。
+
+アプリの client ID を `client_id` に、`openid profile email offline_access` を `scope` に使用します。
+
+## AI ゲートウェイ
+
+OpenCode を会社の AI ゲートウェイ経由にし、各開発者が自分のサインインでアクセスできるようにします。OpenCode は [LiteLLM](/providers#litellm) と [Kong AI Gateway](/providers#kong-ai-gateway) を直接サポートし、それぞれのモデルの制限と機能を取得します。LiteLLM では、各ユーザーが使用できるモデルも一覧表示されます。その他の OpenAI 互換ゲートウェイは、ID を指定する[カスタムプロバイダー](/providers#gateways)として利用できます。
+
+### LiteLLM
+
+[会社のアカウントでのサインイン](#company-sign-in)を使用すると、LiteLLM が各ユーザーのトークンを検証し、そのユーザーのグループによって使用できるモデルが決まります。次の設定をすべてのマシンに配信します。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+プロキシで JWT auth を有効にします。LiteLLM Enterprise license が必要です。この構成は LiteLLM 1.113.1 で動作確認済みです。
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+プロキシの `JWT_ISSUER` に同じ issuer を設定します。次にグループごとに LiteLLM team を 1 つ作成し、グループ名を team ID、そのグループが使用できるモデルを models に指定します。
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- サインイン後、OpenCode にはそのユーザーが所属するチームのモデルだけが表示されます。別のモデルへのリクエストは LiteLLM の `team_model_access_denied` で失敗します。
+- LiteLLM は初回使用時にユーザーを作成し、そのユーザーとチームの支出を集計します。
+- サインインするすべてのグループにチームを用意してください。ユーザーのグループがどのチームにも一致しない場合、LiteLLM はすべてのモデルを一覧表示しますが、すべてのリクエストを拒否します。
+
+### Kong AI Gateway
+
+この構成は、Kong Konnect の AI Gateway 2.x と自己管理型 data plane で動作確認済みです。[会社のアカウントでのサインイン](#company-sign-in)を使用すると、Kong が各ユーザーのトークンを検証し、そのユーザーのグループによって使用できるモデルを決められます。ゲートウェイが提供するモデルを指定して、次の設定をすべてのマシンに配信します。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+Konnect で次のように設定します。
+
+1. `deployment_type: hybrid` の AI gateway を作成し、自社のインフラストラクチャ上で data plane（`kong/kong-ai-gateway`）を実行します。data plane certificate をゲートウェイに登録してください。この certificate には API で `title` が必要です。
+2. upstream の認証情報を保持する `openai` タイプ（または upstream のタイプ）の AI Model Provider を追加します。クライアントがその認証情報を送信することはありません。
+3. ID プロバイダーのトークンを検証する `openid-connect` タイプの AI Auth Strategy を追加します。
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. ユーザーごとに `oauth` タイプの AI Consumer を作成し、メールアドレスを `custom_id` に指定します。どの consumer にも対応しない有効なトークンは拒否されます。
+5. モデルごとに AI Model を 1 つ追加します。すべてを `/v1` route に置き、リクエストの `model` で選択されるようにします。auth strategy を適用し、必要に応じて特定のグループだけを許可します。
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- 有効なトークンのないリクエストは `401` で失敗します。ユーザーのグループに使用が許可されていないモデルは、`Kong AI Gateway denied access to this model: You cannot consume this service.` で失敗します。
+- Kong はユーザーのトークンではなくプロバイダーの認証情報を upstream に送信し、各リクエストを AI Consumer、モデル、トークン数、コストとともに記録します。
+- AI Gateway 2.x にはモデルを一覧表示するエンドポイントがないため、上記のように `models` 配下に指定します。または、OpenAI model list を含む `GET /v1/models` を配信する `http` タイプの AI Agent を、同じ auth strategy の背後に追加します。これにより、OpenCode はサインイン後にそれらのモデルを一覧表示します。この一覧はアクセス権で絞り込まれないため、ユーザーに使用できないモデルが表示される場合があります。また、auth strategy はデフォルトでユーザーのトークンを agent の upstream に転送します。
+- スクリプトや CI では、代わりに `key-auth` タイプの AI Auth Strategy を route で使用できます。ユーザーが `/connect` でキーを入力すると、OpenCode は key-auth が読み取る `apikey` ヘッダーでキーを送信します。Kong はこのキーを bearer token としては受け付けません。
+
 ## MCP サーバーとツールを制限する
 
 承認した MCP サーバーだけを許可し、エージェントに実行させたくないツールをブロックします。
@@ -102,11 +468,92 @@ Console のワークスペースも無料モデルを提供できます。それ
 
 [MCP サーバー、スキル、プラグイン](/policies#mcp-servers-skills-and-plugins)と[ツール](/policies#tools)を参照してください。
 
+## ハードニングテンプレート
+
+このテンプレートをシステム設定ファイルに置きます（[配信](#deploy)を参照）。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- `browser:*` に対する `tool.use` は、エージェントがデスクトップアプリ内蔵のブラウザーを使用するのをブロックします。ユーザー自身は引き続きブラウザーを使用できます。
+- `mcp.use` は指定した MCP サーバーだけを許可します。`github` を承認済みのサーバー名に置き換えてください。
+- `plugin.use` は npm package とローカルパスからのプラグインをブロックします。承認するプラグインごとに、この後に `allow` を追加してください。
+
+管理設定ファイルでは `{env:…}` や `{file:~/…}` の[変数](/config#variables)を使用しないでください。ユーザーは自分の環境とホームディレクトリを設定できるため、これらの解決結果を制御できます。
+
+すべてのシェルコマンドでユーザーの承認も必須にするには、次のステートメントを追加します。
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- `experimental.permission.save` は **Allow always** を無効にし、保存済みの承認を無視します。
+- `experimental.tool.auto` は、エージェントのルールで許可されている場合でも、すべてのシェルコマンドで確認を求めます。
+
+Windows では、デフォルトでどのユーザーも `C:\ProgramData` 配下のフォルダーにファイルを追加できます。ユーザーが管理者のファイルと同じ場所に `opencode.jsonc` または `plugins` フォルダーを追加すると、管理設定として読み込まれます。設定をコピーする前に、管理者権限の Command Prompt で次のコマンドを実行してください。このコマンドはフォルダーとユーザーがその中に置いたものを削除し（リンクはたどらず、リンク自体を削除します）、フォルダーを作り直した後、SYSTEM と Administrators にフルコントロールを、その他のユーザーに読み取り権限を与えます。well-known SID は、どの Windows 言語でも機能します。
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+権限は、これらのコマンドで作成した直後のフォルダーにのみ設定されます。`mkdir` がフォルダーはすでに存在すると表示した場合、ユーザーのファイルを削除できなかったため、何も変更されていません。フォルダーの所有権を取得して削除し、コマンドを再度実行してください。
+
+ポリシーを Console ワークスペースだけで管理する場合も、ユーザーが自分でフォルダーを作成できないように、これらのコマンドを実行してください。
+
+### リモートアクセス
+
+バックグラウンドサービスは `127.0.0.1` で待ち受け、初回起動時に生成するパスワードを要求します。誰かが `opencode pair --remote` または `opencode service set remote true` を実行するまで、リモートアクセスは無効です。どちらのコマンドも、`opentunnel.xyz` 配下の OpenTunnel アドレスを通じて OpenCode をインターネットに公開します。
+
+リモートアクセスを無効にするには、システム設定ファイルまたは MDM の管理対象の環境設定に次のステートメントを追加します（[配信](#deploy)を参照）。
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+これにより、OpenCode はペアリングリンク、すでにペアリング済みのデバイス、他のマシンからの接続を拒否し、トンネルを開始しません。同じマシン上の CLI、デスクトップアプリ、エディターは引き続き動作します。
+
+管理設定はサービスの起動時から、Console に接続する前に有効となり、トンネルの開始を阻止します。Console ワークスペースのポリシーは起動後に非同期で読み込まれます。読み込み後はペアリング、ペアリング済みセッション、ループバック以外からの接続をブロックしますが、再起動時のトンネル開始は阻止できません。そのためには管理設定を使用してください。管理対象のステートメントを配信または変更した後、各ユーザーとして `opencode service restart` を実行し、実行中のトンネルを停止して開いている接続を閉じます。
+
+古いクライアントはこのステートメントを無視します。また、サービス設定は各ユーザーの設定ディレクトリにあり、ユーザーが変更できます。各ユーザーとして次の操作も実行してください。
+
+1. `opencode service get remote` を実行します。`true` が出力された場合は、`opencode service set remote false` を実行します。
+2. `opencode service get hostname` を実行します。`127.0.0.1` 以外のアドレスが出力された場合は、`opencode service unset hostname` を実行します。このポリシーの適用中は、ネットワークアドレスにバインドされたサービスは、同じマシン上のクライアントからの接続も拒否します。
+3. ネットワークまたはエンドポイントの制御で `opentunnel.xyz` と `*.opentunnel.xyz` をブロックします。ユーザーがリモートアクセスを再度有効にしても、この制御は有効です。
+
+ngrok や Cloudflare Tunnel など、他のトンネルサービスも同じ方法でブロックしてください。これらのサービスは OpenCode を含む任意のローカルポートを公開できます。
+
+### Console ワークスペース
+
+[Console ワークスペース](/console#policies)でもブラウザーをブロックできます。ワークスペースの Policies ページで、`browser` に対する Tools ルールを追加します。
+
+システムファイルはベースラインとして維持してください。ワークスペースとの接続を解除すると、そのポリシーは消去されますが（[Console](/policies#console)を参照）、システムファイルは残ります。組織のワークスペースだけを許可するには、[組織の Console ワークスペースに限定する](#require-your-console-workspace)も配信します。
+
+メンバーを承認済みの MCP サーバーに制限する Console ルールは、ワークスペースが提供するサーバーだけを対象とします。マシン上で設定されたサーバーに対しては、システムファイルの `mcp.use` を維持してください。
+
 ## 動作確認
 
 - ユーザーとして `/connect` と `/models` を実行し、許可したものだけが表示されることを確認します。
 - サーバーログで警告を確認します。検証に失敗したステートメントは破棄され、残りは引き続き適用されます。
-- ブロックされたツール呼び出しは `Blocked by configuration policy` で失敗します。
+- ブロックされたツール呼び出しは `Blocked by configuration policy` で失敗します。Console ワークスペース由来のルールの場合は `Blocked by <workspace>'s policy` で失敗します。ブラウザーのブロックを確認するには、デスクトップアプリのエージェントに Web ページを開くよう依頼します。
+- `opencode debug config` を実行し、OpenCode が読み込んだすべての設定元とその `policies` を表示します。
 
 ## バージョン
 
@@ -114,5 +561,8 @@ Console のワークスペースも無料モデルを提供できます。それ
 | ------------------------------------------------------------------------------ | ---------------- |
 | `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use` | 2.2.3            |
 | `websearch.use`                                                                | 2.2.6            |
+| 内蔵ブラウザーに対する `tool.use`                                              | 2.4.0            |
+| `experimental.tool.auto`、`experimental.permission.save`                       | 2.4.4            |
+| `experimental.server.pair`                                                     | Next release     |
 
 古いクライアントはこれらのステートメントを無視します。

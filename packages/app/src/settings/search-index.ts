@@ -25,6 +25,11 @@ export function settingsSearchIndex(input: {
   linux: boolean
   browser: boolean
   mobile: boolean
+  /** The New question UI is switched off, so the classic dock's settings apply. */
+  classicQuestions: boolean
+  /** The Model roles experiment is switched on, moving title generation and adding subagent models on Roles. */
+  modelRoles?: boolean
+  envSecrets?: boolean
   translate: ReturnType<typeof useLanguage>["t"]
   plugins?: readonly SettingsSearchPlugin[]
 }) {
@@ -100,6 +105,8 @@ export function settingsSearchIndex(input: {
     if (entry.available === "browser" && !input.browser) return
 
     if (entry.available === "mobile" && !input.mobile) return
+
+    if (entry.available === "classic-questions" && !input.classicQuestions) return
     add(entry, { type: "root", tab: entry.tab, target: entry.target }, "")
   })
   plugins.forEach((item) => {
@@ -148,7 +155,14 @@ export function settingsSearchIndex(input: {
     })
 
     if (!server.connected || server.key !== input.selected) return
-    serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
+    serverSettings.forEach((entry) => {
+      if (entry.available === "model-roles" && !input.modelRoles) return
+
+      if (entry.available === "no-model-roles" && input.modelRoles) return
+
+      if (entry.tab === "secrets" && !input.envSecrets) return
+      add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key)
+    })
     // Sections on the servers page render with each server's connection.
     plugins.forEach((item) => {
       if (item.value.page !== "servers") return

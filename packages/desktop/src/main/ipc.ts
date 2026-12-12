@@ -23,7 +23,7 @@ import { onNativeTranslations } from "./native/translations"
 import { emitIpcEvent } from "./ipc-events"
 import { DesktopCli } from "./service/desktop-cli"
 import { setStorageSnapshotObserver } from "./storage/snapshot"
-import { getLastFocusedWindow, getMainWindows } from "./windows"
+import { getLastFocusedWindow, getRendererWindows } from "./windows"
 import { isRendererUrl } from "./windows/scheme"
 import { receivesPluginPort } from "./windows/security"
 
@@ -52,7 +52,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
   const runFork = Effect.runForkWith(yield* Effect.context())
 
   const menu = {
-    commandWindow: getLastFocusedWindow,
+    commandWindow: () => BrowserWindow.getFocusedWindow() ?? getLastFocusedWindow(),
     installCli: yield* createCliInstaller(desktopCli),
     createWindow: lifecycle.createWindow,
     openExternal: (url: string) => runFork(openExternalURL(url)),
@@ -90,8 +90,6 @@ export const registerIpcHandlers = Effect.gen(function* () {
   }
 
   const onWindowCreated = (_event: Electron.Event, win: BrowserWindow) => wire(win)
-  const stopDisconnects = handoff.onDisconnect(lifecycle.deepLinks.disconnect)
-  yield* Effect.addFinalizer(() => Effect.sync(stopDisconnects))
   const stopSnapshots = setStorageSnapshotObserver(handoff.prepare)
   yield* Effect.addFinalizer(() => Effect.sync(stopSnapshots))
   // A language the renderer pushes rebuilds the menu once it is installed.
@@ -113,7 +111,7 @@ export const registerIpcHandlers = Effect.gen(function* () {
   // `online` event when the network never dropped from its point of view.
   const resumed = () => {
     const event = new SystemResumed()
-    getMainWindows().forEach((win) => emitIpcEvent(win.webContents, event))
+    getRendererWindows().forEach((win) => emitIpcEvent(win.webContents, event))
   }
 
   if (process.platform === "win32") {

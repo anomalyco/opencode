@@ -9,6 +9,7 @@ const runtime = {} as WslRuntime
 
 test("teardown during a pending start resolves only after the started process exited", async () => {
   const children: ChildProcess[] = []
+  const spawned = Promise.withResolvers<void>()
   const saved: WslServerConfig[] = []
 
   const controller = createWslServersController({
@@ -23,6 +24,7 @@ test("teardown during a pending start resolves only after the started process ex
     spawnSidecar: (_distro, signal) => {
       const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
       children.push(child)
+      spawned.resolve()
 
       return new Promise((_, reject) =>
         signal.addEventListener(
@@ -39,7 +41,7 @@ test("teardown during a pending start resolves only after the started process ex
 
   await controller.addServer("Debian")
 
-  while (!children.length) await Bun.sleep(1)
+  await spawned.promise
   expect(children[0].exitCode).toBeNull()
   await controller.stopServers()
   expect(children[0].exitCode !== null || children[0].signalCode !== null).toBe(true)

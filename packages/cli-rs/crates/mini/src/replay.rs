@@ -1337,6 +1337,7 @@ impl Transcript {
                     status: tag::Running,
                     input: data.input.clone(),
                     metadata: Default::default(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(called.created, |part| part.time.created);
@@ -1355,6 +1356,7 @@ impl Transcript {
                     status: tag::Running,
                     input: input_of(&part),
                     metadata: data.metadata.clone(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(progress.created, |part| part.time.created);

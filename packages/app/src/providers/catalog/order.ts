@@ -3,6 +3,7 @@
 export const popularProviders = [
   "opencode-go",
   "opencode",
+  "google-ai-plan",
   "openai",
   "anthropic",
   "claude-agent",
@@ -11,3 +12,7 @@ export const popularProviders = [
   "openrouter",
   "vercel",
 ]
+
+// Claude Agent is its own provider, but people look for a Claude plan under Anthropic, so the lists of providers
+// to connect show it there.
+export const listedUnder = new Map([["claude-agent", "anthropic"]])

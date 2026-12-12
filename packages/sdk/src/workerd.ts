@@ -5,11 +5,13 @@ import { WorkerdProfile } from "./internal/workerd"
 import type { LogOptions } from "./logging"
 import { OpenCode } from "./opencode"
 
-export type Configuration = WorkerdProfile.Configuration
-export type ImageLimits = WorkerdProfile.ImageLimits
-export type ImageResizerInput = WorkerdProfile.ImageResizerInput
-export type ImageResizerOutput = WorkerdProfile.ImageResizerOutput
-export type ImageResizer = WorkerdProfile.ImageResizer
+export type {
+  Configuration,
+  ImageLimits,
+  ImageResizer,
+  ImageResizerInput,
+  ImageResizerOutput,
+} from "./internal/workerd"
 
 export interface CreateOptions extends WorkerdProfile.Options {
   readonly log?: LogOptions
@@ -61,18 +63,19 @@ export type Interface = OpenCode.Interface &
  * no request leaves the isolate.
  */
 export const create = async (options: CreateOptions): Promise<Interface> => {
-  const profile = WorkerdProfile.make(options)
   const created = await PromiseSdk.createWithHost(
     {
       log: options.log,
       plugins: options.plugins,
       instances: options.instances,
     },
-    { profile },
+    { profile: WorkerdProfile.make(options) },
   )
   return {
     ...created.sdk,
-    ...profile.hibernation,
+    webSocketMessage: created.host.served.webSocketMessage,
+    webSocketClose: created.host.served.webSocketClose,
+    webSocketError: created.host.served.webSocketError,
     fetch: created.host.handler,
     alarm: async () => {
       await created.host.runtime.runPromise(created.host.workspace.suspendIdle())

@@ -60,7 +60,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // stream it is run with, and stdin must stay open across the whole session.
   const outgoing = yield* Queue.bounded<string, Cause.Done>(OUTGOING_CAPACITY)
   const state: { phase: "ready" | "starting" | "open" | "closed"; handle?: ChildProcessHandle } = { phase: "ready" }
-  let startup: Promise<void> | undefined
   let closing: Promise<void> | undefined
   // Bytes of the unterminated line, kept as chunk views and joined once its newline arrives.
   let pending: Array<Uint8Array> = []
@@ -81,7 +80,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         pending = []
         pendingBytes = 0
         Queue.endUnsafe(outgoing)
-        if (startup) yield* Effect.promise(() => startup!.catch(() => undefined))
+        // A spawn still in flight is not awaited, since a stuck spawner would hang close forever; start
+        // stops the process itself if the spawn finishes after this.
         const handle = state.handle
         if (!handle) return
         state.handle = undefined
@@ -100,7 +100,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     start: () => {
       if (state.phase !== "ready") return Promise.reject(new Error("Stdio transport already started"))
       state.phase = "starting"
-      startup = runPromise(
+      return runPromise(
         Effect.gen(function* () {
           const handle = yield* environment.spawner.spawn(
             ChildProcess.make(options.command, [...options.args], {
@@ -122,7 +122,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           yield* startOutput(handle)
         }).pipe(Scope.provide(scope)),
       )
-      return startup
     },
     send: (message: JSONRPCMessage) =>
       state.phase !== "open"

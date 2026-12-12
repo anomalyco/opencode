@@ -1,0 +1,2683 @@
+//! Provider-neutral Open Responses wire protocol (`POST /responses`, HTTP/SSE).
+//!
+//! Port of `packages/ai/src/protocols/open-responses.ts`,
+//! `packages/ai/src/protocols/utils/open-responses-options.ts`, and
+//! `packages/ai/src/protocols/utils/responses-hosted-tools.ts`.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use futures_util::StreamExt;
+use serde_json::{Map, Value, json};
+
+use crate::api::{Api, LanguageProtocol};
+use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
+use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
+use crate::protocols::openai_freeform::{self, CustomToolSpec};
+use crate::protocols::shared::{
+    flatten_tools, join_text, json_number_f64, prompt_cache_key, reported_billing, subtract_tokens,
+    sum_tokens, tool_call_from_json_text, tool_result_text,
+};
+use crate::schema::events::{
+    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
+    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
+    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, ToolResultEvent, Usage,
+};
+use crate::schema::finish::{FinishDetails, FinishReason};
+use crate::schema::media::MediaAsset;
+use crate::schema::messages::{
+    AssistantContentPart, MediaPart, Message, ReasoningPart, TextPart, ToolCallPart,
+    ToolResultPart, UserContentPart,
+};
+use crate::schema::options::{NativeMetadata, NativeOptions};
+use crate::schema::request::Request;
+use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
+use crate::transport::ExecutedResponse;
+use crate::transport::sse::{SseOptions, SseStream};
+
+const ADAPTER: &str = "open-responses";
+const NAME: &str = "Open Responses";
+pub const PATH: &str = "/responses";
+
+static ITEM_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
+pub fn stateless_responses() -> NativeOptions {
+    let mut map = NativeOptions::new();
+    map.insert("store".into(), Value::Bool(false));
+    map.insert("include".into(), json!(["reasoning.encrypted_content"]));
+    map
+}
+
+/// Definition of a hosted (provider-executed) Responses tool output item.
+pub struct HostedToolDef {
+    pub name: &'static str,
+    pub input: fn(&Map<String, Value>) -> Value,
+}
+
+/// Standard hosted tool item definitions shared across Responses providers.
+pub fn common_hosted_tool(item_type: &str) -> Option<HostedToolDef> {
+    match item_type {
+        "web_search_call" => Some(HostedToolDef {
+            name: "web_search",
+            input: |item| {
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}))
+            },
+        }),
+        "file_search_call" => Some(HostedToolDef {
+            name: "file_search",
+            input: |item| {
+                json!({
+                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                })
+            },
+        }),
+        "code_interpreter_call" => Some(HostedToolDef {
+            name: "code_interpreter",
+            input: |item| {
+                let mut m = Map::new();
+                if let Some(code) = item.get("code") {
+                    m.insert("code".into(), code.clone());
+                }
+                if let Some(cid) = item.get("container_id") {
+                    m.insert("container_id".into(), cid.clone());
+                }
+                Value::Object(m)
+            },
+        }),
+        "mcp_call" => Some(HostedToolDef {
+            name: "mcp",
+            input: |item| {
+                let mut m = Map::new();
+                if let Some(v) = item.get("server_label") {
+                    m.insert("server_label".into(), v.clone());
+                }
+                if let Some(v) = item.get("name") {
+                    m.insert("name".into(), v.clone());
+                }
+                if let Some(v) = item.get("arguments") {
+                    m.insert("arguments".into(), v.clone());
+                }
+                Value::Object(m)
+            },
+        }),
+        _ => None,
+    }
+}
+
+/// Extension points for provider-specific Responses dialects (e.g. xAI Responses).
+pub trait ProviderAdapter: Send + Sync {
+    fn id(&self) -> &'static str {
+        ADAPTER
+    }
+
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    fn lower_media(&self, _part: &MediaPart, _request: &Request) -> Option<Value> {
+        None
+    }
+
+    fn restore_hosted_tool_item(&self, _item: &Value) -> Option<Value> {
+        None
+    }
+
+    fn hosted_tool_def(&self, item_type: &str) -> Option<HostedToolDef> {
+        common_hosted_tool(item_type)
+    }
+
+    fn handle_hosted_tools(&self) -> bool {
+        false
+    }
+}
+
+pub struct BaseAdapter;
+impl ProviderAdapter for BaseAdapter {}
+
+/// Internal dialect extension hooks for provider-specific Responses dialects
+/// (e.g. Alibaba Model Studio, Meta) sharing the single Open Responses engine.
+#[cfg(any(feature = "alibaba", feature = "meta"))]
+pub(crate) trait DialectAdapter: ProviderAdapter {
+    fn lower_native_tool(&self, _tool: &ToolDefinition) -> Option<Result<Value>> {
+        None
+    }
+
+    fn has_stream_hooks(&self) -> bool {
+        false
+    }
+
+    fn intercept_event(
+        &self,
+        _state: &mut ParserState,
+        _event: &mut Map<String, Value>,
+        _raw_str: &str,
+    ) -> Result<Option<Vec<StreamEvent>>> {
+        Ok(None)
+    }
+
+    fn post_process_events(
+        &self,
+        _state: &ParserState,
+        _event: &Map<String, Value>,
+        events: Vec<StreamEvent>,
+    ) -> Result<Vec<StreamEvent>> {
+        Ok(events)
+    }
+}
+
+#[cfg(any(feature = "alibaba", feature = "meta"))]
+pub(crate) fn is_common_hosted_item(item: &Map<String, Value>) -> bool {
+    let Some(ty) = item.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    item.get("id").and_then(Value::as_str).is_some()
+        && matches!(
+            ty,
+            "web_search_call" | "file_search_call" | "code_interpreter_call" | "mcp_call"
+        )
+}
+
+#[cfg(any(feature = "alibaba", feature = "meta"))]
+pub(crate) fn emit_hosted_tool_done(
+    state: &ParserState,
+    item: &Map<String, Value>,
+    tool_name: &str,
+    input: Value,
+    result_override: Option<ToolResultValue>,
+) -> Vec<StreamEvent> {
+    let id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut meta_inner = Map::new();
+    meta_inner.insert("itemId".into(), Value::String(id.clone()));
+    let native = Some(state.meta(meta_inner));
+    let result = match result_override {
+        Some(r) => r,
+        None => {
+            if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
+                ToolResultValue::error_from_value(err.clone())
+            } else {
+                ToolResultValue::Json {
+                    value: Value::Object(item.clone()),
+                }
+            }
+        }
+    };
+    vec![
+        StreamEvent::ToolCall(ToolCallEvent {
+            id: id.clone(),
+            name: tool_name.to_owned(),
+            namespace: None,
+            input,
+            provider_executed: Some(true),
+            native: native.clone(),
+        }),
+        StreamEvent::ToolResult(ToolResultEvent {
+            id,
+            name: tool_name.to_owned(),
+            namespace: None,
+            result,
+            provider_executed: Some(true),
+            native,
+        }),
+    ]
+}
+
+/// Provider-neutral Open Responses protocol.
+pub struct OpenResponsesProtocol;
+
+/// Construct the canonical `responses` [`Api`] handle.
+pub fn api() -> Api {
+    Api::language("responses", Arc::new(OpenResponsesProtocol))
+}
+
+impl LanguageProtocol for OpenResponsesProtocol {
+    fn id(&self) -> &'static str {
+        ADAPTER
+    }
+
+    fn path(&self) -> &'static str {
+        PATH
+    }
+
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        request.model.capabilities().reasoning_updates == Some(true)
+    }
+
+    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+        encode_request_with_adapter(request, &BaseAdapter)
+    }
+
+    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+        decode_stream_with_adapter(request, response, Arc::new(BaseAdapter))
+    }
+}
+
+// =============================================================================
+// Options Resolution (lenient per field, matching open-responses-options.ts)
+// =============================================================================
+
+#[derive(Debug, Default)]
+pub struct ResolvedOptions {
+    pub store: Option<bool>,
+    pub metadata: Option<Map<String, Value>>,
+    pub safety_identifier: Option<String>,
+    pub include_obfuscation: Option<bool>,
+    pub top_logprobs: Option<u64>,
+    pub reasoning_effort: Option<String>,
+    pub reasoning_summary: Option<String>,
+    pub include: Option<Vec<String>>,
+    pub text_verbosity: Option<String>,
+    pub service_tier: Option<String>,
+    pub truncation: Option<String>,
+    pub allowed_tools: Option<(String, Vec<String>)>,
+    pub max_tool_calls: Option<u64>,
+    pub parallel_tool_calls: Option<bool>,
+}
+
+pub fn resolve_options(native: &NativeOptions) -> ResolvedOptions {
+    let store = native.get("store").and_then(Value::as_bool);
+    let metadata = native
+        .get("metadata")
+        .and_then(Value::as_object)
+        .filter(|m| m.values().all(Value::is_string))
+        .cloned();
+    let safety_identifier = native
+        .get("safetyIdentifier")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let include_obfuscation = native
+        .get("streamOptions")
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("includeObfuscation"))
+        .and_then(Value::as_bool);
+    let top_logprobs = native
+        .get("topLogprobs")
+        .and_then(Value::as_u64)
+        .filter(|&v| v <= 20);
+    let reasoning_effort = native
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let reasoning_summary = native
+        .get("reasoningSummary")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "auto" | "concise" | "detailed"))
+        .map(str::to_owned);
+    let include = native
+        .get("include")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            let items: Option<Vec<String>> =
+                arr.iter().map(|v| v.as_str().map(str::to_owned)).collect();
+            items.filter(|v| !v.is_empty())
+        });
+    let text_verbosity = native
+        .get("textVerbosity")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let service_tier = native
+        .get("serviceTier")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let truncation = native
+        .get("truncation")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "auto" | "disabled"))
+        .map(str::to_owned);
+    let allowed_tools = native
+        .get("allowedTools")
+        .and_then(Value::as_object)
+        .and_then(|obj| {
+            let names: Vec<String> = obj
+                .get("toolNames")
+                .and_then(Value::as_array)?
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()?;
+            if names.is_empty() {
+                return None;
+            }
+            let mode = match obj.get("mode") {
+                None => "auto".to_owned(),
+                Some(Value::String(m)) if matches!(m.as_str(), "auto" | "none" | "required") => {
+                    m.clone()
+                }
+                _ => return None,
+            };
+            Some((mode, names))
+        });
+    let max_tool_calls = native.get("maxToolCalls").and_then(Value::as_u64);
+    let parallel_tool_calls = native.get("parallelToolCalls").and_then(Value::as_bool);
+
+    ResolvedOptions {
+        store,
+        metadata,
+        safety_identifier,
+        include_obfuscation,
+        top_logprobs,
+        reasoning_effort,
+        reasoning_summary,
+        include,
+        text_verbosity,
+        service_tier,
+        truncation,
+        allowed_tools,
+        max_tool_calls,
+        parallel_tool_calls,
+    }
+}
+
+// =============================================================================
+// Request Lowering
+// =============================================================================
+
+pub fn encode_request_with_adapter(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Map<String, Value>> {
+    encode_request_inner(request, adapter, &|_| None)
+}
+
+#[cfg(any(feature = "alibaba", feature = "meta"))]
+pub(crate) fn encode_request_with_dialect(
+    request: &Request,
+    dialect: &dyn DialectAdapter,
+) -> Result<Map<String, Value>> {
+    encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
+}
+
+fn encode_request_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
+) -> Result<Map<String, Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let options = resolve_options(&request.native);
+    let custom = openai_freeform::tools(request);
+
+    let mut input = Vec::new();
+    let system_text = join_text(request.system.iter().map(|p| p.text.as_str()));
+    if !system_text.is_empty() {
+        input.push(json!({
+            "type": "message",
+            "role": "developer",
+            "content": system_text,
+        }));
+    }
+    lower_messages(request, adapter, &custom, &mut input)?;
+    if crate::protocols::shared::served_by_meta(request) {
+        input = crate::protocols::shared::attach_tool_media(input);
+    }
+
+    let mut body = Map::new();
+    body.insert(
+        "model".into(),
+        Value::String(request.model.id().as_str().to_owned()),
+    );
+    body.insert("input".into(), Value::Array(input));
+    body.insert("stream".into(), Value::Bool(true));
+
+    if let Some(max_tokens) = request.max_tokens {
+        body.insert("max_output_tokens".into(), Value::Number(max_tokens.into()));
+    }
+    if let Some(temp) = request.temperature.and_then(json_number_f64) {
+        body.insert("temperature".into(), temp);
+    }
+    if let Some(top_p) = request.top_p.and_then(json_number_f64) {
+        body.insert("top_p".into(), top_p);
+    }
+    if let Some(pp) = request.presence_penalty.and_then(json_number_f64) {
+        body.insert("presence_penalty".into(), pp);
+    }
+    if let Some(fp) = request.frequency_penalty.and_then(json_number_f64) {
+        body.insert("frequency_penalty".into(), fp);
+    }
+    if let Some(store) = options.store {
+        body.insert("store".into(), Value::Bool(store));
+    }
+    if let Some(metadata) = options.metadata {
+        body.insert("metadata".into(), Value::Object(metadata));
+    }
+    if let Some(safety) = options.safety_identifier {
+        body.insert("safety_identifier".into(), Value::String(safety));
+    }
+    if let Some(inc) = options.include_obfuscation {
+        body.insert(
+            "stream_options".into(),
+            json!({ "include_obfuscation": inc }),
+        );
+    }
+    if let Some(top_lp) = options.top_logprobs {
+        body.insert("top_logprobs".into(), Value::Number(top_lp.into()));
+    }
+    if let Some(key) = prompt_cache_key(request) {
+        body.insert("prompt_cache_key".into(), Value::String(key));
+    }
+    if let Some(include) = options.include {
+        body.insert(
+            "include".into(),
+            Value::Array(include.into_iter().map(Value::String).collect()),
+        );
+    }
+    if options.reasoning_effort.is_some() || options.reasoning_summary.is_some() {
+        let mut r = Map::new();
+        if let Some(effort) = options.reasoning_effort {
+            r.insert("effort".into(), Value::String(effort));
+        }
+        if let Some(summary) = options.reasoning_summary {
+            r.insert("summary".into(), Value::String(summary));
+        }
+        body.insert("reasoning".into(), Value::Object(r));
+    }
+    if let Some(verbosity) = options.text_verbosity {
+        body.insert("text".into(), json!({ "verbosity": verbosity }));
+    }
+    if let Some(tier) = options.service_tier {
+        body.insert("service_tier".into(), Value::String(tier));
+    }
+    if let Some(max_tc) = options.max_tool_calls {
+        body.insert("max_tool_calls".into(), Value::Number(max_tc.into()));
+    }
+    let parallel = options.parallel_tool_calls.or_else(|| {
+        request
+            .tool_choice
+            .as_ref()
+            .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
+    });
+    if let Some(p) = parallel {
+        body.insert("parallel_tool_calls".into(), Value::Bool(p));
+    }
+    if let Some(trunc) = options.truncation {
+        body.insert("truncation".into(), Value::String(trunc));
+    }
+
+    if !definitions.is_empty() {
+        let mut lowered = Vec::with_capacity(definitions.len());
+        for def in &definitions {
+            lowered.push(lower_tool(
+                def,
+                adapter,
+                custom.get(&def.name),
+                lower_native_tool,
+            )?);
+        }
+        body.insert("tools".into(), Value::Array(lowered));
+    }
+
+    if !definitions.is_empty() {
+        if let Some((mode, names)) = options.allowed_tools {
+            let tools_arr: Vec<Value> =
+                names.iter().map(|name| named_tool(name, &custom)).collect();
+            body.insert(
+                "tool_choice".into(),
+                json!({
+                    "type": "allowed_tools",
+                    "mode": mode,
+                    "tools": tools_arr,
+                }),
+            );
+        } else if let Some(choice) = &request.tool_choice {
+            body.insert("tool_choice".into(), lower_tool_choice(choice, &custom));
+        }
+    }
+
+    Ok(body)
+}
+
+fn lower_tool(
+    tool: &ToolDefinition,
+    adapter: &dyn ProviderAdapter,
+    custom: Option<&CustomToolSpec>,
+    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
+) -> Result<Value> {
+    if tool.native.is_some() {
+        if let Some(res) = lower_native_tool(tool) {
+            return res;
+        }
+        return Err(AiError::invalid_request(format!(
+            "{} does not support provider-native tool {}",
+            adapter.name(),
+            tool.name
+        )));
+    }
+    if let Some(spec) = custom {
+        let format = match openai_freeform::grammar(spec) {
+            Some(g) => json!({
+                "type": "grammar",
+                "syntax": g.syntax,
+                "definition": g.definition,
+            }),
+            None => json!({ "type": "text" }),
+        };
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("custom".into()));
+        obj.insert("name".into(), Value::String(tool.name.clone()));
+        obj.insert(
+            "description".into(),
+            Value::String(openai_freeform::description(tool, spec)),
+        );
+        obj.insert("format".into(), format);
+        return Ok(Value::Object(obj));
+    }
+    let mut obj = Map::new();
+    obj.insert("type".into(), Value::String("function".into()));
+    obj.insert("name".into(), Value::String(tool.name.clone()));
+    obj.insert(
+        "description".into(),
+        Value::String(tool.description.clone()),
+    );
+    obj.insert("parameters".into(), tool.input_schema.clone());
+    obj.insert("strict".into(), Value::Bool(false));
+    Ok(Value::Object(obj))
+}
+
+fn named_tool(name: &str, custom: &BTreeMap<String, CustomToolSpec>) -> Value {
+    json!({
+        "type": if custom.contains_key(name) { "custom" } else { "function" },
+        "name": name,
+    })
+}
+
+fn lower_tool_choice(choice: &ToolChoice, custom: &BTreeMap<String, CustomToolSpec>) -> Value {
+    match choice {
+        ToolChoice::Auto { .. } => Value::String("auto".into()),
+        ToolChoice::None => Value::String("none".into()),
+        ToolChoice::Required { .. } => Value::String("required".into()),
+        ToolChoice::Tool { name, .. } => named_tool(name, custom),
+    }
+}
+
+fn valid_item_id<'a>(native: Option<&'a NativeMetadata>, key: &str) -> Option<&'a str> {
+    let id = native?.get(key)?.get("itemId")?.as_str()?;
+    let sep = id.find('_')?;
+    (sep > 0 && sep + 1 < id.len()).then_some(id)
+}
+
+fn valid_phase(value: Option<&Value>) -> Option<Option<&str>> {
+    match value? {
+        Value::Null => Some(None),
+        Value::String(s) if s == "commentary" || s == "final_answer" => Some(Some(s.as_str())),
+        _ => None,
+    }
+}
+
+fn is_common_hosted_tool_item(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let Some(ty) = obj.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if obj.get("id").and_then(Value::as_str).is_none() {
+        return false;
+    }
+    matches!(
+        ty,
+        "web_search_call" | "file_search_call" | "code_interpreter_call" | "mcp_call"
+    )
+}
+
+fn lower_media(
+    part: &MediaPart,
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Value> {
+    if let Some(custom) = adapter.lower_media(part, request) {
+        return Ok(custom);
+    }
+    let metadata_key = request.model.metadata_key();
+    let detail = match part
+        .native
+        .as_ref()
+        .and_then(|m| m.get(metadata_key))
+        .and_then(|m| m.get("detail"))
+    {
+        None => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(_) => {
+            return Err(AiError::invalid_request(
+                "Invalid image detail value; expected a string",
+            ));
+        }
+    };
+    let mime = part.media.media_type.to_ascii_lowercase();
+    let kind = part.media.kind();
+    let remote = part.media.remote_url().map(str::to_owned);
+    let location = match &remote {
+        Some(url) => url.clone(),
+        None => part.media.wire_url().ok_or_else(|| {
+            AiError::invalid_request(format!(
+                "{} requires inline media (bytes or base64) or a URL",
+                adapter.name()
+            ))
+        })?,
+    };
+    if kind != crate::schema::media::MediaKind::Image {
+        if kind == crate::schema::media::MediaKind::Video {
+            return Ok(json!({ "type": "input_video", "video_url": location }));
+        }
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("input_file".into()));
+        if let Some(url) = remote {
+            obj.insert("file_url".into(), Value::String(url));
+        } else {
+            let filename = part
+                .filename
+                .as_deref()
+                .unwrap_or(if mime == "application/pdf" {
+                    "document.pdf"
+                } else {
+                    "file"
+                });
+            obj.insert("filename".into(), Value::String(filename.to_owned()));
+            obj.insert("file_data".into(), Value::String(location));
+        }
+        if let Some(d) = detail {
+            obj.insert("detail".into(), Value::String(d));
+        }
+        return Ok(Value::Object(obj));
+    }
+    let mut obj = Map::new();
+    obj.insert("type".into(), Value::String("input_image".into()));
+    obj.insert("image_url".into(), Value::String(location));
+    if let Some(d) = detail {
+        obj.insert("detail".into(), Value::String(d));
+    }
+    Ok(Value::Object(obj))
+}
+
+fn lower_tool_result_output(
+    part: &ToolResultPart,
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Value> {
+    match &part.result {
+        ToolResultValue::Json { .. }
+        | ToolResultValue::Text { .. }
+        | ToolResultValue::Error { .. } => Ok(Value::String(tool_result_text(part))),
+        ToolResultValue::Content { value } => {
+            let mut items = Vec::with_capacity(value.len());
+            for item in value {
+                match item {
+                    ToolResultContentPart::Text { text } => {
+                        items.push(json!({ "type": "input_text", "text": text }));
+                    }
+                    ToolResultContentPart::File {
+                        uri,
+                        data,
+                        mime,
+                        filename,
+                    } => {
+                        if let Some(asset) =
+                            MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
+                        {
+                            let mut mp = MediaPart::new(asset);
+                            mp.filename = filename.clone();
+                            items.push(lower_media(&mp, request, adapter)?);
+                        }
+                    }
+                }
+            }
+            Ok(Value::Array(items))
+        }
+    }
+}
+
+fn lower_reasoning(part: &ReasoningPart, key: &str) -> Option<Map<String, Value>> {
+    let meta = part.native.as_ref()?.get(key)?;
+    let id = valid_item_id(part.native.as_ref(), key);
+    let encrypted = match meta.get("reasoningEncryptedContent") {
+        Some(Value::String(s)) => Some(Value::String(s.clone())),
+        Some(Value::Null) => Some(Value::Null),
+        _ => None,
+    };
+    let has_encrypted_str = matches!(encrypted, Some(Value::String(_)));
+    if part.text.is_empty() && !has_encrypted_str {
+        return None;
+    }
+    let mut obj = Map::new();
+    obj.insert("type".into(), Value::String("reasoning".into()));
+    if let Some(id) = id {
+        obj.insert("id".into(), Value::String(id.to_owned()));
+    }
+    let summary = if part.text.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({ "type": "summary_text", "text": part.text })]
+    };
+    obj.insert("summary".into(), Value::Array(summary));
+    if let Some(enc) = encrypted {
+        obj.insert("encrypted_content".into(), enc);
+    }
+    Some(obj)
+}
+
+fn lower_tool_call_item(part: &ToolCallPart, key: &str, custom: Option<&CustomToolSpec>) -> Value {
+    let id = if openai_freeform::keeps_item_id(part.native.as_ref(), key, custom.is_some()) {
+        valid_item_id(part.native.as_ref(), key)
+    } else {
+        None
+    };
+    let mut obj = Map::new();
+    if let Some(spec) = custom {
+        obj.insert("type".into(), Value::String("custom_tool_call".into()));
+        if let Some(id) = id {
+            obj.insert("id".into(), Value::String(id.to_owned()));
+        }
+        obj.insert("call_id".into(), Value::String(part.id.clone()));
+        obj.insert("name".into(), Value::String(part.name.clone()));
+        let header = part
+            .native
+            .as_ref()
+            .and_then(|m| m.get(key))
+            .and_then(|m| m.get("header"))
+            .and_then(Value::as_str);
+        obj.insert(
+            "input".into(),
+            Value::String(openai_freeform::to_raw(spec, &part.input, header)),
+        );
+        obj.insert("status".into(), Value::String("completed".into()));
+    } else {
+        obj.insert("type".into(), Value::String("function_call".into()));
+        if let Some(id) = id {
+            obj.insert("id".into(), Value::String(id.to_owned()));
+        }
+        obj.insert("call_id".into(), Value::String(part.id.clone()));
+        obj.insert("name".into(), Value::String(part.name.clone()));
+        if let Some(ns) = &part.namespace {
+            obj.insert("namespace".into(), Value::String(ns.clone()));
+        }
+        let args = serde_json::to_string(&part.input).unwrap_or_else(|_| "{}".into());
+        obj.insert("arguments".into(), Value::String(args));
+        obj.insert("status".into(), Value::String("completed".into()));
+    }
+    Value::Object(obj)
+}
+
+fn lower_messages(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    custom: &BTreeMap<String, CustomToolSpec>,
+    input: &mut Vec<Value>,
+) -> Result<()> {
+    let key = request.model.metadata_key();
+    let rejects_pending_commentary = crate::protocols::shared::served_by_meta(request);
+
+    for message in &request.messages {
+        match message {
+            Message::System(sys) => {
+                let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
+                input.push(json!({
+                    "type": "message",
+                    "role": "developer",
+                    "content": text,
+                }));
+            }
+            Message::User(user) => {
+                let mut content = Vec::with_capacity(user.content.len());
+                for part in &user.content {
+                    match part {
+                        UserContentPart::Text(t) => {
+                            content.push(json!({ "type": "input_text", "text": t.text }));
+                        }
+                        UserContentPart::Media(m) => {
+                            content.push(lower_media(m, request, adapter)?);
+                        }
+                    }
+                }
+                if !content.is_empty() {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "user",
+                        "content": content,
+                    }));
+                }
+            }
+            Message::Assistant(assistant) => {
+                let mut text_buf: Vec<&TextPart> = Vec::new();
+                let mut reasoning_indices: BTreeMap<String, usize> = BTreeMap::new();
+                let mut hosted_seen: BTreeSet<String> = BTreeSet::new();
+                let mut called_tool = false;
+
+                let flush_text = |buf: &mut Vec<&TextPart>, out: &mut Vec<Value>, called: bool| {
+                    if buf.is_empty() {
+                        return;
+                    }
+                    struct Group<'a> {
+                        id: Option<&'a str>,
+                        phase: Option<Option<&'a str>>,
+                        parts: Vec<&'a TextPart>,
+                    }
+                    let mut groups: Vec<Group<'_>> = Vec::new();
+                    for part in buf.drain(..) {
+                        let id = valid_item_id(part.native.as_ref(), key);
+                        let declared = part
+                            .native
+                            .as_ref()
+                            .and_then(|m| m.get(key))
+                            .and_then(|m| valid_phase(m.get("phase")));
+                        let phase = if called
+                            && declared == Some(Some("commentary"))
+                            && rejects_pending_commentary
+                        {
+                            None
+                        } else {
+                            declared
+                        };
+                        if let Some(last) = groups.last_mut()
+                            && last.id == id
+                            && last.phase == phase
+                        {
+                            last.parts.push(part);
+                        } else {
+                            groups.push(Group {
+                                id,
+                                phase,
+                                parts: vec![part],
+                            });
+                        }
+                    }
+                    for group in groups {
+                        let mut obj = Map::new();
+                        obj.insert("type".into(), Value::String("message".into()));
+                        if let Some(id) = group.id {
+                            obj.insert("id".into(), Value::String(id.to_owned()));
+                        }
+                        obj.insert("role".into(), Value::String("assistant".into()));
+                        obj.insert("status".into(), Value::String("completed".into()));
+                        obj.insert(
+                            "content".into(),
+                            Value::Array(
+                                group
+                                    .parts
+                                    .iter()
+                                    .map(|p| json!({ "type": "output_text", "text": p.text }))
+                                    .collect(),
+                            ),
+                        );
+                        if let Some(phase) = group.phase {
+                            obj.insert(
+                                "phase".into(),
+                                match phase {
+                                    Some(p) => Value::String(p.to_owned()),
+                                    None => Value::Null,
+                                },
+                            );
+                        }
+                        out.push(Value::Object(obj));
+                    }
+                };
+
+                for part in &assistant.content {
+                    match part {
+                        AssistantContentPart::Text(t) => text_buf.push(t),
+                        AssistantContentPart::Reasoning(r) => {
+                            flush_text(&mut text_buf, input, called_tool);
+                            if let Some(item) = lower_reasoning(r, key) {
+                                if let Some(id) = item.get("id").and_then(Value::as_str)
+                                    && let Some(&idx) = reasoning_indices.get(id)
+                                    && let Some(existing) = input[idx].as_object_mut()
+                                {
+                                    if let Some(new_sum) =
+                                        item.get("summary").and_then(Value::as_array)
+                                        && let Some(dst_sum) = existing
+                                            .get_mut("summary")
+                                            .and_then(Value::as_array_mut)
+                                    {
+                                        dst_sum.extend(new_sum.iter().cloned());
+                                    }
+                                    if let Some(Value::String(enc)) = item.get("encrypted_content")
+                                    {
+                                        existing.insert(
+                                            "encrypted_content".into(),
+                                            Value::String(enc.clone()),
+                                        );
+                                    }
+                                    continue;
+                                }
+                                if let Some(id) = item.get("id").and_then(Value::as_str) {
+                                    reasoning_indices.insert(id.to_owned(), input.len());
+                                }
+                                input.push(Value::Object(item));
+                            }
+                        }
+                        AssistantContentPart::ToolCall(call) => {
+                            flush_text(&mut text_buf, input, called_tool);
+                            if call.provider_executed == Some(true) {
+                                continue;
+                            }
+                            let spec = if call.namespace.is_none() {
+                                custom.get(&call.name)
+                            } else {
+                                None
+                            };
+                            input.push(lower_tool_call_item(call, key, spec));
+                            called_tool = true;
+                        }
+                        AssistantContentPart::ToolResult(res)
+                            if res.provider_executed == Some(true) =>
+                        {
+                            flush_text(&mut text_buf, input, called_tool);
+                            let id = valid_item_id(res.native.as_ref(), key);
+                            let hosted = match &res.result {
+                                ToolResultValue::Json { value } => {
+                                    if is_common_hosted_tool_item(value) {
+                                        Some(value.clone())
+                                    } else {
+                                        adapter.restore_hosted_tool_item(value)
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let (Some(id), Some(hosted_val)) = (id, hosted)
+                                && hosted_val.get("id").and_then(Value::as_str) == Some(id)
+                            {
+                                if hosted_seen.insert(id.to_owned()) {
+                                    input.push(hosted_val);
+                                }
+                                continue;
+                            }
+                            let content = match &res.result {
+                                ToolResultValue::Content { value } => {
+                                    let mut items = Vec::with_capacity(value.len());
+                                    for item in value {
+                                        match item {
+                                            ToolResultContentPart::Text { text } => {
+                                                items.push(
+                                                    json!({ "type": "input_text", "text": text }),
+                                                );
+                                            }
+                                            ToolResultContentPart::File {
+                                                uri,
+                                                data,
+                                                mime,
+                                                filename,
+                                            } => {
+                                                if let Some(asset) = MediaAsset::from_tool_file(
+                                                    uri.as_deref(),
+                                                    data.as_deref(),
+                                                    mime,
+                                                ) {
+                                                    let mut mp = MediaPart::new(asset);
+                                                    mp.filename = filename.clone();
+                                                    items.push(lower_media(&mp, request, adapter)?);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    items
+                                }
+                                _ => {
+                                    vec![
+                                        json!({ "type": "input_text", "text": tool_result_text(res) }),
+                                    ]
+                                }
+                            };
+                            input.push(json!({
+                                "type": "message",
+                                "role": "user",
+                                "content": content,
+                            }));
+                        }
+                        AssistantContentPart::Media(m) => {
+                            flush_text(&mut text_buf, input, called_tool);
+                            input.push(json!({
+                                "type": "message",
+                                "role": "user",
+                                "content": [lower_media(m, request, adapter)?],
+                            }));
+                        }
+                        AssistantContentPart::Compaction(c) => {
+                            flush_text(&mut text_buf, input, called_tool);
+                            let Some(encrypted) = c.encrypted_data() else {
+                                return Err(AiError::invalid_request(
+                                    "Compaction state must include encrypted content",
+                                ));
+                            };
+                            let mut obj = Map::new();
+                            obj.insert("type".into(), Value::String("compaction".into()));
+                            obj.insert(
+                                "encrypted_content".into(),
+                                Value::String(encrypted.to_owned()),
+                            );
+                            input.push(Value::Object(obj));
+                        }
+                        _ => {
+                            return Err(AiError::invalid_request(format!(
+                                "{} assistant messages only support text, reasoning, tool-call, tool-result, and media content for now",
+                                adapter.name()
+                            )));
+                        }
+                    }
+                }
+                flush_text(&mut text_buf, input, called_tool);
+            }
+            Message::Tool(tool_msg) => {
+                for part in &tool_msg.content {
+                    let is_custom = part.namespace.is_none() && custom.contains_key(&part.name);
+                    input.push(json!({
+                        "type": if is_custom { "custom_tool_call_output" } else { "function_call_output" },
+                        "call_id": part.id,
+                        "output": lower_tool_result_output(part, request, adapter)?,
+                    }));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// =============================================================================
+// Streaming Parser State Machine
+// =============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SummaryStatus {
+    Active,
+    CanConclude,
+    Concluded,
+}
+
+#[derive(Debug, Default)]
+struct ReasoningStreamItem {
+    encrypted_content: Option<Value>,
+    summary_parts: BTreeMap<usize, SummaryStatus>,
+    delta_indexes: BTreeSet<usize>,
+}
+
+#[derive(Debug, Clone)]
+enum ToolCallKind {
+    Function,
+    Custom { header: Option<String> },
+}
+
+#[derive(Debug, Clone)]
+struct OpenTool {
+    id: String,
+    name: String,
+    namespace: Option<String>,
+    input: String,
+    kind: ToolCallKind,
+    native: Option<NativeMetadata>,
+}
+
+struct ActiveMessage {
+    id: String,
+    phase: Option<Option<String>>,
+}
+
+pub struct ParserState {
+    adapter: Arc<dyn ProviderAdapter>,
+    metadata_key: String,
+    custom_tools: BTreeMap<String, CustomToolSpec>,
+    output_items: BTreeMap<usize, String>,
+    #[cfg(feature = "meta")]
+    pub(crate) completed_items: BTreeSet<String>,
+    active_message: Option<ActiveMessage>,
+    open_texts: BTreeSet<String>,
+    reasoning_items: BTreeMap<String, ReasoningStreamItem>,
+    open_reasonings: BTreeSet<String>,
+    tools: BTreeMap<String, OpenTool>,
+    has_function_call: bool,
+    refused: bool,
+    finished: bool,
+}
+
+impl ParserState {
+    fn new(request: &Request, adapter: Arc<dyn ProviderAdapter>) -> Self {
+        Self {
+            adapter,
+            metadata_key: request.model.metadata_key().to_owned(),
+            custom_tools: openai_freeform::tools(request),
+            output_items: BTreeMap::new(),
+            #[cfg(feature = "meta")]
+            completed_items: BTreeSet::new(),
+            active_message: None,
+            open_texts: BTreeSet::new(),
+            reasoning_items: BTreeMap::new(),
+            open_reasonings: BTreeSet::new(),
+            tools: BTreeMap::new(),
+            has_function_call: false,
+            refused: false,
+            finished: false,
+        }
+    }
+
+    #[cfg(feature = "meta")]
+    pub(crate) fn metadata_key(&self) -> &str {
+        &self.metadata_key
+    }
+
+    #[cfg(feature = "meta")]
+    pub(crate) fn output_item_id(&self, index: usize) -> Option<&str> {
+        self.output_items.get(&index).map(String::as_str)
+    }
+
+    #[cfg(any(feature = "alibaba", feature = "meta"))]
+    pub(crate) fn normalize_event(&self, event: &mut Map<String, Value>) {
+        let output_index = event
+            .get("output_index")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        if event.get("item_id").and_then(Value::as_str).is_some()
+            && let Some(idx) = output_index
+            && let Some(mapped) = self.output_items.get(&idx)
+        {
+            event.insert("item_id".into(), Value::String(mapped.clone()));
+        }
+        if let Some(Value::Object(item)) = event.get_mut("item") {
+            let resolved_id = self.resolve_item_id(item, output_index);
+            item.insert("id".into(), Value::String(resolved_id));
+        }
+    }
+
+    #[cfg(feature = "meta")]
+    pub(crate) fn step_default(
+        &mut self,
+        event: &Map<String, Value>,
+        raw_str: &str,
+    ) -> Result<Vec<StreamEvent>> {
+        self.step(&Value::Object(event.clone()), raw_str)
+    }
+
+    #[cfg(feature = "meta")]
+    pub(crate) fn handle_output_item_done(
+        &mut self,
+        item: &Map<String, Value>,
+        item_id: &str,
+    ) -> Result<Vec<StreamEvent>> {
+        let mut events = Vec::new();
+        self.on_output_item_done(item, item_id, &mut events)?;
+        Ok(events)
+    }
+
+    fn meta(&self, fields: Map<String, Value>) -> NativeMetadata {
+        let mut m = NativeMetadata::new();
+        m.insert(self.metadata_key.clone(), fields);
+        m
+    }
+
+    fn item_meta(&self, item_id: &str, phase: Option<&Option<String>>) -> NativeMetadata {
+        let mut inner = Map::new();
+        inner.insert("itemId".into(), Value::String(item_id.to_owned()));
+        if let Some(p) = phase {
+            inner.insert(
+                "phase".into(),
+                match p {
+                    Some(s) => Value::String(s.clone()),
+                    None => Value::Null,
+                },
+            );
+        }
+        self.meta(inner)
+    }
+
+    fn reasoning_meta(&self, item_id: &str, encrypted: Option<&Value>) -> NativeMetadata {
+        let mut inner = Map::new();
+        inner.insert("itemId".into(), Value::String(item_id.to_owned()));
+        inner.insert(
+            "reasoningEncryptedContent".into(),
+            encrypted.cloned().unwrap_or(Value::Null),
+        );
+        self.meta(inner)
+    }
+
+    fn call_meta(&self, item_id: &str, is_custom: bool) -> NativeMetadata {
+        let mut inner = Map::new();
+        inner.insert("itemId".into(), Value::String(item_id.to_owned()));
+        if is_custom {
+            inner.insert("custom".into(), Value::Bool(true));
+        }
+        self.meta(inner)
+    }
+
+    fn resolve_item_id(&self, item: &Map<String, Value>, output_index: Option<usize>) -> String {
+        if let Some(idx) = output_index
+            && let Some(existing) = self.output_items.get(&idx)
+        {
+            return existing.clone();
+        }
+        if let Some(id) = item.get("id").and_then(Value::as_str) {
+            return id.to_owned();
+        }
+        let prefix = match item.get("type").and_then(Value::as_str).unwrap_or("item") {
+            "message" => "msg",
+            "reasoning" => "rs",
+            "function_call" => "fc",
+            "custom_tool_call" => "ctc",
+            "compaction" => "cmp",
+            _ => "item",
+        };
+        let seq = ITEM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        format!("{prefix}_{seq}")
+    }
+
+    fn route_item_id(&self, obj: &Map<String, Value>) -> Option<String> {
+        let raw_item_id = obj.get("item_id").and_then(Value::as_str)?;
+        if let Some(idx) = obj.get("output_index").and_then(Value::as_u64)
+            && let Some(mapped) = self.output_items.get(&(idx as usize))
+        {
+            return Some(mapped.clone());
+        }
+        Some(raw_item_id.to_owned())
+    }
+
+    /// Fast path for the hottest Open Responses SSE delta frames: borrows `Cow<'_, str>`
+    /// directly from `raw_str` without allocating a `serde_json::Value` tree.
+    fn try_step_hot_delta(&mut self, raw_str: &str) -> Option<Result<Vec<StreamEvent>>> {
+        #[derive(serde::Deserialize)]
+        struct HotDelta<'a> {
+            #[serde(rename = "type", borrow)]
+            event_type: std::borrow::Cow<'a, str>,
+            #[serde(borrow, default)]
+            item_id: Option<std::borrow::Cow<'a, str>>,
+            #[serde(default)]
+            output_index: Option<usize>,
+            #[serde(borrow, default)]
+            delta: Option<std::borrow::Cow<'a, str>>,
+        }
+
+        let parsed: HotDelta<'_> = serde_json::from_str(raw_str).ok()?;
+        match parsed.event_type.as_ref() {
+            "response.output_text.delta" => {
+                // Mirror slow-path route_item_id: frames missing `item_id` must fall back to
+                // `step()` so strict validation rejects them identically to TS.
+                let raw_item_id = parsed.item_id.as_deref()?;
+                let delta = parsed.delta?;
+                if delta.is_empty() {
+                    return Some(Ok(Vec::new()));
+                }
+                let item_id = parsed
+                    .output_index
+                    .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
+                    .unwrap_or(raw_item_id);
+                if !self.open_texts.contains(item_id)
+                    || !self
+                        .active_message
+                        .as_ref()
+                        .is_some_and(|m| m.id == item_id)
+                {
+                    return None;
+                }
+                Some(Ok(vec![StreamEvent::TextDelta(TextDeltaEvent {
+                    id: item_id.to_owned(),
+                    text: delta.into_owned(),
+                    native: None,
+                })]))
+            }
+            "response.function_call_arguments.delta" => {
+                let raw_item_id = parsed.item_id.as_deref()?;
+                let delta = parsed.delta?;
+                if delta.is_empty() {
+                    return Some(Ok(Vec::new()));
+                }
+                let item_id = parsed
+                    .output_index
+                    .and_then(|idx| self.output_items.get(&idx).map(String::as_str))
+                    .unwrap_or(raw_item_id);
+                let tool = self.tools.get_mut(item_id)?;
+                tool.input.push_str(&delta);
+                Some(Ok(vec![StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    namespace: tool.namespace.clone(),
+                    text: delta.into_owned(),
+                    input: None,
+                })]))
+            }
+            _ => None,
+        }
+    }
+
+    fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        if raw.is_null() {
+            return Ok(Vec::new());
+        }
+        let Some(obj) = raw.as_object() else {
+            return Err(AiError::invalid_output(
+                self.adapter.id(),
+                "Open Responses SSE frame is not a JSON object",
+                Some(raw_str.to_owned()),
+            ));
+        };
+
+        // Untyped frames: gateways inject keep-alives without `type`, or error frames with `error`.
+        let Some(ev_type) = obj.get("type").and_then(Value::as_str) else {
+            if obj.get("error").is_some_and(|v| !v.is_null()) {
+                return Err(self.provider_failure(obj, raw_str, "stream error"));
+            }
+            return Ok(Vec::new());
+        };
+
+        let mut events = Vec::new();
+        match ev_type {
+            "response.output_item.added" => {
+                if let Some(item) = obj.get("item").and_then(Value::as_object) {
+                    let output_index = obj
+                        .get("output_index")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize);
+                    let item_id = self.resolve_item_id(item, output_index);
+                    if let Some(idx) = output_index {
+                        self.output_items.insert(idx, item_id.clone());
+                    }
+                    self.on_output_item_added(item, &item_id, &mut events)?;
+                }
+            }
+            "response.output_text.delta" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.output_text.delta is missing item_id",
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
+                    self.emit_text_delta(&item_id, delta, &mut events);
+                }
+            }
+            "response.output_text.done" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.output_text.done is missing item_id",
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if self
+                    .active_message
+                    .as_ref()
+                    .is_some_and(|m| m.id == item_id)
+                {
+                    if !self.open_texts.contains(&item_id)
+                        && let Some(text) = obj.get("text").and_then(Value::as_str)
+                    {
+                        self.emit_text_delta(&item_id, text, &mut events);
+                    }
+                } else if self.open_texts.remove(&item_id) {
+                    events.push(StreamEvent::TextEnd(TextEndEvent {
+                        id: item_id,
+                        text: None,
+                        native: None,
+                    }));
+                }
+            }
+            "response.refusal.delta" | "response.refusal.done" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        format!("{ev_type} is malformed"),
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                let value = if ev_type == "response.refusal.delta" {
+                    obj.get("delta").and_then(Value::as_str)
+                } else {
+                    obj.get("refusal").and_then(Value::as_str)
+                };
+                let Some(text) = value else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        format!("{ev_type} is malformed"),
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if self
+                    .active_message
+                    .as_ref()
+                    .is_some_and(|m| m.id == item_id)
+                    && !text.is_empty()
+                {
+                    self.refused = true;
+                }
+                if ev_type == "response.refusal.delta" {
+                    self.emit_text_delta(&item_id, text, &mut events);
+                } else if self
+                    .active_message
+                    .as_ref()
+                    .is_some_and(|m| m.id == item_id)
+                {
+                    if !self.open_texts.contains(&item_id) {
+                        self.emit_text_delta(&item_id, text, &mut events);
+                    }
+                } else if self.open_texts.remove(&item_id) {
+                    events.push(StreamEvent::TextEnd(TextEndEvent {
+                        id: item_id,
+                        text: None,
+                        native: None,
+                    }));
+                }
+            }
+            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        format!("{ev_type} is missing item_id"),
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
+                    let summary_idx = obj
+                        .get("summary_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    self.on_reasoning_delta(&item_id, summary_idx, delta, &mut events);
+                }
+            }
+            "response.reasoning.done"
+            | "response.reasoning_summary_text.done"
+            | "response.reasoning_text.done" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        format!("{ev_type} is missing item_id"),
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if let Some(text) = obj.get("text").and_then(Value::as_str) {
+                    let summary_idx = obj
+                        .get("summary_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let already_streamed = self
+                        .reasoning_items
+                        .get(&item_id)
+                        .is_some_and(|r| r.delta_indexes.contains(&summary_idx));
+                    if !already_streamed {
+                        self.on_reasoning_delta(&item_id, summary_idx, text, &mut events);
+                    }
+                }
+            }
+            "response.reasoning_summary_part.added" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.reasoning_summary_part.added is missing item_id",
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if let Some(summary_idx) = obj.get("summary_index").and_then(Value::as_u64) {
+                    self.start_reasoning_summary_part(&item_id, summary_idx as usize, &mut events);
+                }
+            }
+            "response.reasoning_summary_part.done" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.reasoning_summary_part.done is missing item_id",
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                if let Some(summary_idx) = obj.get("summary_index").and_then(Value::as_u64)
+                    && let Some(item) = self.reasoning_items.get_mut(&item_id)
+                    && item.summary_parts.get(&(summary_idx as usize))
+                        == Some(&SummaryStatus::Active)
+                {
+                    item.summary_parts
+                        .insert(summary_idx as usize, SummaryStatus::CanConclude);
+                }
+            }
+            "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        format!("{ev_type} is missing item_id"),
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                self.on_function_call_args(&item_id, ev_type, obj, &mut events);
+            }
+            "response.custom_tool_call_input.delta" => {
+                let Some(item_id) = self.route_item_id(obj) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.custom_tool_call_input.delta is missing item_id",
+                        Some(raw_str.to_owned()),
+                    ));
+                };
+                let raw_delta = obj.get("delta").and_then(Value::as_str).unwrap_or("");
+                let escaped = openai_freeform::stream_delta(raw_delta);
+                if !escaped.is_empty()
+                    && let Some(tool) = self.tools.get_mut(&item_id)
+                {
+                    tool.input.push_str(&escaped);
+                    events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                        id: tool.id.clone(),
+                        name: tool.name.clone(),
+                        namespace: tool.namespace.clone(),
+                        text: escaped,
+                        input: None,
+                    }));
+                }
+            }
+            "response.output_item.done" => {
+                if let Some(item) = obj.get("item").and_then(Value::as_object) {
+                    let output_index = obj
+                        .get("output_index")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize);
+                    let item_id = self.resolve_item_id(item, output_index);
+                    self.on_output_item_done(item, &item_id, &mut events)?;
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                self.finished = true;
+                self.on_response_finish(ev_type, obj, raw, &mut events)?;
+            }
+            "response.failed" => {
+                self.finished = true;
+                return Err(self.provider_failure(
+                    obj,
+                    raw_str,
+                    &format!("{} response failed", self.adapter.name()),
+                ));
+            }
+            "error" => {
+                self.finished = true;
+                return Err(self.provider_failure(
+                    obj,
+                    raw_str,
+                    &format!("{} stream error", self.adapter.name()),
+                ));
+            }
+            _ => {}
+        }
+        Ok(events)
+    }
+
+    fn emit_text_delta(&mut self, item_id: &str, delta: &str, events: &mut Vec<StreamEvent>) {
+        if delta.is_empty() {
+            return;
+        }
+        let Some(active) = &self.active_message else {
+            return;
+        };
+        if active.id != item_id {
+            return;
+        }
+        if self.open_texts.insert(item_id.to_owned()) {
+            let meta = self.item_meta(item_id, active.phase.as_ref());
+            events.push(StreamEvent::TextStart(TextStartEvent {
+                id: item_id.to_owned(),
+                native: Some(meta),
+            }));
+        }
+        events.push(StreamEvent::TextDelta(TextDeltaEvent {
+            id: item_id.to_owned(),
+            text: delta.to_owned(),
+            native: None,
+        }));
+    }
+
+    fn on_output_item_added(
+        &mut self,
+        item: &Map<String, Value>,
+        item_id: &str,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<()> {
+        let Some(item_type) = item.get("type").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        match item_type {
+            "message" => {
+                let phase = valid_phase(item.get("phase")).map(|p| p.map(str::to_owned));
+                let to_close: Vec<String> = self
+                    .open_texts
+                    .iter()
+                    .filter(|id| id.as_str() != item_id)
+                    .cloned()
+                    .collect();
+                for id in to_close {
+                    self.open_texts.remove(&id);
+                    let open_phase = self
+                        .active_message
+                        .as_ref()
+                        .filter(|m| m.id == id)
+                        .and_then(|m| m.phase.as_ref());
+                    let meta = self.item_meta(&id, open_phase);
+                    events.push(StreamEvent::TextEnd(TextEndEvent {
+                        id,
+                        text: None,
+                        native: Some(meta),
+                    }));
+                }
+                let next_phase = match phase {
+                    Some(p) => Some(p),
+                    None if self
+                        .active_message
+                        .as_ref()
+                        .is_some_and(|m| m.id == item_id) =>
+                    {
+                        self.active_message.as_ref().and_then(|m| m.phase.clone())
+                    }
+                    None => None,
+                };
+                self.active_message = Some(ActiveMessage {
+                    id: item_id.to_owned(),
+                    phase: next_phase,
+                });
+            }
+            "reasoning" => {
+                if self.reasoning_items.contains_key(item_id) {
+                    return Ok(());
+                }
+                if !self.open_reasonings.is_empty() {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "response.output_item.added started reasoning before the previous item ended",
+                        None,
+                    ));
+                }
+                let encrypted = item.get("encrypted_content").cloned();
+                let block_id = format!("{item_id}:0");
+                let meta = self.reasoning_meta(item_id, encrypted.as_ref());
+                self.open_reasonings.insert(block_id.clone());
+                events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
+                    id: block_id,
+                    native: Some(meta),
+                }));
+                let mut summary_parts = BTreeMap::new();
+                summary_parts.insert(0, SummaryStatus::Active);
+                self.reasoning_items.insert(
+                    item_id.to_owned(),
+                    ReasoningStreamItem {
+                        encrypted_content: encrypted,
+                        summary_parts,
+                        delta_indexes: BTreeSet::new(),
+                    },
+                );
+            }
+            "function_call" | "custom_tool_call" => {
+                let Some(call_id) = item.get("call_id").and_then(Value::as_str) else {
+                    return Ok(());
+                };
+                if self.tools.contains_key(item_id) {
+                    return Ok(());
+                }
+                let is_custom = item_type == "custom_tool_call";
+                let name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let namespace = item
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let meta = Some(self.call_meta(item_id, is_custom));
+                events.push(StreamEvent::ToolInputStart(ToolInputStartEvent {
+                    id: call_id.to_owned(),
+                    name: name.clone(),
+                    namespace: namespace.clone(),
+                    provider_executed: None,
+                    native: meta.clone(),
+                }));
+                let initial_input = if is_custom {
+                    let raw = item.get("input").and_then(Value::as_str).unwrap_or("");
+                    let opened = openai_freeform::stream_start(self.custom_tools.get(&name), raw);
+                    events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                        id: call_id.to_owned(),
+                        name: name.clone(),
+                        namespace: namespace.clone(),
+                        text: opened.clone(),
+                        input: None,
+                    }));
+                    opened
+                } else {
+                    item.get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                self.tools.insert(
+                    item_id.to_owned(),
+                    OpenTool {
+                        id: call_id.to_owned(),
+                        name,
+                        namespace,
+                        input: initial_input,
+                        kind: if is_custom {
+                            ToolCallKind::Custom { header: None }
+                        } else {
+                            ToolCallKind::Function
+                        },
+                        native: meta,
+                    },
+                );
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn start_reasoning_summary_part(
+        &mut self,
+        item_id: &str,
+        index: usize,
+        events: &mut Vec<StreamEvent>,
+    ) {
+        let Some(item) = self.reasoning_items.get(item_id) else {
+            return;
+        };
+        if index == 0 || item.summary_parts.contains_key(&index) {
+            return;
+        }
+        let to_close: Vec<usize> = item
+            .summary_parts
+            .iter()
+            .filter(|&(_, &s)| s != SummaryStatus::Concluded)
+            .map(|(&idx, _)| idx)
+            .collect();
+        let encrypted = item.encrypted_content.clone();
+
+        for idx in &to_close {
+            let block_id = format!("{item_id}:{idx}");
+            if self.open_reasonings.remove(&block_id) {
+                let mut inner = Map::new();
+                inner.insert("itemId".into(), Value::String(item_id.to_owned()));
+                events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                    id: block_id,
+                    text: None,
+                    native: Some(self.meta(inner)),
+                }));
+            }
+        }
+
+        let new_block_id = format!("{item_id}:{index}");
+        let meta = self.reasoning_meta(item_id, encrypted.as_ref());
+        self.open_reasonings.insert(new_block_id.clone());
+        events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
+            id: new_block_id,
+            native: Some(meta),
+        }));
+
+        if let Some(item) = self.reasoning_items.get_mut(item_id) {
+            for idx in to_close {
+                item.summary_parts.insert(idx, SummaryStatus::Concluded);
+            }
+            item.summary_parts.insert(index, SummaryStatus::Active);
+        }
+    }
+
+    fn on_reasoning_delta(
+        &mut self,
+        item_id: &str,
+        summary_idx: usize,
+        delta: &str,
+        events: &mut Vec<StreamEvent>,
+    ) {
+        if delta.is_empty() {
+            return;
+        }
+        let Some(item) = self.reasoning_items.get(item_id) else {
+            return;
+        };
+        if item.summary_parts.get(&summary_idx) == Some(&SummaryStatus::Concluded) {
+            return;
+        }
+        self.start_reasoning_summary_part(item_id, summary_idx, events);
+        let block_id = format!("{item_id}:{summary_idx}");
+        events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
+            id: block_id,
+            text: delta.to_owned(),
+            native: None,
+        }));
+        if let Some(item) = self.reasoning_items.get_mut(item_id) {
+            item.delta_indexes.insert(summary_idx);
+        }
+    }
+
+    fn on_function_call_args(
+        &mut self,
+        item_id: &str,
+        ev_type: &str,
+        obj: &Map<String, Value>,
+        events: &mut Vec<StreamEvent>,
+    ) {
+        let Some(tool) = self.tools.get_mut(item_id) else {
+            return;
+        };
+        if ev_type == "response.function_call_arguments.done" {
+            let Some(final_args) = obj.get("arguments").and_then(Value::as_str) else {
+                return;
+            };
+            if !final_args.starts_with(&tool.input) {
+                tool.input = final_args.to_owned();
+                return;
+            }
+            let suffix = &final_args[tool.input.len()..];
+            if !suffix.is_empty() {
+                tool.input.push_str(suffix);
+                events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    namespace: tool.namespace.clone(),
+                    text: suffix.to_owned(),
+                    input: None,
+                }));
+            }
+        } else if let Some(delta) = obj.get("delta").and_then(Value::as_str)
+            && !delta.is_empty()
+        {
+            tool.input.push_str(delta);
+            events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                id: tool.id.clone(),
+                name: tool.name.clone(),
+                namespace: tool.namespace.clone(),
+                text: delta.to_owned(),
+                input: None,
+            }));
+        }
+    }
+
+    fn finish_open_tool(
+        &mut self,
+        item_id: &str,
+        final_override: Option<&str>,
+        events: &mut Vec<StreamEvent>,
+    ) {
+        let Some(mut tool) = self.tools.remove(item_id) else {
+            return;
+        };
+        if let ToolCallKind::Custom { header: slot } = &mut tool.kind {
+            let spec = self.custom_tools.get(&tool.name);
+            let closed = format!("{}{}", tool.input, openai_freeform::STREAM_END);
+            let streamed = serde_json::from_str::<Value>(&closed).ok().and_then(|v| {
+                v.as_object()
+                    .and_then(|o| o.get(openai_freeform::field_name(spec)))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+            if let Some(final_raw) = final_override
+                && streamed.as_deref() != Some(final_raw)
+            {
+                let (parsed, parsed_header) = openai_freeform::parse(spec, final_raw);
+                tool.input = parsed;
+                *slot = parsed_header;
+            } else {
+                events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                    id: tool.id.clone(),
+                    name: tool.name.clone(),
+                    namespace: tool.namespace.clone(),
+                    text: openai_freeform::STREAM_END.to_owned(),
+                    input: None,
+                }));
+                if let Some(raw) = streamed {
+                    let (parsed, parsed_header) = openai_freeform::parse(spec, &raw);
+                    tool.input = parsed;
+                    *slot = parsed_header;
+                } else {
+                    tool.input = closed;
+                }
+            }
+            if let Some(header) = slot.as_ref() {
+                let meta = tool.native.get_or_insert_with(NativeMetadata::new);
+                meta.entry(self.metadata_key.clone())
+                    .or_default()
+                    .insert("header".into(), Value::String(header.clone()));
+            }
+        } else if let Some(args) = final_override {
+            tool.input = args.to_owned();
+        }
+        events.push(StreamEvent::ToolInputEnd(ToolInputEndEvent {
+            id: tool.id.clone(),
+            name: tool.name.clone(),
+            namespace: tool.namespace.clone(),
+            native: tool.native.clone(),
+        }));
+        let call_ev = tool_call_from_json_text(
+            tool.id,
+            tool.name,
+            tool.namespace,
+            tool.input,
+            None,
+            tool.native,
+        );
+        if matches!(
+            call_ev,
+            StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)
+        ) {
+            self.has_function_call = true;
+        }
+        events.push(call_ev);
+    }
+
+    fn on_output_item_done(
+        &mut self,
+        item: &Map<String, Value>,
+        item_id: &str,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<()> {
+        let Some(item_type) = item.get("type").and_then(Value::as_str) else {
+            return Ok(());
+        };
+
+        if self.adapter.handle_hosted_tools()
+            && let Some(def) = self.adapter.hosted_tool_def(item_type)
+        {
+            let mut inner = Map::new();
+            inner.insert("itemId".into(), Value::String(item_id.to_owned()));
+            let native = Some(self.meta(inner));
+            let input = (def.input)(item);
+            let result = if let Some(err) = item.get("error").filter(|v| !v.is_null()) {
+                ToolResultValue::error_from_value(err.clone())
+            } else {
+                let mut item_with_id = item.clone();
+                item_with_id.insert("id".into(), Value::String(item_id.to_owned()));
+                ToolResultValue::Json {
+                    value: Value::Object(item_with_id),
+                }
+            };
+            events.push(StreamEvent::ToolCall(ToolCallEvent {
+                id: item_id.to_owned(),
+                name: def.name.to_owned(),
+                namespace: None,
+                input,
+                provider_executed: Some(true),
+                native: native.clone(),
+            }));
+            events.push(StreamEvent::ToolResult(ToolResultEvent {
+                id: item_id.to_owned(),
+                name: def.name.to_owned(),
+                namespace: None,
+                result,
+                provider_executed: Some(true),
+                native,
+            }));
+            return Ok(());
+        }
+
+        match item_type {
+            "message" => {
+                let active = self
+                    .active_message
+                    .as_ref()
+                    .is_some_and(|m| m.id == item_id);
+                let item_phase = valid_phase(item.get("phase")).map(|p| p.map(str::to_owned));
+                let phase = match item_phase {
+                    Some(p) => Some(p),
+                    None if active => self.active_message.as_ref().and_then(|m| m.phase.clone()),
+                    None => None,
+                };
+                let mut parts_text = String::new();
+                let mut has_any = false;
+                if let Some(arr) = item.get("content").and_then(Value::as_array) {
+                    for part in arr {
+                        let Some(po) = part.as_object() else {
+                            continue;
+                        };
+                        match po.get("type").and_then(Value::as_str) {
+                            Some("output_text") => {
+                                if let Some(t) = po.get("text").and_then(Value::as_str) {
+                                    parts_text.push_str(t);
+                                    has_any = true;
+                                }
+                            }
+                            Some("refusal") => {
+                                if let Some(r) = po.get("refusal").and_then(Value::as_str) {
+                                    if !r.is_empty() {
+                                        self.refused = true;
+                                    }
+                                    parts_text.push_str(r);
+                                    has_any = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let meta = self.item_meta(item_id, phase.as_ref());
+                if has_any && !parts_text.is_empty() && self.open_texts.insert(item_id.to_owned()) {
+                    events.push(StreamEvent::TextStart(TextStartEvent {
+                        id: item_id.to_owned(),
+                        native: Some(meta.clone()),
+                    }));
+                }
+                if self.open_texts.remove(item_id) {
+                    events.push(StreamEvent::TextEnd(TextEndEvent {
+                        id: item_id.to_owned(),
+                        text: has_any.then_some(parts_text),
+                        native: Some(meta),
+                    }));
+                }
+                if active {
+                    self.active_message = None;
+                }
+            }
+            "function_call" | "custom_tool_call" => {
+                let (Some(call_id), Some(name)) = (
+                    item.get("call_id").and_then(Value::as_str),
+                    item.get("name").and_then(Value::as_str),
+                ) else {
+                    return Ok(());
+                };
+                let is_custom = item_type == "custom_tool_call";
+                let namespace = item
+                    .get("namespace")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let registered = self.tools.contains_key(item_id);
+                if !registered {
+                    let meta = Some(self.call_meta(item_id, is_custom));
+                    events.push(StreamEvent::ToolInputStart(ToolInputStartEvent {
+                        id: call_id.to_owned(),
+                        name: name.to_owned(),
+                        namespace: namespace.clone(),
+                        provider_executed: None,
+                        native: meta.clone(),
+                    }));
+                    self.tools.insert(
+                        item_id.to_owned(),
+                        OpenTool {
+                            id: call_id.to_owned(),
+                            name: name.to_owned(),
+                            namespace,
+                            input: String::new(),
+                            kind: if is_custom {
+                                ToolCallKind::Custom { header: None }
+                            } else {
+                                ToolCallKind::Function
+                            },
+                            native: meta,
+                        },
+                    );
+                }
+                let final_override = if is_custom {
+                    Some(item.get("input").and_then(Value::as_str).unwrap_or(""))
+                } else {
+                    item.get("arguments").and_then(Value::as_str)
+                };
+                self.finish_open_tool(item_id, final_override, events);
+            }
+            "reasoning" => {
+                let meta = self.reasoning_meta(item_id, item.get("encrypted_content"));
+                let summary: Vec<Option<&str>> = item
+                    .get("summary")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|p| {
+                                p.as_object()
+                                    .filter(|o| {
+                                        o.get("type").and_then(Value::as_str)
+                                            == Some("summary_text")
+                                    })
+                                    .and_then(|o| o.get("text"))
+                                    .and_then(Value::as_str)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let content_texts: Vec<&str> = item
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|p| {
+                                p.as_object()
+                                    .filter(|o| {
+                                        o.get("type").and_then(Value::as_str)
+                                            == Some("reasoning_text")
+                                    })
+                                    .and_then(|o| o.get("text"))
+                                    .and_then(Value::as_str)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                let summary_joined = {
+                    let present: Vec<&str> = summary.iter().flatten().copied().collect();
+                    present
+                        .iter()
+                        .any(|s| !s.is_empty())
+                        .then(|| present.join("\n\n"))
+                };
+                let content_joined = content_texts
+                    .iter()
+                    .any(|s| !s.is_empty())
+                    .then(|| content_texts.join("\n\n"));
+                let item_text = summary_joined.or(content_joined);
+
+                if let Some(ritem) = self.reasoning_items.remove(item_id) {
+                    let count = ritem.summary_parts.len();
+                    for (idx, status) in ritem.summary_parts {
+                        if status == SummaryStatus::Concluded {
+                            continue;
+                        }
+                        let block_id = format!("{item_id}:{idx}");
+                        self.open_reasonings.remove(&block_id);
+                        let final_text = if count == 1 {
+                            item_text.clone()
+                        } else {
+                            summary.get(idx).and_then(|opt| opt.map(str::to_owned))
+                        }
+                        .filter(|s| !s.is_empty());
+                        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                            id: block_id,
+                            text: final_text,
+                            native: Some(meta.clone()),
+                        }));
+                    }
+                } else {
+                    events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
+                        id: item_id.to_owned(),
+                        native: Some(meta.clone()),
+                    }));
+                    events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                        id: item_id.to_owned(),
+                        text: item_text,
+                        native: Some(meta),
+                    }));
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn on_response_finish(
+        &mut self,
+        ev_type: &str,
+        obj: &Map<String, Value>,
+        raw_frame: &Value,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<()> {
+        let resp_obj = obj.get("response").and_then(Value::as_object);
+        if ev_type == "response.completed" {
+            if let Some(outputs) = resp_obj
+                .and_then(|r| r.get("output"))
+                .and_then(Value::as_array)
+            {
+                for (index, item_val) in outputs.iter().enumerate() {
+                    let Some(item) = item_val.as_object() else {
+                        continue;
+                    };
+                    let item_id = self.resolve_item_id(item, Some(index));
+                    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+                    if matches!(item_type, "function_call" | "custom_tool_call")
+                        && self.tools.contains_key(&item_id)
+                    {
+                        self.on_output_item_done(item, &item_id, events)?;
+                    }
+                }
+            }
+            let remaining_ids: Vec<String> = self.tools.keys().cloned().collect();
+            for id in remaining_ids {
+                self.finish_open_tool(&id, None, events);
+            }
+        }
+
+        // Close any still-open text/reasoning blocks before finish.
+        let open_reasonings: Vec<String> = std::mem::take(&mut self.open_reasonings)
+            .into_iter()
+            .collect();
+        for id in open_reasonings {
+            events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                id,
+                text: None,
+                native: None,
+            }));
+        }
+        let open_texts: Vec<String> = std::mem::take(&mut self.open_texts).into_iter().collect();
+        for id in open_texts {
+            events.push(StreamEvent::TextEnd(TextEndEvent {
+                id,
+                text: None,
+                native: None,
+            }));
+        }
+
+        let incomplete_reason = resp_obj
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str);
+
+        let reason = if self.refused {
+            FinishReason::ContentFilter
+        } else if let Some(r) = incomplete_reason {
+            match r {
+                "max_output_tokens" => FinishReason::Length,
+                "content_filter" => FinishReason::ContentFilter,
+                _ if self.has_function_call => FinishReason::ToolCalls,
+                _ => FinishReason::Unknown,
+            }
+        } else if self.has_function_call {
+            FinishReason::ToolCalls
+        } else if ev_type == "response.incomplete" {
+            FinishReason::Unknown
+        } else {
+            FinishReason::Stop
+        };
+
+        let mut finish = FinishDetails::new(reason);
+        if let Some(raw_r) = incomplete_reason {
+            finish = finish.with_raw(raw_r);
+        } else if self.refused {
+            finish = finish.with_raw("refusal");
+        }
+        if reason == FinishReason::ContentFilter
+            && let Some(detail) = resp_obj
+                .and_then(|r| r.get("content_filters"))
+                .and_then(extract_content_filter_detail)
+        {
+            finish.detail = Some(detail);
+        }
+
+        let resp_val = obj.get("response");
+        let usage = resp_obj
+            .and_then(|r| r.get("usage"))
+            .and_then(|u| map_usage(u, &self.metadata_key, raw_frame, resp_val));
+
+        let finish_native = resp_obj.and_then(|r| {
+            let rid = r.get("id").and_then(Value::as_str);
+            let tier = r.get("service_tier").and_then(Value::as_str);
+            if rid.is_none() && tier.is_none() {
+                return None;
+            }
+            let mut inner = Map::new();
+            if let Some(id) = rid {
+                inner.insert("responseId".into(), Value::String(id.to_owned()));
+            }
+            if let Some(t) = tier {
+                inner.insert("serviceTier".into(), Value::String(t.to_owned()));
+            }
+            Some(self.meta(inner))
+        });
+
+        events.push(StreamEvent::Finish(FinishEvent {
+            finish,
+            usage,
+            message: None,
+            native: finish_native,
+        }));
+        Ok(())
+    }
+
+    fn provider_failure(&self, obj: &Map<String, Value>, raw_str: &str, fallback: &str) -> AiError {
+        let as_text = |v: Option<&Value>| -> Option<String> {
+            match v? {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            }
+        };
+        let nested_val = obj
+            .get("error")
+            .or_else(|| obj.get("response").and_then(|r| r.get("error")));
+        let nested_msg = match nested_val {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+            Some(Value::Object(o)) => as_text(o.get("message")),
+            _ => None,
+        };
+        let nested_code = nested_val
+            .and_then(Value::as_object)
+            .and_then(|o| as_text(o.get("code")));
+
+        let msg = as_text(obj.get("message")).or(nested_msg);
+        let code = as_text(obj.get("code")).or(nested_code);
+        let summary = match (msg.as_deref(), code.as_deref()) {
+            (Some(m), Some(c)) => Some(format!("{c}: {m}")),
+            (Some(m), None) => Some(m.to_owned()),
+            (None, Some(c)) => Some(c.to_owned()),
+            (None, None) => None,
+        };
+        let status = obj
+            .get("status")
+            .or_else(|| obj.get("status_code"))
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok());
+        let message = summary.clone().unwrap_or_else(|| {
+            if raw_str == "{}" {
+                fallback.to_owned()
+            } else {
+                raw_str.to_owned()
+            }
+        });
+
+        if obj.get("type").and_then(Value::as_str) == Some("error")
+            && obj.get("error").is_none()
+            && obj.get("response").is_none()
+            && summary.is_none()
+            && status.is_none()
+        {
+            return AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Internal,
+                    retry_after: None,
+                },
+                message,
+            )
+            .with_body(Some(raw_str.to_owned()))
+            .with_code(reported_code(Some(raw_str), None));
+        }
+
+        classify_provider_failure(ProviderFailureInput {
+            message,
+            status,
+            raw_body: Some(raw_str.to_owned()),
+            data: None,
+            http: None,
+            retry_after_ms: None,
+            rate_limit: None,
+        })
+    }
+}
+
+fn extract_content_filter_detail(raw: &Value) -> Option<String> {
+    let arr = raw.as_array()?;
+    let blocked: Vec<&Map<String, Value>> = arr
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|o| o.get("blocked").and_then(Value::as_bool) == Some(true))
+        .collect();
+    let filter = blocked
+        .iter()
+        .find(|o| o.get("source_type").and_then(Value::as_str) == Some("completion"))
+        .or_else(|| blocked.first())?;
+    if let Some(label) = filter
+        .get("content_filter_raw")
+        .and_then(Value::as_array)
+        .and_then(|rules| {
+            rules.iter().find_map(|r| {
+                let ro = r.as_object()?;
+                if ro.get("action").and_then(Value::as_str) == Some("BLOCK")
+                    && ro.get("result").and_then(Value::as_bool) == Some(true)
+                {
+                    ro.get("label").and_then(Value::as_str).map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+        })
+    {
+        return Some(label);
+    }
+    filter
+        .get("content_filter_results")
+        .and_then(Value::as_object)
+        .and_then(|res| {
+            res.iter().find_map(|(k, v)| {
+                let triggered = v
+                    .as_object()
+                    .and_then(|o| o.get("filtered"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| !v.is_null() && v != &Value::Bool(false));
+                triggered.then(|| k.clone())
+            })
+        })
+}
+
+fn map_usage(
+    value: &Value,
+    metadata_key: &str,
+    frame: &Value,
+    response_val: Option<&Value>,
+) -> Option<Usage> {
+    let obj = value.as_object()?;
+    let input = obj.get("input_tokens").and_then(Value::as_u64);
+    let output = obj.get("output_tokens").and_then(Value::as_u64);
+    let cached = obj
+        .get("input_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64);
+    let cache_write = obj
+        .get("input_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("cache_write_tokens"))
+        .and_then(Value::as_u64);
+    let reasoning = obj
+        .get("output_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("reasoning_tokens"))
+        .and_then(Value::as_u64);
+    let non_cached = subtract_tokens(input, sum_tokens(cached, cache_write));
+    let total = obj
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .or_else(|| sum_tokens(input, output));
+    let mut frames = vec![frame];
+    if let Some(rv) = response_val {
+        frames.push(rv);
+    }
+    let cost = reported_billing(obj, &frames);
+    let mut native = NativeMetadata::new();
+    native.insert(metadata_key.to_owned(), obj.clone());
+    Some(Usage {
+        context_tokens: None,
+        input_tokens: input,
+        output_tokens: output,
+        non_cached_input_tokens: non_cached,
+        cache_read_input_tokens: cached,
+        cache_write_input_tokens: cache_write,
+        reasoning_tokens: reasoning,
+        total_tokens: total,
+        cost,
+        native: Some(native),
+        ..Usage::default()
+    })
+}
+
+pub fn decode_stream_with_adapter(
+    request: &Request,
+    response: ExecutedResponse,
+    adapter: Arc<dyn ProviderAdapter>,
+) -> EventStream {
+    decode_stream_inner(
+        request,
+        response,
+        adapter,
+        #[cfg(any(feature = "alibaba", feature = "meta"))]
+        None,
+    )
+}
+
+#[cfg(any(feature = "alibaba", feature = "meta"))]
+pub(crate) fn decode_stream_with_dialect(
+    request: &Request,
+    response: ExecutedResponse,
+    dialect: Arc<dyn DialectAdapter>,
+) -> EventStream {
+    let adapter: Arc<dyn ProviderAdapter> = dialect.clone();
+    decode_stream_inner(request, response, adapter, Some(dialect))
+}
+
+fn decode_stream_inner(
+    request: &Request,
+    response: ExecutedResponse,
+    adapter: Arc<dyn ProviderAdapter>,
+    #[cfg(any(feature = "alibaba", feature = "meta"))] dialect: Option<Arc<dyn DialectAdapter>>,
+) -> EventStream {
+    let include_raw = request.include_raw;
+    let state = ParserState::new(request, adapter);
+    let sse = SseStream::new(
+        response.body,
+        SseOptions {
+            include_done: false,
+            allowed_events: None,
+        },
+    );
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
+    struct DecodeState {
+        sse: SseStream<crate::transport::TimedBodyStream>,
+        parser: ParserState,
+        #[cfg(any(feature = "alibaba", feature = "meta"))]
+        dialect: Option<Arc<dyn DialectAdapter>>,
+        pending: VecDeque<StreamEvent>,
+        phase: StreamPhase,
+        include_raw: bool,
+    }
+
+    let initial = DecodeState {
+        sse,
+        parser: state,
+        #[cfg(any(feature = "alibaba", feature = "meta"))]
+        dialect,
+        pending: VecDeque::new(),
+        phase: StreamPhase::Reading,
+        include_raw,
+    };
+
+    let stream = futures_util::stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(ev) = st.pending.pop_front() {
+                return Some((Ok(ev), st));
+            }
+            if st.phase == StreamPhase::Done {
+                return None;
+            }
+            match st.sse.next().await {
+                Some(Ok(frame)) => {
+                    let step_result = if !st.include_raw
+                        && let Some(fast) = st.parser.try_step_hot_delta(&frame.data)
+                    {
+                        fast
+                    } else {
+                        match serde_json::from_str::<Value>(&frame.data) {
+                            Ok(raw_json) => {
+                                let raw_for_event = st.include_raw.then(|| raw_json.clone());
+                                #[cfg(any(feature = "alibaba", feature = "meta"))]
+                                let res = if let Some(ref d) = st.dialect
+                                    && d.has_stream_hooks()
+                                {
+                                    match raw_json {
+                                        Value::Null => Ok(Vec::new()),
+                                        Value::Object(mut obj) => {
+                                            st.parser.normalize_event(&mut obj);
+                                            match d.intercept_event(
+                                                &mut st.parser,
+                                                &mut obj,
+                                                &frame.data,
+                                            ) {
+                                                Ok(Some(events)) => Ok(events),
+                                                Ok(None) => {
+                                                    let normalized_val = Value::Object(obj);
+                                                    match st
+                                                        .parser
+                                                        .step(&normalized_val, &frame.data)
+                                                    {
+                                                        Ok(events) => match normalized_val {
+                                                            Value::Object(ref norm_obj) => d
+                                                                .post_process_events(
+                                                                    &st.parser, norm_obj, events,
+                                                                ),
+                                                            _ => Ok(events),
+                                                        },
+                                                        Err(err) => Err(err),
+                                                    }
+                                                }
+                                                Err(err) => Err(err),
+                                            }
+                                        }
+                                        other => st.parser.step(&other, &frame.data),
+                                    }
+                                } else {
+                                    st.parser.step(&raw_json, &frame.data)
+                                };
+                                #[cfg(not(any(feature = "alibaba", feature = "meta")))]
+                                let res = st.parser.step(&raw_json, &frame.data);
+
+                                if let Some(raw_data) = raw_for_event
+                                    && res.is_ok()
+                                {
+                                    st.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_data }));
+                                }
+                                res
+                            }
+                            Err(err) => Err(AiError::invalid_output(
+                                st.parser.adapter.id(),
+                                format!("Invalid JSON in Open Responses SSE chunk: {err}"),
+                                Some(frame.data),
+                            )),
+                        }
+                    };
+                    match step_result {
+                        Ok(events) => {
+                            st.pending.extend(events);
+                            if st.parser.finished {
+                                st.phase = StreamPhase::Done;
+                            }
+                        }
+                        Err(err) => {
+                            st.phase = StreamPhase::Done;
+                            return Some((Err(err), st));
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    st.phase = StreamPhase::Done;
+                    return Some((Err(err), st));
+                }
+                None => {
+                    st.phase = StreamPhase::Done;
+                    if !st.parser.finished {
+                        return Some((
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
+                                    "{} stream ended without response.completed",
+                                    st.parser.adapter.name()
+                                ),
+                            )),
+                            st,
+                        ));
+                    }
+                }
+            }
+        }
+    });
+
+    EventStream::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{AuthSource, Provider};
+    use crate::schema::tools::ToolChoice;
+
+    #[test]
+    fn omits_tool_choice_and_allowed_tools_without_tools() {
+        let provider = Provider::builder("fixture")
+            .base_url("https://responses.test/v1")
+            .auth(AuthSource::bearer("test"))
+            .api(api())
+            .build()
+            .expect("provider");
+        let model = provider.try_model("model").expect("model");
+
+        let req_required = Request::prompt(model.clone(), "Hi").tool_choice(ToolChoice::required());
+        let body_required =
+            encode_request_inner(&req_required, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_required.get("tool_choice").is_none());
+
+        let mut req_allowed = Request::prompt(model, "Hi");
+        req_allowed.native.insert(
+            "allowedTools".into(),
+            json!({ "mode": "required", "toolNames": ["lookup"] }),
+        );
+        let body_allowed =
+            encode_request_inner(&req_allowed, &BaseAdapter, &|_| None).expect("body");
+        assert!(body_allowed.get("tool_choice").is_none());
+    }
+}

@@ -15,6 +15,7 @@ import { Effect } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import PROMPT_META from "../../src/plugin/system-prompt/meta.txt"
+import PROMPT_KIMI from "../../src/plugin/system-prompt/kimi.txt"
 import PROMPT_GPT from "../../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../../src/plugin/system-prompt/gpt-astra.txt"
@@ -79,6 +80,13 @@ describe("OptimizePlugin", () => {
         editor.models.update(Provider.ID.make("test"), Model.ID.make("meta/muse-spark-1.1"), (model) => {
           model.name = "Muse Spark"
         })
+        for (const [id, family] of [
+          ["k3.1-pro", "kimi-pro"],
+          ["qwen/qwen3.8-27b-kimiko", "qwen"],
+        ] as const)
+          editor.models.update(Provider.ID.make("test"), Model.ID.make(id), (model) => {
+            model.family = Model.Family.make(family)
+          })
       })
       yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), {
         discard: true,
@@ -107,7 +115,10 @@ describe("OptimizePlugin", () => {
         ["gpt-7", PROMPT_GPT],
         ["gemini-2.5-pro", fallback],
         ["claude-sonnet-4", appended],
-        ["kimi-k2", fallback],
+        ["kimi-k2", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_KIMI, [])}`],
+        ["k3.1-pro", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_KIMI, [])}`],
+        ["qwen/qwen3.8-27b-kimiko", fallback],
+        ["orca/orcacyber-k3.1-pro", fallback],
         ["trinity", PROMPT_TRINITY],
         ["meta/muse-spark-1.1", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, [])}`],
         ["llama-3.3", fallback],
@@ -203,6 +214,52 @@ describe("OptimizePlugin", () => {
                 expect(event.system[0]?.text).toBe(
                   `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, Object.keys(event.tools))}`,
                 )
+              }),
+            ),
+          )
+        },
+        { discard: true },
+      )
+    }),
+  )
+
+  it.effect("matches Kimi by models.dev family and falls back to the id only without one", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const hooks = yield* PluginHooks.Service
+      const pluginHost = yield* makeHost
+      // id, family, display name, and whether the model is Kimi
+      const cases = [
+        ["k3.1-pro", "kimi-pro", undefined, true],
+        ["nw-large", "kimi-pro", undefined, true],
+        ["kimi-latest", undefined, undefined, true],
+        ["kimi-k2", undefined, undefined, true],
+        ["custom-deployment", undefined, "Kimi Latest", true],
+        ["qwen/qwen3.8-27b-kimiko", "qwen", undefined, false],
+        ["orca/orcacyber-k3.1-pro", undefined, undefined, false],
+        ["krea/k3-edit", undefined, undefined, false],
+        ["gpt-5", "gpt", undefined, false],
+      ] as const
+      yield* catalog.transform((editor) => {
+        for (const [id, family, name] of cases)
+          editor.models.update(Provider.ID.make("test"), Model.ID.make(id), (model) => {
+            if (family) model.family = Model.Family.make(family)
+            if (name) model.name = name
+          })
+      })
+      yield* OptimizePlugin.KimiPlugin.effect(pluginHost)
+
+      yield* Effect.forEach(
+        cases,
+        ([id, , , kimi]) => {
+          const event = context(id)
+          const baseline = SessionSystemPrompt.render(fallback, Object.keys(event.tools))
+          return hooks.trigger("session", "context", event).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                const text = event.system[0]?.text ?? ""
+                expect(text.startsWith(baseline)).toBe(true)
+                expect(text.length > baseline.length).toBe(kimi)
               }),
             ),
           )

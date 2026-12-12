@@ -33,8 +33,9 @@ fn fake(fixture: Fixture, sent: Arc<Mutex<Vec<Sent>>>) -> Fake {
         ("GET", "/api/session/ses_root/message" | "/api/session/ses_child/message") => {
             (200, json!({ "data": [], "cursor": {} }))
         }
-        ("GET", "/api/session/ses_root/permission") => (200, json!({ "data": fixture.root })),
-        ("GET", "/api/session/ses_child/permission") => (200, json!({ "data": fixture.child })),
+        ("GET", "/api/permission/request") => {
+            (200, support::list(support::DIRECTORY, json!([&fixture.root[..], &fixture.child].concat())))
+        }
         ("POST", path) if path.starts_with("/api/rpc/") => (200, json!({ "output": null })),
         ("POST", path) => {
             sent.lock().unwrap().push(Sent { method: "POST", path: path.to_owned(), body: seen.body.clone() });
@@ -145,9 +146,7 @@ fn a_newer_root_permission_does_not_replace_the_shown_subagent_permission() {
         ..support::deps(Arc::new(memory.clone()))
     };
     let h = support::mount(100, 30, deps);
-    h.wait("child permission synced", || {
-        memory.requests().iter().any(|seen| seen.path == "/api/session/ses_permission_child/permission")
-    });
+    h.wait("child permission synced", || memory.requests().iter().any(|seen| seen.path == "/api/permission/request"));
 
     memory.emit(&json!({ "id": "evt_child", "created": 1, "type": "permission.asked", "data": child_req }));
     h.wait_for("echo CHILD_FIRST");
@@ -196,14 +195,15 @@ fn a_subagent_rejection_asks_what_to_do_differently() {
     harness.tui.data.remember(child);
     harness.wait_for("Grep \"TODO\"");
 
-    // `h` wraps from "Allow once" to "Reject".
-    harness.app.press("h");
+    // A request from below ends with `View`, which `h` wraps to; `l` moves from "Allow once" to "Reject".
+    harness.wait_for("Allow once   Reject   View");
+    harness.app.press("l");
     harness.app.press("enter");
     harness.wait_for("Tell OpenCode what to do differently");
     // Escape goes back to the question without replying.
     harness.app.press("escape");
     harness.wait_for("Grep \"TODO\"");
-    harness.app.press("h");
+    harness.app.press("l");
     harness.app.press("enter");
     harness.wait_for("Reject permission");
 
@@ -235,7 +235,7 @@ fn a_theme_switch_keeps_the_rejection_and_its_reason() {
             let child: SessionInfo = serde_json::from_value(session("ses_child", Some("ses_root"))).unwrap();
             harness.tui.data.remember(child);
             harness.wait_for("Grep \"TODO\"");
-            harness.app.press("h");
+            harness.app.press("l");
             harness.app.press("enter");
             harness.wait_for("Reject permission");
             harness.app.type_text("use rg");
@@ -303,6 +303,51 @@ fn turning_on_autoaccept_answers_and_hides_the_shown_request() {
 }
 
 #[test]
+fn autoaccept_prompts_for_required_requests_and_approves_ordinary_ones() {
+    let ordinary = support::merge(
+        request("per_1", "ses_root", "shell", &["ls"], &[]),
+        json!({ "source": { "type": "tool", "messageID": "msg_1", "id": "call_1" } }),
+    );
+    let required = support::merge(
+        request("per_2", "ses_root", "shell", &["git push"], &[]),
+        json!({
+            "metadata": { "required": true },
+            "source": { "type": "tool", "messageID": "msg_1", "id": "call_2" },
+        }),
+    );
+    let harness = mount(Fixture { root: vec![ordinary, required], ..Fixture::default() }, Permissions::Autoaccept);
+    assert_eq!(harness.replies(1), [reply("per_1", "ses_root", json!({ "decision": "once" }))]);
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("- git push"), "{screen}");
+    let session = opencode_api::generated::SessionID("ses_root".into());
+    harness.tui.data.read(|state| {
+        assert!(!opencode_tui::routes::session::permission::tool_pending(&harness.tui, state, &session, "call_1"));
+        assert!(opencode_tui::routes::session::permission::tool_pending(&harness.tui, state, &session, "call_2"));
+    });
+    harness.app.press("enter");
+    assert_eq!(harness.replies(1), [reply("per_2", "ses_root", json!({ "decision": "once" }))]);
+}
+
+#[test]
+fn turning_on_autoaccept_keeps_a_required_request_shown() {
+    let required = support::merge(
+        request("per_1", "ses_root", "shell", &["git push"], &[]),
+        json!({ "metadata": { "required": true } }),
+    );
+    let ordinary = request("per_2", "ses_root", "shell", &["ls"], &[]);
+    let harness = mount(Fixture { root: vec![required, ordinary], ..Fixture::default() }, Permissions::Prompt);
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("- git push"), "{screen}");
+    opencode_tui::dialogs::settings::update(&harness.tui, |draft| {
+        opencode_tui::dialogs::settings::set_path(draft, &["session", "permissions"], json!("autoaccept"))
+    });
+    assert_eq!(harness.replies(1), [reply("per_2", "ses_root", json!({ "decision": "once" }))]);
+    let screen = harness.wait_for("- git push");
+    assert!(screen.contains("Permission required"), "{screen}");
+    assert!(harness.sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn presentation_matches_the_typescript_rules() {
     let path = |value: &str| value.replace("/project/", "");
     let show = |action: &str, resources: &[&str], input: Value, metadata: Value| {
@@ -337,6 +382,15 @@ fn presentation_matches_the_typescript_rules() {
         (
             show("external_directory", &["/tmp/build/*"], Value::Null, Value::Null),
             ("←", "Access external directory /tmp/build", vec!["- /tmp/build/*"]),
+        ),
+        (
+            show(
+                "artifact_publish",
+                &[],
+                Value::Null,
+                json!({ "title": "Report", "destination": "console:x", "visibility": "private" }),
+            ),
+            ("↑", "Publish \"Report\" to console:x (private)", vec![]),
         ),
         (
             show("doom_loop", &[], Value::Null, Value::Null),
@@ -399,7 +453,7 @@ mod model {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use opencode_api::generated::{PermissionListInput, SessionID, SessionInfo};
+    use opencode_api::generated::{PermissionRequestListInput, SessionInfo};
     use opencode_api::memory::{Memory, Route as MemoryRoute};
     use opencode_api::transport::{BoxFuture, Request, Response, Transport};
     use opencode_tui::{Deps, Tui};
@@ -410,7 +464,7 @@ mod model {
 
     const A: &str = "ses_a";
     const B: &str = "ses_b";
-    /// A child of `ses_a`, so its requests ask what to do differently on reject.
+    /// A child of `ses_a`, so its requests ask what to do differently on reject, and offer `View` from `ses_a`.
     const C: &str = "ses_c";
 
     struct Rng(u64);
@@ -465,10 +519,8 @@ mod model {
             let path = request.url.path().to_owned();
             let segments: Vec<&str> = path.split('/').collect();
             let (status, body) = match (request.method, segments.as_slice()) {
-                ("GET", ["", "api", "session", session, "permission"]) => {
-                    let state = self.state.lock().unwrap();
-                    let data: Vec<&Value> = state.pending.iter().filter(|item| item["sessionID"] == *session).collect();
-                    (200, json!({ "data": data }))
+                ("GET", ["", "api", "permission", "request"]) => {
+                    (200, support::list(support::DIRECTORY, json!(self.state.lock().unwrap().pending)))
                 }
                 ("POST", ["", "api", "session", session, "permission", id, "reply"]) => {
                     let body: Value = serde_json::from_slice(request.body.as_deref().unwrap_or_default()).unwrap();
@@ -551,9 +603,13 @@ mod model {
     }
 
     impl Model {
-        /// The viewed session's requests in prompt order: a root's own, then its descendants'.
+        /// The viewed session's requests in prompt order: its own, then its descendants'.
         fn queue(&self) -> Vec<&Ask> {
-            let family: &[&str] = if self.viewed == A { &[A, C] } else { &[B] };
+            let family: &[&str] = match self.viewed {
+                A => &[A, C],
+                C => &[C],
+                _ => &[B],
+            };
             family.iter().flat_map(|session| self.pending.iter().filter(move |ask| ask.session == *session)).collect()
         }
 
@@ -599,11 +655,14 @@ mod model {
             match self.shown.clone() {
                 Shown::Hidden => unreachable!("no keys while hidden"),
                 Shown::Asking { id, selected, expanded } => {
-                    let count = if self.ask(&id).save { 3 } else { 2 };
-                    let child = self.ask(&id).session == C;
-                    let choice = |selected: usize| match (selected, count) {
-                        (0, _) => "once",
-                        (1, 3) => "always",
+                    let ask = self.ask(&id);
+                    let (save, child, below) = (ask.save, ask.session == C, ask.session != self.viewed);
+                    // `Allow once`, `Always allow` with save patterns, `Reject`, and `View` for a request from below.
+                    let count = 2 + usize::from(save) + usize::from(below);
+                    let choice = |selected: usize| match selected {
+                        0 => "once",
+                        1 if save => "always",
+                        last if below && last == count - 1 => "view",
                         _ => "reject",
                     };
                     let select = match key {
@@ -631,6 +690,11 @@ mod model {
                     match select {
                         Some("reject") if child => {
                             self.shown = Shown::Rejecting { id, text: String::new() };
+                        }
+                        // The request stays pending; the asker's view shows it afresh.
+                        Some("view") => {
+                            self.viewed = self.ask(&id).session;
+                            self.shown = Shown::Hidden;
                         }
                         Some(decision) => sent.push(self.reply(&id, decision, None, fail)),
                         None => {}
@@ -663,6 +727,8 @@ mod model {
         /// What the TUI must show for [`Self::shown`].
         fn observation(&self) -> Observation {
             match &self.shown {
+                // A child has no prompt to focus.
+                Shown::Hidden if self.viewed == C => Observation::default(),
                 Shown::Hidden => Observation { focus: Focus::Prompt, ..Observation::default() },
                 Shown::Asking { id, selected, expanded } => {
                     let always = self.ask(id).save && *selected == 1;
@@ -759,8 +825,9 @@ mod model {
             let key = rng.pick(model.keys());
             if roll < 15 {
                 // The second key goes only after a first one that sends nothing; two replies in one tick race.
+                // Nor after `View`, whose navigation the second key would race.
                 let mut after = Model { pending: model.pending.clone(), shown: model.shown.clone(), ..*model };
-                if after.press(key, false).is_empty() && after.shown != Shown::Hidden {
+                if after.press(key, false).is_empty() && after.shown != Shown::Hidden && after.viewed == model.viewed {
                     return Step::Keys(key, rng.pick(after.keys()));
                 }
             }
@@ -844,10 +911,9 @@ mod model {
                 items.map(|item| item["id"].as_str().unwrap().to_owned()).collect()
             };
             let held = |session: &str| -> Vec<String> {
-                self.tui.data.read(|state| {
-                    let requests = state.permissions(&SessionID(session.to_owned())).unwrap_or_default();
-                    requests.iter().map(|request| request.id.0.clone()).collect()
-                })
+                self.tui
+                    .data
+                    .read(|state| state.permissions(session).iter().map(|request| request.id.0.clone()).collect())
             };
             [A, B, C].iter().all(|session| {
                 let (mut pending, mut held) = (pending(session), held(session));
@@ -902,9 +968,9 @@ mod model {
         for _ in 0..2 {
             let done = Rc::new(Cell::new(false));
             let client = run.tui.data.client().clone();
-            let input = PermissionListInput { session_id: SessionID(A.to_owned()) };
+            let input = PermissionRequestListInput::default();
             let finish = done.clone();
-            run.app.app().spawn(async move { client.permission_list(&input).await.is_ok() }, move |_, ok| {
+            run.app.app().spawn(async move { client.permission_request_list(&input).await.is_ok() }, move |_, ok| {
                 finish.set(ok);
             });
             assert!(run.app.wait_until(WAIT, || done.get()), "seed {seed}: the round trip did not come back");

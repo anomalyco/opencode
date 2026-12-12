@@ -9,14 +9,27 @@ import { Field } from "@opencode/ui/field"
 import { DialogBody, DialogHeader, DialogTitle, DialogTitleGroup, Dialog } from "@opencode/ui/dialog"
 import { RedirectPasteForm } from "@opencode/ui/redirect-paste"
 import { TextInput } from "@opencode/ui/text-input"
-import { type Component, createMemo, createUniqueId, For, type JSX, Match, onMount, Show, Switch } from "solid-js"
+import {
+  type Component,
+  createEffect,
+  createMemo,
+  createUniqueId,
+  For,
+  Index,
+  type JSX,
+  Match,
+  onMount,
+  Show,
+  Switch,
+} from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
 import { useLanguage } from "@/runtime/i18n/language"
+import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
 import { useIntegrations } from "@/providers/catalog/integrations"
-import { popularProviders } from "@/providers/catalog/order"
+import { listedUnder, popularProviders } from "@/providers/catalog/order"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import type { ModelSelection } from "@/providers/models/selection"
 import { decode64 } from "@/runtime/persistence/base64"
@@ -64,6 +77,8 @@ export const DialogConnectProvider: Component<{
   controller?: ReturnType<typeof useProviderConnectController>
   /** Opened for one provider from another flow, with no way back to the provider list. */
   standalone?: boolean
+  /** Opens the selected provider at its accounts when it has any, as picking it from the provider list does. */
+  accounts?: boolean
   selection?: ModelSelection
   onDone?: () => void
   onConnected?: (provider: string) => void
@@ -84,6 +99,7 @@ export const DialogConnectProvider: Component<{
     // A sign-in belongs to the Location where it began, even if the route changes underneath it.
     directory: props.defaultLocation ? undefined : (props.directory ?? decode64(params.dir)),
     standalone: !!props.standalone,
+    accounts: !!props.accounts,
     selected: external.selected,
     onSelect: external.select,
     selection: props.selection,
@@ -135,7 +151,6 @@ export const DialogConnectProvider: Component<{
             providerName={providerName()}
             server={remoteServer()}
             groups={controller.connectionGroups()}
-            workspace={controller.managedProviders()}
             onSelect={(model) =>
               controller.dispatch({
                 type: "model.confirmed",
@@ -147,7 +162,7 @@ export const DialogConnectProvider: Component<{
       >
         <DialogHeader closeLabel={language.t("common.close")}>
           <Switch>
-            <Match when={view().provider}>
+            <Match when={view().provider ?? view().group}>
               {(provider) => (
                 <>
                   <nav
@@ -159,14 +174,17 @@ export const DialogConnectProvider: Component<{
                         const last = () => index() === view().crumbs.length - 1
                         const target = () => crumb.target
 
+                        const group = () => (crumb.kind === "group" ? view().group : undefined)
+                        const name = () => (group() ? controller.groupName() : providerName())
+
                         const label = () =>
-                          crumb.kind === "root" ? language.t("provider.connect.breadcrumb.root") : providerName()
+                          crumb.kind === "root" ? language.t("provider.connect.breadcrumb.root") : name()
 
                         const content = () => (
                           <>
-                            <Show when={crumb.kind === "provider"}>
+                            <Show when={crumb.kind !== "root"}>
                               <ProviderModelIcon
-                                provider={{ id: provider(), name: providerName() }}
+                                provider={{ id: group() ?? provider(), name: name() }}
                                 class="shrink-0 text-v2-icon-icon-base"
                               />
                             </Show>
@@ -225,7 +243,9 @@ export const DialogConnectProvider: Component<{
                   </nav>
                   {/* The breadcrumb shows where the dialog is; the dialog itself is named for what it does. */}
                   <div class="sr-only">
-                    <DialogTitle>{language.t("provider.connect.title", { provider: providerName() })}</DialogTitle>
+                    <DialogTitle>
+                      {language.t("provider.connect.title", { provider: providerName() || controller.groupName() })}
+                    </DialogTitle>
                   </div>
                 </>
               )}
@@ -249,7 +269,12 @@ export const DialogConnectProvider: Component<{
               keyed
               when={view().provider}
               fallback={
-                <ProviderPicker directory={props.directory} onSelect={controller.select} onPrepare={holdFocus} />
+                <ProviderPicker
+                  directory={props.directory}
+                  group={view().group}
+                  onSelect={controller.select}
+                  onPrepare={holdFocus}
+                />
               }
             >
               {(provider) => <ProviderSteps provider={provider} controller={controller} />}
@@ -262,6 +287,8 @@ export const DialogConnectProvider: Component<{
 }
 
 const CLAUDE_CODE_SETUP_URL = "https://code.claude.com/docs/en/setup"
+
+const CONSOLE_URL = "https://opencode.ai/console"
 
 const STEP_CLASS =
   "flex flex-col items-start gap-5 px-2 text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted"
@@ -278,9 +305,19 @@ const METHOD_ICON = {
 
 const providerNote = (id: string) => {
   if (id === "opencode-go") return "dialog.provider.opencodeGo.tagline" as const
+
+  if (id === "claude-agent") return "dialog.provider.claudeAgent.note" as const
 }
 
-function ProviderPicker(props: { directory?: string; onSelect: (provider: string) => void; onPrepare?: () => void }) {
+const rank = (id: string) => (popularProviders.includes(id) ? popularProviders.indexOf(id) : popularProviders.length)
+
+function ProviderPicker(props: {
+  directory?: string
+  /** Narrows the list to this provider's own sign-in and the providers listed under it. */
+  group?: string
+  onSelect: (provider: string) => void
+  onPrepare?: () => void
+}) {
   const integrations = useIntegrations(() => props.directory)
   const language = useLanguage()
 
@@ -293,23 +330,50 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
 
   // MCP servers are connected and managed from the MCP dialog, not here. OpenCode Go connects through OpenCode, so
   // it's only listed for people who already saved a Go key.
-  const all = createMemo(() => {
-    const query = store.filter.trim().toLowerCase()
-
-    return integrations
+  const listed = createMemo(() =>
+    integrations
       .list()
       .filter((row) => row.metadata?.source !== "mcp")
-      .filter((row) => row.id !== "opencode-go" || row.connections.some((item) => item.type === "credential"))
-      .filter((row) => !query || `${row.id} ${row.name}`.toLowerCase().includes(query))
+      .filter((row) => row.id !== "opencode-go" || row.connections.some((item) => item.type === "credential")),
+  )
+
+  // A provider's row stands for the providers listed under it too, which come first once the row is opened.
+  const members = (id: string) => [
+    ...listed().filter((row) => listedUnder.get(row.id) === id),
+    ...listed().filter((row) => row.id === id),
+  ]
+
+  const all = createMemo(() => {
+    if (props.group) return members(props.group)
+    const query = store.filter.trim().toLowerCase()
+    const ids = new Set(listed().map((row) => row.id))
+
+    return listed()
+      .filter((row) => !ids.has(listedUnder.get(row.id) ?? ""))
+      .filter(
+        (row) => !query || members(row.id).some((item) => `${item.id} ${item.name}`.toLowerCase().includes(query)),
+      )
   })
+
+  const connections = (row: IntegrationInfo) =>
+    props.group ? row.connections : members(row.id).flatMap((item) => item.connections)
+
+  // Inside its group a provider's own row is named for how it signs in: the header already carries its name.
+  const name = (row: IntegrationInfo) =>
+    props.group === row.id
+      ? connectMethods(row)
+          .map((method) => methodLabel(language, method))
+          .join(", ")
+      : row.name
 
   const connected = createMemo(() =>
     all()
-      .filter((row) => row.connections.length > 0)
-      .toSorted((a, b) => a.name.localeCompare(b.name)),
+      .filter((row) => connections(row).length > 0)
+      // Popular providers keep their Popular order; the rest are alphabetical after them.
+      .toSorted((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name)),
   )
 
-  const unconnected = createMemo(() => all().filter((row) => row.connections.length === 0))
+  const unconnected = createMemo(() => all().filter((row) => connections(row).length === 0))
 
   const popular = createMemo(() =>
     unconnected()
@@ -323,21 +387,41 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
       .toSorted((a, b) => a.name.localeCompare(b.name)),
   )
 
-  const groups = () => [
-    { title: language.t("dialog.provider.connected"), items: connected },
-    { title: language.t("dialog.provider.group.popular"), items: popular },
-    { title: language.t("dialog.provider.group.services"), items: services },
-  ]
+  const groups = () =>
+    props.group
+      ? [{ title: undefined, items: all }]
+      : [
+          { title: language.t("dialog.provider.connected"), items: connected },
+          { title: language.t("dialog.provider.group.popular"), items: popular },
+          { title: language.t("dialog.provider.group.services"), items: services },
+        ]
 
   // An integration that only reads environment variables has nothing to connect from here.
   const disabled = (row: IntegrationInfo) => connectMethods(row).length === 0 && providerAccounts(row).length === 0
 
-  const rows = createMemo(() => [...connected(), ...popular(), ...services()].filter((row) => !disabled(row)))
+  const rows = createMemo(() =>
+    groups()
+      .flatMap((group) => group.items())
+      .filter((row) => !disabled(row)),
+  )
 
   let picker: HTMLDivElement | undefined
   let search: HTMLInputElement | undefined
 
-  onMount(() => search?.focus({ preventScroll: true }))
+  // A group has no search field, so its first row takes the focus. The highlight starts over with
+  // the list: the row it was on may not be in the new one.
+  createEffect(() => {
+    if (!props.group) {
+      setStore("active", undefined)
+
+      return search?.focus({ preventScroll: true })
+    }
+
+    const first = picker?.querySelector<HTMLElement>("[data-provider-id]")
+
+    setStore("active", first?.dataset.providerId)
+    first?.focus({ preventScroll: true })
+  })
 
   const connect = (provider: string) => {
     props.onPrepare?.()
@@ -369,32 +453,36 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
 
   return (
     <div ref={picker} class="flex min-h-0 flex-1 flex-col gap-0.5" onKeyDown={handleKeyDown}>
-      <div class="search-dialog-search shrink-0 after:!-mx-2">
-        <TextInput
-          ref={search}
-          type="search"
-          class="!h-8 !w-full [font-family:var(--v2-font-family-sans)]"
-          leadingIcon={<Icon name="magnifying-glass" />}
-          placeholder={language.t("common.search.placeholder")}
-          aria-label={language.t("dialog.provider.search.placeholder")}
-          value={store.filter}
-          onInput={(event) => {
-            setStore({ filter: event.currentTarget.value, active: undefined })
-          }}
-        />
-      </div>
+      <Show when={!props.group}>
+        <div class="search-dialog-search shrink-0 after:!-mx-2">
+          <TextInput
+            ref={search}
+            type="search"
+            class="!h-8 !w-full [font-family:var(--v2-font-family-sans)]"
+            leadingIcon={<Icon name="magnifying-glass" />}
+            placeholder={language.t("common.search.placeholder")}
+            aria-label={language.t("dialog.provider.search.placeholder")}
+            value={store.filter}
+            onInput={(event) => {
+              setStore({ filter: event.currentTarget.value, active: undefined })
+            }}
+          />
+        </div>
+      </Show>
       <div class="relative flex min-h-0 flex-1 flex-col">
         <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pb-8 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <For each={groups()}>
             {(group) => (
               <Show when={group.items().length > 0}>
                 <section class="flex flex-col gap-0.5">
-                  <div class="px-2 pt-2.5 pb-0.5 text-[12px] font-[440] leading-[18px] tracking-[0.05px] text-v2-text-text-faint">
-                    {group.title}
-                  </div>
+                  <Show when={group.title}>
+                    <div class="px-2 pt-2.5 pb-0.5 text-[12px] font-[440] leading-[18px] tracking-[0.05px] text-v2-text-text-faint">
+                      {group.title}
+                    </div>
+                  </Show>
                   <For each={group.items()}>
                     {(provider) => {
-                      const connection = () => provider.connections[0]
+                      const connection = () => connections(provider)[0]
 
                       // The server lists the active account first.
                       const account = () => {
@@ -412,6 +500,7 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
                           class="flex min-h-8 w-full items-center gap-2 rounded-md py-1.5 ps-2 pe-2 text-left text-[13px] leading-5 tracking-[-0.04px] hover:bg-v2-overlay-simple-overlay-hover focus-visible:-outline-offset-2 disabled:pointer-events-none"
                           classList={{ "bg-v2-overlay-simple-overlay-hover": store.active === provider.id }}
                           onMouseEnter={() => setStore("active", provider.id)}
+                          onFocus={() => setStore("active", provider.id)}
                           disabled={disabled(provider)}
                           onClick={() => connect(provider.id)}
                         >
@@ -426,7 +515,7 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
                               "text-v2-text-text-faint": disabled(provider),
                             }}
                           >
-                            {provider.name}
+                            {name(provider)}
                           </span>
                           <Show when={disabled(provider)}>
                             <span class="min-w-0 truncate font-[440] text-v2-text-text-faint">
@@ -475,6 +564,34 @@ function ProviderPicker(props: { directory?: string; onSelect: (provider: string
         />
       </div>
     </div>
+  )
+}
+
+/** A provider's sign-in notice as one muted paragraph, with each URL in it opening through the platform. */
+function SignInNotice(props: { text: string }) {
+  const language = useLanguage()
+
+  // The capture groups split it into text, the whitespace before a URL, then the URL, repeating. That whitespace stays
+  // its own text node: merged into the text before it, Chrome places the link a fraction of a pixel differently.
+  const parts = createMemo(() => props.text.split(/(\s*)(https?:\/\/\S+)/))
+
+  return (
+    <p>
+      <Index each={parts()}>
+        {(part, index) =>
+          index % 3 === 2 ? (
+            <ExternalLink
+              href={part()}
+              class="rounded-sm text-[13px] leading-5 text-v2-text-text-muted underline-offset-2 hover:text-v2-text-text-base focus-visible:outline focus-visible:outline-2"
+            >
+              {language.t("common.learnMore")}
+            </ExternalLink>
+          ) : (
+            part()
+          )
+        }
+      </Index>
+    </p>
   )
 }
 
@@ -964,11 +1081,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
 
     return (
       <form onSubmit={(event) => submitEntry(event, "apiKey")} class={STEP_CLASS}>
-        <p>
-          {isConsole
-            ? language.t("provider.connect.console.serviceKeyDescription")
-            : language.t("provider.connect.apiKey.description", { provider: name() })}
-        </p>
+        <p>{language.t("provider.connect.apiKey.description", { provider: name() })}</p>
         <EntryField
           name="apiKey"
           label={language.t("provider.connect.apiKey.label", { provider: name() })}
@@ -976,6 +1089,92 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
           ref={(el) => (apiKey = el)}
         />
         <StepActions>
+          <Button
+            type="submit"
+            variant="submit"
+            data-action="provider-connect-submit"
+            disabled={connect().submitting}
+            aria-busy={connect().submitting}
+          >
+            {language.t("common.continue")}
+          </Button>
+        </StepActions>
+      </form>
+    )
+  }
+
+  const chooseMethod = (index: number | undefined) => {
+    if (index !== undefined) props.controller.input({ type: "method.selected", index })
+  }
+
+  // OpenCode's first screen: the account sign-in brings the workspace, Go and usage; an API key only brings models.
+  function ConsoleStart(input: { body: Extract<ProviderDialogBody, { kind: "console-start" }> }) {
+    return (
+      <div data-component="console-start" class={`${STEP_CLASS} pt-2`}>
+        <div class="flex flex-col gap-1">
+          <h2 class="text-[15px] font-[530] leading-5 tracking-[-0.13px] text-v2-text-text-base">
+            {language.t("provider.connect.console.start.title")}
+          </h2>
+          <p>{language.t("provider.connect.console.start.description")}</p>
+        </div>
+        <div class="flex flex-col items-center gap-2 self-stretch">
+          <Button
+            variant="contrast"
+            size="large"
+            data-action="console-sign-in"
+            class="w-full justify-center"
+            onClick={() => chooseMethod(input.body.signIn)}
+          >
+            {language.t("provider.connect.console.start.signIn")}
+          </Button>
+          <Show when={input.body.apiKey !== undefined}>
+            <Button variant="ghost-muted" data-action="console-api-key" onClick={() => chooseMethod(input.body.apiKey)}>
+              {language.t("provider.connect.console.start.apiKey")}
+            </Button>
+          </Show>
+        </div>
+      </div>
+    )
+  }
+
+  function ConsoleKeyView(input: { body: Extract<ProviderDialogBody, { kind: "console-key" }> }) {
+    let apiKey: HTMLInputElement | undefined
+
+    onMount(() => apiKey?.focus({ preventScroll: true }))
+
+    return (
+      <form onSubmit={(event) => submitEntry(event, "apiKey")} class={STEP_CLASS}>
+        <p>
+          {language.t("provider.connect.console.serviceKeyDescription")}{" "}
+          <a
+            href={CONSOLE_URL}
+            class="inline-flex items-center gap-0.5 font-[530] text-v2-text-text-base hover:text-v2-text-text-muted"
+            onClick={(event) => {
+              event.preventDefault()
+              platform.openExternal(CONSOLE_URL)
+            }}
+          >
+            {language.t("provider.connect.console.key.console")}
+            <Icon name="arrow-up-right" size="small" class="text-v2-icon-icon-muted" />
+          </a>
+        </p>
+        <EntryField
+          name="apiKey"
+          label={language.t("provider.connect.console.key.label")}
+          placeholder={language.t("provider.connect.apiKey.placeholder")}
+          ref={(el) => (apiKey = el)}
+        />
+        <StepActions>
+          <Show when={input.body.signIn !== undefined}>
+            <Button
+              variant="ghost"
+              data-action="console-sign-in"
+              disabled={connect().submitting}
+              onClick={() => chooseMethod(input.body.signIn)}
+            >
+              {language.t("provider.connect.console.key.signIn")}
+            </Button>
+          </Show>
           <Button
             type="submit"
             variant="submit"
@@ -1000,6 +1199,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <form onSubmit={(event) => submitEntry(event, "code")} class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.code.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <EntryField
           name="code"
           label={language.t("provider.connect.oauth.code.label", { method: connect().method?.label ?? "" })}
@@ -1026,6 +1226,7 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
     return (
       <div class={STEP_CLASS}>
         <p>{language.t("provider.connect.oauth.auto.description", { provider: name() })}</p>
+        <Show when={connect().authorization?.notice}>{(notice) => <SignInNotice text={notice()} />}</Show>
         <Show when={code()}>
           {(value) => (
             <label class="flex w-full flex-col gap-2 font-[530] leading-4 text-v2-text-text-base">
@@ -1125,7 +1326,11 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
                 fallback={
                   <div class="flex min-h-8 items-center gap-1.5 rounded-md ps-[30px] pe-1 text-[13px] leading-5 tracking-[-0.04px]">
                     <span role="alert" class="min-w-0 flex-1 truncate font-[440] text-v2-text-text-base">
-                      {language.t("dialog.provider.accounts.removeConfirm", { account: account.label })}
+                      {account.experimental?.identity
+                        ? language.t("dialog.provider.accounts.signOutIdentity", {
+                            identity: account.experimental.identity,
+                          })
+                        : language.t("dialog.provider.accounts.removeConfirm", { account: account.label })}
                     </span>
                     <Button
                       variant="ghost-muted"
@@ -1205,13 +1410,16 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
                         <Menu.Content
                           onCloseAutoFocus={(event) => action().type === "renaming" && event.preventDefault()}
                         >
-                          <Menu.Item
-                            onSelect={() =>
-                              props.controller.dispatch({ type: "account.rename.started", accountID: account.id })
-                            }
-                          >
-                            {language.t("common.rename")}
-                          </Menu.Item>
+                          {/* An identity's sign-in is shared, and its label with it. */}
+                          <Show when={!account.experimental?.identity}>
+                            <Menu.Item
+                              onSelect={() =>
+                                props.controller.dispatch({ type: "account.rename.started", accountID: account.id })
+                              }
+                            >
+                              {language.t("common.rename")}
+                            </Menu.Item>
+                          </Show>
                           <Menu.Item
                             onSelect={() =>
                               props.controller.dispatch({ type: "account.remove.prompted", accountID: account.id })
@@ -1228,18 +1436,20 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
             )}
           </For>
         </div>
-        <button
-          type="button"
-          data-action="provider-account-add"
-          class="flex h-8 w-full items-center gap-1.5 rounded-md ps-2 pe-2 text-start text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:-outline-offset-2 disabled:pointer-events-none"
-          disabled={!input.body.canAdd}
-          onClick={() => props.controller.dispatch({ type: "account.add" })}
-        >
-          <span class="flex size-4 shrink-0 items-center justify-center">
-            <Icon name="plus" class="text-v2-icon-icon-muted" />
-          </span>
-          {language.t("dialog.provider.accounts.add")}
-        </button>
+        <Show when={!input.body.identity}>
+          <button
+            type="button"
+            data-action="provider-account-add"
+            class="flex h-8 w-full items-center gap-1.5 rounded-md ps-2 pe-2 text-start text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted hover:bg-v2-overlay-simple-overlay-hover hover:text-v2-text-text-base focus-visible:-outline-offset-2 disabled:pointer-events-none"
+            disabled={!input.body.canAdd}
+            onClick={() => props.controller.dispatch({ type: "account.add" })}
+          >
+            <span class="flex size-4 shrink-0 items-center justify-center">
+              <Icon name="plus" class="text-v2-icon-icon-muted" />
+            </span>
+            {language.t("dialog.provider.accounts.add")}
+          </button>
+        </Show>
       </div>
     )
   }
@@ -1295,26 +1505,18 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
 
   function ConsoleNoModels(input: { body: Extract<ProviderDialogBody, { kind: "no-models" }> }) {
     return (
-      <div role="status" class={STEP_CLASS}>
+      <div role="status" class={`${STEP_CLASS} pt-2`}>
         <div>
           <p class="flex items-center gap-2 font-medium text-v2-text-text-base">
             <Icon name="circle-check" />
             {language.t("provider.connect.console.connected")}
           </p>
-          <p>
-            {language.t(
-              input.body.catalogPending
-                ? "provider.connect.console.modelsLoading"
-                : "provider.connect.console.noModels",
-            )}
-          </p>
+          <p>{language.t("provider.connect.console.noModels")}</p>
         </div>
         <StepActions>
-          <Show when={!input.body.catalogPending}>
-            <Button variant="ghost" onClick={() => platform.openExternal("https://opencode.ai/console")}>
-              {language.t("provider.connect.console.openAgain")}
-            </Button>
-          </Show>
+          <Button variant="ghost" onClick={() => platform.openExternal(CONSOLE_URL)}>
+            {language.t("provider.connect.console.openAgain")}
+          </Button>
           <Button
             variant="submit"
             disabled={input.body.refreshing}
@@ -1356,10 +1558,13 @@ function ProviderSteps(props: { provider: string; controller: ProviderDialogCont
                   copied={current().copy === "copied"}
                   copyFailed={current().copy === "failed"}
                   onCopy={() => void props.controller.copyLink()}
+                  onOpenBrowser={() => props.controller.input({ type: "browser.open" })}
                 />
               </div>
             )}
           </Match>
+          <Match when={narrow("console-start")}>{(current) => <ConsoleStart body={current()} />}</Match>
+          <Match when={narrow("console-key")}>{(current) => <ConsoleKeyView body={current()} />}</Match>
           <Match when={narrow("claude")}>{(current) => <ClaudeAgentSetup body={current()} />}</Match>
           <Match when={narrow("accounts")}>{(current) => <AccountsView body={current()} />}</Match>
           <Match when={kind("busy")}>

@@ -22,7 +22,7 @@ export const register = Effect.fn("ClaudeIntegration.register")(function* (
     })
     editor.method.update({
       integrationID: ClaudeProvider.ID,
-      method: { id: METHOD_ID, type: "external", label: "Claude Code login (claude auth login)" },
+      method: { id: METHOD_ID, type: "external", label: "Claude Agent" },
     })
   })
 

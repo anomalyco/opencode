@@ -2,12 +2,12 @@ import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect
 import { define } from "@opencode/plugin/effect/plugin"
 import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
+import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
@@ -21,6 +21,7 @@ const methodID = Integration.MethodID.make("browser")
 
 const clientID = "b1a6c5158156caac821fd1b30253ca8acb52454a48fa744420e41889cb589f82"
 const authorizeEndpoint = "https://cloud.digitalocean.com/v1/oauth/authorize"
+const revokeEndpoint = "https://cloud.digitalocean.com/v1/oauth/revoke"
 const routersEndpoint = "https://api.digitalocean.com/v2/gen-ai/models/routers"
 const callbackPort = 1456
 const callbackPath = "/auth/callback"
@@ -52,45 +53,47 @@ const oauth = {
     Effect.gen(function* () {
       const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
       const token = yield* Deferred.make<{ access: string; expiresIn: number }, Error>()
-      // Lazy so runtimes without a loopback listener (workerd) never evaluate node:http.
-      const { createServer } = yield* Effect.promise(() => import("node:http"))
-      const server = createServer((request, response) => {
-        const url = new URL(request.url ?? "/", "http://localhost")
-        if (request.method === "GET" && url.pathname === callbackPath) {
-          response
-            .writeHead(200, { "Content-Type": "text/html" })
-            .end(OauthCallbackPage.bootstrap({ tokenPath, provider: "DigitalOcean" }))
-          return
-        }
-        if (request.method === "POST" && url.pathname === tokenPath) {
-          const chunks: Buffer[] = []
-          request.on("data", (chunk: Buffer) => chunks.push(chunk))
-          request.on("end", () => {
-            const body = Option.getOrUndefined(decodeCallback(Buffer.concat(chunks).toString("utf8")))
-            const error = body?.error_description || body?.error
-            const access = body?.access_token
-            if (error || !access || body?.state !== state) {
-              const message = error || (access ? "Invalid OAuth state" : "Missing access token")
-              Deferred.doneUnsafe(token, Exit.fail(new Error(message)))
-              response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ error: message }))
-              return
-            }
-            const expires = Number.parseInt(body.expires_in ?? "0", 10)
-            Deferred.doneUnsafe(
-              token,
-              Exit.succeed({
-                access,
-                expiresIn: Number.isFinite(expires) && expires > 0 ? expires : 60 * 60 * 24 * 30,
-              }),
-            )
-            response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }))
-          })
-          return
-        }
-        response.writeHead(404).end("Not found")
+      const { port } = yield* OauthLoopback.listenLoopback({
+        port: callbackPort,
+        host: "localhost",
+        inUse: (port) =>
+          `DigitalOcean login needs local port ${port}, but it is already in use. Stop the process using that port and try again.`,
+        handler: (request, response) => {
+          const url = new URL(request.url ?? "/", "http://localhost")
+          if (request.method === "GET" && url.pathname === callbackPath) {
+            response
+              .writeHead(200, { "Content-Type": "text/html" })
+              .end(OauthCallbackPage.bootstrap({ tokenPath, provider: "DigitalOcean" }))
+            return
+          }
+          if (request.method === "POST" && url.pathname === tokenPath) {
+            const chunks: Buffer[] = []
+            request.on("data", (chunk: Buffer) => chunks.push(chunk))
+            request.on("end", () => {
+              const body = Option.getOrUndefined(decodeCallback(Buffer.concat(chunks).toString("utf8")))
+              const error = body?.error_description || body?.error
+              const access = body?.access_token
+              if (error || !access || body?.state !== state) {
+                const message = error || (access ? "Invalid OAuth state" : "Missing access token")
+                Deferred.doneUnsafe(token, Exit.fail(new Error(message)))
+                response.writeHead(400, { "Content-Type": "application/json" }).end(JSON.stringify({ error: message }))
+                return
+              }
+              const expires = Number.parseInt(body.expires_in ?? "0", 10)
+              Deferred.doneUnsafe(
+                token,
+                Exit.succeed({
+                  access,
+                  expiresIn: Number.isFinite(expires) && expires > 0 ? expires : 60 * 60 * 24 * 30,
+                }),
+              )
+              response.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }))
+            })
+            return
+          }
+          response.writeHead(404).end("Not found")
+        },
       })
-      const port = yield* listen(server)
-      yield* Effect.addFinalizer(() => Effect.sync(() => server.close()))
       const redirect = `http://localhost:${port}${callbackPath}`
       return {
         mode: "auto" as const,
@@ -160,7 +163,23 @@ export const DigitalOceanPlugin = define({
     })
 
     yield* ctx.integration.transform((draft) => {
-      draft.method.update(oauth)
+      draft.method.update({
+        ...oauth,
+        // Implicit-flow sign-ins have no refresh token, so the access token is what gets revoked.
+        revoke: (value) =>
+          http
+            .execute(
+              HttpClientRequest.post(revokeEndpoint).pipe(
+                HttpClientRequest.bearerToken(value.access),
+                HttpClientRequest.bodyUrlParams({ token: value.access }),
+              ),
+            )
+            .pipe(
+              Effect.mapError((cause) => new Error("DigitalOcean revocation failed", { cause })),
+              // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+              Effect.timeout("5 seconds"),
+            ),
+      })
     })
     yield* ctx.provider.transform((evt) => {
       if (!evt.get(providerID)) return
@@ -177,22 +196,3 @@ export const DigitalOceanPlugin = define({
     })
   }),
 } satisfies PluginInternal.InternalPlugin)
-
-function listen(server: Server) {
-  return Effect.callback<number, Error>((resume) => {
-    const onError = (error: Error) => resume(Effect.fail(error))
-    server.once("error", onError)
-    server.listen(callbackPort, "localhost", () => {
-      server.off("error", onError)
-      resume(Effect.succeed(callbackPort))
-    })
-  }).pipe(
-    Effect.mapError((cause) =>
-      "code" in cause && cause.code === "EADDRINUSE"
-        ? new Error(
-            `DigitalOcean login needs local port ${callbackPort}, but it is already in use. Stop the process using that port and try again.`,
-          )
-        : cause,
-    ),
-  )
-}

@@ -4,7 +4,8 @@ import { useTheme } from "../context/theme"
 import { entries, filter, flatMap, groupBy, pipe } from "remeda"
 import { batch, createEffect, createMemo, For, Show, type JSX, on, onCleanup, onMount } from "solid-js"
 import { createStore } from "solid-js/store"
-import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+import { useRenderer } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import * as fuzzysort from "fuzzysort"
 import { isDeepEqual } from "remeda"
 import {
@@ -113,6 +114,8 @@ export interface DialogSelectOption<T = any> {
   truncateTitle?: boolean | "left"
   category?: string
   disabled?: boolean
+  /** Marks the row as current besides the dialog's `current` value, for a list with more than one. */
+  current?: boolean
   bg?: RGBA
   fg?: RGBA
   gutter?: (color: RGBA) => JSX.Element
@@ -277,8 +280,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
 
   const dimensions = useTerminalDimensions()
   const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
-  // Computed once here so per-row details do not each call useTerminalDimensions(),
-  // which registers one renderer resize listener per mounted row.
   const detailsWidth = createMemo(() =>
     dialogSelectContentWidth(Math.min(dialogWidth(dialog.size), dimensions().width)),
   )
@@ -794,7 +795,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                   return <DialogSelectCategory title={entry.header} first={listed()[0] === entry} />
                 const option = entry
                 const active = createMemo(() => !props.locked && isDeepEqual(option.value, selected()?.value))
-                const current = createMemo(() => isDeepEqual(option.value, props.current))
+                const current = createMemo(() => option.current || isDeepEqual(option.value, props.current))
                 return (
                   <box
                     flexDirection="column"

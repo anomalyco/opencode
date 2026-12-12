@@ -1,8 +1,8 @@
 // Running work (#64956, #64790): the prompt footer counts the session's background Code Mode scripts and the
-// subagents that own running jobs ("2 scripts · 1 subagent"), and Down opens the picker on its first busy tab,
-// Scripts. A script is named by the first line of its `execute` code, else its title. Down moves, Ctrl+D cancels a
-// script, and a cancelled job leaves the tab. Left twice reaches Subagents, where an idle subagent with a running job
-// is active, and Ctrl+D cancels its job.
+// subagents that own running jobs ("2 scripts · 1 subagent"). Down opens the picker on Subagents, which come before
+// Scripts while one runs, and Right twice reaches Scripts. A script is named by the first line of its `execute` code,
+// else its title. Down moves, Ctrl+D cancels a script, and a cancelled job leaves the tab. Left twice reaches
+// Subagents, where an idle subagent with a running job is active, and Ctrl+D cancels its job.
 import { assistant, defineApp, session, user } from "../../lib/app"
 
 const here = { directory: "/tmp/opencode/packages/tui" }
@@ -40,7 +40,6 @@ const run = {
   time: { created: 1500, completed: 1600 },
 }
 
-
 export default defineApp({
   height: 30,
   args: { sessionID: "ses_p" },
@@ -56,11 +55,13 @@ export default defineApp({
     { method: "POST", path: "/api/experimental/job/:id/cancel", status: 204 },
   ],
   steps: [
-    { checkpoint: "session", until: "2 scripts · 1 subagent" },
+    { checkpoint: "session", until: "2 scripts · 1 subagent", deviation: [{ file: "X04-subagents-view", cells: 29 }] },
     { keys: ["down"] },
-    { checkpoint: "scripts", until: "Watch the logs" },
+    { checkpoint: "opened", until: "interrupt", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
+    { keys: ["right", "right"] },
+    { checkpoint: "scripts", until: "Watch the logs", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["down"] },
-    { checkpoint: "moved" },
+    { checkpoint: "moved", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["ctrl+d"] },
     {
       event: {
@@ -71,10 +72,11 @@ export default defineApp({
         data: { info: { ...jobs[1], status: "cancelled", time: { started: STARTED, completed: STARTED + 2000 } } },
       },
     },
-    { checkpoint: "cancelled", until: "Build both packages" },
+    { checkpoint: "cancelled", until: "Build both packages", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["left", "left"] },
-    { checkpoint: "subagents", until: "interrupt" },
+    { checkpoint: "subagents", until: "interrupt", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
     { keys: ["ctrl+d"] },
-    { checkpoint: "interrupted" },
+    { checkpoint: "interrupted", deviation: [{ file: "X04-subagents-view", cells: 2712 }] },
   ],
+  requests: { deviation: "X04-subagents-view" },
 })

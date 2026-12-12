@@ -16,6 +16,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
 import { ProjectTable, upsertProject } from "./project/sql.js"
+import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
@@ -143,7 +144,9 @@ const layer = Layer.effect(
     const host = yield* EnvironmentHost.Service
     const hostLocal = host.available
 
+    const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
+    const refreshingIcons = new Set<ID>()
     const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
       const previous = local
         ? yield* db
@@ -177,8 +180,10 @@ const layer = Layer.effect(
           : undefined
       const changed = replaced ?? unarchived
       if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
-      if (local) {
-        yield* ProjectIcon.refresh(fs, db, project.id).pipe(
+      if (local && !refreshingIcons.has(project.id)) {
+        refreshingIcons.add(project.id)
+        yield* ProjectIcon.refresh(fs, db, project.id, project.directory).pipe(
+          Effect.ensuring(Effect.sync(() => refreshingIcons.delete(project.id))),
           Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
           Effect.ignoreCause,
           Effect.forkIn(scope),
@@ -212,6 +217,7 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           if (stored) return
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
+          const dirID = directoryID(directory)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -240,7 +246,7 @@ const layer = Layer.effect(
             {
               projectID: item.projectID,
               directory: item.directory,
-              previous: project.previous ?? ID.global,
+              previous: project.previous ?? (item.projectID === dirID ? ID.global : dirID),
               ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
             },
             {
@@ -385,7 +391,7 @@ const layer = Layer.effect(
             )
       const resolved: Resolved = {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(AbsolutePath.make(yield* fs.resolve(canonical))),
         directory: repo.worktree,
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
@@ -428,7 +434,7 @@ const layer = Layer.effect(
       const id = previous ?? (yield* hgRoot(worktree))
       return {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(worktree),
         directory: worktree,
         vcs: { type: "hg" as const, store: dotHg },
       }
@@ -440,7 +446,7 @@ const layer = Layer.effect(
         options?.persist === false ? Effect.succeed(project) : persist(project, local)
       if (!local) {
         return yield* save({
-          id: ID.make(Hash.fast(`directory:${input}`)),
+          id: directoryID(input),
           directory: input,
           canonical: input,
           vcs: undefined,
@@ -472,7 +478,7 @@ const layer = Layer.effect(
       }
 
       return yield* save({
-        id: ID.make(Hash.fast(`directory:${directory}`)),
+        id: directoryID(directory),
         directory,
         canonical: directory,
         vcs: undefined,
@@ -547,6 +553,10 @@ export const sweepNode = makeGlobalNode({
       const host = yield* EnvironmentHost.Service
       if (!host.available) return
       const project = yield* Service
+      const fs = yield* FSUtil.Service
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const bus = yield* Bus.Service
       yield* project
         .sweep()
         .pipe(
@@ -554,7 +564,10 @@ export const sweepNode = makeGlobalNode({
           Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
           Effect.forkScoped,
         )
+      yield* ProjectIcon.refreshStale(fs, database.db, kv, (row) =>
+        bus.publish(ProjectSchema.Event.Updated, fromRow(row)),
+      ).pipe(Effect.ignoreCause({ log: "Error", message: "Project icon refresh failed" }), Effect.forkScoped)
     }),
   ),
-  deps: [EnvironmentHost.node, node],
+  deps: [EnvironmentHost.node, FSUtil.node, Database.node, KV.node, Bus.node, node],
 })

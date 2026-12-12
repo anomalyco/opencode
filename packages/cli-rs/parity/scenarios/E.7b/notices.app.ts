@@ -32,5 +32,5 @@ export default defineApp({
     { path: "/api/session/ses_notices/message", json: { data: messages.toReversed(), cursor: {} } },
     { path: "/api/session/ses_notices/inbox", json: { data: [] } },
   ],
-  steps: [{ checkpoint: "open", until: "job_stopped" }],
+  steps: [{ checkpoint: "open", until: "job_stopped", deviation: [{ file: "X04-subagents-view", cells: 29 }] }],
 })

@@ -28,6 +28,9 @@ pub(crate) type Lookup = Rc<dyn Fn(&str) -> Option<AnyWidget>>;
 pub(crate) type Nearest = Rc<dyn Fn(&[u32]) -> Option<String>>;
 /// Scrolls the scrolls of the owner's tree that hold node `id`, whose widget is the one given, so that it shows.
 pub(crate) type Reveal = Rc<dyn Fn(&str, &AnyWidget)>;
+/// Runs once the focus a mount waits for settles, told whether only the mount's first tree showed
+/// ([`Owner::when_focused`]).
+pub(crate) type FocusWaiter = Box<dyn FnOnce(bool)>;
 
 /// What one owner holds of the input.
 pub struct Owner {
@@ -46,8 +49,8 @@ pub struct Owner {
     /// Brings a widget of the mount's tree into view in the scrolls of the tree that hold it.
     reveal: RefCell<Option<Reveal>>,
     /// What waits for the mount's first tree of the plugin's, and the focus it asked for with it, or for the mount's
-    /// end: input typed while a dialog surface opened goes on then.
-    focus_waiters: RefCell<Vec<Box<dyn FnOnce()>>>,
+    /// end: input typed while a dialog surface opened goes on then. Each is told whether only the first tree showed.
+    focus_waiters: RefCell<Vec<FocusWaiter>>,
     /// The mount showed a tree of the plugin's, not only the pipe's stand-in.
     viewed: Cell<bool>,
     layers: RefCell<Vec<Disposer>>,
@@ -329,15 +332,16 @@ impl Owner {
     }
 
     /// Runs `then` once a node of the mount takes the focus, a view of the plugin's tree settled the focus it asked
-    /// for, or the mount ends.
+    /// for, or the mount ends. `then` is told `true` when only that view showed, with no focus taken: over the pipe the
+    /// focus a view asks for comes after its tree.
     #[cfg(feature = "ts")]
-    pub(crate) fn when_focused(&self, then: Box<dyn FnOnce()>) {
+    pub(crate) fn when_focused(&self, then: FocusWaiter) {
         self.focus_waiters.borrow_mut().push(then);
     }
 
-    fn focused_now(&self) {
+    fn focused_now(&self, shown: bool) {
         let waiters = std::mem::take(&mut *self.focus_waiters.borrow_mut());
-        waiters.into_iter().for_each(|then| then());
+        waiters.into_iter().for_each(|then| then(shown));
     }
 
     /// Sets what brings a widget of the mount's tree into view ([`Owner::focus`]).
@@ -686,7 +690,7 @@ impl Owner {
                     reveal(id, &widget);
                 }
                 host.reveal(&widget);
-                self.focused_now();
+                self.focused_now(false);
             }
             // A node the tree does not hold yet waits for the mount's next view, which may show it; one it holds that
             // takes no focus (a text, a node in a hidden box) is refused.
@@ -708,7 +712,7 @@ impl Owner {
         // (its waiters go after the turn). The pipe's stand-in before the first tree is no answer.
         if shows {
             self.viewed.set(true);
-            self.focused_now();
+            self.focused_now(true);
         }
         let Some(Pending { id, from }) = self.pending.borrow_mut().take() else { return };
         if !self.has(&id) {
@@ -774,7 +778,7 @@ impl Owner {
     /// composer as it mounts the route again, and an overlay's close does too.
     pub(crate) fn end(self: &Rc<Self>) {
         let life = self.life.replace(Life::Ended);
-        self.focused_now();
+        self.focused_now(false);
         if life == Life::Ended {
             return;
         }

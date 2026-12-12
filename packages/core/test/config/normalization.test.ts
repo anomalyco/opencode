@@ -835,6 +835,34 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("drops V1 Copilot enterpriseUrl and variant disabled flags, which aren't provider options", () => {
+    const result = normalized({
+      provider: {
+        "github-copilot": {
+          options: { enterpriseUrl: "github.example.com" },
+          models: {
+            "gpt-5": { variants: { high: { disabled: true }, low: { disabled: false, reasoningEffort: "low" } } },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      "github-copilot": {
+        settings: {},
+        models: {
+          "gpt-5": {
+            variants: [
+              { id: "high", settings: {} },
+              { id: "low", settings: { reasoningEffort: "low" } },
+            ],
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).not.toHaveProperty(["github-copilot", "settings", "enterpriseUrl"])
+    expect(JSON.stringify(result.encoded.providers)).not.toContain("disabled")
+  })
+
   test("invalid legacy provider overlays skip only that provider", () => {
     const result = normalized({
       provider: {
