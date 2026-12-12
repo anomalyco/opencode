@@ -281,3 +281,72 @@ test("selects Gemini 4 Hydrogen at high right after a Google AI plan sign-in", a
   expect(setup.local.model.variant.current()).toBe("high")
   expect(setup.dialog.stack).toHaveLength(0)
 })
+
+test.each([true, false])(
+  "labels OpenCode's pay-as-you-go copy of a Go model only while Go is connected (Go: %p)",
+  async (withGo) => {
+    await using setup = await renderLocal({
+      config: { experimental: { "new-designs": true } },
+      models: [
+        { ...model("deepseek-v4.1-flash"), providerID: "opencode", name: "DeepSeek V4.1 Flash" },
+        { ...model("glm-5.3"), providerID: "opencode", name: "GLM 5.3 Free", cost: [freeCost] },
+        { ...model("claude-sonnet-5"), providerID: "opencode", name: "Claude Sonnet 5" },
+        ...(withGo
+          ? [
+              { ...model("deepseek-v4.1-flash"), providerID: "opencode-go", name: "DeepSeek V4.1 Flash" },
+              { ...model("glm-5.3"), providerID: "opencode-go", name: "GLM 5.3" },
+            ]
+          : []),
+      ],
+      fetch: (url) => {
+        if (url.pathname === "/api/integration")
+          return json({
+            location: { directory },
+            data: [
+              {
+                id: "opencode",
+                name: "OpenCode",
+                methods: [{ type: "oauth", label: "OpenCode account" }],
+                connections: [{ type: "credential", id: "cred_1", label: "Personal", active: true }],
+              },
+            ],
+          })
+        if (url.pathname === "/api/provider")
+          return json({
+            location: { directory },
+            data: [
+              {
+                id: "opencode",
+                name: "OpenCode",
+                integrationID: "opencode",
+                activation: "enabled",
+                package: "opencode",
+              },
+              ...(withGo
+                ? [
+                    {
+                      id: "opencode-go",
+                      name: "OpenCode Go",
+                      integrationID: "opencode",
+                      activation: "enabled",
+                      package: "opencode",
+                    },
+                  ]
+                : []),
+            ],
+          })
+      },
+    })
+    setup.dialog.replace(() => <DialogModel />)
+    await setup.renderOnce()
+    const lines = setup.captureCharFrame().split("\n")
+    const labelled = lines.filter((line) => line.includes("uses balance"))
+    if (!withGo) return expect(labelled).toEqual([])
+    expect(labelled).toHaveLength(1)
+    expect(labelled[0]).toContain("DeepSeek V4.1 Flash")
+    const go = lines.findIndex((line) => line.includes("OpenCode Go"))
+    const zen = lines.findIndex((line) => line.includes("uses balance"))
+    expect(go).toBeGreaterThan(-1)
+    expect(go).toBeLessThan(zen)
+  },
+)

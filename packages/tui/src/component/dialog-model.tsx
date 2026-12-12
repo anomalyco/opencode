@@ -15,6 +15,7 @@ import { useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
 import { Spinner } from "./spinner"
+import { balanceTwins, goFirst } from "@opencode/util/go-models"
 
 const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
 
@@ -103,6 +104,17 @@ function DialogConnectedModels(props: {
     () => new Map((data.location.provider.list(location.ref) ?? []).map((item) => [item.id, item])),
   )
   const models = createMemo(() => data.location.model.list(location.ref) ?? [])
+  // With Go connected, OpenCode's pay-as-you-go copy of a Go model says that it bills the balance.
+  const balance = createMemo(() =>
+    balanceTwins(
+      models()
+        .filter((model) => model.status !== "deprecated")
+        .map((model) => ({ providerID: model.providerID, modelID: model.id, free: isFreeModel(model) })),
+    ),
+  )
+  const billsBalance = (model: ModelInfo) => model.providerID === "opencode" && balance().has(model.id)
+  const withBalance = (text: string | undefined, model: ModelInfo) =>
+    billsBalance(model) ? (text ? `${text} · uses balance` : "Pay as you go · uses balance") : text
 
   const showExtra = createMemo(() => connected() && !props.integrationID)
 
@@ -137,12 +149,12 @@ function DialogConnectedModels(props: {
             providerName: provider?.name ?? model.providerID,
             title: model.name,
             releaseDate: model.time.released,
-            description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
+            description: withBalance(newDesigns() ? undefined : favorite ? "(Favorite)" : undefined, model),
             category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
             footer: trailing(model, favorite),
             // Search results name the provider inline. The trailing slot keeps the favorite marker instead of
             // falling back to the provider name.
-            searchDescription: newDesigns() ? (provider?.name ?? model.providerID) : undefined,
+            searchDescription: newDesigns() ? withBalance(provider?.name ?? model.providerID, model) : undefined,
             searchFooter: newDesigns() ? (trailing(model, favorite) ?? "") : undefined,
             free: isFreeModel(model),
             onSelect() {
@@ -159,7 +171,10 @@ function DialogConnectedModels(props: {
     if (needle)
       return prioritizeFavorites(
         sortModelOptions(
-          fuzzysort.go(needle, modelOptions(), { keys: ["title", "category"] }).map((item) => item.obj),
+          goFirst(
+            fuzzysort.go(needle, modelOptions(), { keys: ["title", "category"] }).map((item) => item.obj),
+            (option) => option.value,
+          ),
           false,
         ),
         favoritePriority,
@@ -181,7 +196,7 @@ function DialogConnectedModels(props: {
             value: { providerID: model.providerID, modelID: model.id },
             title: model.name,
             releaseDate: model.time.released,
-            description: provider?.name ?? model.providerID,
+            description: withBalance(provider?.name ?? model.providerID, model),
             category,
             footer: trailing(model, isFavorite(item)),
             onSelect: () => {
@@ -192,9 +207,12 @@ function DialogConnectedModels(props: {
       })
     }
 
-    const favoriteOptions = toOptions(favorites, "Favorites")
+    const favoriteOptions = toOptions(
+      goFirst(favorites, (item) => item),
+      "Favorites",
+    )
     const recentOptions = toOptions(
-      recents.filter(
+      goFirst(recents, (item) => item).filter(
         (item) => !favorites.some((fav) => fav.providerID === item.providerID && fav.modelID === item.modelID),
       ),
       "Recent",
