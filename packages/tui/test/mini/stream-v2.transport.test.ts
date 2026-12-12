@@ -16,7 +16,7 @@ import {
 import { createSessionTransport } from "../../src/mini/stream-v2.transport"
 import { runPromptQueue } from "../../src/mini/runtime.queue"
 import { entryBody } from "../../src/mini/entry.body"
-import type { StreamCommit } from "../../src/mini/types"
+import type { FooterEvent, StreamCommit } from "../../src/mini/types"
 import { createFooterApiFixture } from "./fixture/footer-api"
 import { canonicalToolPart } from "./fixture/tool-part"
 import { tmpdir } from "../fixture/fixture"
@@ -80,6 +80,19 @@ function durable(sessionID: string, seq = 0, version: 1 | 2 = 1) {
   return { aggregateID: sessionID, seq, version }
 }
 
+function sessionInfo(id = "ses_1", input: { parentID?: string; cost?: number; title?: string } = {}) {
+  return {
+    id,
+    ...(input.parentID ? { parentID: input.parentID } : {}),
+    projectID: "proj_1",
+    cost: input.cost ?? 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+    ...(input.title ? { title: input.title } : {}),
+    location: { directory: "/tmp" },
+  }
+}
+
 function promptAdmission(input: Parameters<OpenCodeClient["session"]["prompt"]>[0], sessionID = "ses_1") {
   return {
     id: input.id ?? "msg_prompt",
@@ -98,6 +111,32 @@ function promptAdmission(input: Parameters<OpenCodeClient["session"]["prompt"]>[
 
 function footer() {
   return createFooterApiFixture()
+}
+
+// Waits for the footer event the test is about instead of polling for an effect
+// that may never arrive.
+function footerWaits() {
+  const ui = footer()
+  const waiting = new Set<{ match: (event: FooterEvent) => boolean; resolve: (event: FooterEvent) => void }>()
+  const event = ui.api.event
+  ui.api.event = (next) => {
+    event(next)
+    for (const item of [...waiting])
+      if (item.match(next)) {
+        waiting.delete(item)
+        item.resolve(next)
+      }
+  }
+  return {
+    ...ui,
+    waitFor(match: (event: FooterEvent) => boolean) {
+      const found = ui.events.find(match)
+      if (found) return Promise.resolve(found)
+      const next = defer<FooterEvent>()
+      waiting.add({ match, resolve: next.resolve })
+      return next.promise
+    },
+  }
 }
 
 type SessionMessages = MessageListOutput["data"]
@@ -153,6 +192,7 @@ function sdk(input: {
   globalLocation?: { directory: string; workspaceID?: string }
   permissions?: Record<string, PermissionRequest[]>
   pending?: Record<string, Awaited<ReturnType<OpenCodeClient["session"]["inbox"]["list"]>>>
+  session?: () => { cost?: number }
   wait?: () => Promise<void>
 }) {
   const client = OpenCode.make({ baseUrl: "https://opencode.test" })
@@ -192,6 +232,11 @@ function sdk(input: {
     }),
   )
   spyOn(client.session, "active").mockImplementation(() => ok(input.active?.() ?? {}))
+  spyOn(client.session, "get").mockImplementation((request) =>
+    request.sessionID === "ses_1"
+      ? (ok(sessionInfo("ses_1", input.session?.())) as never)
+      : Promise.reject(new Error(`session not found: ${request.sessionID}`)),
+  )
   spyOn(client.session.inbox, "list").mockImplementation((request) => ok(input.pending?.[request.sessionID] ?? []))
   spyOn(client.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? ok(undefined))
   spyOn(client.session.message, "get").mockImplementation((request) => {
@@ -634,6 +679,132 @@ describe("V2 mini transport", () => {
     expect(ui.events).toContainEqual({
       type: "stream.patch",
       patch: { usage: { tokens: 0, percent: undefined, cost: 0.1234 } },
+    })
+    await transport.close()
+  })
+
+  test("shows the session's total cost, not the last step's", async () => {
+    const events = feed()
+    events.push(connected())
+    const ui = footerWaits()
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events] }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+    })
+    const step = (id: string, created: number, cost: number) =>
+      events.push({
+        id: `evt_${id}`,
+        created,
+        type: "session.step.ended",
+        durable: durable("ses_1", created),
+        data: {
+          sessionID: "ses_1",
+          assistantMessageID: `msg_${id}`,
+          finish: "stop",
+          cost,
+          tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      })
+    const total = (id: string, created: number, cost: number) =>
+      events.push({
+        id: `evt_usage_${id}`,
+        created,
+        type: "session.usage.updated",
+        data: {
+          sessionID: "ses_1",
+          cost,
+          tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+        },
+      })
+    const costs = () =>
+      ui.events.flatMap((event) => (event.type === "stream.patch" && event.patch.usage ? [event.patch.usage.cost] : []))
+
+    step("one", 1, 0.004)
+    total("one", 2, 0.004)
+    step("two", 3, 0.004)
+    total("two", 4, 0.008)
+    await ui.waitFor((event) => event.type === "stream.patch" && event.patch.usage?.cost === 0.008)
+    expect(costs()).toEqual([0.004, 0.004, 0.004, 0.008])
+    expect(ui.events.at(-1)).toEqual({
+      type: "stream.patch",
+      patch: { usage: { tokens: 1_100, percent: undefined, cost: 0.008 } },
+    })
+    await transport.close()
+  })
+
+  test("hydrates the session's total cost on resume", async () => {
+    const events = feed()
+    events.push(connected())
+    const ui = footerWaits()
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [events], session: () => ({ cost: 2 }) }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+    })
+
+    expect(ui.events.at(-1)).toMatchObject({
+      type: "stream.patch",
+      patch: { usage: { tokens: 0, percent: undefined, cost: 2 } },
+    })
+    await transport.close()
+  })
+
+  test("refreshes the session's total cost on reconnect and keeps step context tokens", async () => {
+    const first = feed()
+    const second = feed()
+    first.push(connected("evt_connected_1"))
+    second.push(connected("evt_connected_2"))
+    let cost = 0
+    const ui = footerWaits()
+    const transport = await createSessionTransport({
+      sdk: sdk({ streams: [first, second], session: () => ({ cost }) }),
+      sessionID: "ses_1",
+      thinking: false,
+      footer: ui.api,
+    })
+    const total = (value: number) => (event: FooterEvent) =>
+      event.type === "stream.patch" && event.patch.usage?.cost === value
+    cost = 1
+
+    first.push({
+      id: "evt_step",
+      created: 1,
+      type: "session.step.ended",
+      durable: durable("ses_1", 1),
+      data: {
+        sessionID: "ses_1",
+        assistantMessageID: "msg_step",
+        finish: "stop",
+        cost: 0.004,
+        tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+    first.push({
+      id: "evt_usage",
+      created: 2,
+      type: "session.usage.updated",
+      data: {
+        sessionID: "ses_1",
+        cost: 1,
+        tokens: { input: 1_000, output: 100, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+    await ui.waitFor(total(1))
+    expect(ui.events.at(-1)).toMatchObject({
+      type: "stream.patch",
+      patch: { usage: { tokens: 1_100, cost: 1 } },
+    })
+
+    cost = 2
+    const reconnected = ui.waitFor(total(2))
+    first.close()
+    await reconnected
+    expect(ui.events.at(-1)).toMatchObject({
+      type: "stream.patch",
+      patch: { usage: { tokens: 1_100, percent: undefined, cost: 2 } },
     })
     await transport.close()
   })
@@ -4463,19 +4634,10 @@ describe("V2 mini transport", () => {
     const gate = new Promise<void>((resolve) => {
       resolveGet = resolve
     })
-    spyOn(client.session, "get").mockImplementation(async () => {
+    spyOn(client.session, "get").mockImplementation(async (request) => {
+      if (request.sessionID === "ses_1") return ok(sessionInfo()) as never
       await gate
-      return ok({
-        id: "ses_child",
-        parentID: "ses_1",
-        projectID: "proj_1",
-        agent: "explore",
-        cost: 0,
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        time: { created: 1, updated: 1 },
-        title: "Find files",
-        location: { directory: "/tmp" },
-      }) as never
+      return ok(sessionInfo("ses_child", { parentID: "ses_1", title: "Find files" })) as never
     })
     const ui = footer()
     const transport = await createSessionTransport({
@@ -4521,19 +4683,10 @@ describe("V2 mini transport", () => {
     const gate = new Promise<void>((resolve) => {
       resolveGet = resolve
     })
-    spyOn(client.session, "get").mockImplementation(async () => {
+    spyOn(client.session, "get").mockImplementation(async (request) => {
+      if (request.sessionID === "ses_1") return ok(sessionInfo()) as never
       await gate
-      return ok({
-        id: "ses_child",
-        parentID: "ses_1",
-        projectID: "proj_1",
-        agent: "explore",
-        cost: 0,
-        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-        time: { created: 1, updated: 1 },
-        title: "Find files",
-        location: { directory: "/tmp" },
-      }) as never
+      return ok(sessionInfo("ses_child", { parentID: "ses_1", title: "Find files" })) as never
     })
     const ui = footer()
     const transport = await createSessionTransport({
