@@ -19,11 +19,11 @@ use serde_json::Value;
 
 use crate::frame::{self, TabSurface};
 use crate::installer::EngineStatus;
-#[cfg(all(feature = "engine", target_os = "macos"))]
-use crate::mach_pipe::MachReceiver;
+#[cfg(not(feature = "engine"))]
+use crate::machine::EngineEffect;
 #[cfg(feature = "engine")]
 use crate::machine::UpdateCheck;
-use crate::machine::{EngineCaps, EngineEffect, EngineEvent, EngineProbe, SharedEngine};
+use crate::machine::{EngineCaps, EngineEvent, EngineProbe, SharedEngine};
 use crate::protocol::{
     ContextKind, CursorKind, DownloadFile, DownloadSaveRequest, EngineMsg, HostMsg,
     PageContextMenu, PickedElement, PreviewKindTag, PreviewSpec, RemoteProxyConfig,
@@ -257,6 +257,16 @@ pub struct CdpEvent {
 /// Bounded queue capacity for unconsumed CDP events so diagnostics never grow unboundedly.
 const MAX_QUEUED_CDP_EVENTS: usize = 2_048;
 
+/// Process-wide tab and request ID allocators so sibling `BrowserHost`s sharing one CEF sidecar
+/// never collide on `tab_id` or `request_id`.
+static NEXT_TAB_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static NEXT_REQ_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[cfg(feature = "engine")]
+pub(crate) fn bump_global_tab_id(min_next: u64) {
+    NEXT_TAB_ID.fetch_max(min_next, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub struct BrowserHost {
     pub(crate) tabs: Vec<BrowserTab>,
     pub(crate) focused_tab: Option<u64>,
@@ -291,7 +301,6 @@ pub struct BrowserHost {
     /// Capabilities advertised by the running (or last run) engine's `Ready`.
     pub(crate) caps: EngineCaps,
     next_tab_id: u64,
-    pub(crate) next_req_id: u64,
     pub(crate) pending_opens: Vec<(u64, String)>,
     pub(crate) preview_fetches: Vec<crate::preview::PreviewFetchRequest>,
     /// Shared outbox back-pressure budget for streaming `HostMsg::PreviewResponseChunk` frames.
@@ -347,8 +356,8 @@ pub struct BrowserHost {
     pub(crate) display_fps: std::sync::atomic::AtomicU32,
     /// The last laid-out page size, so a new tab opens at it instead of 800 × 600 and a resize.
     pub(crate) last_viewport: ((f32, f32), f32),
-    #[cfg(all(feature = "engine", target_os = "macos"))]
-    pub(crate) mach: Option<MachReceiver>,
+    #[cfg(feature = "engine")]
+    pub(crate) mux_binding: Arc<Mutex<crate::transport::MuxBindingSlot>>,
     /// The engine download job, background or asked for: the process's one, which every
     /// window's host shares.
     #[cfg(feature = "engine")]
@@ -409,7 +418,6 @@ impl BrowserHost {
             profile_dir: None,
             caps: EngineCaps::Unknown,
             next_tab_id: 1,
-            next_req_id: 1,
             pending_opens: Vec::new(),
             preview_fetches: Vec::new(),
             preview_chunk_budget: Arc::default(),
@@ -444,8 +452,8 @@ impl BrowserHost {
             software_restart_done: false,
             display_fps: std::sync::atomic::AtomicU32::new(0),
             last_viewport: ((800.0, 600.0), 2.0),
-            #[cfg(all(feature = "engine", target_os = "macos"))]
-            mach: None,
+            #[cfg(feature = "engine")]
+            mux_binding: Arc::new(Mutex::new(crate::transport::MuxBindingSlot::Empty)),
             #[cfg(feature = "engine")]
             prefetch: crate::prefetch::Prefetch::global(),
             #[cfg(feature = "engine")]
@@ -673,35 +681,11 @@ impl BrowserHost {
         let effect = self.lock_shared().step(EngineEvent::Shutdown);
         self.preview_chunk_budget.reset_all();
         #[cfg(feature = "engine")]
-        if let EngineEffect::Shutdown { outbox, sock, unlink_default, tx_done, sidecar } = effect {
-            let target = sock.or_else(|| unlink_default.then(|| self.engine_socket().ok()).flatten());
-            if let Some(sock) = target {
-                std::fs::remove_file(sock).ok();
-            }
-            const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
-            let deadline = std::time::Instant::now() + SHUTDOWN_WAIT;
-            let mut shutdown_sent = false;
-            if let Some(tx) = outbox {
-                let queued = tx.send(HostMsg::Shutdown).is_ok();
-                drop(tx);
-                if queued && let Some(done) = tx_done {
-                    let (lock, cvar) = &*done;
-                    let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    let (state, _) = cvar
-                        .wait_timeout_while(guard, remaining, |s| *s == crate::machine::TxState::Running)
-                        .unwrap_or_else(PoisonError::into_inner);
-                    shutdown_sent = *state == crate::machine::TxState::ShutdownSent;
-                }
-            }
-            if let Some(sidecar) = sidecar {
-                let wait = if shutdown_sent {
-                    deadline.saturating_duration_since(std::time::Instant::now())
-                } else {
-                    std::time::Duration::ZERO
-                };
-                crate::transport::wait_exit_or_kill(sidecar, wait);
-            }
+        {
+            let binding = self.mux_binding.lock().unwrap_or_else(PoisonError::into_inner).take_bound();
+            let fallback_sock = self.engine_socket().ok();
+            let profile = crate::profile::for_spawn(self.profile_dir.as_deref());
+            crate::transport::shutdown_host(binding, effect, fallback_sock, profile.as_deref());
         }
         #[cfg(not(feature = "engine"))]
         if let EngineEffect::Shutdown { outbox: Some(tx), .. } = effect {
@@ -710,8 +694,12 @@ impl BrowserHost {
     }
 
     pub(crate) fn alloc_tab_id(&mut self) -> u64 {
-        let id = self.next_tab_id;
-        self.next_tab_id += 1;
+        use std::sync::atomic::Ordering;
+        if self.next_tab_id > 1 {
+            NEXT_TAB_ID.fetch_max(self.next_tab_id, Ordering::Relaxed);
+        }
+        let id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
+        self.next_tab_id = self.next_tab_id.max(id + 1);
         id
     }
 
@@ -726,9 +714,7 @@ impl BrowserHost {
     }
 
     pub(crate) fn alloc_request_id(&mut self) -> u64 {
-        let id = self.next_req_id;
-        self.next_req_id += 1;
-        id
+        NEXT_REQ_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     #[inline]
@@ -745,6 +731,20 @@ impl BrowserHost {
         let guard = self.lock_shared();
         if let Some(tx) = guard.outbox() {
             tx.send(msg).ok();
+        }
+    }
+}
+
+#[cfg(feature = "engine")]
+impl Drop for BrowserHost {
+    fn drop(&mut self) {
+        // Always advance the connection generation before closing the mux slot so any concurrent
+        // connect worker either fails `EngineEvent::Attach` or rejects binding publication.
+        self.lock_shared().step(EngineEvent::Shutdown);
+        self.preview_chunk_budget.reset_all();
+        let binding = self.mux_binding.lock().unwrap_or_else(PoisonError::into_inner).close_and_take();
+        if let Some(binding) = binding {
+            binding.detach_shutdown();
         }
     }
 }

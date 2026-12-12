@@ -137,13 +137,17 @@ impl WatchedSocket<'_> {
         }
     }
 
-    /// Deregisters the socket from its poller, switches it back to blocking mode, and sends a
-    /// clean close frame before dropping it.
+    /// Deregisters the socket from its poller, sets short read/write timeouts, switches it back to
+    /// blocking mode, and sends a clean close frame before dropping it so closing over a dead link
+    /// finishes promptly instead of stalling in OS TCP retransmission.
     pub(crate) fn close_blocking(mut self) {
+        const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
         self.deregister();
-        tcp(&self.socket).set_nonblocking(false).ok();
+        let stream = tcp(&self.socket);
+        stream.set_write_timeout(Some(CLOSE_TIMEOUT)).ok();
+        stream.set_read_timeout(Some(CLOSE_TIMEOUT)).ok();
+        stream.set_nonblocking(false).ok();
         self.socket.close(None).ok();
-        self.socket.flush().ok();
     }
 }
 
