@@ -38,7 +38,7 @@ export const context = createContext<{
     pattern: () => RegExp | undefined
     current: () => FindMatch | undefined
     /** How many matches a message has, for a compaction that folds them away. */
-    matches: (messageID: string) => number
+    matches?: (messageID: string) => number
     /** A rendered part reports how many matches it shows for the pattern. */
     counted: (part: FindPart, pattern: RegExp, count: number) => void
     /** A part reports the screen row of the current match, so a pending seek can reach it. */

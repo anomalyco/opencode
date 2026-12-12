@@ -15,12 +15,14 @@ const prompts = (name: string, count: number) =>
     text: `Prompt ${name}-${index}`,
     time,
   }))
-const compaction = (id: string, steps = 40): SessionMessageInfo => ({
+const steps = (id: string, count: number) =>
+  Array.from({ length: count }, (_, index) => `- ${id} step ${index}`).join("\n")
+const compaction = (id: string, count = 40): SessionMessageInfo => ({
   type: "compaction",
   id,
   status: "completed",
   reason: "auto",
-  summary: Array.from({ length: steps }, (_, index) => `- ${id} step ${index}`).join("\n"),
+  summary: steps(id, count),
   time,
 })
 
@@ -29,7 +31,12 @@ const open = (messages: SessionMessageInfo[], config: Config.Info = {}) =>
     width: 80,
     height: 30,
     args: { sessionID },
-    config: { animations: false, tabs: { mode: "off" }, experimental: { compaction_fold: true }, ...config },
+    config: {
+      animations: false,
+      tabs: { mode: "off" },
+      experimental: { compaction_fold: true, "session-find": true },
+      ...config,
+    },
     fetch: (url) => {
       const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
       const session = { id: sessionID, projectID: "project", title: "Folds", location: { directory }, cost: 0, tokens }
@@ -50,6 +57,13 @@ async function toggleFromPalette(app: Awaited<ReturnType<typeof open>>) {
   app.mockInput.pressEnter()
 }
 
+async function find(app: Awaited<ReturnType<typeof open>>, query: string) {
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("f")
+  await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
+  await app.mockInput.pasteBracketedText(query)
+}
+
 test("a compaction opens and closes in place, and the last one opens from its start", async () => {
   await using app = await open([...prompts("a", 8), compaction("first"), ...prompts("b", 2), compaction("last")])
   const folded = await app.waitForFrame((frame) => frame.split("+ Compaction").length === 3)
@@ -67,6 +81,11 @@ test("a compaction opens and closes in place, and the last one opens from its st
   const closed = await app.waitForFrame((frame) => !frame.includes("step") && !frame.includes("Jump to latest"))
   expect(rowOf(closed, "+ Compaction")).toBe(row)
 
+  // A match at the bottom leaves the reader there, so the last one still opens as it does for a reader who follows.
+  await find(app, "b-1")
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => !frame.includes("Find ·"))
   await toggleFromPalette(app)
   const last = await waitForHighlightedFrame(app, (frame) => frame.includes("last step 0"))
   expect(rowOf(last, "− Compaction")).toBe(0)
@@ -86,18 +105,13 @@ test("High starts a compaction open, and closing it from inside goes back to its
 
 test("Find opens the compaction that holds its match and folds it again after", async () => {
   const running = { type: "compaction", id: "live", status: "running", reason: "auto", summary: "Still going", time }
-  await using app = await open([compaction("first", 1), compaction("last", 1), running as SessionMessageInfo], {
-    experimental: { compaction_fold: true, "session-find": true },
-  })
+  await using app = await open([compaction("first", 1), compaction("last", 1), running as SessionMessageInfo])
   // Only the finished ones fold.
   await waitForHighlightedFrame(
     app,
     (frame) => frame.split("+ Compaction").length === 3 && frame.includes("Still going"),
   )
-  app.mockInput.pressKey("x", { ctrl: true })
-  app.mockInput.pressKey("f")
-  await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
-  await app.mockInput.typeText("step")
+  await find(app, "step")
   const shows = (text: string, open: string | undefined, counts: number) =>
     waitForHighlightedFrame(
       app,
@@ -117,4 +131,51 @@ test("Find opens the compaction that holds its match and folds it again after", 
   // Its match stays on screen once Find closes.
   app.mockInput.pressEscape()
   await shows("ctrl+p commands", "first", 0)
+})
+
+test("Find counts what a folded summary would show, not its source", async () => {
+  const summary = "```foobar\ncode\n```\n\n**foo**bar foo**bar**"
+  const messages = [
+    { ...prompts("a", 1)[0], text: "foobar" },
+    { ...compaction("only"), summary },
+  ]
+  await using app = await open(messages as SessionMessageInfo[])
+  await app.waitForFrame((frame) => frame.includes("+ Compaction"))
+  await find(app, "foobar")
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 3") && frame.includes("+ Compaction · 2 matches"))
+})
+
+test("a summary folds once Find no longer holds it open, and a reader inside it comes back to its line", async () => {
+  const messages = [...prompts("a", 4), { ...compaction("live", 60), status: "running" } as SessionMessageInfo]
+  await using app = await open(messages, { tabs: { enabled: true } })
+  const findStep = async () => {
+    await find(app, "step 40")
+    await waitForHighlightedFrame(app, (frame) => frame.includes("Find · 1 of 1") && frame.includes("live step 40"))
+  }
+  await waitForHighlightedFrame(app, (frame) => frame.includes("live step 59"))
+  // It is open while it runs, so closing Find does not keep it open after.
+  await findStep()
+  app.mockInput.pressEscape()
+  messages[4] = compaction("live", 60)
+  app.events.emit({
+    id: "evt_ended",
+    created: 2,
+    type: "session.compaction.ended",
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
+    data: { sessionID, reason: "auto", text: steps("live", 60) },
+  })
+  await app.waitForFrame((frame) => frame.includes("+ Compaction"))
+
+  // Find does not survive a tab switch, so the place deep in the summary is gone on return.
+  await findStep()
+  // The scroll position is saved a tick after the scroll.
+  await app.waitForVisualIdle({ quietFrames: 2 })
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("n")
+  await app.waitForFrame((frame) => !frame.includes("live step"))
+  app.mockInput.pressKey("1", { ctrl: true })
+  await app.waitForFrame((frame) => frame.includes("Prompt a-3"))
+  // The place is restored after the first frames, which start at the bottom.
+  await app.waitForVisualIdle({ quietFrames: 3 })
+  expect(app.captureCharFrame()).toContain("+ Compaction")
 })

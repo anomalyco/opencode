@@ -43,13 +43,7 @@ test("markdown table grid lines use the theme border color", async () => {
                 config,
                 mutatePending: async () => true,
                 pendingDelivery: () => undefined,
-                find: {
-                  pattern: () => undefined,
-                  current: () => undefined,
-                  matches: () => 0,
-                  counted: () => {},
-                  located: () => {},
-                },
+                find: { pattern: () => undefined, current: () => undefined, counted: () => {}, located: () => {} },
               }}
             >
               <ReasoningBody

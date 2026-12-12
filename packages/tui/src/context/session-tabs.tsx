@@ -45,6 +45,8 @@ type PersistedState = {
 export type ScrollAnchor = {
   target: AnchorTarget
   screenY: number
+  /** Whether the viewport started inside the target, rather than in the gap below it. */
+  inside?: boolean
 }
 
 const empty = (): TabsState => ({ tabs: [], unread: {} })
