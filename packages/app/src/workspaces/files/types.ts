@@ -7,6 +7,8 @@ export const FileSelection = Persistence.struct({
   startChar: Schema.Number,
   endLine: Schema.Number,
   endChar: Schema.Number,
+  side: Persistence.optional(Schema.Literals(["additions", "deletions"])),
+  endSide: Persistence.optional(Schema.Literals(["additions", "deletions"])),
 })
 
 export type FileSelection = typeof FileSelection.Type
@@ -73,13 +75,20 @@ export type FileState =
     })
 
 export function selectionFromLines(range: SelectedLineRange): FileSelection {
-  const startLine = Math.min(range.start, range.end)
-  const endLine = Math.max(range.start, range.end)
+  const reversed = range.end < range.start
+  const side = reversed ? (range.endSide ?? range.side) : range.side
+  const endSide = reversed ? range.side : (range.endSide ?? range.side)
 
-  return {
-    startLine,
-    endLine,
+  const selection: FileSelection = {
+    startLine: reversed ? range.end : range.start,
+    endLine: reversed ? range.start : range.end,
     startChar: 0,
     endChar: 0,
   }
+
+  if (side) selection.side = side
+
+  if (endSide && endSide !== side) selection.endSide = endSide
+
+  return selection
 }

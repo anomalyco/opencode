@@ -358,6 +358,38 @@ describe("buildPromptRequest", () => {
     expect(result.files.map((file) => file.uri)).toEqual([row.uri])
   })
 
+  test("names the diff side in a comment note and does not slice a deleted line from the current file", () => {
+    const result = buildPromptRequest({
+      prompt: [],
+      context: [
+        {
+          key: "file:old",
+          type: "file",
+          path: "src/a.ts",
+          comment: "Move it",
+          selection: { startLine: 5, startChar: 0, endLine: 5, endChar: 0, side: "deletions" },
+        },
+        {
+          key: "file:new",
+          type: "file",
+          path: "src/a.ts",
+          comment: "Keep it",
+          selection: { startLine: 7, startChar: 0, endLine: 7, endChar: 0, side: "additions" },
+        },
+      ],
+      images: [],
+      text: "",
+      sessionDirectory: "/repo",
+    })
+
+    expect(result.text).toContain("The user made the following comment regarding line 5 (old version) of src/a.ts: Move it")
+    expect(result.text).toContain("The user made the following comment regarding line 7 (new version) of src/a.ts: Keep it")
+    expect(result.files.map((file) => file.uri)).toEqual([
+      "file:///repo/src/a.ts",
+      "file:///repo/src/a.ts?start=7&end=7",
+    ])
+  })
+
   test("attaches mentions to inline media and path attachments with serialized offsets", () => {
     const prompt: Prompt = [
       { type: "session", id: Session.ID.make("ses_0123456789abcdefghijklmnop"), content: "@Auth", start: 0, end: 5 },

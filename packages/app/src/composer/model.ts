@@ -187,7 +187,12 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
       const nextSelection =
         selection ??
         (item.selection
-          ? ({ start: item.selection.startLine, end: item.selection.endLine } satisfies SelectedLineRange)
+          ? ({
+              start: item.selection.startLine,
+              end: item.selection.endLine,
+              side: item.selection.side,
+              endSide: item.selection.endSide,
+            } satisfies SelectedLineRange)
           : undefined)
 
       if (!nextSelection) return []
