@@ -1,0 +1,92 @@
+import type { UsageLimitsInfo } from "@opencode/client/promise"
+import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
+import { onMount } from "solid-js"
+import { DialogLabRuntime } from "@/lab/dialog-runtime"
+import { GoOnboardingView } from "./go-dialog"
+import { createGoMachine, type GoMachineState } from "./go-machine"
+
+const context = createGoMachine({ windowID: "lab-window" })
+
+const personal = { id: "wrk_personal", name: "Personal" }
+
+const hour = 3_600_000
+
+const meter = (hours: number) => ({ percent: 0, limited: false, resetsAt: Date.now() + hours * hour })
+
+const usage: UsageLimitsInfo = {
+  workspace: { ...personal, usageURL: "https://opencode.ai/console/wrk_personal/usage" },
+  go: { rolling: meter(5), weekly: meter(7 * 24), monthly: meter(31 * 24) },
+  budgets: [],
+}
+
+const checkout = { workspace: personal, startedAt: 0, focused: true, errors: 0 }
+
+function DialogPage(props: { state: GoMachineState; signedIn?: string; model?: string }) {
+  const dialog = useDialog()
+
+  const open = () =>
+    void dialog.show(() => (
+      <GoOnboardingView state={props.state} signedIn={props.signedIn} model={props.model} on={() => undefined} />
+    ))
+
+  onMount(open)
+
+  return (
+    <div class="flex min-h-[560px] items-end justify-center">
+      <Button variant="ghost-muted" onClick={open}>
+        Open
+      </Button>
+    </div>
+  )
+}
+
+const page = (state: GoMachineState, extra: { signedIn?: string; model?: string } = {}) => ({
+  render: () => (
+    <DialogLabRuntime>
+      <DialogPage state={state} signedIn={extra.signedIn} model={extra.model} />
+    </DialogLabRuntime>
+  ),
+})
+
+export default {
+  title: "App/Onboarding/Go",
+  id: "app-go-onboarding",
+  parameters: { layout: "fullscreen" },
+}
+
+export const Intro = page(context)
+
+export const IntroSignedIn = page(context, { signedIn: "Personal" })
+
+export const SigningIn = page({ ...context, type: "signing-in", startedAt: 0, nullRetries: 0 })
+
+export const Checkout = page({ ...context, type: "checkout", ...checkout })
+
+export const CheckoutSlow = page({ ...context, type: "slow", ...checkout })
+
+export const CheckoutStalled = page({ ...context, type: "stalled", ...checkout })
+
+export const NotAdmin = page({ ...context, type: "not-admin", workspace: { id: "wrk_acme", name: "Acme" } })
+
+export const Failed = page({ ...context, type: "failed", workspace: personal, retryFrom: "check" })
+
+export const Active = page(
+  {
+    ...context,
+    type: "active",
+    workspace: personal,
+    usage,
+    model: { providerID: "opencode-go", modelID: "kimi-k3" },
+    needsModelChoice: false,
+  },
+  { model: "Kimi K3" },
+)
+
+export const ActiveChooseModel = page({
+  ...context,
+  type: "active",
+  workspace: personal,
+  usage,
+  needsModelChoice: true,
+})
