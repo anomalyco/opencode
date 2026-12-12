@@ -6,8 +6,9 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Flag } from "../flag.js"
 
 /**
- * Warms the Code Mode interpreter up in the background at boot, with full Code Mode on. It runs once per process and
- * only speeds later scripts up, so it never delays startup and its failures are ignored.
+ * Warms the Code Mode interpreter up once per process, with full Code Mode on. It runs in a background fiber after the
+ * Location boots, but its first ~50 ms are synchronous, so it holds this thread that long once it starts. It only speeds
+ * later scripts up, so its failures are ignored.
  */
 export const node = makeLocationNode({
   name: "codemode-warmup",

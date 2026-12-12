@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
-import { Runtime } from "psychoscript"
 import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
+import legacy from "./fixture/psychoscript-0.16.1.json" with { type: "json" }
 
 const run = (tool: Tool.Tool<never>) =>
   Effect.runPromise(CodeMode.make({ tools: { host: { call: tool } } }).execute("return await tools.host.call({})"))
@@ -1611,19 +1611,64 @@ describe("CodeMode globalThis", () => {
     })
   })
 
-  test("adopts the globalThis OpenCode seeded in a session saved before it", async () => {
-    const seeded = Runtime.make().experimental.session()
-    await seeded.eval("const globalThis = {}")
-    await seeded.eval("globalThis.kept = 9")
-    const restored = await Effect.runPromise(CodeMode.make({}).experimental.restore(seeded.save()))
-    expect(await Effect.runPromise(restored.eval("[kept, Object.keys(globalThis)]"))).toMatchObject({
-      ok: true,
-      value: [9, ["kept"]],
+  // Sessions OpenCode's REPL saved on psychoscript 0.16.1, seeded with `const globalThis = {}` as their first cell.
+  describe("restores sessions saved on psychoscript 0.16.1", () => {
+    const bytes = (base64: string) => new Uint8Array(Buffer.from(base64, "base64"))
+    const runtime = CodeMode.make({
+      tools: {
+        wait: Tool.make({
+          description: "wait",
+          input: Schema.Struct({}),
+          output: Schema.Number,
+          execute: Tool.idempotent(() => Effect.succeed(7)),
+        }),
+      },
+    })
+    const resumed = (state: string) =>
+      Effect.runPromise(
+        Effect.flatMap(runtime.experimental.resume(bytes(state), { runId: "legacy_mid" }), (resumed) =>
+          Effect.map(resumed.program.run(), (outcome) => ({ outcome, session: resumed.session })),
+        ),
+      )
+
+    test("adopts the seeded globalThis, idle, unloaded or suspended", async () => {
+      expect(legacy.version).toBe("0.16.1")
+      const seeded = await Effect.runPromise(runtime.experimental.restore(bytes(legacy.seeded)))
+      expect(
+        await Effect.runPromise(seeded.eval("[kept, prior, Object.keys(globalThis), typeof missing]")),
+      ).toMatchObject({ ok: true, value: [9, 1, ["kept"], "undefined"] })
+
+      const blobs: Record<string, string> = legacy.unloaded.blobs
+      const store = { get: (key: string) => bytes(blobs[key]!), put: () => "unused" }
+      const unloaded = await Effect.runPromise(runtime.experimental.restore(bytes(legacy.unloaded.state), { store }))
+      expect(await Effect.runPromise(unloaded.eval("[typeof missing, kept, pages, other]"))).toMatchObject({
+        ok: true,
+        value: ["undefined", 9, ["a", "b"], 1],
+      })
+
+      const suspended = await resumed(legacy.seededSuspended)
+      expect(suspended.outcome).toMatchObject({ ok: true, value: [7, 9, 1] })
+      expect(await Effect.runPromise(suspended.session.eval("kept"))).toMatchObject({ ok: true, value: 9 })
+    })
+
+    test("keeps a session that redeclared globalThis as something else without a global object", async () => {
+      const idle = await Effect.runPromise(runtime.experimental.restore(bytes(legacy.redeclared)))
+      expect(
+        await Effect.runPromise(idle.eval("globalThis.push(1); [prior, Array.isArray(globalThis), globalThis.length]")),
+      ).toMatchObject({ ok: true, value: [9, true, 1] })
+      expect(await Effect.runPromise(idle.eval("typeof missing"))).toMatchObject({ ok: true, value: "undefined" })
+
+      const suspended = await resumed(legacy.redeclaredSuspended)
+      expect(suspended.outcome).toMatchObject({ ok: true, value: [7, 9, true] })
+      expect(await Effect.runPromise(suspended.session.eval("[got, prior]"))).toMatchObject({ ok: true, value: [7, 9] })
     })
   })
 
-  test("refuses an extension global named globalThis", () => {
-    const extension = Extension.make({ name: "shadow", globals: { globalThis: {} } })
-    expect(() => CodeMode.make({ extensions: [extension] })).toThrow('global "globalThis" is already defined')
+  test("lets a one-shot program have an extension global named globalThis, but not a session", async () => {
+    const runtime = CodeMode.make({
+      extensions: [Extension.make({ name: "shadow", globals: { globalThis: { mine: true } } })],
+    })
+    expect(await Effect.runPromise(runtime.execute("globalThis.mine"))).toMatchObject({ ok: true, value: true })
+    expect(() => runtime.experimental.session()).toThrow("already a global")
   })
 })

@@ -255,7 +255,8 @@ export type Runtime<R = never> = {
   readonly resume: (state: Snapshot | Uint8Array, options?: RunOptions) => Program<R, SnapshotError>
   /**
    * Experimental APIs that may change without compatibility guarantees. A session has a real `globalThis`, saved with
-   * it, whose properties bare names reach; a one-shot program has none.
+   * it, whose properties bare names reach, so an extension global of that name can't start one; a one-shot program has
+   * none.
    */
   readonly experimental: {
     readonly session: (bindings?: Readonly<Record<string, DataValue>>, options?: SessionOptions) => Session<R>
@@ -284,6 +285,13 @@ export type Program<R = never, E = never> = {
    */
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Outcome, SuspendError>
 }
+
+// Before psychoscript had a global object, OpenCode seeded each session with `const globalThis = {}`, which a later
+// cell could redeclare as anything. Restoring adopts a plain object as the global object and refuses anything else, so
+// such a session goes on without one, as it ran when it was saved. A state saved with a global object restores with it
+// on a runtime without the option too, so the retry changes nothing for one that fails for another reason.
+const orWithoutGlobalObject = <A, E, R>(attempt: (globalObject: boolean) => Effect.Effect<A, E, R>) =>
+  attempt(true).pipe(Effect.catch(() => attempt(false)))
 
 const resolveExecutionLimits = (limits?: ExecutionLimits): ResolvedExecutionLimits => ({
   timeoutMs: validateLimit("timeoutMs", limits?.timeoutMs, 1),
@@ -320,7 +328,7 @@ export function make<
   const hooks = options.hooks ?? {}
   const unlisted = options.unlisted as ((path: string) => ToolRuntime.Unlisted<R> | undefined) | undefined
   const extensions: ReadonlyArray<Extension> = options.extensions ?? []
-  const bound = new Set([...globalNames, "tools", "search", "globalThis"])
+  const bound = new Set([...globalNames, "tools", "search"])
   for (const extension of extensions) {
     for (const name of Object.keys(extension.globals)) {
       if (bound.has(name)) throw new TypeError(`Extension "${extension.name}" global "${name}" is already defined.`)
@@ -331,7 +339,7 @@ export function make<
   const runtimes = new Map<string, Language.Runtime<R>>()
   // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
   let createdRun: Run | undefined
-  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, session = false) => {
+  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
         throw new TypeError(`Extension "${extension.name}" isn't one this runtime was made with.`)
@@ -339,7 +347,7 @@ export function make<
     }
     // In the runtime's order, so the same extensions picked in any order give the same globals, and resume alike.
     const picked = extensions.filter((extension) => selected.includes(extension))
-    const key = `${session ? "session:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
+    const key = `${globalObject ? "global:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
     const known = runtimes.get(key)
     if (known !== undefined) return known
     // The tools' and extensions' environment, which the language runtime can't infer through them.
@@ -365,7 +373,7 @@ export function make<
       // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
       translate: { functions: "drop", promises: "await" },
       // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
-      globalObject: session ? { name: "globalThis" } : undefined,
+      globalObject: globalObject ? { name: "globalThis" } : undefined,
     }) as unknown as Language.Runtime<R>
     runtimes.set(key, made)
     return made
@@ -405,7 +413,11 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions, true).experimental.restore(state, { store: restoreOptions?.store }),
+            orWithoutGlobalObject((globalObject) =>
+              runtimeFor(restoreOptions?.extensions, globalObject).experimental.restore(state, {
+                store: restoreOptions?.store,
+              }),
+            ),
             (session) => {
               const sessionRun = createdRun
               createdRun = undefined
@@ -418,7 +430,11 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            runtimeFor(restoreOptions?.extensions, true).experimental.resume(state, { store: restoreOptions?.store }),
+            orWithoutGlobalObject((globalObject) =>
+              runtimeFor(restoreOptions?.extensions, globalObject).experimental.resume(state, {
+                store: restoreOptions?.store,
+              }),
+            ),
             (resumed) => {
               const sessionRun = createdRun
               createdRun = undefined
