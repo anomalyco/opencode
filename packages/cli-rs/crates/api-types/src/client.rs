@@ -572,6 +572,30 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
     call
 }
 
+/// `POST /api/experimental/session/:sessionID/synthetic` (`syntheticConditional`)
+pub fn experimental_session_synthetic_conditional(
+    input: &ExperimentalSessionSyntheticConditionalInput,
+) -> Call<ExperimentalSessionSyntheticConditionalOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Json, 200, &[400, 401, 403, 404, 409]);
+    call.path = format!("/api/experimental/session/{}/synthetic", call.param(&input.session_id));
+    call.object();
+    if let Some(value) = &input.id {
+        call.field("id", value);
+    }
+    call.field("text", &input.text);
+    if let Some(value) = &input.description {
+        call.field("description", value);
+    }
+    if let Some(value) = &input.metadata {
+        call.field("metadata", value);
+    }
+    if let Some(value) = &input.delivery {
+        call.field("delivery", value);
+    }
+    call.field("experimental", &input.experimental);
+    call
+}
+
 /// `POST /api/experimental/session/:sessionID/wait` (`wait`)
 pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
@@ -2853,6 +2877,18 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 id: field(input, "id")?,
                 resume: field(input, "resume")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.syntheticConditional" => Some((|| {
+            Ok(experimental_session_synthetic_conditional(&ExperimentalSessionSyntheticConditionalInput {
+                session_id: field(input, "sessionID")?,
+                id: field(input, "id")?,
+                text: field(input, "text")?,
+                description: field(input, "description")?,
+                metadata: field(input, "metadata")?,
+                delivery: field(input, "delivery")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),

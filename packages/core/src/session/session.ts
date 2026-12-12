@@ -423,7 +423,7 @@ export const make = Effect.fn("Session.make")(function* () {
     steerInbox,
     queueInbox,
     revert: {
-      stage: (sessionID: SessionSchema.ID, input: { messageID: SessionMessage.ID; files?: boolean }) =>
+      stage: (sessionID: SessionSchema.ID, input: Parameters<typeof stage>[1]) =>
         execution.serialized(sessionID, stage(sessionID, input)),
       clear,
       commit,

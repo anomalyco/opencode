@@ -3127,6 +3127,80 @@ pub struct ExperimentalSessionSkillInput {
     pub resume: Option<bool>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionSyntheticConditionalInputExperimentalWakeIfIdle {
+    pub agent: AgentID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionSyntheticConditionalInputExperimental {
+    #[serde(rename = "wakeIfIdle")]
+    pub wake_if_idle: ExperimentalSessionSyntheticConditionalInputExperimentalWakeIfIdle,
+}
+
+/// Input of `Client::experimental_session_synthetic_conditional`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSyntheticConditionalInput {
+    pub session_id: SessionID,
+    pub id: Option<Option<SessionMessageID>>,
+    pub text: String,
+    pub description: Option<Option<String>>,
+    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    pub delivery: Option<Option<SessionInboxDelivery>>,
+    pub experimental: ExperimentalSessionSyntheticConditionalInputExperimental,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionSyntheticConditionalOutputWakeTrue {
+    pub started: bool,
+}
+
+literal_enum! {
+ExperimentalSessionSyntheticConditionalOutputWakeFalseReason {
+    Busy => "busy",
+    AgentMismatch => "agent_mismatch",
+    RevertStaged => "revert_staged",
+    AlreadyAdmitted => "already_admitted",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionSyntheticConditionalOutputWakeFalse {
+    pub started: bool,
+    pub reason: ExperimentalSessionSyntheticConditionalOutputWakeFalseReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ExperimentalSessionSyntheticConditionalOutputWake {
+    True(ExperimentalSessionSyntheticConditionalOutputWakeTrue),
+    False(ExperimentalSessionSyntheticConditionalOutputWakeFalse),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ExperimentalSessionSyntheticConditionalOutputWake {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ExperimentalSessionSyntheticConditionalOutputWake {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("started").as_bool() {
+            Some(true) => raw.variant().map(Self::True),
+            Some(false) => raw.variant().map(Self::False),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExperimentalSessionSyntheticConditionalOutput {
+    pub admitted: SessionInboxSynthetic,
+    pub wake: ExperimentalSessionSyntheticConditionalOutputWake,
+}
+
 /// Input of `Client::experimental_session_wait`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionWaitInput {
@@ -14563,6 +14637,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub codemode_vm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conditional_wake: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

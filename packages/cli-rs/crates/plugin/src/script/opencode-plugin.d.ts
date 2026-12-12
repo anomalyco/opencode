@@ -1473,6 +1473,7 @@ declare module "opencode:plugin" {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
       all_flags?: boolean
+      conditional_wake?: boolean
       todo?: boolean
       media_blob?: boolean
       artifacts?: boolean
@@ -5380,6 +5381,27 @@ declare module "opencode:plugin" {
           timezone?: string
           tools?: "none" | "summary" | "detail"
         }) => Promise<SessionStatsInfo>
+        syntheticConditional: (input: {
+          sessionID: string
+          id?: SessionMessageID | null
+          text: string
+          description?: string | null
+          metadata?: Record<string, unknown>
+          delivery?: SessionInboxDelivery | null
+          experimental: {
+            wakeIfIdle: {
+              agent: AgentID
+            }
+          }
+        }) => Promise<{
+          admitted: SessionInboxSynthetic
+          wake: {
+            started: true
+          } | {
+            started: false
+            reason: "busy" | "agent_mismatch" | "revert_staged" | "already_admitted"
+          }
+        }>
         wait: (input: {
           sessionID: string
         }) => Promise<void>
