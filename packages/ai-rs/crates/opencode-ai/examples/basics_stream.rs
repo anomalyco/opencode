@@ -1,7 +1,10 @@
-use opencode_ai::providers::openai;
-use opencode_ai::{Client, FinishReason, Request, Result, StreamEvent};
+// #region docs
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result, StreamEvent};
+// #endregion
+use opencode_ai::FinishReason;
 
-async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, FinishReason)> {
+async fn run(client: &Client, provider: OpenAi) -> Result<(String, FinishReason)> {
     // #region stream
     // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
     let request =
@@ -31,10 +34,28 @@ async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, Finis
     Ok((text, result.finish.reason))
 }
 
+#[expect(dead_code)]
+async fn docs_example() -> Result<()> {
+    // #region docs
+    let client = Client::default_http();
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
+    let mut stream = client
+        .stream(Request::prompt(model, "Count from 1 to 5."))
+        .await?;
+
+    while let Some(event) = stream.next().await {
+        if let StreamEvent::TextDelta(delta) = event? {
+            print!("{}", delta.text);
+        }
+    }
+    // #endregion
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (text, reason) = run(&client, openai::OpenAi::from_env()).await?;
+    let (text, reason) = run(&client, OpenAi::from_env()).await?;
     println!("text={text} reason={reason:?}");
     Ok(())
 }
@@ -43,7 +64,7 @@ async fn main() -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use opencode_ai::providers::openai;
+    use opencode_ai::providers::openai::OpenAi;
     use opencode_ai::{Client, FinishReason};
     use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 
@@ -55,7 +76,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (text, reason) = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
+        let (text, reason) = super::run(&client, OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
         assert!(text.contains('1') && text.contains('5'), "got {text:?}");
