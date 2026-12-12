@@ -503,6 +503,45 @@ test("Home lists the used server projects by recent activity, hides them, and li
   await expect(view.rows).toHaveText(["oldest", "recent"])
 })
 
+test("opening a linked-worktree session marks its project used", async ({ page }) => {
+  const alpha = project({ id: "proj_alpha", directory: "C:/OpenCode/alpha", name: "alpha" })
+  const beta = project({ id: "proj_beta", directory: "C:/OpenCode/beta", name: "beta" })
+  await mockOpenCodeServer(page, {
+    directory: beta.worktree,
+    project: beta,
+    projects: [alpha, beta],
+    sessions: [
+      session({
+        id: "ses_alpha_wt",
+        directory: "C:/OpenCode/alpha-wt", // sibling worktree, no inventory entry
+        projectID: "proj_alpha",
+        title: "alpha worktree",
+      }),
+    ],
+    provider: NO_PROVIDER,
+    pageMessages: () => ({ items: [] }),
+  })
+
+  await seed(page, { usedProjects: { local: ["proj_beta"] } })
+  await page.goto("/")
+
+  const projectLabels = page.locator('[data-component="home-project-row"] [data-slot="home-row-label"]')
+
+  await expect(projectLabels).toHaveText(["beta"])
+
+  await row(page, "alpha worktree").click()
+
+  const used = () =>
+    page.evaluate(() =>
+      JSON.parse(localStorage.getItem("opencode.global.dat:server") ?? "{}").usedProjectIDs?.local ?? [],
+    )
+
+  await expect.poll(used).toEqual(["proj_beta", "proj_alpha"])
+  await expect(page.getByRole("button", { name: "Home", exact: true })).toBeVisible()
+  await page.getByRole("button", { name: "Home", exact: true }).click()
+  await expect(projectLabels.filter({ hasText: "alpha" })).toBeVisible()
+})
+
 test("Home migrates the directories an older build listed to the server's current projects", async ({ page }) => {
   const view = await homeProjects(page, [
     entry("api", 3),
