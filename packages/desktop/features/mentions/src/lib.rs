@@ -47,6 +47,10 @@ use list::data_list;
 pub(crate) const SESSIONS: usize = 5;
 /// The server's default `limit` for `/api/fs/find`.
 pub(crate) const FILE_LIMIT: usize = 50;
+/// Hard cap on server-found sessions cached per server in `ServerMentions::found`.
+pub(crate) const MAX_FOUND_PER_SERVER: usize = 128;
+/// Non-kept sessions retained in `ServerMentions::found` after a quiet maintenance sweep.
+const MAINTENANCE_CLOSED_FOUND: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -312,6 +316,110 @@ impl Mentions {
         }
         self.directory.forget(server);
         self.invalidate_cache();
+    }
+
+    /// Untracked pre-check whether maintenance pruning would drop stale server catalogs, excess
+    /// `ServerMentions::found` entries, or oversized vector/map capacity.
+    pub fn has_prunable(
+        &self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_session: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let idle = self.is_idle();
+        let closed_cap = if idle { MAINTENANCE_CLOSED_FOUND } else { MAX_FOUND_PER_SERVER };
+        if self.by_server.capacity() > self.by_server.len().max(4).saturating_mul(2) {
+            return true;
+        }
+        for (srv, entry) in &self.by_server {
+            if !keep_server(srv) && self.search_server.as_ref() != Some(srv) {
+                return true;
+            }
+            if !idle && self.search_server.as_ref() == Some(srv) {
+                continue;
+            }
+            if entry.found.capacity() > entry.found.len().max(16).saturating_mul(2)
+                || entry.found.iter().filter(|s| !keep_session(&s.id)).count() > closed_cap
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Prunes dead servers and trims `ServerMentions::found` to kept sessions plus a bounded
+    /// recency tail, shrinking oversized buffers and invalidating the projection cache on change.
+    pub fn prune_maintenance(
+        &mut self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_session: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let idle = self.is_idle();
+        let mut changed = false;
+        let prev_servers = self.by_server.len();
+        let active_search_srv = self.search_server.clone();
+        self.by_server.retain(|srv, _| keep_server(srv) || active_search_srv.as_ref() == Some(srv));
+        changed |= self.by_server.len() != prev_servers;
+        if self.by_server.is_empty() && self.by_server.capacity() > 0 {
+            self.by_server.shrink_to_fit();
+        } else if self.by_server.capacity() > self.by_server.len().max(4).saturating_mul(2) {
+            let len = self.by_server.len();
+            self.by_server.shrink_to(len);
+        }
+        let closed_cap = if idle { MAINTENANCE_CLOSED_FOUND } else { MAX_FOUND_PER_SERVER };
+        for (srv, entry) in &mut self.by_server {
+            if !idle && active_search_srv.as_ref() == Some(srv) {
+                continue;
+            }
+            let before = entry.found.len();
+            let closed = entry.found.iter().filter(|s| !keep_session(&s.id)).count();
+            if closed > closed_cap {
+                let mut kept = Vec::with_capacity(before.saturating_sub(closed) + closed_cap);
+                let mut extra = Vec::with_capacity(closed);
+                for s in entry.found.drain(..) {
+                    if keep_session(&s.id) { kept.push(s); } else { extra.push(s); }
+                }
+                extra.sort_by(|a, b| b.updated.cmp(&a.updated));
+                extra.truncate(closed_cap);
+                kept.extend(extra);
+                entry.found = kept;
+            }
+            changed |= entry.found.len() != before;
+            if (entry.found.is_empty() && entry.found.capacity() > 0)
+                || entry.found.capacity() > entry.found.len().max(16).saturating_mul(2)
+            {
+                entry.found.shrink_to_fit();
+            }
+        }
+        if changed {
+            self.invalidate_cache();
+        }
+        changed
+    }
+}
+
+/// Bounds `found` toward `max` entries, preserving 100% of `protect` entries (the active
+/// search reply) and evicting historical non-matching entries oldest-`updated` first.
+pub(crate) fn cap_found(found: &mut Vec<SessionInfo>, max: usize, protect: &dyn Fn(&str) -> bool) {
+    if found.len() > max {
+        let mut protected = Vec::new();
+        let mut historical = Vec::new();
+        for s in found.drain(..) {
+            if protect(&s.id) {
+                protected.push(s);
+            } else {
+                historical.push(s);
+            }
+        }
+        let room = max.saturating_sub(protected.len());
+        if historical.len() > room {
+            historical.sort_by(|a, b| b.updated.cmp(&a.updated));
+            historical.truncate(room);
+        }
+        protected.extend(historical);
+        *found = protected;
+    }
+    if found.capacity() > found.len().max(max).saturating_mul(2) {
+        found.shrink_to_fit();
     }
 }
 

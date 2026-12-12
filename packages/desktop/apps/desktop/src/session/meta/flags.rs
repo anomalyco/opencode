@@ -9,7 +9,7 @@
 //! the server-returned canonical `location.directory`. Each fetch carries a request id; a reply
 //! whose id no longer matches a pending entry is stale and ignored.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use opencode_kit::client::{FlagsOutcome, Request};
 use opencode_kit::servers::ServerKey;
@@ -612,6 +612,161 @@ pub(crate) fn any_server_flag(s: &App, name: &str) -> bool {
         return true;
     }
     crate::servers::registry::list(s).iter().any(|e| check(&e.key()))
+}
+
+impl LocationFlags {
+    fn live_key_sets(
+        &self,
+        keep_servers: &[ServerKey],
+        live_dirs: &[(ServerKey, String)],
+    ) -> (HashSet<Key>, HashSet<(ServerKey, String)>) {
+        let mut live_keys = HashSet::with_capacity(live_dirs.len() + self.defaults.len() + self.shown.len());
+        let mut live_norms = HashSet::with_capacity(live_dirs.len());
+        for (srv, raw) in live_dirs {
+            if !keep_servers.contains(srv) {
+                continue;
+            }
+            if let Some(norm) = normalize_dir(raw) {
+                live_norms.insert((srv.clone(), norm));
+            }
+            live_keys.insert(self.resolve_key(srv, Some(raw)));
+        }
+        for (srv, canon) in &self.defaults {
+            if keep_servers.contains(srv) {
+                live_keys.insert(Key { server: srv.clone(), directory: Some(canon.clone()) });
+            }
+        }
+        for (srv, key) in &self.shown {
+            if keep_servers.contains(srv) {
+                live_keys.insert(key.clone());
+            }
+        }
+        (live_keys, live_norms)
+    }
+
+    fn has_prunable(&self, keep_servers: &[ServerKey], live_dirs: &[(ServerKey, String)]) -> bool {
+        let slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
+        if slack(self.entries.len(), self.entries.capacity())
+            || slack(self.aliases.len(), self.aliases.capacity())
+            || slack(self.defaults.len(), self.defaults.capacity())
+            || slack(self.raw_dirs.len(), self.raw_dirs.capacity())
+            || slack(self.shown.len(), self.shown.capacity())
+        {
+            return true;
+        }
+        if self.shown.keys().any(|srv| !keep_servers.contains(srv))
+            || self.defaults.keys().any(|srv| !keep_servers.contains(srv))
+        {
+            return true;
+        }
+        let (live_keys, live_norms) = self.live_key_sets(keep_servers, live_dirs);
+        let kept_entry = |k: &Key, e: &FlagEntry| {
+            keep_servers.contains(&k.server)
+                && (k.directory.is_none() || live_keys.contains(k) || matches!(e, FlagEntry::Pending { .. }))
+        };
+        self.entries.iter().any(|(k, e)| !kept_entry(k, e))
+            || self.raw_dirs.keys().any(|k| !self.entries.get(k).is_some_and(|e| kept_entry(k, e)))
+            || self.aliases.iter().any(|((srv, req), canon)| {
+                if !keep_servers.contains(srv) {
+                    return true;
+                }
+                if live_norms.contains(&(srv.clone(), req.clone())) {
+                    return false;
+                }
+                let target = Key { server: srv.clone(), directory: Some(canon.clone()) };
+                !self.entries.get(&target).is_some_and(|e| kept_entry(&target, e))
+            })
+    }
+
+    fn prune_dead(&mut self, keep_servers: &[ServerKey], live_dirs: &[(ServerKey, String)]) -> bool {
+        let (live_keys, live_norms) = self.live_key_sets(keep_servers, live_dirs);
+        let before = self.entries.len() + self.aliases.len() + self.defaults.len() + self.raw_dirs.len() + self.shown.len();
+        self.shown.retain(|srv, _| keep_servers.contains(srv));
+        self.defaults.retain(|srv, _| keep_servers.contains(srv));
+        self.entries.retain(|k, e| {
+            keep_servers.contains(&k.server)
+                && (k.directory.is_none() || live_keys.contains(k) || matches!(e, FlagEntry::Pending { .. }))
+        });
+        self.raw_dirs.retain(|k, _| self.entries.contains_key(k));
+        self.aliases.retain(|(srv, req), canon| {
+            keep_servers.contains(srv)
+                && (live_norms.contains(&(srv.clone(), req.clone()))
+                    || self.entries.contains_key(&Key { server: srv.clone(), directory: Some(canon.clone()) }))
+        });
+        shrink_flag_map(&mut self.entries);
+        shrink_flag_map(&mut self.aliases);
+        shrink_flag_map(&mut self.defaults);
+        shrink_flag_map(&mut self.raw_dirs);
+        shrink_flag_map(&mut self.shown);
+        let after = self.entries.len() + self.aliases.len() + self.defaults.len() + self.raw_dirs.len() + self.shown.len();
+        if after != before {
+            self.poll_stamp.set(None);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Approximate heap bytes retained by `LocationFlags` tables, directory keys, and flag maps.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let btree_bytes = |map: &Flags| -> usize {
+            let mut n = map.len().saturating_mul(size_of::<String>() + size_of::<bool>() + 16);
+            for k in map.keys() {
+                n = n.saturating_add(k.capacity());
+            }
+            n
+        };
+        let key_bytes = |k: &Key| k.directory.as_ref().map_or(0, String::capacity);
+        let mut total = self.entries.capacity().saturating_mul(size_of::<Key>() + size_of::<FlagEntry>() + 1)
+            .saturating_add(self.aliases.capacity().saturating_mul(size_of::<(ServerKey, String)>() + size_of::<String>() + 1))
+            .saturating_add(self.defaults.capacity().saturating_mul(size_of::<ServerKey>() + size_of::<String>() + 1))
+            .saturating_add(self.raw_dirs.capacity().saturating_mul(size_of::<Key>() + size_of::<String>() + 1))
+            .saturating_add(self.shown.capacity().saturating_mul(size_of::<ServerKey>() + size_of::<Key>() + 1));
+        for (k, entry) in &self.entries {
+            total = total.saturating_add(key_bytes(k));
+            match entry {
+                FlagEntry::Loaded(m) => total = total.saturating_add(btree_bytes(m)),
+                FlagEntry::Dormant(m) | FlagEntry::Retry { previous: m, .. } => {
+                    if let Some(m) = m { total = total.saturating_add(btree_bytes(m)); }
+                }
+                FlagEntry::Pending { previous, shut, .. } => {
+                    if let Some(m) = previous { total = total.saturating_add(btree_bytes(m)); }
+                    total = total.saturating_add(shut.capacity().saturating_mul(size_of::<String>()));
+                    for s in shut { total = total.saturating_add(s.capacity()); }
+                }
+            }
+        }
+        for ((_, req), canon) in &self.aliases {
+            total = total.saturating_add(req.capacity()).saturating_add(canon.capacity());
+        }
+        for canon in self.defaults.values() {
+            total = total.saturating_add(canon.capacity());
+        }
+        for (k, raw) in &self.raw_dirs {
+            total = total.saturating_add(key_bytes(k)).saturating_add(raw.capacity());
+        }
+        for k in self.shown.values() {
+            total = total.saturating_add(key_bytes(k));
+        }
+        total
+    }
+}
+
+fn shrink_flag_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.is_empty() {
+        if map.capacity() > 0 { map.shrink_to_fit(); }
+    } else if map.capacity() > map.len().max(16).saturating_mul(2) {
+        let len = map.len();
+        map.shrink_to(len);
+    }
+}
+
+/// Prunes dead directories and removed servers from `FLAGS` on maintenance/rest sweeps without
+/// bumping the tracked slot when clean.
+pub(crate) fn prune_maintenance(s: &mut App, keep_servers: &[ServerKey], live_dirs: &[(ServerKey, String)]) {
+    if s.kernel.slots.try_untracked(&FLAGS).is_some_and(|st| st.has_prunable(keep_servers, live_dirs)) {
+        let _ = s.kernel.slots.get_mut(&FLAGS).prune_dead(keep_servers, live_dirs);
+    }
 }
 
 /// The server's opt-in `env_secrets` flag at the active composer's workspace directory

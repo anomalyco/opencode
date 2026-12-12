@@ -597,6 +597,29 @@ impl Checkout {
             .any(|(_, _, half)| Tracked::untracked(&half.pages).has_in_flight_work())
     }
 
+    /// Approximate heap bytes owned by `CheckoutState::snaps` without touching `Tracked` cells,
+    /// deduplicating shared `Project` handles via `seen_bytes`.
+    pub(crate) fn snaps_estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let snaps = &self.state_untracked().snaps;
+        let mut total = snaps
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
+        for ((_, id), snap) in snaps {
+            total = total.saturating_add(id.capacity());
+            if let Some(proj) = &snap.project {
+                total = total.saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
+            }
+        }
+        total
+    }
+
+    /// Approximate heap bytes owned by parked server halves' `RequestReads` tables.
+    pub(crate) fn parked_request_reads_bytes(&self) -> usize {
+        self.slot.parked.iter().fold(0usize, |acc, (_, _, half)| {
+            acc.saturating_add(Tracked::untracked(&half.request_reads).estimated_bytes())
+        })
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn compute_parked_browser_rpc_stamp(&self) -> u64 {
         #[inline]

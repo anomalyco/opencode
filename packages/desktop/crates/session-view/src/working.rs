@@ -10,6 +10,7 @@
 
 use rustc_hash::FxHashMap;
 
+mod bytes;
 mod fade;
 mod handoff;
 mod heading;

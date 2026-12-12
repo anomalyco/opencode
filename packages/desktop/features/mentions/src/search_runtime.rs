@@ -193,7 +193,11 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
             if let Some(list) = list
                 && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
             {
-                upsert_sessions(&mut m.by_server.entry(srv).or_default().found, list);
+                let fresh_ids: std::collections::HashSet<String> =
+                    list.iter().map(|s| s.id.to_string()).collect();
+                let found = &mut m.by_server.entry(srv).or_default().found;
+                upsert_sessions(found, list);
+                crate::cap_found(found, crate::MAX_FOUND_PER_SERVER, &|id| fresh_ids.contains(id));
                 *m.cache.get_mut() = Default::default();
                 changed = true;
             }

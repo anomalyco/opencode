@@ -13,6 +13,7 @@ use serde_json::Value;
 use url::Url;
 
 const TTL: Duration = Duration::from_secs(5 * 60);
+const MAX_ENTRIES: usize = 256;
 
 const RESERVED_OWNERS: &[&str] = &[
     "about",
@@ -80,16 +81,69 @@ pub struct PullRequestRef {
 }
 
 /// Explicit per-PR cache state machine: `Fetching` deduplicates concurrent lookups while `Cached`
-/// holds positive or negative (private repo / error) results for `TTL`.
+/// holds positive or negative (private repo / error) results for `TTL`, bounded to `MAX_ENTRIES`
+/// in LRU order via `last_used`.
 enum PrEntry {
     Fetching,
-    Cached { fetched_at: Instant, info: Option<PullRequestInfo> },
+    Cached { fetched_at: Instant, last_used: u64, info: Option<PullRequestInfo> },
+}
+
+#[derive(Default)]
+struct PrCache {
+    entries: FxHashMap<String, PrEntry>,
+    tick: u64,
+}
+
+impl PrCache {
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn evict_excess(&mut self, now: Instant) {
+        let mut cached_count = self
+            .entries
+            .values()
+            .filter(|e| matches!(e, PrEntry::Cached { .. }))
+            .count();
+        if cached_count <= MAX_ENTRIES {
+            return;
+        }
+        self.entries.retain(|_, entry| match entry {
+            PrEntry::Fetching => true,
+            PrEntry::Cached { fetched_at, .. } => now.saturating_duration_since(*fetched_at) < TTL,
+        });
+        cached_count = self
+            .entries
+            .values()
+            .filter(|e| matches!(e, PrEntry::Cached { .. }))
+            .count();
+        while cached_count > MAX_ENTRIES {
+            let victim = self
+                .entries
+                .iter()
+                .filter_map(|(k, e)| match *e {
+                    PrEntry::Cached { last_used, .. } => Some((k, last_used)),
+                    PrEntry::Fetching => None,
+                })
+                .min_by_key(|&(_, last_used)| last_used)
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { break };
+            self.entries.remove(&k);
+            cached_count -= 1;
+        }
+        if self.entries.capacity() > self.entries.len().max(MAX_ENTRIES).saturating_mul(2) {
+            let len = self.entries.len();
+            self.entries.shrink_to(len);
+        }
+    }
 }
 
 enum CacheEvent {
     Load { key: String, now: Instant },
     Finished { key: String, now: Instant, info: Option<PullRequestInfo> },
     Seed { key: String, now: Instant, info: PullRequestInfo },
+    Prune { now: Instant },
 }
 
 enum CacheEffect {
@@ -98,32 +152,55 @@ enum CacheEffect {
     Updated,
 }
 
-fn step(entries: &mut FxHashMap<String, PrEntry>, event: CacheEvent) -> CacheEffect {
+fn step(store: &mut PrCache, event: CacheEvent) -> CacheEffect {
     match event {
-        CacheEvent::Load { key, now } => match entries.get(&key) {
+        CacheEvent::Load { key, now } => match store.entries.get(&key) {
             Some(PrEntry::Fetching) => CacheEffect::None,
             Some(PrEntry::Cached { fetched_at, .. }) if now.saturating_duration_since(*fetched_at) < TTL => {
+                let t = store.next_tick();
+                if let Some(PrEntry::Cached { last_used, .. }) = store.entries.get_mut(&key) {
+                    *last_used = t;
+                }
                 CacheEffect::None
             }
             _ => {
-                entries.insert(key, PrEntry::Fetching);
+                store.entries.insert(key, PrEntry::Fetching);
                 CacheEffect::SpawnFetch
             }
         },
         CacheEvent::Finished { key, now, info } => {
-            entries.insert(key, PrEntry::Cached { fetched_at: now, info });
+            let last_used = store.next_tick();
+            store.entries.insert(key, PrEntry::Cached { fetched_at: now, last_used, info });
+            store.evict_excess(now);
             CacheEffect::Updated
         }
         CacheEvent::Seed { key, now, info } => {
-            entries.insert(key, PrEntry::Cached { fetched_at: now, info: Some(info) });
+            let last_used = store.next_tick();
+            store.entries.insert(key, PrEntry::Cached { fetched_at: now, last_used, info: Some(info) });
+            store.evict_excess(now);
             CacheEffect::Updated
+        }
+        CacheEvent::Prune { now } => {
+            store.entries.retain(|_, entry| match entry {
+                PrEntry::Fetching => true,
+                PrEntry::Cached { fetched_at, .. } => now.saturating_duration_since(*fetched_at) < TTL,
+            });
+            if store.entries.is_empty() {
+                if store.entries.capacity() > 0 {
+                    store.entries.shrink_to_fit();
+                }
+            } else if store.entries.capacity() > store.entries.len().max(16).saturating_mul(2) {
+                let len = store.entries.len();
+                store.entries.shrink_to(len);
+            }
+            CacheEffect::None
         }
     }
 }
 
-fn cache() -> &'static Mutex<FxHashMap<String, PrEntry>> {
-    static CACHE: OnceLock<Mutex<FxHashMap<String, PrEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(FxHashMap::default()))
+fn cache() -> &'static Mutex<PrCache> {
+    static CACHE: OnceLock<Mutex<PrCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(PrCache::default()))
 }
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -225,14 +302,44 @@ pub fn decode_github_pr(body: &str) -> Option<PullRequestInfo> {
     Some(PullRequestInfo { status, title })
 }
 
-/// Reads cached GitHub PR metadata for `url`, if loaded.
+/// Reads cached GitHub PR metadata for `url`, if loaded, refreshing its LRU recency.
 pub fn read(url: &str) -> Option<PullRequestInfo> {
     let pr = parse_github_pr(url)?;
-    let guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    match guard.get(&pr.key) {
-        Some(PrEntry::Cached { info, .. }) => info.clone(),
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let tick = guard.next_tick();
+    match guard.entries.get_mut(&pr.key) {
+        Some(PrEntry::Cached { last_used, info, .. }) => {
+            *last_used = tick;
+            info.clone()
+        }
         _ => None,
     }
+}
+
+/// Drops expired cached entries and shrinks oversized bucket capacity on maintenance sweeps.
+pub(crate) fn prune_expired() {
+    let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = step(&mut guard, CacheEvent::Prune { now: Instant::now() });
+}
+
+/// Approximate heap bytes retained by the process-wide GitHub PR metadata cache.
+pub(crate) fn estimated_bytes() -> usize {
+    let Ok(guard) = cache().try_lock() else {
+        return 0;
+    };
+    let mut total = guard
+        .entries
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<PrEntry>() + 1);
+    for (k, entry) in &guard.entries {
+        total = total.saturating_add(k.capacity());
+        if let PrEntry::Cached { info: Some(info), .. } = entry
+            && let Some(title) = &info.title
+        {
+            total = total.saturating_add(title.capacity());
+        }
+    }
+    total
 }
 
 /// Triggers a non-blocking background fetch for `url` when stale or missing, waking `waker` on

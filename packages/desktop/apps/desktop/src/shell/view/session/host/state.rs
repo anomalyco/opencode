@@ -25,6 +25,7 @@ use crate::{
 #[derive(Default)]
 pub(crate) struct CodeWrapState {
     pub(super) overrides: HashMap<String, bool>,
+    key_sessions: HashMap<String, String>,
     session_vers: HashMap<String, u64>,
     fallback: u64,
 }
@@ -35,12 +36,26 @@ impl CodeWrapState {
     }
 
     pub(super) fn set(&mut self, session: Option<&str>, key: String, value: Option<bool>) -> bool {
+        let sid_opt = session.filter(|s| !s.is_empty());
         let changed = match value {
-            Some(v) => self.overrides.insert(key, v) != Some(v),
-            None => self.overrides.remove(&key).is_some(),
+            Some(v) => {
+                match sid_opt {
+                    Some(sid) => {
+                        self.key_sessions.insert(key.clone(), sid.to_owned());
+                    }
+                    None => {
+                        self.key_sessions.remove(&key);
+                    }
+                }
+                self.overrides.insert(key, v) != Some(v)
+            }
+            None => {
+                self.key_sessions.remove(&key);
+                self.overrides.remove(&key).is_some()
+            }
         };
         if changed {
-            match session.filter(|s| !s.is_empty()) {
+            match sid_opt {
                 Some(sid) => {
                     if let Some(v) = self.session_vers.get_mut(sid) {
                         *v = v.wrapping_add(1);
@@ -65,6 +80,83 @@ impl CodeWrapState {
             (sv, self.fallback).hash(&mut h);
             h.finish()
         }
+    }
+
+    /// Untracked pre-check whether any closed session's wrap overrides, version counters, or
+    /// oversized map slack can be reclaimed.
+    pub(crate) fn has_prunable_sessions(&self, keep: impl Fn(&str) -> bool) -> bool {
+        let has_slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
+        self.session_vers.keys().any(|sid| !keep(sid))
+            || self.key_sessions.values().any(|sid| !keep(sid))
+            || has_slack(self.overrides.len(), self.overrides.capacity())
+            || has_slack(self.key_sessions.len(), self.key_sessions.capacity())
+            || has_slack(self.session_vers.len(), self.session_vers.capacity())
+    }
+
+    /// Retains wrap overrides and per-session version stamps belonging to `keep` sessions.
+    pub(crate) fn retain_sessions(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        let before = self.overrides.len() + self.key_sessions.len() + self.session_vers.len();
+        self.session_vers.retain(|sid, _| keep(sid));
+        let mut drop_keys = Vec::new();
+        self.key_sessions.retain(|k, sid| {
+            if keep(sid) {
+                true
+            } else {
+                drop_keys.push(k.clone());
+                false
+            }
+        });
+        for k in drop_keys {
+            self.overrides.remove(&k);
+        }
+        shrink_code_wrap_map(&mut self.overrides);
+        shrink_code_wrap_map(&mut self.key_sessions);
+        shrink_code_wrap_map(&mut self.session_vers);
+        self.overrides.len() + self.key_sessions.len() + self.session_vers.len() != before
+    }
+
+    /// Drops wrap overrides and version counter for closed session `sid`.
+    pub(crate) fn forget_session(&mut self, sid: &str) -> bool {
+        self.retain_sessions(|id| id != sid)
+    }
+
+    /// Approximate heap bytes retained by `CodeWrapState` maps and keys.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .overrides
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<bool>() + 1)
+            .saturating_add(
+                self.key_sessions
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
+            )
+            .saturating_add(
+                self.session_vers
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+            );
+        for k in self.overrides.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        for (k, v) in &self.key_sessions {
+            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        for k in self.session_vers.keys() {
+            total = total.saturating_add(k.capacity());
+        }
+        total
+    }
+}
+
+fn shrink_code_wrap_map<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
+    if map.is_empty() {
+        if map.capacity() > 0 {
+            map.shrink_to_fit();
+        }
+    } else if map.capacity() > map.len().max(16).saturating_mul(2) {
+        let len = map.len();
+        map.shrink_to(len);
     }
 }
 

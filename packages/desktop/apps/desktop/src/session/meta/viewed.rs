@@ -301,6 +301,54 @@ pub fn settled(s: &mut App, root: &str, attempt: u32, result: Result<Option<Sess
     dispatch(s, root, event);
 }
 
+/// Prunes settled/unreported entries for closed sessions (and dead servers when `single_window`)
+/// on maintenance sweeps, preserving every in-flight `Reporting` entry, any live window's `Failed`
+/// retry or server watermark, and every kept session.
+pub(crate) fn prune_settled(
+    single_window: bool,
+    keep_server: &dyn Fn(&ServerKey) -> bool,
+    keep_session: &dyn Fn(&str) -> bool,
+) {
+    if !single_window {
+        // Multi-window mode: another live window may hold background tabs or server retries not
+        // listed in this window's checkouts, so leave shared REPORTS entries intact until single-window.
+        return;
+    }
+    REPORTS.with_borrow_mut(|reports| {
+        reports.retain(|(srv, sid), report| {
+            matches!(report, Report::Reporting { .. })
+                || (keep_server(srv) && (matches!(report, Report::Failed { .. }) || keep_session(sid)))
+        });
+        if reports.is_empty() {
+            if reports.capacity() > 0 {
+                reports.shrink_to_fit();
+            }
+        } else if reports.capacity() > reports.len().max(16).saturating_mul(2) {
+            let len = reports.len();
+            reports.shrink_to(len);
+        }
+    });
+}
+
+/// Approximate heap bytes retained by UI-thread `REPORTS` and `VIEWED_BUMPS`.
+pub(crate) fn estimated_bytes() -> usize {
+    let reports_bytes = REPORTS.with(|cell| {
+        let Ok(reports) = cell.try_borrow() else { return 0 };
+        let mut total = reports
+            .capacity()
+            .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Report>() + 1);
+        for (_, sid) in reports.keys() {
+            total = total.saturating_add(sid.capacity());
+        }
+        total
+    });
+    let bumps_bytes = VIEWED_BUMPS.with(|cell| {
+        cell.try_borrow()
+            .map_or(0, |b| b.capacity().saturating_mul(size_of::<(u64, u64, u64)>()))
+    });
+    reports_bytes.saturating_add(bumps_bytes)
+}
+
 /// The server answers again: reports that gave up while it was away go again.
 pub fn connected(s: &mut App) {
     let server = crate::servers::runtime::active(s).clone();

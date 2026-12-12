@@ -259,6 +259,66 @@ impl RequestReads {
         self.sse_seen.remove(request_id);
     }
 
+    /// Untracked pre-check whether `sse_seen` holds stale entries, `sessions` holds closed `Read`
+    /// entries, or either map retains oversized bucket slack.
+    pub(crate) fn has_prunable(
+        &self,
+        keep_session: &dyn Fn(&str) -> bool,
+        is_live_request: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let slack = |len: usize, cap: usize| (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2);
+        self.sse_seen.iter().any(|(rid, &ep)| ep <= self.reset_epoch || !is_live_request(rid))
+            || self.sessions.iter().any(|((sid, _), st)| {
+                sid != "global" && matches!(st, SessionRead::Read) && !keep_session(sid)
+            })
+            || slack(self.sse_seen.len(), self.sse_seen.capacity())
+            || slack(self.sessions.len(), self.sessions.capacity())
+    }
+
+    /// Prunes stale `sse_seen` stamps (not live in `requests`/`pending` or predating reconnect)
+    /// and closed `SessionRead::Read` entries, shrinking oversized map capacity.
+    pub(crate) fn prune_maintenance(
+        &mut self,
+        keep_session: &dyn Fn(&str) -> bool,
+        is_live_request: &dyn Fn(&str) -> bool,
+    ) -> bool {
+        let reset = self.reset_epoch;
+        let sse_before = self.sse_seen.len();
+        self.sse_seen.retain(|rid, &mut ep| ep > reset && is_live_request(rid));
+        let sess_before = self.sessions.len();
+        self.sessions.retain(|(sid, _), st| {
+            sid == "global" || !matches!(st, SessionRead::Read) || keep_session(sid)
+        });
+        if self.sessions.len() != sess_before {
+            self.poll_stamp.set(None);
+        }
+        shrink_fx_map(&mut self.sse_seen);
+        shrink_fx_map(&mut self.sessions);
+        self.sse_seen.len() != sse_before || self.sessions.len() != sess_before
+    }
+
+    /// Approximate heap bytes retained by `RequestReads` tables and keys.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .sessions
+            .capacity()
+            .saturating_mul(size_of::<ReadKey>() + size_of::<SessionRead>() + 1)
+            .saturating_add(
+                self.sse_seen
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+            );
+        for (sid, dir) in self.sessions.keys() {
+            total = total
+                .saturating_add(sid.capacity())
+                .saturating_add(dir.as_ref().map_or(0, String::capacity));
+        }
+        for rid in self.sse_seen.keys() {
+            total = total.saturating_add(rid.capacity());
+        }
+        total
+    }
+
     /// True if `request_id` arrived via SSE strictly after `fetch_epoch` was dispatched.
     pub(crate) fn arrived_after(&self, request_id: &str, fetch_epoch: u64) -> bool {
         self.sse_seen.get(request_id).is_some_and(|&ep| ep > fetch_epoch)
@@ -413,11 +473,24 @@ impl RequestReads {
             }
             ReadEvent::Reset => {
                 self.sessions.clear();
+                self.sse_seen.clear();
+                shrink_fx_map(&mut self.sse_seen);
                 self.pacer = BgPacer::Idle;
                 self.poll_stamp.set(None);
                 self.reset_epoch = self.next_epoch();
                 Vec::new()
             }
         }
+    }
+}
+
+fn shrink_fx_map<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
+    if map.is_empty() {
+        if map.capacity() > 0 {
+            map.shrink_to_fit();
+        }
+    } else if map.capacity() > map.len().max(16).saturating_mul(2) {
+        let len = map.len();
+        map.shrink_to(len);
     }
 }

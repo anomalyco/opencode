@@ -1,6 +1,7 @@
 //! "Jump to latest": the arrow over the timeline's bottom edge while you read more than a screen
 //! up (`session/timeline/virtualizer.tsx`, `interaction.ts`). Pressing it glides to the end, and
 //! the timeline follows new content again once it lands.
+mod bytes;
 pub mod styles;
 
 use std::collections::{HashMap, HashSet};

@@ -5,6 +5,8 @@
 //! no cost to a scroll (`El::drawn_rect_into`, `El::on_visible_rows`). The place is the first
 //! row showing under the viewport's top and how far above that top it starts, so what lands
 //! below it while you're away doesn't move what you were reading.
+mod bytes;
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
