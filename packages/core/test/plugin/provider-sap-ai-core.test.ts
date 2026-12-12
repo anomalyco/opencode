@@ -21,6 +21,7 @@ const npm = Npm.Service.of({
   follows: () => Effect.succeed(false),
   reject: () => Effect.succeed(false),
   which: () => Effect.undefined,
+  prune: () => Effect.void,
 })
 
 const addPlugin = Effect.fn(function* () {
