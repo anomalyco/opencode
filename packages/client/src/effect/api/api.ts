@@ -2198,7 +2198,7 @@ export type EventSubscribeInput = {
     | ReadonlyArray<
         | "location.shutdown"
         | "models-dev.refreshed"
-        | "models-dev.killed"
+        | "experimental.models-dev.killed"
         | "credential.updated"
         | "credential.switched"
         | "integration.updated"

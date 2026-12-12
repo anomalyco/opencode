@@ -1577,7 +1577,7 @@ export function createData(config: CreateDataInput) {
           refreshCatalog(type, { directory: ref[0], workspaceID: ref[1] ?? undefined })
         })
       // The catalog's kill switch is global too: it changes the flags every Location reports, so each resyncs them.
-      if (type === "models-dev.killed")
+      if (type === "experimental.models-dev.killed")
         Object.entries(store.location).forEach(([key, data]) => {
           if (data.flags === undefined || dormantFlags.has(key)) return
           const ref = JSON.parse(key) as [string, string | null]

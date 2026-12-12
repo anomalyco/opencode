@@ -8509,21 +8509,21 @@ pub struct ModelsDevRefreshed {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ModelsDevKilledData {
+pub struct ExperimentalModelsDevKilledData {
     pub killed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ModelsDevKilled {
+pub struct ExperimentalModelsDevKilled {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
     pub created: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
-    pub r#type: tag::ModelsDevKilled,
+    pub r#type: tag::ExperimentalModelsDevKilled,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: ModelsDevKilledData,
+    pub data: ExperimentalModelsDevKilledData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -10004,7 +10004,7 @@ pub struct V2EventServerConnected {
 pub enum V2Event {
     LocationShutdown(LocationShutdown),
     ModelsDevRefreshed(ModelsDevRefreshed),
-    ModelsDevKilled(ModelsDevKilled),
+    ExperimentalModelsDevKilled(ExperimentalModelsDevKilled),
     CredentialUpdated(CredentialUpdated),
     CredentialSwitched(CredentialSwitched),
     IntegrationUpdated(IntegrationUpdated),
@@ -10125,7 +10125,7 @@ impl V2Event {
         match raw.field("type").as_str() {
             Some("location.shutdown") => raw.variant().map(Self::LocationShutdown),
             Some("models-dev.refreshed") => raw.variant().map(Self::ModelsDevRefreshed),
-            Some("models-dev.killed") => raw.variant().map(Self::ModelsDevKilled),
+            Some("experimental.models-dev.killed") => raw.variant().map(Self::ExperimentalModelsDevKilled),
             Some("credential.updated") => raw.variant().map(Self::CredentialUpdated),
             Some("credential.switched") => raw.variant().map(Self::CredentialSwitched),
             Some("integration.updated") => raw.variant().map(Self::IntegrationUpdated),
@@ -10242,7 +10242,7 @@ impl V2Event {
         match self {
             Self::LocationShutdown(value) => value.r#type.as_str(),
             Self::ModelsDevRefreshed(value) => value.r#type.as_str(),
-            Self::ModelsDevKilled(value) => value.r#type.as_str(),
+            Self::ExperimentalModelsDevKilled(value) => value.r#type.as_str(),
             Self::CredentialUpdated(value) => value.r#type.as_str(),
             Self::CredentialSwitched(value) => value.r#type.as_str(),
             Self::IntegrationUpdated(value) => value.r#type.as_str(),
@@ -10357,7 +10357,7 @@ impl V2Event {
         match self {
             Self::LocationShutdown(value) => value.id.as_str(),
             Self::ModelsDevRefreshed(value) => value.id.as_str(),
-            Self::ModelsDevKilled(value) => value.id.as_str(),
+            Self::ExperimentalModelsDevKilled(value) => value.id.as_str(),
             Self::CredentialUpdated(value) => value.id.as_str(),
             Self::CredentialSwitched(value) => value.id.as_str(),
             Self::IntegrationUpdated(value) => value.id.as_str(),
@@ -10472,7 +10472,7 @@ impl V2Event {
         match self {
             Self::LocationShutdown(value) => Some(value.created),
             Self::ModelsDevRefreshed(value) => Some(value.created),
-            Self::ModelsDevKilled(value) => Some(value.created),
+            Self::ExperimentalModelsDevKilled(value) => Some(value.created),
             Self::CredentialUpdated(value) => Some(value.created),
             Self::CredentialSwitched(value) => Some(value.created),
             Self::IntegrationUpdated(value) => Some(value.created),
@@ -10586,7 +10586,7 @@ impl V2Event {
         match self {
             Self::LocationShutdown(value) => value.metadata.as_ref(),
             Self::ModelsDevRefreshed(value) => value.metadata.as_ref(),
-            Self::ModelsDevKilled(value) => value.metadata.as_ref(),
+            Self::ExperimentalModelsDevKilled(value) => value.metadata.as_ref(),
             Self::CredentialUpdated(value) => value.metadata.as_ref(),
             Self::CredentialSwitched(value) => value.metadata.as_ref(),
             Self::IntegrationUpdated(value) => value.metadata.as_ref(),
@@ -10749,7 +10749,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => Some(value.durable.aggregate_id.as_str()),
             Self::LocationShutdown(_)
             | Self::ModelsDevRefreshed(_)
-            | Self::ModelsDevKilled(_)
+            | Self::ExperimentalModelsDevKilled(_)
             | Self::CredentialUpdated(_)
             | Self::CredentialSwitched(_)
             | Self::IntegrationUpdated(_)
@@ -10864,7 +10864,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => Some(value.durable.seq),
             Self::LocationShutdown(_)
             | Self::ModelsDevRefreshed(_)
-            | Self::ModelsDevKilled(_)
+            | Self::ExperimentalModelsDevKilled(_)
             | Self::CredentialUpdated(_)
             | Self::CredentialSwitched(_)
             | Self::IntegrationUpdated(_)
@@ -10979,7 +10979,7 @@ impl V2Event {
             Self::WorktreeResolved(value) => Some(value.durable.version),
             Self::LocationShutdown(_)
             | Self::ModelsDevRefreshed(_)
-            | Self::ModelsDevKilled(_)
+            | Self::ExperimentalModelsDevKilled(_)
             | Self::CredentialUpdated(_)
             | Self::CredentialSwitched(_)
             | Self::IntegrationUpdated(_)
@@ -11048,7 +11048,7 @@ impl V2Event {
 pub enum EventKind {
     LocationShutdown,
     ModelsDevRefreshed,
-    ModelsDevKilled,
+    ExperimentalModelsDevKilled,
     CredentialUpdated,
     CredentialSwitched,
     IntegrationUpdated,
@@ -11166,7 +11166,7 @@ impl EventKind {
         match tag {
             "location.shutdown" => Self::LocationShutdown,
             "models-dev.refreshed" => Self::ModelsDevRefreshed,
-            "models-dev.killed" => Self::ModelsDevKilled,
+            "experimental.models-dev.killed" => Self::ExperimentalModelsDevKilled,
             "credential.updated" => Self::CredentialUpdated,
             "credential.switched" => Self::CredentialSwitched,
             "integration.updated" => Self::IntegrationUpdated,
@@ -11288,7 +11288,7 @@ impl V2Event {
         match self {
             Self::LocationShutdown(_) => EventKind::LocationShutdown,
             Self::ModelsDevRefreshed(_) => EventKind::ModelsDevRefreshed,
-            Self::ModelsDevKilled(_) => EventKind::ModelsDevKilled,
+            Self::ExperimentalModelsDevKilled(_) => EventKind::ExperimentalModelsDevKilled,
             Self::CredentialUpdated(_) => EventKind::CredentialUpdated,
             Self::CredentialSwitched(_) => EventKind::CredentialSwitched,
             Self::IntegrationUpdated(_) => EventKind::IntegrationUpdated,
@@ -15622,6 +15622,7 @@ pub mod tag {
         Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
         Env = "env", EnvSecretUpdated = "env_secret.updated", Error = "error", Event = "event", Every = "every",
         ExperimentalJobUpdated = "experimental.job.updated", ExperimentalMcpEvent = "experimental.mcp.event",
+        ExperimentalModelsDevKilled = "experimental.models-dev.killed",
         ExperimentalPushUpdated = "experimental.push.updated", ExperimentalSpaceDeleted = "experimental.space.deleted",
         ExperimentalSpaceResync = "experimental.space.resync", ExperimentalSpaceUpdated = "experimental.space.updated",
         Expired = "expired", External = "external", Failed = "failed", File = "file",
@@ -15632,15 +15633,15 @@ pub mod tag {
         Iroh = "iroh", Json = "json", Key = "key", Local = "local", LocationShutdown = "location.shutdown",
         LocationSwitched = "location-switched", LogSynced = "log.synced", McpResourcesChanged = "mcp.resources.changed",
         McpStatusChanged = "mcp.status.changed", ModelSwitched = "model-switched", ModelUpdated = "model.updated",
-        ModelsDevKilled = "models-dev.killed", ModelsDevRefreshed = "models-dev.refreshed", Move = "move",
-        Multiselect = "multiselect", Native = "native", NeedsAuth = "needs_auth", None = "none", Number = "number",
-        Oauth = "oauth", Offline = "offline", Oidc = "oidc", Online = "online", Package = "package",
-        Pending = "pending", PermissionAsked = "permission.asked", PermissionReplied = "permission.replied",
-        PersistentPtyAdded = "persistent-pty.added", PersistentPtyRemoved = "persistent-pty.removed",
-        PersistentPtyUpdated = "persistent-pty.updated", PluginUpdated = "plugin.updated", Predicate = "predicate",
-        ProjectUpdated = "project.updated", Prompt = "prompt", ProtocolError = "protocol-error",
-        ProtocolMismatch = "protocol-mismatch", ProviderUpdated = "provider.updated", PtyCreated = "pty.created",
-        PtyDeleted = "pty.deleted", PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
+        ModelsDevRefreshed = "models-dev.refreshed", Move = "move", Multiselect = "multiselect", Native = "native",
+        NeedsAuth = "needs_auth", None = "none", Number = "number", Oauth = "oauth", Offline = "offline", Oidc = "oidc",
+        Online = "online", Package = "package", Pending = "pending", PermissionAsked = "permission.asked",
+        PermissionReplied = "permission.replied", PersistentPtyAdded = "persistent-pty.added",
+        PersistentPtyRemoved = "persistent-pty.removed", PersistentPtyUpdated = "persistent-pty.updated",
+        PluginUpdated = "plugin.updated", Predicate = "predicate", ProjectUpdated = "project.updated",
+        Prompt = "prompt", ProtocolError = "protocol-error", ProtocolMismatch = "protocol-mismatch",
+        ProviderUpdated = "provider.updated", PtyCreated = "pty.created", PtyDeleted = "pty.deleted",
+        PtyExited = "pty.exited", PtyUpdated = "pty.updated", Reasoning = "reasoning",
         ReferenceUpdated = "reference.updated", Remote = "remote", Retry = "retry", Running = "running",
         Score = "score", Sdk = "sdk", ServerConnected = "server.connected",
         SessionAgentSelected = "session.agent.selected", SessionArchived = "session.archived",

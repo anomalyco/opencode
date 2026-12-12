@@ -95,7 +95,7 @@ test("refreshes flags on config.updated and reconnect", async () => {
   }
 })
 
-test("resyncs every live location's flags on a global models-dev.killed", async () => {
+test("resyncs every live location's flags on a global experimental.models-dev.killed", async () => {
   const state = { killed: false }
   const app = setup((directory) =>
     Response.json({ location: { directory }, data: { desktop_go_onboarding_kill: state.killed } }),
@@ -106,7 +106,7 @@ test("resyncs every live location's flags on a global models-dev.killed", async 
     expect(app.data.location.flag("desktop_go_onboarding_kill", location)).toBe(false)
 
     state.killed = true
-    app.emit({ id: "evt_killed", created: 1, type: "models-dev.killed", data: { killed: ["desktop-go-onboarding"] } })
+    app.emit({ id: "evt_killed", created: 1, type: "experimental.models-dev.killed", data: { killed: ["desktop-go-onboarding"] } })
     await until(() => app.data.location.flag("desktop_go_onboarding_kill", location))
     expect(app.count()).toBe(2)
   } finally {

@@ -10,7 +10,7 @@ const Refreshed = ephemeral({
 
 /** The keys a catalog response killed. Global, so every Location's flags are resynced. */
 const Killed = ephemeral({
-  type: "models-dev.killed",
+  type: "experimental.models-dev.killed",
   schema: { killed: Schema.Array(Schema.String) },
 })
 

@@ -2058,11 +2058,11 @@ export type ModelsDevRefreshed = {
   data: {}
 }
 
-export type ModelsDevKilled = {
+export type ExperimentalModelsDevKilled = {
   id: EventID
   created: number
   metadata?: { [x: string]: any }
-  type: "models-dev.killed"
+  type: "experimental.models-dev.killed"
   location?: LocationRef
   data: { killed: Array<string> }
 }
@@ -3473,7 +3473,7 @@ export type SessionEventDurable =
 export type V2Event =
   | LocationShutdown
   | ModelsDevRefreshed
-  | ModelsDevKilled
+  | ExperimentalModelsDevKilled
   | CredentialUpdated
   | CredentialSwitched
   | IntegrationUpdated
@@ -5104,7 +5104,7 @@ export type EventSubscribeInput = {
     | ReadonlyArray<
         | "location.shutdown"
         | "models-dev.refreshed"
-        | "models-dev.killed"
+        | "experimental.models-dev.killed"
         | "credential.updated"
         | "credential.switched"
         | "integration.updated"

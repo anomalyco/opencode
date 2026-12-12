@@ -11285,7 +11285,7 @@
                   "enum": [
                     "location.shutdown",
                     "models-dev.refreshed",
-                    "models-dev.killed",
+                    "experimental.models-dev.killed",
                     "credential.updated",
                     "credential.switched",
                     "integration.updated",
@@ -11401,7 +11401,7 @@
                         "enum": [
                           "location.shutdown",
                           "models-dev.refreshed",
-                          "models-dev.killed",
+                          "experimental.models-dev.killed",
                           "credential.updated",
                           "credential.switched",
                           "integration.updated",
@@ -31843,7 +31843,7 @@
             "$ref": "#/components/schemas/models-dev.refreshed"
           },
           {
-            "$ref": "#/components/schemas/models-dev.killed"
+            "$ref": "#/components/schemas/experimental.models-dev.killed"
           },
           {
             "$ref": "#/components/schemas/credential.updated"
@@ -33039,6 +33039,42 @@
         "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
+      "experimental.models-dev.killed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["experimental.models-dev.killed"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "killed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": ["killed"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
+        "additionalProperties": false
+      },
       "experimental.push.updated": {
         "type": "object",
         "properties": {
@@ -33537,42 +33573,6 @@
             "not": {
               "type": "null"
             }
-          }
-        },
-        "required": ["id", "created", "type", "data"],
-        "additionalProperties": false
-      },
-      "models-dev.killed": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Event.ID"
-          },
-          "created": {
-            "type": "number"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["models-dev.killed"]
-          },
-          "location": {
-            "$ref": "#/components/schemas/Location.Ref"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "killed": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": ["killed"],
-            "additionalProperties": false
           }
         },
         "required": ["id", "created", "type", "data"],
