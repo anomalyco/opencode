@@ -84,4 +84,30 @@ describe("sanitizeSurrogates", () => {
     expect(sanitizeRequest(clean)).toEqual(clean)
     expect(sanitizeSurrogates(clean).messages).toBe(clean.messages)
   })
+
+  test("strips NUL bytes in nested system prompts, messages, tool inputs, and tool outputs", () => {
+    const sanitized = sanitizeRequest(
+      ai.request({
+        model,
+        system: "system \u0000prompt",
+        tools: [tool],
+        messages: [
+          Message.user("user \u0000\uD800 text"),
+          Message.assistant([
+            ToolCallPart.make({ id: "call_1", name: "lookup", input: { "q\u0000k": "in\u0000put" } }),
+          ]),
+          Message.tool({ id: "call_1", name: "lookup", result: { output: ["003dsha HEAD\u0000multi_ack\n", "clean"] } }),
+        ],
+      }),
+    )
+
+    expect(sanitized.messages.every((message) => Schema.is(Message)(message))).toBe(true)
+    expect(sanitized.tools[0]).toBe(tool)
+    expect(sanitized.system).toEqual([{ type: "text", text: "system prompt" }])
+    expect(sanitized.messages).toEqual([
+      Message.user("user \uFFFD text"),
+      Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { qk: "input" } })]),
+      Message.tool({ id: "call_1", name: "lookup", result: { output: ["003dsha HEADmulti_ack\n", "clean"] } }),
+    ])
+  })
 })
