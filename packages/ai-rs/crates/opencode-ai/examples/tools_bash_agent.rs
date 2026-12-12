@@ -80,7 +80,13 @@ fn run_in_fixture(command: &str, cwd: &Path) -> std::result::Result<String, Tool
         "find", "ls", "wc", "echo", "pwd", "grep", "sort", "head", "tail", "true",
     ];
     let checked = command.replace("2>/dev/null", "");
-    if checked.contains("..") || checked.chars().any(|c| matches!(c, '>' | '<' | '`' | '$')) {
+    const FORBIDDEN_FLAGS: &[&str] = &["-exec", "-execdir", "-ok", "-okdir", "-delete"];
+    if checked.contains("..")
+        || checked.chars().any(|c| matches!(c, '>' | '<' | '`' | '$'))
+        || checked
+            .split_whitespace()
+            .any(|tok| FORBIDDEN_FLAGS.contains(&tok) || tok.starts_with('/'))
+    {
         return Err(ToolFailure::from(format!(
             "Refused unsafe fixture command: {command}"
         )));

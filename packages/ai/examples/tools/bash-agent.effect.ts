@@ -5,7 +5,7 @@ import { NodeServices } from "@effect/platform-node"
 // #region hero
 import { Effect, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { AI, ai, Message, tool } from "@opencode/ai/effect"
+import { AI, ai, Message, tool, ToolFailure } from "@opencode/ai/effect"
 import { anthropic } from "@opencode/ai/providers"
 // #endregion hero
 
@@ -28,7 +28,9 @@ const ALLOWED_BINARIES = new Set(["find", "ls", "wc", "echo", "pwd", "grep", "so
 
 function assertSafeCommand(command: string) {
   const checked = command.replaceAll("2>/dev/null", "")
-  if (/[><`$]|\.\./.test(checked)) throw new Error(`Refused unsafe fixture command: ${command}`)
+  if (/[><`$]|\.\.|(?:^|\s)-(?:exec|execdir|ok|okdir|delete)\b|(?:^|\s)\//.test(checked)) {
+    throw new Error(`Refused unsafe fixture command: ${command}`)
+  }
   for (const segment of checked.split(/[|;&\n]+/)) {
     const bin = segment.trim().split(/\s+/)[0]
     if (bin && !ALLOWED_BINARIES.has(bin)) throw new Error(`Refused command binary "${bin}": ${command}`)
@@ -53,11 +55,17 @@ function normalizeOutput(raw: string, cwd: string) {
 
 const runInFixture = (command: string, cwd: string) =>
   Effect.gen(function* () {
-    yield* Effect.sync(() => assertSafeCommand(command))
+    yield* Effect.try({
+      try: () => assertSafeCommand(command),
+      catch: (error) => new ToolFailure({ message: String(error) }),
+    })
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const output = yield* spawner.string(ChildProcess.make("sh", ["-c", command], { cwd }))
     return normalizeOutput(output, cwd)
-  }).pipe(Effect.provide(NodeServices.layer), Effect.orDie)
+  }).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.mapError((error) => (error instanceof ToolFailure ? error : new ToolFailure({ message: String(error) }))),
+  )
 
 // #region bash-agent
 export const program = Effect.acquireUseRelease(
@@ -102,7 +110,10 @@ export function heroExample() {
         return yield* spawner.string(
           ChildProcess.make("sh", ["-c", command]),
         )
-      }).pipe(Effect.provide(NodeServices.layer), Effect.orDie),
+      }).pipe(
+        Effect.provide(NodeServices.layer),
+        Effect.mapError((error) => new ToolFailure({ message: String(error) })),
+      ),
   })
 
   const result = ai
