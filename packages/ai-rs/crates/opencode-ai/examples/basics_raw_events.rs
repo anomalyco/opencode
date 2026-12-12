@@ -1,6 +1,5 @@
 //! Raw provider frames on the event stream — mirrors `packages/ai/examples/basics/raw-events.ts`.
 
-use futures_util::StreamExt;
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, Request, Result, StreamEvent};
 use serde_json::Value;

@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::apis;
 use opencode_ai::providers::anthropic::{
     self, AnthropicOptions, AnthropicThinking, ThinkingBlockBinding,
@@ -724,23 +723,20 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let req = Request::prompt_parts(
         model.clone(),
         [
-            MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "file_id": "file_img", "transformations": { "oversized_image": "downsize" } }),
                 ))
                 .into(),
-            MediaPart::new(MediaAsset::url(
-                "https://example.com/report.pdf",
-                "application/pdf",
-            ))
+            MediaPart::new(MediaAsset::from_url("https://example.com/report.pdf").media_type("application/pdf"))
             .filename("report.pdf")
             .native(meta_entry(
                 "anthropic",
                 json!({ "context": "Q3", "citations": { "enabled": true } }),
             ))
             .into(),
-            MediaPart::new(MediaAsset::base64("aGk=", "text/plain"))
+            MediaPart::new(MediaAsset::from_base64("aGk=", "text/plain"))
                 .filename("notes.txt")
                 .native(meta_entry("anthropic", json!({ "title": "Notes" })))
                 .into(),
@@ -776,7 +772,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let bad_opt = client
         .compile_request(&Request::prompt_parts(
             model.clone(),
-            [MediaPart::new(MediaAsset::base64("AQID", "image/png"))
+            [MediaPart::new(MediaAsset::from_base64("AQID", "image/png"))
                 .native(meta_entry(
                     "anthropic",
                     json!({ "transformations": { "oversized_image": "shrink" } }),
@@ -832,10 +828,13 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     let vid_req = Request::prompt_parts(
         custom_model,
         [
-            MediaPart::new(MediaAsset::base64("AAECAw==", "video/mp4"))
+            MediaPart::new(MediaAsset::from_base64("AAECAw==", "video/mp4"))
                 .cache(CacheHint::ephemeral())
                 .into(),
-            MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4")).into(),
+            MediaPart::new(
+                MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+            )
+            .into(),
         ],
     )
     .cache(CachePolicy::None);
@@ -859,10 +858,10 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         .compile_request(
             &Request::prompt_parts(
                 model,
-                [
-                    MediaPart::new(MediaAsset::provider_ref("custom", "file_clip", "video/mp4"))
-                        .into(),
-                ],
+                [MediaPart::new(
+                    MediaAsset::from_provider_ref("custom", "file_clip").media_type("video/mp4"),
+                )
+                .into()],
             )
             .cache(CachePolicy::None),
         )
@@ -1494,7 +1493,10 @@ async fn classifies_stream_and_http_errors_and_untyped_envelopes() {
         .unwrap();
     let err = client.generate(base_request()).await.unwrap_err();
     assert!(err.is_retryable());
-    assert_eq!(err.retry_after_ms(), Some(3_000));
+    assert_eq!(
+        err.retry_after(),
+        Some(std::time::Duration::from_millis(3_000))
+    );
     match err.reason() {
         AiErrorReason::RateLimit { rate_limit, .. } => {
             let rl = rate_limit.as_ref().unwrap();
@@ -1699,14 +1701,11 @@ async fn compaction_iterations_usage_and_replay_and_malformed_lifecycle() {
     // Wrong provider compaction replay fails
     let client = compile_client();
     let foreign_compaction = Message::assistant(AssistantMessage::new(vec![
-        AssistantContentPart::Compaction(CompactionPart {
-            provider: Some("other".into()),
-            id: None,
-            text: Some(Some("summary".into())),
-            summary: None,
-            encrypted: None,
-            native: None,
-        }),
+        AssistantContentPart::Compaction(CompactionPart::summary(
+            "other",
+            None,
+            Some("summary".into()),
+        )),
     ]));
     assert!(
         client
@@ -1819,9 +1818,8 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
     let with_ttl = client
         .compile_request(
             &Request::prompt(model.clone(), "hi")
-                .system_parts(
-                    [SystemPart::new("system").cache(CacheHint::ephemeral_with_ttl("1h"))],
-                )
+                .system_parts([SystemPart::new("system")
+                    .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600)))])
                 .cache(CachePolicy::None),
         )
         .unwrap();
@@ -1896,7 +1894,7 @@ fn cache_policy_breakpoints_ttl_cap_and_priority() {
                 tools: Some(false),
                 system: Some(true),
                 messages: Some(CacheMessagesPolicy::Tail(2)),
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
             })),
         )
         .unwrap();
@@ -2227,7 +2225,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .unwrap_err();
     assert!(matches!(
         compat_missing.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
 
     // OpenCode: Bearer on chat-completions, x-api-key on messages
@@ -2278,7 +2276,7 @@ fn provider_auth_headers_for_anthropic_compatible_and_opencode() {
         .unwrap_err();
     assert!(matches!(
         missing_msg.reason(),
-        AiErrorReason::Authentication { .. }
+        AiErrorReason::Authentication
     ));
     assert!(missing_msg.message().contains(custom_env));
     assert!(!missing_msg.message().contains("API_DEFAULT_KEY"));

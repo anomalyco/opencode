@@ -67,6 +67,7 @@ export function Dialog(
   }
   createEffect(() => {
     dimensions()
+    props.fit
     dialog.setTight(false)
     queueMicrotask(measure)
   })

@@ -155,17 +155,20 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             body.insert("reference_audios".into(), Value::Array(audios));
         }
         if let Some(d) = request.duration
-            && let Some(num) = json_number_f64(d)
+            && let Some(num) = json_number_f64(d.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && !(aspect == "auto" && request.start.is_some())
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -254,7 +257,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
                 return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
             };
 
-            let mut asset = MediaAsset::url(url, "video/mp4");
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
             if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
                 asset = asset.with_info(MediaInfo {
                     duration_seconds: Some(dur),

@@ -22,7 +22,7 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
 pub const PATH: &str = "/v1/speak";
 
-/// Typed provider-native options for Deepgram Speech; unknown keys pass through as query parameters.
+/// Typed provider-native options for Deepgram Speech. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeepgramSpeechOptions {
     /// Encoding.
@@ -96,7 +96,11 @@ fn format_defaults(format: &str) -> Option<(&'static str, Option<&'static str>)>
 }
 
 fn resolved_audio_format(request: &SpeechRequest) -> (Option<String>, Option<String>) {
-    let from_fmt = request.format.as_deref().and_then(format_defaults);
+    let from_fmt = request
+        .format
+        .as_ref()
+        .map(|f| f.as_str())
+        .and_then(format_defaults);
     let encoding = request
         .native
         .get("encoding")
@@ -168,7 +172,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && format_defaults(format).is_none()
             && request.native.get("encoding").is_none()
         {

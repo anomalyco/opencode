@@ -137,7 +137,7 @@ pub struct EmbeddingResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -154,17 +154,19 @@ pub(crate) async fn execute_embedding(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Embedding(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "embedding.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not an embedding API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "embedding.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
@@ -181,13 +183,15 @@ pub(crate) async fn execute_embedding(
 
     let response = match max_values {
         Some(0) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: request.model.provider().to_owned(),
+                },
+                format!(
                     "Embedding API `{}` configured invalid max_values of 0",
                     request.model.api().name()
                 ),
-                provider: request.model.provider().to_owned(),
-            }));
+            ));
         }
         Some(max) if expected_len > max => {
             let chunks: Vec<EmbeddingRequest> = request
@@ -258,14 +262,16 @@ async fn execute_single(
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(request.model.id());
@@ -301,10 +307,11 @@ async fn execute_single(
     for (k, v) in request.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_request.set_header(auth_header, auth_value);
     }
@@ -422,5 +429,72 @@ mod tests {
             err.reason(),
             AiErrorReason::ProviderConfiguration { .. }
         ));
+    }
+
+    struct AsyncBearerResolver(&'static str);
+
+    impl crate::provider::AuthResolver for AsyncBearerResolver {
+        fn resolve<'a>(
+            &'a self,
+            _provider: &'a str,
+            _override_key: Option<&'a Secret>,
+        ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
+            let token = self.0;
+            Box::pin(async move { Ok(vec![("authorization".into(), format!("Bearer {token}"))]) })
+        }
+    }
+
+    struct RecordingJsonTransport {
+        seen_auth: Arc<std::sync::Mutex<Option<String>>>,
+        body: &'static str,
+    }
+
+    impl Transport for RecordingJsonTransport {
+        fn send(
+            &self,
+            req: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            *self.seen_auth.lock().unwrap() = req.headers.get("authorization").cloned();
+            let body = Bytes::from_static(self.body.as_bytes());
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_async_auth_for_embeddings() {
+        let seen_auth = Arc::new(std::sync::Mutex::new(None));
+        let provider = Provider::builder("async-embed")
+            .base_url("https://example.test/v1")
+            .auth(crate::provider::AuthSource::async_resolver(Arc::new(
+                AsyncBearerResolver("adc-token-123"),
+            )))
+            .api(crate::protocols::openai_embeddings::api())
+            .build()
+            .unwrap();
+        let client = Client::builder()
+            .transport(Arc::new(RecordingJsonTransport {
+                seen_auth: seen_auth.clone(),
+                body: r#"{"data":[{"index":0,"embedding":[0.25,0.75]}]}"#,
+            }))
+            .build()
+            .unwrap();
+        let res = client
+            .embed(EmbeddingRequest::new(
+                provider.try_embedding("embed-1").unwrap(),
+                ["hello"],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.embeddings, vec![vec![0.25, 0.75]]);
+        assert_eq!(
+            seen_auth.lock().unwrap().as_deref(),
+            Some("Bearer adc-token-123")
+        );
     }
 }

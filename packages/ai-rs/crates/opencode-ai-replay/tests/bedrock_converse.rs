@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::amazon_bedrock::{
     self, AwsAuthMode, AwsCredentialSource, AwsCredentials, BedrockConverseOptions,
     BedrockGuardrail, BedrockOutputFormat, BedrockThinking,
@@ -699,11 +698,9 @@ async fn replays_bedrock_converse_thinking_binding_after_system_prompt_change() 
         .unwrap_err();
     assert!(
         rejected
-            .reason()
             .message()
             .contains("bound to a different conversation"),
-        "unexpected error: {}",
-        rejected.reason()
+        "unexpected error: {rejected}"
     );
     transport.assert_exhausted();
 }
@@ -719,7 +716,7 @@ async fn replays_pdf_bedrock_user_input_and_tool_result() {
                 model.clone(),
                 vec![
                     UserContentPart::Media(
-                        MediaPart::new(MediaAsset::base64(SAMPLE_PDF_B64, "application/pdf"))
+                        MediaPart::new(MediaAsset::from_base64(SAMPLE_PDF_B64, "application/pdf"))
                             .filename("verification"),
                     ),
                     UserContentPart::from("Return only the verification code from the PDF."),
@@ -1176,7 +1173,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                     .system("System")
                     .tools([weather_tool()])
                     .cache(CachePolicy::Custom(CachePolicyObject {
-                        ttl: Some("1h".into()),
+                        ttl: Some(std::time::Duration::from_secs(3600)),
                         ..CachePolicyObject::default()
                     })),
             )
@@ -1197,7 +1194,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             )
             .system("System")
             .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
                 ..CachePolicyObject::default()
             })),
         )
@@ -1217,7 +1214,7 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             .system_parts([SystemPart::new("Agent"), SystemPart::new("Project")])
             .tools([weather_tool()])
             .cache(CachePolicy::Custom(CachePolicyObject {
-                ttl: Some("1h".into()),
+                ttl: Some(std::time::Duration::from_secs(3600)),
                 ..CachePolicyObject::default()
             })),
         )
@@ -1321,14 +1318,17 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         test_model("us.anthropic.claude-sonnet-4-6"),
         vec![
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"hello".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"hello".to_vec(), "text/plain"))
                     .filename("report_2026!.txt"),
             ),
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::bytes(b"world".to_vec(), "text/plain"))
+                MediaPart::new(MediaAsset::from_bytes(b"world".to_vec(), "text/plain"))
                     .filename("report_2026?.txt"),
             ),
-            UserContentPart::Media(MediaPart::new(MediaAsset::base64(PNG_1X1_B64, "image/png"))),
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                PNG_1X1_B64,
+                "image/png",
+            ))),
         ],
     )
     .cache(CachePolicy::None);
@@ -1406,10 +1406,10 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
 
     // Rejects remote URL, invalid base64, unsupported image MIME, unsupported document MIME
     for asset in [
-        MediaAsset::url("https://example.com/a.png", "image/png"),
-        MediaAsset::base64("!!!not-base64!!!", "image/png"),
-        MediaAsset::base64(PNG_1X1_B64, "image/svg+xml"),
-        MediaAsset::base64(PNG_1X1_B64, "application/octet-stream"),
+        MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+        MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
+        MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),
     ] {
         let err = client
             .compile_request(
@@ -1810,10 +1810,15 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         err.reason(),
         AiErrorReason::Provider {
             problem: ProviderProblem::IncompleteStream,
-            http: Some(h),
             ..
-        } if h.status == 200 && h.headers.get("content-type").map(String::as_str) == Some("application/vnd.amazon.eventstream")
+        }
     ));
+    let h = err.http().unwrap();
+    assert_eq!(h.status, 200);
+    assert_eq!(
+        h.headers.get("content-type").map(String::as_str),
+        Some("application/vnd.amazon.eventstream")
+    );
 
     // 2. malformed_model_output rejected as InvalidOutput
     let malformed_stop = event_stream_body(&[(
@@ -1873,7 +1878,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
             ..
         }
     ));
-    assert_eq!(err.reason().message(), "Upstream overloaded");
+    assert_eq!(err.message(), "Upstream overloaded");
 
     // 7. Unknown stream exception after messageStop still fails
     let mut after_stop = event_stream_body(&[("messageStop", json!({ "stopReason": "end_turn" }))]);
@@ -1894,7 +1899,7 @@ async fn classifies_bedrock_stream_exceptions_errors_and_incomplete_streams() {
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-    assert_eq!(err.reason().message(), "BadStream: Stream failed");
+    assert_eq!(err.message(), "BadStream: Stream failed");
 }
 
 #[tokio::test]
@@ -1963,7 +1968,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     let err = compile_client()
         .compile_request(&Request::prompt(missing_profile, "Hi"))
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::Authentication));
 
     // 4. Mantle Chat uses bedrock-mantle signing service, metadata_key="mantle", topP default, GPT-5 defaults
     let mantle_provider = amazon_bedrock::AmazonBedrock::builder()

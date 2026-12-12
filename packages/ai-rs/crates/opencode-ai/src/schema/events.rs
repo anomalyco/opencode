@@ -149,7 +149,7 @@ pub struct Usage {
     /// Optional pricing metadata from the bundled catalog.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -270,7 +270,7 @@ impl Usage {
 pub struct TextStartEvent {
     /// Unique identifier.
     pub id: String,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -282,7 +282,7 @@ pub struct TextDeltaEvent {
     pub id: String,
     /// Text content.
     pub text: String,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -295,7 +295,7 @@ pub struct TextEndEvent {
     /// Authoritative complete text; replaces accumulated deltas when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -305,7 +305,7 @@ pub struct TextEndEvent {
 pub struct ReasoningStartEvent {
     /// Unique identifier.
     pub id: String,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -317,7 +317,7 @@ pub struct ReasoningDeltaEvent {
     pub id: String,
     /// Text content.
     pub text: String,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -330,7 +330,7 @@ pub struct ReasoningEndEvent {
     /// Text content.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -348,7 +348,7 @@ pub struct ToolInputStartEvent {
     /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -380,7 +380,7 @@ pub struct ToolInputEndEvent {
     /// Optional tool namespace prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -414,7 +414,7 @@ pub struct ToolCallEvent {
     /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -434,7 +434,7 @@ pub struct ToolResultEvent {
     /// Whether the provider executed this hosted tool server-side.
     #[serde(rename = "providerExecuted", skip_serializing_if = "Option::is_none")]
     pub provider_executed: Option<bool>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -457,7 +457,7 @@ pub struct StepFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -474,7 +474,7 @@ pub struct FinishEvent {
     /// Human-readable message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<AssistantMessage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -484,7 +484,7 @@ pub struct FinishEvent {
 pub struct MediaEvent {
     /// Attached media asset.
     pub media: MediaAsset,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -496,7 +496,7 @@ pub struct RawEvent {
     pub data: Value,
 }
 
-/// Provider-neutral streaming event emitted by `ai::stream` and `ai::loop_stream`.
+/// Provider-neutral streaming event emitted by `ai::stream` and `ai::agent_loop`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
@@ -537,6 +537,40 @@ pub enum StreamEvent {
     Finish(FinishEvent),
     /// Raw variant.
     Raw(RawEvent),
+}
+
+impl StreamEvent {
+    /// Return the delta text if this event is [`StreamEvent::TextDelta`].
+    pub fn as_text_delta(&self) -> Option<&str> {
+        match self {
+            Self::TextDelta(e) => Some(&e.text),
+            _ => None,
+        }
+    }
+
+    /// Return the reasoning delta text if this event is [`StreamEvent::ReasoningDelta`].
+    pub fn as_reasoning_delta(&self) -> Option<&str> {
+        match self {
+            Self::ReasoningDelta(e) => Some(&e.text),
+            _ => None,
+        }
+    }
+
+    /// Return the tool call event if this event is [`StreamEvent::ToolCall`].
+    pub fn as_tool_call(&self) -> Option<&ToolCallEvent> {
+        match self {
+            Self::ToolCall(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Return the finish event if this event is [`StreamEvent::Finish`].
+    pub fn as_finish(&self) -> Option<&FinishEvent> {
+        match self {
+            Self::Finish(e) => Some(e),
+            _ => None,
+        }
+    }
 }
 
 /// The result of a single model call: assembled `message`, optional `usage`, and `finish`.
@@ -601,6 +635,23 @@ impl EventStream {
         }
     }
 
+    /// Pull the next [`StreamEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<StreamEvent>> {
+        self.inner.next().await
+    }
+
+    /// Consume the stream and return the assembled answer text.
+    ///
+    /// Fails with [`crate::AiErrorReason::Incomplete`] (with [`AiError::partial`] populated) if the
+    /// model finishes with any reason other than [`crate::FinishReason::Stop`].
+    pub async fn collect_text(self) -> Result<String> {
+        let response = self.collect_response().await?;
+        if let Some(err) = crate::loop_runner::incomplete_answer_error(&response) {
+            return Err(err);
+        }
+        Ok(response.message.text())
+    }
+
     /// Consume the stream and fold it into a [`TextResponse`].
     ///
     /// On a mid-stream failure, attaches any partial text received so far to [`AiError::partial`].
@@ -614,19 +665,18 @@ impl EventStream {
         }
         let partial = fold.partial();
         fold.complete().ok_or_else(|| {
-            AiError::new(crate::error::AiErrorReason::Provider {
-                message: "Stream ended without a terminal finish event".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: crate::error::ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            })
+            AiError::new(
+                crate::error::AiErrorReason::Provider {
+                    problem: crate::error::ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Stream ended without a terminal finish event",
+            )
             .with_partial(partial)
         })
     }
 
-    /// Consume a `stream` or `loop_stream` and fold all steps and tool results into [`crate::Collected`].
+    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::Collected`].
     pub async fn collect_loop(self) -> Result<crate::loop_runner::Collected> {
         crate::loop_runner::collect_stream(self).await
     }

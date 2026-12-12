@@ -17,7 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     cerebras, cloudflare_ai_gateway, cloudflare_workers_ai, cohere, deepinfra, deepseek,
     digitalocean, fireworks, groq, mistral, openai_compatible, openrouter, togetherai, venice,
@@ -574,7 +573,7 @@ fn cohere_validates_media_and_thinking_budget() {
         .compile_request(&Request::messages(
             prov.model("command-a-03-2025"),
             [Message::user_parts([UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64("Zm9v", "audio/wav")),
+                MediaPart::new(MediaAsset::from_base64("Zm9v", "audio/wav")),
             )])],
         ))
         .unwrap_err();
@@ -678,12 +677,9 @@ async fn cohere_maps_http_errors_to_ai_error_reasons() {
             .unwrap_err();
         assert_eq!(err.is_retryable(), retry, "retry mismatch for {msg}");
         match kind {
-            "auth" => assert!(matches!(err.reason(), AiErrorReason::Authentication { .. })),
+            "auth" => assert!(matches!(err.reason(), AiErrorReason::Authentication)),
             "invalid" => assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. })),
-            "overflow" => assert!(matches!(
-                err.reason(),
-                AiErrorReason::ContextOverflow { .. }
-            )),
+            "overflow" => assert!(matches!(err.reason(), AiErrorReason::ContextOverflow)),
             "quota" => assert!(matches!(err.reason(), AiErrorReason::QuotaExceeded { .. })),
             "ratelimit" => assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. })),
             "provider" => assert!(matches!(err.reason(), AiErrorReason::Provider { .. })),
@@ -709,7 +705,8 @@ fn digitalocean_lowers_cache_policy_to_cache_control_markers() {
         .compile_request(
             &Request::prompt(model, "Hello")
                 .system_parts([
-                    SystemPart::new("Base agent").cache(CacheHint::ephemeral_with_ttl("1h")),
+                    SystemPart::new("Base agent")
+                        .cache(CacheHint::ephemeral().ttl(std::time::Duration::from_secs(3600))),
                     SystemPart::new("Project instructions"),
                 ])
                 .tools([lookup_tool()])
@@ -1564,7 +1561,7 @@ async fn vercel_gateway_preserves_signatures_gateway_metadata_and_auth_errors() 
             ))
             .await
             .unwrap_err();
-        assert!(matches!(err.reason(), AiErrorReason::Authentication { .. }));
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
         assert_eq!(err.status(), Some(status));
         assert!(!err.is_retryable());
     }
@@ -1986,14 +1983,12 @@ fn mistral_tool_ids_prefix_media_and_mutually_exclusive_options() {
         .compile_request(&Request::messages(
             model,
             [Message::user_parts([
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.png",
-                    "image/png",
-                ))),
-                UserContentPart::Media(MediaPart::new(MediaAsset::url(
-                    "https://example.com/a.pdf",
-                    "application/pdf",
-                ))),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
+                )),
+                UserContentPart::Media(MediaPart::new(
+                    MediaAsset::from_url("https://example.com/a.pdf").media_type("application/pdf"),
+                )),
             ])],
         ))
         .unwrap();

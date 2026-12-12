@@ -847,7 +847,7 @@ export const dict = {
   "workspace.delete.location": "ސަރަހައްދު",
 
   "command.session.location.cycle": "ސެޝަން ލޮކޭޝަން މަތިން ބަދަލު ކުރަން",
-  "dialog.provider.anthropic.note": "API ކީއަކުން Claude މޮޑެލްތަކަށް ސީދާ އެކްސެސް",
+  "dialog.provider.anthropic.note": "Claude މޮޑެލްތަކަށް ސީދާ އެކްސެސް",
   "prompt.toast.uploading.percent": "\u2068{{percent}}\u2069%",
   "prompt.toast.uploading.cancelFile": "\u2068{{filename}}\u2069 ގެ އަޕްލޯޑް ކެންސަލް ކުރަން",
   "prompt.toast.uploadFailed.title": "އަޕްލޯޑް ފޭލްވެއްޖެ",
@@ -928,7 +928,6 @@ export const dict = {
   "dialog.provider.connected": "ގުޅިފައި",
   "dialog.provider.connections.count.one": "⁨{{count}}⁩ ކަނެކްޝަން",
   "dialog.provider.connections.count.other": "⁨{{count}}⁩ ކަނެކްޝަންތައް",
-  "dialog.provider.claudeAgent.note": "ތިބާގެ Claude ޕްލޭން ނުވަތަ އެހެން Claude Code ލޮގިނެއް ބޭނުންކުރާ",
   "dialog.model.unavailable": "⁨{{model}}⁩ (ނުލިބޭ)",
   "dialog.model.chatgptPlan": "ChatGPT ޕްލޭން ބޭނުންކުރަމުން",
   "dialog.model.chatgptManageUsage": "ބޭނުންކުރުން މެނޭޖްކުރާ",

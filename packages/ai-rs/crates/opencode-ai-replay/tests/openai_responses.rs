@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use opencode_ai::providers::openai::{self, ImageGenerationOptions};
 use opencode_ai::providers::opencode;
 use opencode_ai::{
@@ -165,8 +164,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     // Mirror TS golden scenario assistantMessageFromResponse (reasoning with native + plain text).
     let assistant_msg = Message::assistant_parts([
         AssistantContentPart::Reasoning(
-            opencode_ai::ReasoningPart::new(first.message.reasoning())
-                .with_native(reasoning_native),
+            opencode_ai::ReasoningPart::new(first.message.reasoning()).native(reasoning_native),
         ),
         AssistantContentPart::Text(TextPart::new(first.message.text())),
     ]);
@@ -393,7 +391,7 @@ fn async_weather_tool() -> ToolDefinition {
         "Read a weather snapshot for a city. Slow: the result arrives later.",
         schema,
     )
-    .with_async(true)
+    .is_async(true)
 }
 
 const ASYNC_SYSTEM: &str = "Start the weather lookup and answer the independent question without waiting for it. Use the weather result only once it arrives, and never invent it. While a lookup is running and you have nothing else to do, wait for it.";
@@ -442,7 +440,7 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -493,7 +491,7 @@ async fn replays_async_tools_history_with_running_call() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -546,7 +544,7 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
     let second = client
@@ -698,6 +696,65 @@ async fn replays_openai_responses_hosted_image_generation_and_edit() {
     transport.assert_exhausted();
 }
 
+// =============================================================================
+// openai-responses-video/* (1/1)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_openai_responses_hosted_video_read_and_follow_up() {
+    let (client, transport) = client_for(
+        "openai-responses-video/reads-an-uploaded-video-and-replays-the-reads-in-a-follow-up",
+    );
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let video = Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-FDnSyDSpr9NK2RWUs6wz1E")
+                .media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new(
+            "Which colors appear, and at what time does it change? Answer in one sentence.",
+        )),
+    ]);
+    let first = client
+        .generate(
+            Request::messages(model.clone(), [video.clone()])
+                .tools([openai::video_read()])
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    let reads = first
+        .message
+        .content
+        .iter()
+        .filter(|part| {
+            matches!(part, AssistantContentPart::ToolResult(tr) if tr.name == "video_read" && tr.provider_executed == Some(true))
+        })
+        .count();
+    assert!(reads >= 2);
+    let text = first.message.text().to_lowercase();
+    assert!(text.contains("red") && text.contains("blue"));
+
+    let second = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    video,
+                    Message::assistant(first.message),
+                    Message::user("What does the audio sound like? Answer in one sentence."),
+                ],
+            )
+            .tools([openai::video_read()])
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    assert!(!second.message.text().is_empty());
+    transport.assert_exhausted();
+}
 // =============================================================================
 // openai-responses-websocket/* (3/3)
 // =============================================================================
@@ -992,7 +1049,7 @@ async fn replays_pdf_openai_user_input() {
         model,
         [
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+                MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                     .filename("verification.pdf"),
             ),
             UserContentPart::Text(TextPart::new(

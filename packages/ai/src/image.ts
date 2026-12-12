@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
@@ -115,14 +116,7 @@ export type ImageEvent = Schema.Schema.Type<typeof ImageEvent>
 export const collectImageResponse = (events: ReadonlyArray<ImageEvent>): Effect.Effect<ImageResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
   if (finish === undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The image stream completed without a finish event",
-          problem: "incomplete-stream",
-        }),
-      }),
-    )
+    return Effect.fail(incompleteStreamError("The image stream completed without a finish event"))
   return Effect.succeed(
     new ImageResponse({
       images: events.filter((event) => event.type === "image").map((event) => event.image),

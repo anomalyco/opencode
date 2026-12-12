@@ -12,7 +12,7 @@ use crate::protocols::anthropic_messages;
 use crate::protocols::meta_responses::MetaWebSearchTool;
 use crate::protocols::shared::flatten_tools;
 use crate::schema::events::EventStream;
-use crate::schema::options::{Capabilities, ExplicitCacheCapability};
+use crate::schema::options::{Capabilities, ExplicitCacheCapability, ToolUpdateKind};
 use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
@@ -38,8 +38,16 @@ impl LanguageProtocol for MetaMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        anthropic_messages::NATIVE_KEYS
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        anthropic_messages::AnthropicMessagesProtocol.supports_effort_updates(request)
+    }
+
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
+    }
+
+    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+        anthropic_messages::AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

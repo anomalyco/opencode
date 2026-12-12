@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use opencode_ai::providers::{google, google_vertex, opencode};
 use opencode_ai::{
     Capabilities, Client, FinishReason, HttpRequest, MediaAsset, MediaPart, Message,
@@ -102,7 +101,7 @@ async fn replays_gemini_2_5_flash_image() {
             UserContentPart::from(
                 "The image contains exactly three lowercase English words. Read them left to right and reply with only those words.",
             ),
-            UserContentPart::Media(MediaPart::new(MediaAsset::bytes(png_bytes, "image/png"))),
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(png_bytes, "image/png"))),
         ],
     )
     .system("Read images carefully. Reply only with the visible text.")
@@ -587,8 +586,11 @@ async fn replays_pdf_gemini_user_input() {
         model,
         [
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64(VERIFICATION_PDF_B64, "application/pdf"))
-                    .filename("verification.pdf"),
+                MediaPart::new(MediaAsset::from_base64(
+                    VERIFICATION_PDF_B64,
+                    "application/pdf",
+                ))
+                .filename("verification.pdf"),
             ),
             UserContentPart::from("Return only the verification code from the PDF."),
         ],

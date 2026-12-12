@@ -1,6 +1,6 @@
 ---
 title: "Провайдери"
-description: "Підключіть OpenCode до провайдерів моделей, як-от OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot та Ollama, або додайте власного провайдера."
+description: "Підключіть OpenCode до провайдерів моделей, як-от OpenCode Go, ChatGPT, тариф Google AI Ultra, Amazon Bedrock, Google Vertex, GitHub Copilot та Ollama, або додайте власного провайдера."
 ---
 
 OpenCode містить каталог провайдерів і моделей з [models.dev](https://models.dev). Для більшості провайдерів спершу
@@ -19,11 +19,11 @@ OpenCode містить каталог провайдерів і моделей 
 ## Go
 
 [OpenCode Go](/console/go) — це необов'язкова підписка на моделі для кодування, перевірені командою OpenCode. Оформіть
-підписку в [Console](https://opencode.ai/console), скопіюйте свій API-ключ, а потім підключіть його як **OpenCode Go**.
+підписку в [Console](https://opencode.ai/console), а потім підключіть свій обліковий запис **OpenCode**.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -79,6 +79,19 @@ claude auth login
 ```
 
 Дивіться [Claude Agent](/claude-agent), щоб дізнатися більше.
+
+## Google
+
+OpenCode підтримує моделі Gemini від Google із тарифом Google AI Ultra або API-ключем Gemini. Запустіть `/connect`,
+виберіть Google AI Ultra plan і **Sign in with Google (AI Ultra)** або виберіть Gemini API key та вставте ключ із
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Вхід за допомогою тарифу Google AI Ultra — пілотна функція. Тариф надає місячну квоту, спільну для всіх моделей Gemini
+і незалежну від лімітів в інших застосунках Google. До цих запитів застосовуються
+[Умови безкоштовних сервісів](https://ai.google.dev/gemini-api/terms#unpaid-services) Google: Google записує промпти,
+код, виклики інструментів і відповіді, щоб удосконалювати свої моделі, зокрема через перевірку людьми. Використовуйте
+API-ключ Gemini, якщо вам потрібні умови Google щодо платного використання даних.
+[Дізнайтеся більше](https://ai.dev/connect) про використання свого тарифу в інших застосунках.
 
 ## Власний провайдер
 
@@ -188,7 +201,8 @@ claude auth login
 
 ## Тайм-аути
 
-OpenCode чекає до п'яти хвилин на заголовки HTTP-відповіді й до п'ятнадцяти хвилин між частинами потокової відповіді.
+OpenCode чекає до п'яти хвилин на заголовки HTTP-відповіді (до десяти хвилин для моделей Gemini і DeepSeek) та до
+п'ятнадцяти хвилин між частинами потокової відповіді.
 Щоб змінити ліміт, укажіть кількість мілісекунд у `settings.headerTimeout` або `settings.chunkTimeout` провайдера. Щоб
 вимкнути ліміт, задайте `false`. `settings.timeout` додатково обмежує час від надсилання запиту до завершення відповіді
 й не має значення за замовчуванням. Ці налаштування діють для всього провайдера, а не для окремої моделі чи варіанта.
@@ -552,6 +566,48 @@ company.ghe.com
 Copilot Free або попросіть організацію призначити місце Copilot, а потім підключіться знову. OpenCode отримує поточний
 список моделей облікового запису після входу й щоразу, коли активний обліковий запис Copilot змінюється.
 
+## Kong AI Gateway
+
+Спрямуйте OpenCode на маршрут Kong, де працює плагін [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) або
+AI Proxy Advanced у стандартному форматі OpenAI. Використовуйте URL-адресу маршруту в тому вигляді, у якому її надає
+Kong, без `/chat/completions`. Запустіть `/connect`, виберіть Kong AI Gateway і введіть URL-адресу маршруту та ключ;
+запит URL-адреси буде пропущено, якщо її задано в конфігурації або через `KONG_BASE_URL`. Серверу OpenCode також можна
+надати `KONG_API_KEY`. Ключ передається в заголовку `apikey`, який за замовчуванням читає плагін
+[key-auth](https://developer.konghq.com/plugins/key-auth/) Kong. Якщо параметр `key_names` маршруту називає інший
+заголовок, задайте його в `headers` замість збереження ключа.
+
+Kong не має ендпоінта для отримання списку моделей. Якщо маршрут відповідає на `GET <route>/models` списком моделей
+OpenAI, як налаштовано в посібниках Kong для клієнтів, яким він потрібен, OpenCode додає ці моделі й оновлює їх кожні
+10 хвилин. Інакше перелічіть ID моделей у `models`. Маршрут, для якого в AI Proxy закріплено одну модель, приймає лише
+її ID. Моделі, відомі models.dev, як-от `gpt-5.2` або `openai/gpt-5.2`, отримують звідти ліміти, підтримку інструментів
+і зображень та рівні зусилля міркування; явно налаштовані значення мають перевагу.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Агенти для кодування надсилають великі запити. Збільште `max_request_body_size` плагіна AI Proxy для маршруту; у
+Kong 3.9 його типове значення становить 8 KB. Запит, що перевищує цей ліміт, завершується помилкою
+"request body doesn't contain valid prompts".
+
+Для виявлення моделей використовується та сама автентифікація, що й для чат-запитів. Для маршруту за плагіном OpenID
+Connect від Kong задайте в параметрі `identity` провайдера одну зі своїх
+[ідентичностей](/enterprise#company-sign-in): тоді `/connect` пропонуватиме лише вхід через неї, а під час виявлення
+моделей і чат-запитів надсилатиметься її токен. Токен також можна задати в `headers`, наприклад
+`"Authorization": "Bearer {env:KONG_TOKEN}"`. Для AI Gateway у Kong Konnect із корпоративним входом дивіться
+[Шлюзи AI](/enterprise#kong-ai-gateway).
+
 ## Ollama
 
 Запустіть Ollama і завантажте модель. OpenCode перевіряє `http://127.0.0.1:11434`, знаходить моделі, що генерують текст, і додає їх до
@@ -606,6 +662,63 @@ LM Studio і vLLM також мають вбудоване локальне ви
 `/v1/models`. Під час пошуку OpenCode не може визначити, чи підтримують моделі vLLM інструменти, тому спочатку вони
 вимкнені. Для іншого середовища, сумісного з OpenAI, налаштуйте [власного провайдера](#custom) і явно перелічіть його моделі.
 
+## Portkey
+
+<Callout type="warning">
+  Підтримка Portkey експериментальна й може змінитися в будь-якому випуску. У збірках для розробки її ввімкнено; у
+  випусках увімкніть її через `"experimental": { "portkey": true }` або `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Запустіть `/connect`, виберіть Portkey і введіть API-ключ Portkey. OpenCode перелічує моделі з
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) цього робочого простору за їхніми повними ID, наприклад
+`portkey/@openai-prod/gpt-4o`. Для Portkey Cloud залиште URL-адресу шлюзу порожньою або введіть URL-адресу свого
+самостійно розміщеного чи гібридного шлюзу — з `/v1` або без нього. Серверу OpenCode також можна надати
+`PORTKEY_API_KEY` і `PORTKEY_BASE_URL` або задати їх у конфігурації:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode надсилає ключ у `x-portkey-api-key` і як токен Bearer. Під час виявлення `/v1/models` читається з тими самими
+заголовками, що й чат-запити, тому ключ або JWT, заданий у `headers`, працює без `/connect`. Якщо задано config або
+заголовок `x-portkey-provider`, Portkey натомість [перелічує](https://portkey.ai/docs/api-reference/inference-api/models/models)
+власні моделі цього провайдера; додайте `"x-portkey-fetch-integrated-models": "true"`, щоб зберегти моделі каталогу.
+Ключу потрібна область дії `models.list` або `completions.write`. Якщо ключ відхилено, `/connect` показує, що потрібен
+новий ключ.
+
+Portkey Enterprise також приймає як ключ JWT від вашого провайдера ідентифікації. Визначте ідентичність у `identities`
+(дивіться [корпоративний вхід](/enterprise#company-sign-in)), укажіть її назву в параметрі `identity` провайдера та
+помістіть її токен у заголовок Portkey, як показано нижче. Без заголовка токен надсилається як токен Bearer, який Portkey
+також читає. Під час виявлення моделей і чат-запитів надсилається той самий токен, `/connect` пропонує лише
+**Sign in with** для цієї ідентичності, а коли вхід не виконано, виявлені моделі приховано.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Список Portkey не містить лімітів, можливостей і цін, тому OpenCode бере їх із відповідної моделі на models.dev та
+вилучає відомі йому моделі ембедингів, зображень і аудіо. Для невідомої models.dev моделі виклик інструментів лишається
+ввімкненим, приймається лише текст і використовуються типові ліміти. Моделі Claude отримують контрольні точки кешування
+промптів Anthropic. Список оновлюється кожні 10 хвилин, а також після зміни ключа або конфігурації; під час збою
+зберігається останній список. Перевизначте модель у `models`: ваші значення матимуть перевагу, а решта надійде з
+виявлення.
+
 ## Шлюзи
 
 OpenRouter використовує власне середовище виконання й каталог. Надайте `OPENROUTER_API_KEY` серверу OpenCode або підключіть
@@ -659,6 +772,85 @@ OpenRouter використовує власне середовище викон
 }
 ```
 
+## LiteLLM
+
+Для команди додайте URL-адресу проксі до [системної конфігурації](/config#locations) на кожному комп'ютері. Додайте
+[політики](/policies#providers), якщо LiteLLM має бути єдиним провайдером:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Потім кожен розробник запускає `/connect`, вибирає LiteLLM і **Sign in with LiteLLM**. У браузері відкривається сторінка
+входу проксі: сторінка вашого провайдера ідентифікації, якщо в LiteLLM налаштовано SSO, або форма з іменем користувача
+та паролем LiteLLM. Після входу розробник вибирає команду й підтверджує доступ. OpenCode перелічує моделі, доступні цьому
+користувачеві й команді, та самостійно поновлює вхід, тому нікому не потрібно вставляти ключ або входити щодня.
+Вилучення підключення також завершує сеанс на проксі.
+
+Щоб користувачі натомість входили через провайдера ідентифікації вашої компанії за допомогою JWT-автентифікації
+LiteLLM, дивіться [Шлюзи AI](/enterprise#litellm).
+
+Для входу через браузер потрібен LiteLLM v1.99.0 або новіший. Налаштування проксі, зокрема строк дії ключа входу,
+описано в документації LiteLLM щодо
+[входу через CLI](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce).
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) у LiteLLM безкоштовний для груп до 5 користувачів; для більшої
+кількості потрібна ліцензія LiteLLM Enterprise.
+
+Без системної конфігурації `/connect` спершу запитує URL-адресу проксі. Для окремого комп'ютера, CI або старішого проксі
+натомість виберіть **LiteLLM API key** і введіть ключ LiteLLM; віртуальний ключ показує лише моделі, які може викликати.
+Серверу OpenCode також можна надати `LITELLM_API_KEY` (або `LITELLM_PROXY_API_KEY`) і `LITELLM_BASE_URL` (або
+`LITELLM_PROXY_URL`) чи задати їх у конфігурації. URL-адреса працює з `/v1` і без нього. Під час виявлення моделей
+використовується та сама автентифікація, що й для чат-запитів: вхід або збережений ключ, змінні `env` провайдера чи
+`settings.apiKey`, а також усі задані для провайдера `headers`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode читає `/v1/model/info` проксі й додає його чат-моделі разом із лімітами контексту та вихідних даних, підтримкою
+викликів інструментів, введення зображень і PDF, рівнями зусилля міркування та цінами. Моделі ембедингів, зображень,
+аудіо й інші моделі, що не є чат-моделями, вилучаються. Інструменти й зображення лишаються вимкненими для моделі, якщо
+LiteLLM не повідомляє про їх підтримку. Моделі Claude отримують контрольні точки кешування промптів Anthropic. Якщо
+назва моделі має кілька розгортань, OpenCode використовує найменші ліміти серед них. Якщо ключ не може читати відомості
+про моделі, OpenCode переходить до `/v1/models`, який надає ліміти, але не можливості. Якщо ціни кешу немає, кешовані
+токени оплачуються як вхідні. Список оновлюється кожні 10 хвилин, а також після зміни ключа або конфігурації; під час
+збою зберігається останній список.
+
+Перевизначте виявлену модель у `models`: ваші значення матимуть перевагу, а решта надійде з LiteLLM. LiteLLM не
+повідомляє тип деяких моделей зображень, тому вимкніть модель, яка помилково відображається як чат-модель:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Помилки
 
 Помилки провайдера й моделі зазвичай указують на етап, який не вдався. Перевірте середовище процесу сервера й точний ID
@@ -673,6 +865,7 @@ OpenRouter використовує власне середовище викон
 | Vertex не з'являється | Задайте проєкт, який OpenCode може визначити, у налаштуваннях провайдера або підтримувану змінну проєкту. Самих ADC недостатньо, щоб активувати провайдера. |
 | Bedrock не з'являється | Надайте profile або інше підтримуване джерело з ланцюжка облікових даних AWS. Сам `AWS_REGION` лише вибирає регіон. |
 | Ollama не має моделей | Переконайтеся, що сервер надає `/api/tags` і `/api/show` за шляхом, виведеним із `baseURL`, і що `/api/show` повідомляє можливість `completion`. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Увійдіть за допомогою облікового запису Google, для якого оформлено тариф, або перевірте його на [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot не має моделей | Переконайтеся, що активний обліковий запис OAuth має доступ до Copilot Chat. Невдала синхронізація моделей записується як `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Встановіть Claude Code або вкажіть шлях до нього в `OPENCODE_CLAUDE_PATH`. |
 | `Claude Code is not logged in` | Виконайте `claude auth login`, потім підключіть Claude Agent знову. З `configDir` виконайте команду, яку показує помилка для цієї теки. |

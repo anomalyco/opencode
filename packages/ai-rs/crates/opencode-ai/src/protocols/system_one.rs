@@ -274,12 +274,14 @@ fn place_media(
 ) -> Result<Map<String, Value>> {
     let parts = &request.input;
     let unsupported = |asset: &MediaAsset, accepted: &str| {
-        AiError::new(AiErrorReason::Unsupported {
-            message: format!("{NAME} takes {accepted} here; got {}", asset.media_type),
-            operation: "decision.media".into(),
-            provider: Some(request.model.provider().to_owned()),
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::Unsupported {
+                operation: "decision.media".into(),
+                provider: Some(request.model.provider().to_owned()),
+                route: Some(request.model.api().name().to_owned()),
+            },
+            format!("{NAME} takes {accepted} here; got {}", asset.media_type),
+        )
     };
 
     let media: Vec<&MediaAsset> = parts

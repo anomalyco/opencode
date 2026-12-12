@@ -37,7 +37,7 @@ use crate::transport::{
     BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
 };
 
-/// Allowed top-level wire keys on `POST /responses/compact` before unknown `native` pass-through.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -151,7 +151,7 @@ async fn execute_endpoint_compaction(
         request
             .tool_choice
             .as_ref()
-            .and_then(|tc| tc.disable_parallel_tool_use())
+            .and_then(|tc| tc.parallel_tool_use_disabled())
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -206,10 +206,11 @@ async fn execute_endpoint_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -239,13 +240,15 @@ async fn execute_endpoint_compaction(
 
     let invalid = |msg: &str| {
         let code = reported_code(Some(&text), Some(&http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: Some(text.clone()),
-            http: Some(http_ctx.clone()),
-            code,
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(request.model.api().name().to_owned()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(Some(text.clone()))
+        .with_http(Some(http_ctx.clone()))
+        .with_code(code)
     };
 
     let parsed: Value =
@@ -335,7 +338,7 @@ async fn execute_endpoint_compaction(
                     let mut native = BTreeMap::new();
                     native.insert(key.to_owned(), fields);
                     parts.push(AssistantContentPart::Reasoning(
-                        ReasoningPart::new(text_val).with_native(native),
+                        ReasoningPart::new(text_val).native(native),
                     ));
                 }
                 replacement.push(Message::assistant_parts(parts));
@@ -476,9 +479,7 @@ async fn execute_endpoint_compaction(
                                 _ => return Err(invalid("Invalid compaction response")),
                             }
                         }
-                        replacement.push(Message::User(
-                            UserMessage::new(parts).with_native(msg_native),
-                        ));
+                        replacement.push(Message::User(UserMessage::new(parts).native(msg_native)));
                     }
                     "assistant" => {
                         let mut parts = Vec::with_capacity(content_arr.len());
@@ -497,7 +498,7 @@ async fn execute_endpoint_compaction(
                             }
                         }
                         replacement.push(Message::Assistant(
-                            AssistantMessage::new(parts).with_native(msg_native),
+                            AssistantMessage::new(parts).native(msg_native),
                         ));
                     }
                     _ => return Err(invalid("Invalid compaction response")),
@@ -534,9 +535,9 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
         return asset;
     }
     if value.starts_with("http://") || value.starts_with("https://") {
-        MediaAsset::url(value, fallback_type)
+        MediaAsset::from_url(value).media_type(fallback_type)
     } else {
-        MediaAsset::base64(value, fallback_type)
+        MediaAsset::from_base64(value, fallback_type)
     }
 }
 
@@ -607,10 +608,11 @@ async fn execute_trigger_compaction(
     for (k, v) in request.model.headers() {
         http_req.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_req.set_header(auth_header, auth_value);
     }
@@ -722,13 +724,15 @@ impl CheckpointCollector {
     }
 
     fn invalid(&self, msg: &str, body: Option<&str>, http: Option<&HttpContext>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: body.map(str::to_owned),
-            http: http.cloned(),
-            code: reported_code(body, http),
-            route: Some(self.route.clone()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.clone()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(body.map(str::to_owned))
+        .with_http(http.cloned())
+        .with_code(reported_code(body, http))
     }
 
     fn eof_error(&self, http: Option<&HttpContext>) -> AiError {
@@ -809,7 +813,7 @@ impl CheckpointCollector {
         };
 
         if let Some(existing) = self.checkpoints.get(&item_id) {
-            if existing.encrypted.as_deref() != Some(encrypted) {
+            if existing.encrypted_data() != Some(encrypted) {
                 return Err(self.invalid(
                     "Compaction output changed after completion",
                     Some(raw_frame),

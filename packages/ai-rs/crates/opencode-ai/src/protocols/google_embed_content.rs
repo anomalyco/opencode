@@ -26,7 +26,7 @@ const NAME: &str = "Google embedContent";
 /// `batchEmbedContents` takes at most 100 requests per HTTP call.
 pub const MAX_BATCH: usize = 100;
 
-/// Typed native options for Gemini `batchEmbedContents`; unknown keys pass through unchanged.
+/// Typed options for Gemini `batchEmbedContents`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleEmbeddingOptions {
     /// Task type.

@@ -176,17 +176,16 @@ pub fn bedrock_auth(
 ) -> AuthSource {
     AuthSource::custom(move |request, override_key| {
         if let Some(token) = resolve_bearer_token(api_key.as_ref(), override_key, mode) {
-            request.set_header("authorization", format!("Bearer {}", token.expose()));
+            let raw = crate::provider::validate_explicit_key("amazon-bedrock", &token)?;
+            request.set_header("authorization", format!("Bearer {raw}"));
             return Ok(());
         }
         if mode == AwsAuthMode::Bearer {
-            return Err(AiError::new(AiErrorReason::Authentication {
-                message: "Amazon Bedrock bearer auth requires apiKey or AWS_BEARER_TOKEN_BEDROCK"
-                    .into(),
-                body: None,
-                http: None,
-                code: Some("missing_amazon-bedrock_api_key".into()),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Authentication,
+                "Amazon Bedrock bearer auth requires apiKey or AWS_BEARER_TOKEN_BEDROCK",
+            )
+            .with_code(Some("missing_amazon-bedrock_api_key".into())));
         }
         let creds = credentials.resolve(&pinned_region)?;
         sign_request(request, &creds, service, None)
@@ -251,14 +250,13 @@ pub fn resolve_default_chain(region: &str, profile: Option<&str>) -> Result<AwsC
         }
     }
 
-    Err(AiError::new(AiErrorReason::Authentication {
-        message: format!(
+    Err(AiError::new(
+        AiErrorReason::Authentication,
+        format!(
             "AWS default credential chain failed: no credentials found for profile `{profile_name}`"
         ),
-        body: None,
-        http: None,
-        code: Some("aws_credentials_not_found".into()),
-    }))
+    )
+    .with_code(Some("aws_credentials_not_found".into())))
 }
 
 fn shared_aws_files() -> Vec<(PathBuf, bool)> {

@@ -102,10 +102,13 @@ fn build_generation_config(request: &ImageRequest) -> Map<String, Value> {
 
     let mut image_config = Map::new();
     if let Some(aspect) = &request.aspect {
-        image_config.insert("aspectRatio".into(), Value::String(aspect.clone()));
+        image_config.insert(
+            "aspectRatio".into(),
+            Value::String(aspect.as_str().to_owned()),
+        );
     }
     if let Some(res) = &request.resolution {
-        let upper = res.to_ascii_uppercase();
+        let upper = res.as_str().to_ascii_uppercase();
         let image_size = if upper == "0.5K" {
             "512".to_owned()
         } else {

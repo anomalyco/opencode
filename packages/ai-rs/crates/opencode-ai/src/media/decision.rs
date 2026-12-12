@@ -321,6 +321,7 @@ pub enum DecisionErrorReason {
 /// Answer to one [`DecisionQuestion`], returned in question order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionAnswer {
     /// Predicate variant.
     Predicate {
@@ -459,7 +460,7 @@ pub struct DecisionResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -475,17 +476,19 @@ pub(crate) async fn execute_decision(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Decision(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "decision.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not a decision API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "decision.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
@@ -506,14 +509,16 @@ pub(crate) async fn execute_decision(
     }
 
     let base_url = resolved.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: resolved.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 resolved.model.provider(),
                 resolved.model.api().name()
             ),
-            provider: resolved.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(resolved.model.id());
@@ -547,10 +552,11 @@ pub(crate) async fn execute_decision(
     for (k, v) in resolved.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = resolved
+    for (auth_header, auth_value) in resolved
         .model
         .auth()
-        .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
+        .resolve_async(resolved.model.provider(), resolved.api_key.as_ref())
+        .await?
     {
         http_request.set_header(auth_header, auth_value);
     }
@@ -558,6 +564,10 @@ pub(crate) async fn execute_decision(
         http_request.set_header(k.clone(), v.clone());
     }
     http_request.body = Some(Bytes::from(bytes));
+    resolved
+        .model
+        .auth()
+        .apply_custom(&mut http_request, resolved.api_key.as_ref())?;
 
     let executed = executor
         .execute(http_request, timeouts, &options.middlewares)
@@ -629,7 +639,7 @@ async fn materialize_part(
             content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
         };
     Ok(DecisionPart::Media {
-        media: MediaAsset::bytes(data, media_type),
+        media: MediaAsset::from_bytes(data, media_type),
         filename,
     })
 }

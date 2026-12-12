@@ -66,7 +66,7 @@ mod example {
             )
             .poll(poll)
             .await?;
-        let bytes = client.bytes(&edited.images[0]).await?;
+        let bytes = client.media().bytes(&edited.images[0]).await?;
         // #endregion
         Ok((edited.images[0].media_type.clone(), bytes.len()))
     }

@@ -21,7 +21,7 @@ const ID: &str = "google-decisions";
 const NAME: &str = "Google Decisions";
 pub const PATH: &str = "/decisions";
 
-/// Typed native options for Google `/decisions`; unknown keys pass through unchanged.
+/// Typed options for Google `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleDecisionOptions {
     /// Token budget for image and video inputs (`"low"`, `"medium"`, `"high"`, `"ultra_high"`).
@@ -243,15 +243,17 @@ fn encode_media_part(
         MediaKind::Video => "video",
         _ if lower_mime == "application/pdf" => "document",
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "decision.media".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "{NAME} takes images, audio, video and PDFs; got {}",
                     asset.media_type
                 ),
-                operation: "decision.media".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 

@@ -435,10 +435,8 @@ fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning()
     let err = client
         .compile_request(&Request::prompt(model, "Hello"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::InvalidRequest { message, .. } if message.contains("clear_thinking")
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(err.message().contains("clear_thinking"));
 
     let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
     let msg_model = coding.messages("glm-5.3");
@@ -853,7 +851,7 @@ async fn replays_all_zai_capability_cassettes() {
                     UserContentPart::from(
                         "Read the three words in this image. Reply with only the words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         restroom_png(),
                         "image/png",
                     ))),

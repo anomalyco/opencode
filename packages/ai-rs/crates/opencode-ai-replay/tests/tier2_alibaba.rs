@@ -214,18 +214,20 @@ fn alibaba_requires_explicit_placement_and_supports_base_url_override() {
     let err = alibaba::Alibaba::from_config(AlibabaConfig::default()).unwrap_err();
     assert!(matches!(
         err.reason(),
-        AiErrorReason::ProviderConfiguration { provider, message }
-            if provider == "alibaba" && message.contains("requires region or baseURL")
+        AiErrorReason::ProviderConfiguration { provider } if provider == "alibaba"
     ));
+    assert!(err.message().contains("requires region or baseURL"));
 
     for region in [REGION_EU_CENTRAL_1, REGION_AP_NORTHEAST_1, "future-region"] {
         let err = alibaba::Alibaba::region(region).unwrap_err();
         assert!(matches!(
             err.reason(),
-            AiErrorReason::ProviderConfiguration { provider, message }
-                if provider == "alibaba"
-                    && message == &format!("Alibaba region {region} requires workspaceID or baseURL")
+            AiErrorReason::ProviderConfiguration { provider } if provider == "alibaba"
         ));
+        assert_eq!(
+            err.message(),
+            format!("Alibaba region {region} requires workspaceID or baseURL")
+        );
     }
 
     for config in [
@@ -999,7 +1001,7 @@ async fn replays_all_alibaba_thinking_toggle_image_and_named_tool_cassettes() {
                     UserContentPart::from(
                         "Read the three words in this image. Reply with only the words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         png.clone(),
                         "image/png",
                     ))),

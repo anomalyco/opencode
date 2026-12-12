@@ -22,8 +22,7 @@ const NAME: &str = "Google Vertex text embeddings";
 /// `text-embedding-005` and `text-multilingual-embedding-002` take up to 250 instances per call.
 pub const MAX_INSTANCES: usize = 250;
 
-/// Typed native options for Vertex `:predict` text embeddings; unknown keys pass through under
-/// `parameters`.
+/// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexPredictEmbeddingOptions {
     /// Task type.
@@ -94,15 +93,17 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => contents.push(s.as_str()),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{} on Vertex :predict embeds text only; use gemini-embedding-2 for media values",
                             request.model.id()
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }

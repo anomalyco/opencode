@@ -1,4 +1,4 @@
-//! OpenRouter inference provider (`openrouter::provider()`).
+//! OpenRouter inference provider ([`OpenRouter`]).
 //!
 //! Port of `packages/ai/src/providers/openrouter.ts`:
 //! - Default `"chat-completions"` API with `gateway_cache`, `usage: { include: true }` default,
@@ -33,59 +33,6 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 pub use crate::protocols::openrouter_video::OpenRouterVideoOptions;
 pub use crate::schema::provider_options::OpenRouterOptions;
 
-const OPENROUTER_CHAT_NATIVE_KEYS: &[&str] = &[
-    // OpenAI Chat native keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // OpenRouter options (+ promptCacheKey consumed/dropped so only affinity sets prompt_cache_key)
-    "models",
-    "provider",
-    "plugins",
-    "debug",
-    "user",
-    "usage",
-    "web_search_options",
-    "reasoning",
-    "promptCacheKey",
-];
-
-const OPENROUTER_RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "models",
-    "provider",
-    "plugins",
-    "debug",
-    "user",
-];
-
 fn apply_shared_options(native: &Map<String, Value>, body: &mut Map<String, Value>) {
     if let Some(arr) = native.get("models").and_then(Value::as_array)
         && arr.iter().all(Value::is_string)
@@ -117,10 +64,6 @@ impl LanguageProtocol for OpenRouterChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENROUTER_CHAT_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -207,8 +150,8 @@ impl LanguageProtocol for OpenRouterResponsesProtocol {
         open_responses::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        OPENROUTER_RESPONSES_NATIVE_KEYS
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -247,10 +190,13 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             |request: &crate::media::image::ImageRequest| -> Option<Map<String, Value>> {
                 let mut map = Map::new();
                 if let Some(aspect) = &request.aspect {
-                    map.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                    map.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
                 }
                 if let Some(res) = &request.resolution {
-                    let upper = res.to_ascii_uppercase();
+                    let upper = res.as_str().to_ascii_uppercase();
                     let mapped = match upper.as_str() {
                         "0.5K" => "512",
                         "0.75K" => "768",

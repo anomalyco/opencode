@@ -1,4 +1,4 @@
-//! Alibaba Cloud Model Studio provider (`alibaba::provider(...)`).
+//! Alibaba Cloud Model Studio provider ([`Alibaba`]).
 //!
 //! Port of `packages/ai/src/providers/alibaba.ts`.
 
@@ -89,7 +89,7 @@ impl AlibabaConfig {
 struct AlibabaUrls {
     compatible: String,
     messages: String,
-    #[cfg_attr(not(feature = "image"), allow(dead_code))]
+    #[cfg(feature = "image")]
     images: String,
 }
 
@@ -98,23 +98,28 @@ fn try_build_provider(config: AlibabaConfig) -> Result<Provider> {
         AlibabaUrls {
             compatible: base_url.clone(),
             messages: base_url.clone(),
+            #[cfg(feature = "image")]
             images: base_url,
         }
     } else {
         let region = config.region.as_deref().ok_or_else(|| {
-            AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "alibaba".into(),
-                message: "Alibaba requires region or baseURL".into(),
-            })
+            AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "alibaba".into(),
+                },
+                "Alibaba requires region or baseURL",
+            )
         })?;
         let host = match config.workspace_id.as_deref() {
             Some(ws) => format!("{ws}.{region}.maas.aliyuncs.com"),
             None => shared_host(region)
                 .ok_or_else(|| {
-                    AiError::new(AiErrorReason::ProviderConfiguration {
-                        provider: "alibaba".into(),
-                        message: format!("Alibaba region {region} requires workspaceID or baseURL"),
-                    })
+                    AiError::new(
+                        AiErrorReason::ProviderConfiguration {
+                            provider: "alibaba".into(),
+                        },
+                        format!("Alibaba region {region} requires workspaceID or baseURL"),
+                    )
                 })?
                 .to_owned(),
         };
@@ -128,12 +133,13 @@ fn urls_for_host(host: &str) -> AlibabaUrls {
     AlibabaUrls {
         compatible: format!("https://{host}/compatible-mode/v1"),
         messages: format!("https://{host}/apps/anthropic/v1"),
+        #[cfg(feature = "image")]
         images: format!("https://{host}/api/v1"),
     }
 }
 
 fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
-    let mut pb = Provider::builder("alibaba")
+    let pb = Provider::builder("alibaba")
         .auth(AuthSource::bearer_env([
             "DASHSCOPE_API_KEY",
             "ALIBABA_API_KEY",
@@ -152,17 +158,13 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
             o.base_url = Some(urls.compatible.clone());
         }));
     #[cfg(feature = "image")]
-    {
-        pb = pb.api(crate::protocols::alibaba_images::api().with(|o| {
-            o.base_url = Some(urls.images);
-        }));
-    }
+    let pb = pb.api(crate::protocols::alibaba_images::api().with(|o| {
+        o.base_url = Some(urls.images);
+    }));
     #[cfg(feature = "embedding")]
-    {
-        pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
-            o.base_url = Some(urls.compatible);
-        }));
-    }
+    let pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
+        o.base_url = Some(urls.compatible);
+    }));
     pb.build_builtin()
 }
 
@@ -226,6 +228,7 @@ impl Alibaba {
         Self::from_provider(build_alibaba_provider(AlibabaUrls {
             compatible: base_url.clone(),
             messages: base_url.clone(),
+            #[cfg(feature = "image")]
             images: base_url,
         }))
     }

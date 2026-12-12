@@ -4,7 +4,6 @@
 
 #[cfg(feature = "image")]
 mod example {
-    use futures_util::StreamExt;
     use opencode_ai::providers::openai::{self, OpenAiImageOptions};
     use opencode_ai::{Client, ImageRequest, Result};
 

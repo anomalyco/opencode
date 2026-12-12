@@ -114,8 +114,8 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         content.push(json!({ "text": request.prompt }));
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,

@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent } from "./generation.js"
 import { Media } from "./media.js"
@@ -114,14 +115,7 @@ export type SpeechEvent = Schema.Schema.Type<typeof SpeechEvent>
 export const collectSpeechResponse = (events: ReadonlyArray<SpeechEvent>): Effect.Effect<SpeechResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
   if (finish === undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The speech stream completed without a finish event",
-          problem: "incomplete-stream",
-        }),
-      }),
-    )
+    return Effect.fail(incompleteStreamError("The speech stream completed without a finish event"))
   const timestamps = events.filter((event) => event.type === "timestamps").flatMap((event) => event.items)
   return Effect.succeed(
     new SpeechResponse({

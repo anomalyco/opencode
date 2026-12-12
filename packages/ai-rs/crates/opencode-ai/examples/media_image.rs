@@ -31,7 +31,7 @@ mod example {
             )
             .await?;
         let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
-        let bytes = client.bytes(image).await?; // also client.write, base64, data_url, chunks
+        let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
         // #endregion
         Ok((image.media_type.clone(), bytes.len()))
     }

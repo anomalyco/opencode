@@ -10,7 +10,7 @@ pub const DEFAULT_HEADERS_TIMEOUT: Duration = Duration::from_secs(300);
 /// Applied to `timeout.chunk` when a request leaves it unset (15 minutes).
 pub const DEFAULT_CHUNK_TIMEOUT: Duration = Duration::from_secs(900);
 
-/// Open map of provider-native request options. Unknown keys pass through unchanged.
+/// Internal map of lowered provider-native option fields (public requests use typed `ProviderOptions` and `HttpOptions::body`).
 pub type NativeOptions = Map<String, Value>;
 
 /// Provider-keyed native metadata attached to parts, events, and usage (e.g. `{"openai": {...}}`).
@@ -99,6 +99,238 @@ impl<'de> Deserialize<'de> for ReasoningEffort {
     }
 }
 
+macro_rules! define_open_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $Name:ident {
+            $($Variant:ident => $wire:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+        #[non_exhaustive]
+        #[allow(missing_docs)]
+        pub enum $Name {
+            $($Variant,)+
+            /// Forward-compatible provider-specific value.
+            Other(String),
+        }
+
+        impl $Name {
+            /// Wire string representation of this value.
+            pub fn as_str(&self) -> &str {
+                match self {
+                    $(Self::$Variant => $wire,)+
+                    Self::Other(s) => s,
+                }
+            }
+        }
+
+        impl AsRef<str> for $Name {
+            fn as_ref(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        impl std::fmt::Display for $Name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl From<&str> for $Name {
+            fn from(s: &str) -> Self {
+                match s {
+                    $($wire => Self::$Variant,)+
+                    other => Self::Other(other.to_owned()),
+                }
+            }
+        }
+
+        impl From<String> for $Name {
+            fn from(s: String) -> Self {
+                match s.as_str() {
+                    $($wire => Self::$Variant,)+
+                    _ => Self::Other(s),
+                }
+            }
+        }
+
+        impl PartialEq<&str> for $Name {
+            fn eq(&self, other: &&str) -> bool {
+                self.as_str() == *other
+            }
+        }
+
+        impl PartialEq<str> for $Name {
+            fn eq(&self, other: &str) -> bool {
+                self.as_str() == other
+            }
+        }
+
+        impl Serialize for $Name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $Name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                String::deserialize(deserializer).map(Self::from)
+            }
+        }
+    };
+}
+
+define_open_enum! {
+    /// Forward-compatible provider service tier (`auto`, `default`, `flex`, `priority`, etc.).
+    pub enum ServiceTier {
+        Auto => "auto",
+        Default => "default",
+        Flex => "flex",
+        Priority => "priority",
+        StandardOnly => "standard_only",
+        Scale => "scale",
+        OnDemand => "on_demand",
+        Fast => "fast",
+        Ultrafast => "ultrafast",
+    }
+}
+
+define_open_enum! {
+    /// Forward-compatible Anthropic inference speed mode (`standard`, `fast`).
+    pub enum AnthropicSpeed {
+        Standard => "standard",
+        Fast => "fast",
+    }
+}
+
+define_open_enum! {
+    /// Forward-compatible image/video aspect ratio (`1:1`, `16:9`, `9:16`, `auto`, etc.).
+    pub enum AspectRatio {
+        Square => "1:1",
+        Landscape16x9 => "16:9",
+        Portrait9x16 => "9:16",
+        Landscape4x3 => "4:3",
+        Portrait3x4 => "3:4",
+        Landscape3x2 => "3:2",
+        Portrait2x3 => "2:3",
+        Portrait4x5 => "4:5",
+        Landscape5x4 => "5:4",
+        UltraWide21x9 => "21:9",
+        Auto => "auto",
+    }
+}
+
+define_open_enum! {
+    /// Forward-compatible image/video resolution tier (`0.5K`, `1K`, `2K`, `4K`, `480p`, `720p`, `768p`, `1080p`, etc.).
+    pub enum Resolution {
+        K0_5 => "0.5K",
+        K1 => "1K",
+        K2 => "2K",
+        K4 => "4K",
+        P480 => "480p",
+        P720 => "720p",
+        P768 => "768p",
+        P1080 => "1080p",
+    }
+}
+
+define_open_enum! {
+    /// Forward-compatible speech output audio format (`mp3`, `opus`, `wav`, `pcm`, etc.).
+    pub enum SpeechFormat {
+        Mp3 => "mp3",
+        Opus => "opus",
+        Aac => "aac",
+        Flac => "flac",
+        Wav => "wav",
+        Pcm => "pcm",
+        Mulaw => "mulaw",
+        Alaw => "alaw",
+    }
+}
+
+define_open_enum! {
+    /// Forward-compatible tool-choice capability advertised by a model (`auto`, `required`, `none`, `tool`, `allowed`).
+    pub enum ToolChoiceCapability {
+        Auto => "auto",
+        Required => "required",
+        None => "none",
+        Tool => "tool",
+        Allowed => "allowed",
+    }
+}
+
+/// Format a [`Duration`] into the canonical wire cache TTL string (`5m`, `1h`, `24h`, `30s`, `500ms`).
+pub(crate) fn format_cache_ttl(duration: Duration) -> String {
+    if duration.subsec_nanos() != 0 {
+        return format!("{}ms", duration.as_millis());
+    }
+    let secs = duration.as_secs();
+    if secs > 0 && secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs > 0 && secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// Parse a models.dev cache TTL string (`^\\d+(ms|s|m|h|d)$`) into a [`Duration`].
+pub(crate) fn parse_cache_ttl(value: &str) -> Option<Duration> {
+    if let Some(num) = value.strip_suffix("ms") {
+        let n: u64 = num.parse().ok()?;
+        return Some(Duration::from_millis(n));
+    }
+    if let Some(num) = value.strip_suffix('s') {
+        let n: u64 = num.parse().ok()?;
+        return Some(Duration::from_secs(n));
+    }
+    if let Some(num) = value.strip_suffix('m') {
+        let n: u64 = num.parse().ok()?;
+        return n.checked_mul(60).map(Duration::from_secs);
+    }
+    if let Some(num) = value.strip_suffix('h') {
+        let n: u64 = num.parse().ok()?;
+        return n.checked_mul(3600).map(Duration::from_secs);
+    }
+    if let Some(num) = value.strip_suffix('d') {
+        let n: u64 = num.parse().ok()?;
+        return n.checked_mul(86_400).map(Duration::from_secs);
+    }
+    None
+}
+
+mod serde_cache_ttl {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::{format_cache_ttl, parse_cache_ttl};
+
+    pub fn serialize<S: Serializer>(
+        value: &Option<Duration>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        match value {
+            Some(d) => serializer.serialize_str(&format_cache_ttl(*d)),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Duration>, D::Error> {
+        let opt = Option::<String>::deserialize(deserializer)?;
+        match opt {
+            None => Ok(None),
+            Some(s) => parse_cache_ttl(&s)
+                .map(Some)
+                .ok_or_else(|| serde::de::Error::custom(format!("invalid cache ttl `{s}`"))),
+        }
+    }
+}
+
 /// Whether a [`CacheHint`] marks an ephemeral or persistent breakpoint.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -116,9 +348,13 @@ pub struct CacheHint {
     /// Discriminator identifying the item kind.
     #[serde(rename = "type", default)]
     pub kind: CacheHintKind,
-    /// Requested cache lifetime (for example `5m` or `1h`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ttl: Option<String>,
+    #[serde(
+        default,
+        with = "serde_cache_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Optional cache lifetime duration.
+    pub ttl: Option<Duration>,
 }
 
 impl CacheHint {
@@ -130,14 +366,6 @@ impl CacheHint {
         }
     }
 
-    /// Ephemeral with TTL.
-    pub fn ephemeral_with_ttl(ttl: impl Into<String>) -> Self {
-        Self {
-            kind: CacheHintKind::Ephemeral,
-            ttl: Some(ttl.into()),
-        }
-    }
-
     /// Persistent.
     pub fn persistent() -> Self {
         Self {
@@ -145,9 +373,27 @@ impl CacheHint {
             ttl: None,
         }
     }
+
+    /// Attach a cache lifetime [`Duration`] (serialized as wire TTL e.g. `5m`, `1h`).
+    pub fn ttl(mut self, ttl: Duration) -> Self {
+        self.ttl = Some(ttl);
+        self
+    }
+
+    /// Format `self.ttl` as the canonical wire TTL string, when set.
+    #[cfg(any(
+        test,
+        proto_anthropic_messages,
+        proto_openai_chat,
+        feature = "amazon-bedrock"
+    ))]
+    pub(crate) fn ttl_wire(&self) -> Option<String> {
+        self.ttl.map(format_cache_ttl)
+    }
 }
 
 /// Check whether `value` matches the models.dev cache TTL grammar (`^\d+(ms|s|m|h|d)$`).
+#[cfg(any(test, proto_anthropic_messages))]
 pub(crate) fn is_valid_cache_ttl(value: &str) -> bool {
     let suffix_len = if value.ends_with("ms") {
         2
@@ -186,9 +432,13 @@ pub struct CachePolicyObject {
     /// Ordered conversation history.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub messages: Option<CacheMessagesPolicy>,
-    /// Requested cache lifetime (for example `5m` or `1h`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ttl: Option<String>,
+    #[serde(
+        default,
+        with = "serde_cache_ttl",
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Optional cache lifetime duration.
+    pub ttl: Option<Duration>,
 }
 
 /// Request-level prompt cache policy.
@@ -205,9 +455,9 @@ pub enum CachePolicy {
 
 impl CachePolicy {
     /// Requested cache lifetime (`ttl`) when explicitly specified on the policy.
-    pub fn ttl(&self) -> Option<&str> {
+    pub fn ttl(&self) -> Option<Duration> {
         match self {
-            Self::Custom(obj) => obj.ttl.as_deref(),
+            Self::Custom(obj) => obj.ttl,
             Self::Auto | Self::None => None,
         }
     }
@@ -360,18 +610,39 @@ impl TimeoutConfig {
 }
 
 /// Client TLS identity (PEM certificate and private key) for mutual TLS.
+///
+/// Private key and passphrase are stored as [`crate::Secret`] so `Debug` never prints credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClientTls {
-    /// Cert pem.
+    /// PEM-encoded client certificate chain.
     pub cert_pem: String,
-    /// Key pem.
-    pub key_pem: String,
-    /// Passphrase.
-    pub passphrase: Option<String>,
+    /// PEM-encoded client private key (redacted in `Debug`).
+    pub key_pem: crate::secret::Secret,
+    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
+    pub passphrase: Option<crate::secret::Secret>,
+}
+
+impl ClientTls {
+    /// Construct a client TLS identity from a PEM certificate and private key.
+    pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
+        Self {
+            cert_pem: cert_pem.into(),
+            key_pem: key_pem.into(),
+            passphrase: None,
+        }
+    }
+
+    /// Attach an optional private-key passphrase.
+    pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
+        self.passphrase = Some(passphrase.into());
+        self
+    }
 }
 
 /// HTTP transport overrides shared across providers, models, and requests.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct HttpOptions {
     /// HTTP headers associated with the request or response.
     pub headers: BTreeMap<String, String>,
@@ -388,6 +659,19 @@ pub struct HttpOptions {
     pub encoding: Option<RequestEncoding>,
     /// TLS.
     pub tls: Option<ClientTls>,
+}
+
+impl std::fmt::Debug for HttpOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpOptions")
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
+            .field("timeout", &self.timeout)
+            .field("body", &self.body)
+            .field("encoding", &self.encoding)
+            .field("tls", &self.tls)
+            .finish()
+    }
 }
 
 impl HttpOptions {
@@ -506,7 +790,7 @@ pub struct ToolCapabilities {
     pub strict: Option<bool>,
     /// Selected choice value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choice: Option<Vec<String>>,
+    pub choice: Option<Vec<ToolChoiceCapability>>,
     /// Search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<bool>,
@@ -554,7 +838,7 @@ pub struct ReasoningCapabilities {
     pub toggle: Option<bool>,
     /// Requested reasoning effort level.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Vec<String>>,
+    pub effort: Option<Vec<ReasoningEffort>>,
     /// Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<bool>,
@@ -586,7 +870,7 @@ pub enum CacheTierConfig {
         max_breakpoints: Option<u64>,
         /// Targets.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        targets: Option<Vec<String>>,
+        targets: Option<Vec<CacheTarget>>,
         /// Min tokens.
         #[serde(rename = "minTokens", default, skip_serializing_if = "Option::is_none")]
         min_tokens: Option<u64>,

@@ -117,6 +117,8 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateSpeechInput,
+  ExperimentalGenerateSpeechOutput,
   ExperimentalGenerateTranscriptionInput,
   ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
@@ -1311,6 +1313,27 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        speech: (input: ExperimentalGenerateSpeechInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalGenerateSpeechOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/generate/speech`,
+              body: {
+                model: input["model"],
+                text: input["text"],
+                voice: input["voice"],
+                format: input["format"],
+                speed: input["speed"],
+                language: input["language"],
+                instructions: input["instructions"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 422, 502, 503],
+              empty: false,
+              binary: true,
+            },
+            requestOptions,
+          ),
         transcription: (input: ExperimentalGenerateTranscriptionInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalGenerateTranscriptionOutput }>(
             {

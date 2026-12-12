@@ -43,14 +43,6 @@ impl LanguageProtocol for MantleMessagesProtocol {
         Cow::Borrowed(anthropic_messages::PATH)
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        AnthropicMessagesProtocol.native_keys()
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        AnthropicMessagesProtocol.native_field()
-    }
-
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
         AnthropicMessagesProtocol.fixed_headers()
     }
@@ -183,7 +175,10 @@ pub struct AmazonBedrockBuilder {
 impl AmazonBedrockBuilder {
     /// Set a Bedrock bearer API key (takes precedence over SigV4 unless `auth_mode(AwsAuthMode::SigV4)`).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -245,18 +240,22 @@ impl AmazonBedrockBuilder {
     /// Finalize the Amazon Bedrock [`AmazonBedrock`] provider, validating region and auth mode constraints.
     pub fn build(self) -> Result<AmazonBedrock> {
         if self.auth_mode == AwsAuthMode::SigV4 && self.api_key.is_some() {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "amazon-bedrock".into(),
-                message: "Amazon Bedrock SigV4 auth does not accept apiKey".into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "amazon-bedrock".into(),
+                },
+                "Amazon Bedrock SigV4 auth does not accept apiKey",
+            ));
         }
         if self.auth_mode == AwsAuthMode::Bearer
             && resolve_bearer_token(self.api_key.as_ref(), None, self.auth_mode).is_none()
         {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                provider: "amazon-bedrock".into(),
-                message: "Amazon Bedrock bearer auth requires apiKey".into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: "amazon-bedrock".into(),
+                },
+                "Amazon Bedrock bearer auth requires apiKey",
+            ));
         }
 
         Ok(AmazonBedrock::from_provider(self.assemble()))

@@ -5,7 +5,7 @@ Supports text generation, streaming, tool loops, prompt caching, WebSocket mode,
 
 ## Quick start
 
-Add `opencode-ai` to `Cargo.toml` (default features enable `rustls-ring`, all core modalities, and built-in providers; pass `default-features = false` to pick only the providers and modalities you need):
+Add `opencode-ai` to `Cargo.toml` (lean default features enable only `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`; opt into `all-providers`, `all-media`, `full`, or individual provider/modality features as needed, or pass `default-features = false` for minimal builds):
 
 ```toml
 [dependencies]
@@ -13,136 +13,214 @@ opencode-ai = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-`opencode_ai::ai` provides top-level async helpers backed by a lazy shared HTTP `Client`, or build your own `Client` with `Client::builder()`. Credentials belong to the provider: without `.api_key(...)`, each provider reads its environment variables (such as `OPENAI_API_KEY`) when a request is sent; `.no_auth()` sends none.
+`opencode_ai::ai` provides top-level async helpers backed by a lazy shared HTTP `Client`, or construct a `Client` directly with `Client::default_http()` / `Client::builder()`. Credentials belong to the provider: without `.api_key(...)`, each provider reads its environment variables (such as `OPENAI_API_KEY`) when a request is sent; `.no_auth()` sends none.
 
 ### Text
 
-<!-- example: basics_text#text -->
+<!-- quickstart: text -->
 ```rust
-let model = provider.model("gpt-4.1-mini");
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
 
-let answer = client
-    .text(Request::prompt(
-        model,
-        "Name the largest planet in one word.",
-    ))
-    .await?;
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+    let model = provider.model("gpt-4.1-mini");
+
+    let answer = client
+        .text(Request::prompt(
+            model,
+            "Name the largest planet in one word.",
+        ))
+        .await?;
+    println!("{answer}");
+    Ok(())
+}
 ```
 
 ### Full generation
 
-<!-- example: basics_generate#generate -->
+<!-- quickstart: generate -->
 ```rust
-let response = client
-    .generate(
-        Request::prompt(
-            provider.model("gpt-4.1-mini"),
-            "Say hello in one short sentence.",
-        )
-        .system("You are concise.")
-        .max_tokens(40)
-        .temperature(0.0),
-    )
-    .await?;
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
 
-let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
-let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
-let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+
+    let response = client
+        .generate(
+            Request::prompt(
+                provider.model("gpt-4.1-mini"),
+                "Say hello in one short sentence.",
+            )
+            .system("You are concise.")
+            .max_tokens(40)
+            .temperature(0.0),
+        )
+        .await?;
+
+    let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
+    let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
+    let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
+    println!("{text} ({tokens:?} tokens, {reason:?})");
+    Ok(())
+}
 ```
 
 ### Streaming & collecting
 
-<!-- example: basics_stream#stream -->
+<!-- quickstart: stream -->
 ```rust
-// A Request is plain, provider-neutral data you can keep, clone, edit and send again.
-let request =
-    Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result, StreamEvent};
 
-let mut text = String::new();
-let mut stream = client.stream(request.clone()).await?;
-while let Some(event) = stream.next().await {
-    match event? {
-        StreamEvent::TextDelta(d) => text.push_str(&d.text),
-        StreamEvent::Finish(f) => {
-            let _ = (
-                f.finish.reason,
-                f.usage.as_ref().and_then(|u| u.total_tokens),
-            );
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+
+    // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
+    let request =
+        Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+
+    let mut text = String::new();
+    let mut stream = client.stream(request).await?;
+    while let Some(event) = stream.next().await {
+        match event? {
+            StreamEvent::TextDelta(d) => text.push_str(&d.text),
+            StreamEvent::Finish(f) => {
+                let _ = (
+                    f.finish.reason,
+                    f.usage.as_ref().and_then(|u| u.total_tokens),
+                );
+            }
+            _ => {}
         }
-        _ => {}
     }
+    println!("{text}");
+    Ok(())
 }
 ```
 
-<!-- example: basics_stream#collect -->
+Or fold the stream directly into a `TextResponse` with `collect_response`:
+
+<!-- quickstart: collect -->
 ```rust
-// `collect` folds the events of `stream` into one `TextResponse` instead.
-let result = client.collect(client.stream(request).await?).await?;
-let _ = result.message.text();
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let request = Request::prompt(
+        OpenAi::from_env().model("gpt-4.1-mini"),
+        "Count from 1 to 5.",
+    )
+    .temperature(0.0);
+
+    // `collect_response` folds the events of `stream` into one `TextResponse` instead.
+    let result = client.stream(request).await?.collect_response().await?;
+    println!("{}", result.message.text());
+    Ok(())
+}
 ```
 
 ### Multi-turn conversations & canonical messages
 
-<!-- example: basics_conversation#conversation -->
+<!-- quickstart: conversation -->
 ```rust
-let model = provider.model("gpt-4.1-mini");
-let first = Request::messages(
-    model,
-    [Message::user("My favorite color is teal. Remember it.")],
-)
-.system("Answer in one word.")
-.temperature(0.0);
-let reply = client.generate(first.clone()).await?;
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Message, Request, Result};
 
-// A request is plain data: clone it to append the reply and the next turn.
-let mut second = first;
-second.messages.push(Message::assistant(reply.message));
-second
-    .messages
-    .push(Message::user("What is my favorite color?"));
-let answer = client.generate(second).await?.message.text();
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
+
+    let first = Request::messages(
+        model,
+        [Message::user("My favorite color is teal. Remember it.")],
+    )
+    .system("Answer in one word.")
+    .temperature(0.0);
+    let reply = client.generate(first.clone()).await?;
+
+    // A request is plain data: clone it to append the reply and the next turn.
+    let mut second = first;
+    second.messages.push(Message::assistant(reply.message));
+    second
+        .messages
+        .push(Message::user("What is my favorite color?"));
+    let answer = client.generate(second).await?.message.text();
+    println!("{answer}");
+    Ok(())
+}
 ```
 
-<!-- example: basics_messages#messages -->
-```rust
-let call = ToolCallPart::new("call_1", "weather", json!({ "city": "Paris" }));
-let messages = vec![
-    Message::user_parts([UserContentPart::Text(TextPart::new(
-        "What's the weather in Paris?",
-    ))]),
-    Message::assistant_parts([
-        AssistantContentPart::Reasoning(ReasoningPart::new("I should call the weather tool.")),
-        AssistantContentPart::ToolCall(call.clone()),
-    ]),
-    Message::tool(ToolResultPart::new(
-        &call.id,
-        &call.name,
-        ToolResultValue::json(json!({ "celsius": 18 })),
-    )),
-    // An operator instruction at this point in the conversation, distinct from `system`.
-    Message::system("Answer in French from now on."),
-    Message::effort(Some(ReasoningEffort::Low), None),
-    Message::assistant_parts([AssistantContentPart::Compaction(CompactionPart::summary(
-        "anthropic",
-        None,
-        Some("Summary so far...".into()),
-    ))]),
-];
+Build structured canonical messages with typed parts (add `serde_json = "1"` to `Cargo.toml`):
 
-let request = Request::messages(openai::OpenAi::from_env().model("gpt-5.4-mini"), messages)
-    .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
-    .tool(ToolDefinition::new(
-        "weather",
-        "Get the weather.",
-        json!({ "type": "object" }),
-    ))
-    .cache(CachePolicy::Custom(CachePolicyObject {
-        tools: Some(false),
-        messages: Some(CacheMessagesPolicy::Tail(2)),
-        ttl: Some("1h".into()),
-        ..Default::default()
-    }));
+<!-- quickstart: messages -->
+```rust
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{
+    AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
+    CompactionPart, Message, ReasoningEffort, ReasoningPart, Request, SystemPart, TextPart,
+    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+};
+use serde_json::json;
+
+fn main() {
+    let call = ToolCallPart::new("call_1", "weather", json!({ "city": "Paris" }));
+    let messages =
+        vec![
+            Message::user_parts([UserContentPart::Text(TextPart::new(
+                "What's the weather in Paris?",
+            ))]),
+            Message::assistant_parts([
+                AssistantContentPart::Reasoning(ReasoningPart::new(
+                    "I should call the weather tool.",
+                )),
+                AssistantContentPart::ToolCall(call.clone()),
+            ]),
+            Message::tool(ToolResultPart::new(
+                &call.id,
+                &call.name,
+                ToolResultValue::json(json!({ "celsius": 18 })),
+            )),
+            // An operator instruction at this point in the conversation, distinct from `system`.
+            Message::system("Answer in French from now on."),
+            Message::effort(Some(ReasoningEffort::Low), None),
+            Message::assistant_parts([AssistantContentPart::Compaction(
+                CompactionPart::summary("anthropic", None, Some("Summary so far...".into())),
+            )]),
+        ];
+
+    let request = Request::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
+        .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
+        .tool(ToolDefinition::new(
+            "weather",
+            "Get the weather.",
+            json!({ "type": "object" }),
+        ))
+        .cache(CachePolicy::Custom(CachePolicyObject {
+            tools: Some(false),
+            messages: Some(CacheMessagesPolicy::Tail(2)),
+            ttl: Some(std::time::Duration::from_secs(3600)),
+            ..Default::default()
+        }));
+    println!(
+        "{} ({} messages)",
+        request.model.id(),
+        request.messages.len()
+    );
+}
 ```
+
+The topic sections below show focused excerpts (assuming `client` and `provider` from above); complete runnable examples live in `crates/opencode-ai/examples/`.
 
 ## Custom client, middleware & timeouts
 
@@ -220,15 +298,13 @@ let phased = client
 
 <!-- example: tools_loop#loop -->
 ```rust
-let weather = Tool::typed(
-    "weather",
-    "Get the current temperature for a city.",
-    |input: WeatherInput, _ctx| async move {
+let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+    .output_schema::<WeatherOutput>()
+    .execute(|input, _ctx| async move {
         Ok(WeatherOutput {
             celsius: if input.city == "Paris" { 18 } else { 25 },
         })
-    },
-);
+    });
 
 let mut events = client
     .agent_loop(
@@ -260,28 +336,22 @@ let _history = &result.messages; // each step's assistant message and tool resul
 
 ### Typed & raw JSON Schema tools
 
-`Tool::typed` derives JSON Schema from any `serde::Deserialize + schemars::JsonSchema` type. `Tool::raw` accepts a raw JSON Schema map (such as an MCP tool's) and hands arguments to your handler as `serde_json::Value`:
+`Tool::typed::<I>(name, desc)` returns one unified builder (with optional `.output_schema::<O>()`, `.execute(...)`, `.execute_with(...)`, or `.build()`) that derives JSON Schema from any `serde::Deserialize + schemars::JsonSchema` type. `Tool::raw` accepts a `serde_json::Value` JSON Schema (such as an MCP tool's) and hands arguments to your handler as `serde_json::Value`; stateful tools can also implement `ToolHandler` via `Tool::from_handler`:
 
 <!-- example: tools_schemas#schemas -->
 ```rust
 // Typed tools derive their JSON Schema automatically via `schemars::JsonSchema`.
-let convert = Tool::typed(
-    "convert",
-    "Convert an amount between currencies.",
-    |input: ConvertInput, _ctx| async move {
+let convert = Tool::typed::<ConvertInput>("convert", "Convert an amount between currencies.")
+    .execute(|input, _ctx| async move {
         let converted = input.amount * 0.9;
         Ok(if converted.fract() == 0.0 {
             json!(converted as i64)
         } else {
             json!(converted)
         })
-    },
-);
-let rate = Tool::typed(
-    "rate",
-    "Get an exchange rate.",
-    |_input: RateInput, _ctx| async move { Ok(0.9_f64) },
-);
+    });
+let rate = Tool::typed::<RateInput>("rate", "Get an exchange rate.")
+    .execute(|_input, _ctx| async move { Ok(0.9_f64) });
 // A raw JSON Schema, such as an MCP tool's: arguments arrive as `serde_json::Value`.
 let holidays = Tool::raw(
     "holidays",
@@ -292,7 +362,7 @@ let holidays = Tool::raw(
         "required": ["country"]
     }),
 )
-.with_execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
+.execute(|_input, _ctx| async move { Ok(json!(["2026-12-25"])) });
 
 let answer = client
     .agent_loop(
@@ -304,13 +374,13 @@ let answer = client
 
 ### Manual tool calls
 
-A tool constructed with `Tool::typed_decl` has no `execute` handler: the SDK declares it to the model and you handle tool calls yourself.
+A tool built with `Tool::typed::<T>(name, desc).build()` has no `execute` handler: the SDK declares it to the model and you handle tool calls yourself.
 
 <!-- example: tools_tool_calls#tool-calls -->
 ```rust
 // A tool without `execute` is only described to the model; you run its calls yourself.
 let lookup =
-    Tool::typed_decl::<OrderLookup>("lookup_order", "Look up an order's status by ID.");
+    Tool::typed::<OrderLookup>("lookup_order", "Look up an order's status by ID.").build();
 let mut messages = vec![Message::user("Where is order A-17?")];
 
 // Force the tool on the first call.
@@ -339,16 +409,17 @@ let answer = second.message.text();
 
 ### Freeform tools
 
-A tool with one required string field can set `with_freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
+A tool with one required string field can set `.freeform(...)` (`Freeform::text()`, `Freeform::regex(...)`, or `Freeform::lark(...)`) so OpenAI models emit raw text matching the grammar while calls and history stay normalized to JSON objects:
 
 <!-- example: tools_freeform#freeform -->
 ```rust
 // The model writes `expression` as raw text matching the grammar instead of JSON arguments.
-let calculate = Tool::typed_decl::<ExpressionInput>(
+let calculate = Tool::typed::<ExpressionInput>(
     "calculate",
     "Evaluate an arithmetic expression such as 12*7.",
 )
-.with_freeform(Freeform::regex("^[0-9+*/() -]+$"))?;
+.freeform(Freeform::regex("^[0-9+*/() -]+$"))?
+.build();
 
 let response = client
     .generate(
@@ -368,16 +439,17 @@ let inputs: Vec<Value> = response
 
 ### Async tools
 
-Tools marked `.with_async(true)` can reply with `.running(true)` while the model continues working, then deliver the final result later under the same call ID:
+Tools marked `.is_async(true)` can reply with `.running(true)` while the model continues working, then deliver the final result later under the same call ID:
 
 <!-- example: tools_async_tools#async-tools -->
 ```rust
 // Models with `capabilities.tools.async` take async tools: a call can answer later while the model keeps working.
-let weather = Tool::typed_decl::<WeatherInput>(
+let weather = Tool::typed::<WeatherInput>(
     "get_weather",
     "Look up the weather for a city. Slow: the result arrives later.",
 )
-.with_async(true);
+.is_async(true)
+.build();
 let system =
     "Start the weather lookup, then answer the rest without waiting. Never invent the weather.";
 let build_req = |messages: Vec<Message>| {
@@ -417,7 +489,7 @@ let answer = client.generate(build_req(messages)).await?.message.text();
 
 <!-- example: basics_outcomes#outcomes -->
 ```rust
-// `generate`, `stream` and `loop_stream` report how the model stopped as data.
+// `generate`, `stream` and `agent_loop` report how the model stopped as data.
 // This answer runs out of tokens.
 let response = client
     .generate(
@@ -464,16 +536,19 @@ Every failure is a single `AiError` wrapping a 17-variant `AiErrorReason` enum (
 
 <!-- example: errors_reasons#reasons -->
 ```rust
-// Every failure is an `AiError`; `err.reason()` is a tagged enum carrying that failure's fields.
+// Every failure is an `AiError`; shared diagnostics live once on `err` while `err.reason()` is minimal.
 let describe = |err: &AiError| match err.reason() {
-    AiErrorReason::RateLimit { retry_after_ms, .. } => {
-        format!("retry in {}ms", retry_after_ms.unwrap_or(1000))
+    AiErrorReason::RateLimit { retry_after, .. } => {
+        format!(
+            "retry in {:?}",
+            retry_after.unwrap_or(std::time::Duration::from_secs(1))
+        )
     }
-    AiErrorReason::InvalidRequest { http, code, .. } => {
-        format!("rejected: {:?} {:?}", http.as_ref().map(|h| h.status), code) // e.g. Some(404) Some("model_not_found")
+    AiErrorReason::InvalidRequest { .. } => {
+        format!("rejected: {:?} {:?}", err.status(), err.code()) // e.g. Some(404) Some("model_not_found")
     }
-    AiErrorReason::Authentication { .. } => {
-        format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after_ms() read the reason
+    AiErrorReason::Authentication => {
+        format!("bad credentials: {:?}", err.status()) // .status(), .code(), .retry_after(), .http(), .body()
     }
     other => format!("{other:?}"),
 };
@@ -533,31 +608,31 @@ while let Some(event) = stream.next().await {
 
 ## Media assets & inputs
 
-`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. `client.bytes`, `base64`, `data_url`, `chunks`, `materialize`, `file`, and `write` read, stream, and persist assets lazily.
+`MediaAsset` is the single asset type shared across multimodal messages, tool results, images, video, speech, transcription, decisions, and embeddings. Build assets with `MediaAsset::{from_bytes, from_base64, from_url, from_provider_ref, from_data_url, from_file, from_file_sync}` (or `ai::file`), and read, stream, or persist them lazily via `MediaAsset::{bytes, base64, data_url, chunks, materialize, write}` or `client.media()` / `ai::media()`.
 
 <!-- example: media_inputs#assets -->
 ```rust
 // One asset type for messages, tool results and media requests.
 // Sniffed from magic bytes, else from the extension.
-let photo = client.file(photo_path).await?;
-let bytes = client.bytes(&photo).await?;
+let photo = MediaAsset::from_file(photo_path).await?;
+let bytes = photo.bytes(client).await?;
 
 let _same = [
-    MediaAsset::bytes(bytes, "image/jpeg"),
-    MediaAsset::base64(client.base64(&photo).await?, "image/jpeg"),
-    MediaAsset::from_data_url(&client.data_url(&photo).await?)?,
+    MediaAsset::from_bytes(bytes, "image/jpeg"),
+    MediaAsset::from_base64(photo.base64(client).await?, "image/jpeg"),
+    MediaAsset::from_data_url(&photo.data_url(client).await?)?,
 ];
 // Downloads lazily on read; provider refs forward only to the matching provider.
-let _remote = MediaAsset::url("https://example.com/receipt.png", "image/png");
-let _stored = MediaAsset::provider_ref("openai", "file_123", "application/pdf");
+let _remote = MediaAsset::from_url("https://example.com/receipt.png").media_type("image/png");
+let _stored = MediaAsset::from_provider_ref("openai", "file_123").media_type("application/pdf");
 
 let mut streamed = 0usize;
-let mut chunks = client.chunks(&photo).await?;
+let mut chunks = photo.chunks(client).await?;
 while let Some(chunk) = chunks.next().await {
     streamed += chunk?.len();
 }
-let owned = client.materialize(&photo).await?;
-client.write(&owned, copy_path).await?;
+let owned = photo.materialize(client).await?;
+owned.write(client, copy_path).await?;
 ```
 
 <!-- example: media_inputs#media-prompt -->
@@ -598,7 +673,7 @@ let response = client
     )
     .await?;
 let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
-let bytes = client.bytes(image).await?; // also client.write, base64, data_url, chunks
+let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
 ```
 
 ### Partial image previews
@@ -632,8 +707,8 @@ while let Some(event) = stream.next().await {
 
 <!-- example: media_image_jobs#image-jobs -->
 ```rust
-// Queued image routes take the same job calls as video. No shipped image route is queued yet,
-// so each one fails with an `Unsupported` reason before sending anything.
+// Queued image routes (such as Google Interactions images) take the same job calls as video.
+// Inline and streamed image routes fail with an `Unsupported` reason before sending anything.
 let model = provider.image("gpt-image-2");
 let outcome = match client
     .image()
@@ -655,6 +730,8 @@ let outcome = match client
     },
 };
 ```
+
+Google Interactions images (`provider.interactions_image(id)`, API name `"interactions-images"`) runs in background mode (`background: true`, `store: true`) by default and supports all four job operations (`start`, `status`, `result`, `cancel`); `generate` and `stream` poll automatically:
 
 <!-- example: media_google_interactions_image#google-interactions-image -->
 ```rust
@@ -708,7 +785,7 @@ let edited = client
     )
     .poll(poll)
     .await?;
-let bytes = client.bytes(&edited.images[0]).await?;
+let bytes = client.media().bytes(&edited.images[0]).await?;
 ```
 
 ## Video generation
@@ -729,7 +806,7 @@ let response = client
         )
         .aspect("16:9")
         .resolution("480p")
-        .duration(2.0),
+        .duration(Duration::from_secs(2)),
     )
     .poll(
         PollConfig::new()
@@ -738,7 +815,7 @@ let response = client
     )
     .await?;
 // Finished videos are usually URLs that expire: download them with write, chunks or materialize.
-let video = client.materialize(&response.videos[0]).await?;
+let video = client.media().materialize(&response.videos[0]).await?;
 ```
 
 <!-- example: media_video_jobs#video-jobs -->
@@ -753,7 +830,7 @@ let job = client
         )
         .aspect("16:9")
         .resolution("480p")
-        .duration(2.0),
+        .duration(Duration::from_secs(2)),
     )
     .await?;
 // Store job.id with the provider and model ID; reading it back after a restart is the same call.
@@ -769,7 +846,7 @@ if !status.is_completed() {
     return Ok(0);
 }
 let response = client.video().result(&model, &job.id).await?;
-let bytes = client.bytes(&response.videos[0]).await?;
+let bytes = client.media().bytes(&response.videos[0]).await?;
 ```
 
 ## Speech generation
@@ -788,7 +865,7 @@ let response = client
             .instructions("Warm and unhurried."),
     )
     .await?;
-let _audio = &response.audio; // a MediaAsset; save it with client.write(&response.audio, "hello.mp3").await?
+let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
 // Chunks as they arrive, then one finish with the assembled clip.
 let mut received = 0usize;
@@ -814,7 +891,7 @@ while let Some(event) = stream.next().await {
 <!-- example: media_transcription#transcription -->
 ```rust
 let model = provider.transcription("gpt-4o-mini-transcribe");
-let audio = client.file(audio_path).await?;
+let audio = client.media().file(audio_path).await?;
 
 let response = client
     .transcription()
@@ -838,7 +915,7 @@ while let Some(event) = stream.next().await {
 ```rust
 // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
 let model = provider.transcription("universal-3-5-pro");
-let audio = client.file(audio_path).await?;
+let audio = client.media().file(audio_path).await?;
 
 let job = client
     .transcription()
@@ -858,6 +935,7 @@ if !status.is_completed() {
         JobStatus::Failed { .. } => "failed".into(),
         JobStatus::Cancelled => "cancelled".into(),
         JobStatus::Expired => "expired".into(),
+        _ => "unknown".into(),
     });
 }
 let transcript = client.transcription().result(&model, &job.id).await?;
@@ -872,7 +950,7 @@ Decision models answer typed `predicate`, `choice`, and `score` questions over t
 ```rust
 use opencode_ai::providers::openai;
 
-let photo = MediaAsset::from_file(photo_path)?;
+let photo = MediaAsset::from_file(photo_path).await?;
 let response = client
     .decide(DecisionRequest::new(
         provider.decision("gpt-6-luna"),
@@ -1049,7 +1127,7 @@ let cache_read = second
 
 ## Providers & Cargo features
 
-Models come only from providers. Built-in providers expose typed handles (such as `OpenAi::from_env()`, `Anthropic::from_env()`, `Google::from_env()`) whose modality accessors only exist for the kinds that provider serves, gated behind per-provider Cargo features:
+Models come only from providers. Built-in providers expose typed handles (such as `OpenAi::from_env()`, `Anthropic::from_env()`, `Google::from_env()`) whose modality accessors only exist for the kinds that provider serves, gated behind per-provider Cargo features. Public event, response, and options enums as well as open config structs are marked `#[non_exhaustive]` so new variants and fields can be added without breaking callers:
 
 <!-- example: providers_built_in#providers -->
 ```rust
@@ -1129,11 +1207,15 @@ let answers = vec![
 
 ### Feature flags
 
+`default` enables a lean core: `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`.
+
 | Category | Features |
 | --- | --- |
-| **Transport & TLS** | `reqwest-transport`, `rustls-ring` *(default)*, `native-tls`, `websocket` *(default)*, `catalog` *(default)* |
-| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(all default; `experimental` enables Cloudflare Clairic extraction)* |
-| **Built-in providers** | `alibaba`, `amazon-bedrock`, `anthropic`, `anthropic-compatible`, `assemblyai`, `azure`, `baseten`, `byteplus`, `cartesia`, `cerebras`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `cohere`, `deepgram`, `deepinfra`, `deepseek`, `digitalocean`, `elevenlabs`, `fireworks`, `google`, `google-vertex`, `groq`, `meta`, `minimax`, `mistral`, `moonshot`, `openai`, `openai-compatible`, `openai-responses`, `opencode`, `openrouter`, `togetherai`, `typesafe-ai`, `venice`, `vercel-ai-gateway`, `volcengine`, `xai`, `zai`, `zai-coding-plan` |
+| **Bundles** | `all-providers`, `all-media`, `full` (`rustls-ring` + `catalog` + `all-providers` + `all-media` + `websocket` + `experimental`) |
+| **Opt-in capabilities** | `testing` (enables `opencode_ai::testing`: `TestLlm`, `TestClient`, `compile_request`) |
+| **Transport & TLS** | `reqwest-transport`, `rustls-ring` *(default)*, `native-tls`, `websocket`, `catalog` *(default)* |
+| **Modalities** | `image`, `video`, `speech`, `transcription`, `embedding`, `decision`, `experimental` *(Cloudflare Clairic extraction)* |
+| **Built-in providers** | `openai` *(default)*, `anthropic` *(default)*, `google` *(default)*, `openai-compatible` *(default)*, `alibaba`, `amazon-bedrock`, `anthropic-compatible`, `assemblyai`, `azure`, `baseten`, `byteplus`, `cartesia`, `cerebras`, `cloudflare-ai-gateway`, `cloudflare-workers-ai`, `cohere`, `deepgram`, `deepinfra`, `deepseek`, `digitalocean`, `elevenlabs`, `fireworks`, `google-vertex`, `groq`, `meta`, `minimax`, `mistral`, `moonshot`, `openai-responses`, `opencode`, `openrouter`, `togetherai`, `typesafe-ai`, `venice`, `vercel-ai-gateway`, `volcengine`, `xai`, `zai`, `zai-coding-plan` |
 
 ## Provider options & HTTP overlays
 
@@ -1182,7 +1264,7 @@ Enable the opt-in `experimental` Cargo feature for `opencode_ai::experimental` (
 
 ## Testing
 
-Use `opencode_ai::testing` (`TestLLM` for scripted language/compaction flows, `TestAI` for partial `Client` stubs, and `compile_request` to inspect wire payloads without sending), or plug a custom `Transport` into `Client::builder().transport(...)`:
+Enable the opt-in `testing` Cargo feature (`features = ["testing"]`) to use `opencode_ai::testing` (`TestLlm` for scripted language/compaction flows, `TestClient` for partial `Client` stubs, and `compile_request` to inspect wire payloads without sending), or plug a custom `Transport` into `Client::builder().transport(...)`:
 
 <!-- example: testing_fake_fetch#fake-fetch -->
 ```rust
@@ -1247,11 +1329,11 @@ let answer = client
 
 ## Running examples & tests
 
-All 55 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai/test/fixtures/recordings/` offline with no API keys required:
+All 54 examples in `crates/opencode-ai/examples/` carry `#[cfg(test)]` tests that replay the shared cassettes in `packages/ai/test/fixtures/recordings/` offline with no API keys required. The workspace test suite also includes `tear-pbt` property tests (`src/property_tests.rs` and `tests/protocol_properties.rs`) verifying decoder invariance across arbitrary chunk boundaries:
 
 ```bash
 cargo test --locked --workspace --all-features --examples
 cargo test --locked --workspace --all-features
 ```
 
-Every `<!-- example: <name>#<region> -->` block in this README is verified against `crates/opencode-ai/examples/<name>.rs` by `crates/opencode-ai-replay/tests/readme_snippets.rs`.
+Every `<!-- quickstart: <region> -->` and `<!-- example: <name>#<region> -->` block in this README is compile-checked and verified against `crates/opencode-ai-replay/tests/readme_snippets.rs` and `crates/opencode-ai/examples/<name>.rs`. See `packages/ai-rs/AGENTS.md` for fuzzing (`packages/ai-rs/fuzz/`) and the crates.io trusted-publishing release workflow (`.github/workflows/release-ai-rs.yml`).

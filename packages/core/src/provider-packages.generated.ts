@@ -320,7 +320,7 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
   "@opencode/ai/providers/google-vertex/interactions-images": {
     load: () => import("@opencode/ai/providers/google-vertex/interactions-images"),
     provider: "google-vertex",
-    api: "google-interactions-images",
+    api: "interactions-images",
     auth: "access-token",
   },
   "@opencode/ai/providers/google-vertex/messages": {
@@ -380,7 +380,7 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
   "@opencode/ai/providers/google/interactions-images": {
     load: () => import("@opencode/ai/providers/google/interactions-images"),
     provider: "google",
-    api: "google-interactions-images",
+    api: "interactions-images",
     auth: "api-key",
   },
   "@opencode/ai/providers/google/speech": {
@@ -605,6 +605,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     api: "system-one",
     auth: "api-key",
   },
+  "@opencode/ai/providers/opencode/speech": {
+    load: () => import("@opencode/ai/providers/opencode/speech"),
+    provider: "opencode",
+    api: "openai-speech",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/opencode/transcriptions": {
     load: () => import("@opencode/ai/providers/opencode/transcriptions"),
     provider: "opencode",
@@ -729,6 +735,12 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     load: () => import("@opencode/ai/providers/xai/images"),
     provider: "xai",
     api: "xai-images",
+    auth: "api-key",
+  },
+  "@opencode/ai/providers/xai/speech": {
+    load: () => import("@opencode/ai/providers/xai/speech"),
+    provider: "xai",
+    api: "xai-speech",
     auth: "api-key",
   },
   "@opencode/ai/providers/xai/videos": {

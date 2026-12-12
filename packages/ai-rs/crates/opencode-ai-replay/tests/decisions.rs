@@ -241,7 +241,7 @@ fn parse_req_body(req: &HttpRequest) -> Value {
 }
 
 fn png() -> MediaAsset {
-    MediaAsset::bytes(vec![1u8, 2, 3], "image/png")
+    MediaAsset::from_bytes(vec![1u8, 2, 3], "image/png")
 }
 
 async fn assert_recorded_decision(
@@ -761,11 +761,11 @@ async fn places_media_in_openrouter_state_and_downloads_url_media_first() {
                 model,
                 [
                     DecisionPart::text("Before:"),
-                    DecisionPart::media(MediaAsset::url(
-                        "https://assets.test/before.png",
-                        "image/png",
-                    )),
-                    DecisionPart::media(MediaAsset::base64("AAAA", "audio/wav")),
+                    DecisionPart::media(
+                        MediaAsset::from_url("https://assets.test/before.png")
+                            .media_type("image/png"),
+                    ),
+                    DecisionPart::media(MediaAsset::from_base64("AAAA", "audio/wav")),
                 ],
                 [DecisionQuestion::predicate(
                     "red",
@@ -824,10 +824,10 @@ async fn sends_pdfs_as_file_parts_and_audio_by_openrouter_format_name() {
             model,
             [
                 DecisionPart::media_with_filename(
-                    MediaAsset::base64("JVBE", "application/pdf"),
+                    MediaAsset::from_base64("JVBE", "application/pdf"),
                     "invoice.pdf",
                 ),
-                DecisionPart::media(MediaAsset::base64("AAAA", "audio/x-wav")),
+                DecisionPart::media(MediaAsset::from_base64("AAAA", "audio/x-wav")),
             ],
             [DecisionQuestion::predicate(
                 "refund",
@@ -1040,10 +1040,10 @@ async fn decides_through_openai_decisions() {
                     DecisionPart::json(json!({ "ticket": "Please refund the duplicate charge." })),
                     DecisionPart::json(json!(42)),
                     DecisionPart::media(png()),
-                    DecisionPart::media(MediaAsset::url(
-                        "https://assets.test/receipt.jpg",
-                        "image/jpeg",
-                    )),
+                    DecisionPart::media(
+                        MediaAsset::from_url("https://assets.test/receipt.jpg")
+                            .media_type("image/jpeg"),
+                    ),
                 ],
                 unit_questions(),
             )
@@ -1137,7 +1137,10 @@ async fn rejects_audio_for_openai_decisions_before_network() {
     let err = offline_client()
         .decide(DecisionRequest::new(
             model,
-            [DecisionPart::media(MediaAsset::base64("AAAA", "audio/wav"))],
+            [DecisionPart::media(MediaAsset::from_base64(
+                "AAAA",
+                "audio/wav",
+            ))],
             [DecisionQuestion::predicate(
                 "speech",
                 "Is someone speaking?",
@@ -1226,17 +1229,19 @@ async fn decides_through_google_decisions_with_every_media_kind() {
                     DecisionPart::text("Ticket:"),
                     DecisionPart::json(json!({ "ticket": "Please refund the duplicate charge." })),
                     DecisionPart::media(png()),
-                    DecisionPart::media(MediaAsset::base64("AAAA", "audio/wav")),
-                    DecisionPart::media(MediaAsset::url(
-                        "https://assets.test/clip.mp4",
-                        "video/mp4",
-                    )),
-                    DecisionPart::media(MediaAsset::base64("JVBERi0=", "application/pdf")),
-                    DecisionPart::media(MediaAsset::provider_ref(
-                        "google",
-                        "https://google.test/v1beta/files/abc",
-                        "image/png",
-                    )),
+                    DecisionPart::media(MediaAsset::from_base64("AAAA", "audio/wav")),
+                    DecisionPart::media(
+                        MediaAsset::from_url("https://assets.test/clip.mp4")
+                            .media_type("video/mp4"),
+                    ),
+                    DecisionPart::media(MediaAsset::from_base64("JVBERi0=", "application/pdf")),
+                    DecisionPart::media(
+                        MediaAsset::from_provider_ref(
+                            "google",
+                            "https://google.test/v1beta/files/abc",
+                        )
+                        .media_type("image/png"),
+                    ),
                 ],
                 qs,
             )
@@ -1295,10 +1300,10 @@ async fn sends_ultra_high_resolution_to_google_decisions_images_but_not_video() 
                 model,
                 [
                     DecisionPart::media(png()),
-                    DecisionPart::media(MediaAsset::url(
-                        "https://assets.test/clip.mp4",
-                        "video/mp4",
-                    )),
+                    DecisionPart::media(
+                        MediaAsset::from_url("https://assets.test/clip.mp4")
+                            .media_type("video/mp4"),
+                    ),
                 ],
                 [DecisionQuestion::predicate(
                     "match",
@@ -1338,7 +1343,7 @@ async fn reports_google_decisions_safety_blocks_as_content_policy_errors() {
         ))
         .await
         .unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
 }
 
 #[tokio::test]
@@ -1351,7 +1356,9 @@ async fn rejects_media_google_decisions_cannot_read_before_network() {
     let csv = offline_client()
         .decide(DecisionRequest::new(
             model.clone(),
-            [DecisionPart::media(MediaAsset::base64("YSxi", "text/csv"))],
+            [DecisionPart::media(MediaAsset::from_base64(
+                "YSxi", "text/csv",
+            ))],
             q.clone(),
         ))
         .await
@@ -1361,11 +1368,9 @@ async fn rejects_media_google_decisions_cannot_read_before_network() {
     let foreign_ref = offline_client()
         .decide(DecisionRequest::new(
             model.clone(),
-            [DecisionPart::media(MediaAsset::provider_ref(
-                "openai",
-                "file-abc",
-                "image/png",
-            ))],
+            [DecisionPart::media(
+                MediaAsset::from_provider_ref("openai", "file-abc").media_type("image/png"),
+            )],
             q.clone(),
         ))
         .await
@@ -1378,10 +1383,9 @@ async fn rejects_media_google_decisions_cannot_read_before_network() {
     let http_url = offline_client()
         .decide(DecisionRequest::new(
             model,
-            [DecisionPart::media(MediaAsset::url(
-                "http://assets.test/a.png",
-                "image/png",
-            ))],
+            [DecisionPart::media(
+                MediaAsset::from_url("http://assets.test/a.png").media_type("image/png"),
+            )],
             q,
         ))
         .await
@@ -1582,7 +1586,7 @@ async fn puts_media_in_clefs_top_level_lists_on_cloudflare_run() {
             [
                 DecisionPart::text("Compare:"),
                 DecisionPart::media(png()),
-                DecisionPart::media(MediaAsset::base64("AAAA", "audio/wav")),
+                DecisionPart::media(MediaAsset::from_base64("AAAA", "audio/wav")),
             ],
             [DecisionQuestion::predicate(
                 "red",
@@ -1785,7 +1789,8 @@ async fn sends_cloudflare_ai_gateway_headers() {
             .collect_log(false)
             .metadata(json!({ "env": "test" })),
     )
-    .decision("typesafe/jev");
+    .decision("typesafe/jev")
+    .unwrap();
 
     client
         .decide(DecisionRequest::text(
@@ -1883,10 +1888,9 @@ async fn does_not_pass_call_middleware_to_third_party_media_downloads() {
     client
         .decide(DecisionRequest::new(
             model,
-            [DecisionPart::media(MediaAsset::url(
-                "https://assets.test/image.png",
-                "image/png",
-            ))],
+            [DecisionPart::media(
+                MediaAsset::from_url("https://assets.test/image.png").media_type("image/png"),
+            )],
             [DecisionQuestion::predicate("red", "Is it red?")],
         ))
         .run_options(opts)

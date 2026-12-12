@@ -123,6 +123,13 @@ impl ToolResultValue {
     }
 
     /// Convert a raw JSON error payload from a provider-executed tool into a `ToolResultValue::Error`.
+    #[cfg(any(
+        test,
+        proto_anthropic_messages,
+        proto_open_responses,
+        feature = "openai-responses",
+        feature = "meta"
+    ))]
     pub(crate) fn error_from_value(value: Value) -> Self {
         let text = match value {
             Value::String(s) => s,
@@ -164,7 +171,7 @@ pub struct ToolDefinition {
     /// Prompt caching policy for this request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache: Option<CacheHint>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) native: Option<Map<String, Value>>,
     /// Is async.
@@ -200,20 +207,20 @@ impl ToolDefinition {
         self
     }
 
-    /// Attach a JSON Schema describing the tool's output.
-    pub fn with_output_schema(mut self, output_schema: impl Into<Value>) -> Self {
+    /// Attach an output JSON Schema to this tool definition.
+    pub fn output_schema(mut self, output_schema: impl Into<Value>) -> Self {
         self.output_schema = Some(output_schema.into());
         self
     }
 
-    /// Return a copy with updated freeform.
-    pub fn with_freeform(mut self, freeform: Freeform) -> Self {
+    /// Configure freeform wire input encoding on this tool definition.
+    pub fn freeform(mut self, freeform: Freeform) -> Self {
         self.freeform = Some(freeform);
         self
     }
 
-    /// Return a copy with updated async.
-    pub fn with_async(mut self, is_async: bool) -> Self {
+    /// Mark whether this tool executes asynchronously.
+    pub fn is_async(mut self, is_async: bool) -> Self {
         self.is_async = Some(is_async);
         self
     }
@@ -239,10 +246,6 @@ impl ToolDefinition {
         .with_hosted_native(native)
     }
 
-    #[cfg_attr(
-        not(any(feature = "openai", feature = "meta", feature = "alibaba")),
-        allow(dead_code)
-    )]
     pub(crate) fn with_hosted_native(mut self, native: Map<String, Value>) -> Self {
         self.native = Some(native);
         self
@@ -291,8 +294,9 @@ impl ToolChanges {
         Self::default()
     }
 
-    /// Return a copy with updated add.
-    pub fn with_add<I, T>(mut self, tools: I) -> Self
+    /// Append tools to add mid-conversation.
+    #[allow(clippy::should_implement_trait)]
+    pub fn add<I, T>(mut self, tools: I) -> Self
     where
         I: IntoIterator<Item = T>,
         T: Into<ToolEntry>,
@@ -301,8 +305,8 @@ impl ToolChanges {
         self
     }
 
-    /// Return a copy with updated remove.
-    pub fn with_remove<I, S>(mut self, names: I) -> Self
+    /// Append tool names to remove mid-conversation.
+    pub fn remove<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: Into<String>,
@@ -406,6 +410,7 @@ impl From<ToolNamespace> for ToolEntry {
 /// How the model should choose tools for a request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ToolChoice {
     /// Auto variant.
     Auto {
@@ -468,8 +473,8 @@ impl ToolChoice {
         }
     }
 
-    /// Return a copy with updated disable parallel tool use.
-    pub fn with_disable_parallel_tool_use(mut self, disable: bool) -> Self {
+    /// Control whether parallel tool calls are disabled for this choice.
+    pub fn disable_parallel_tool_use(mut self, disable: bool) -> Self {
         match &mut self {
             Self::Auto {
                 disable_parallel_tool_use,
@@ -486,8 +491,8 @@ impl ToolChoice {
         self
     }
 
-    /// Return disable parallel tool use.
-    pub fn disable_parallel_tool_use(&self) -> Option<bool> {
+    /// Whether parallel tool calls are explicitly disabled on this choice.
+    pub fn parallel_tool_use_disabled(&self) -> Option<bool> {
         match self {
             Self::Auto {
                 disable_parallel_tool_use,

@@ -96,8 +96,8 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
         }
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,
@@ -173,7 +173,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
             if !is_json {
                 let bytes = response.bytes().await?;
                 return Ok(ImageResponse {
-                    images: vec![MediaAsset::bytes_sniffed(bytes, None)],
+                    images: vec![MediaAsset::bytes_opt(bytes, None)],
                     usage: None,
                     native: None,
                     warnings: None,

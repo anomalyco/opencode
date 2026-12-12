@@ -1,4 +1,4 @@
-//! Groq inference provider (`groq::provider()`).
+//! Groq inference provider ([`Groq`]).
 //!
 //! Port of `packages/ai/src/providers/groq.ts`: defaults non-GPT-OSS models to
 //! `reasoning_format: "parsed"`, forwards `include_reasoning` on `openai/gpt-oss-*`,
@@ -19,28 +19,6 @@ use crate::schema::request::Request;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.groq.com/openai/v1";
-
-const GROQ_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    "includeReasoning",
-    "user",
-];
 
 /// Typed options for Groq Chat Completions requests.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -73,7 +51,7 @@ pub struct GroqOptions {
         default,
         skip_serializing_if = "Option::is_none"
     )]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// User.
     pub user: Option<String>,
@@ -98,8 +76,8 @@ impl GroqOptions {
         self
     }
 
-    /// Set service tier.
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Groq service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
@@ -124,7 +102,7 @@ impl From<GroqOptions> for NativeOptions {
             map.insert("parallelToolCalls".into(), Value::Bool(v));
         }
         if let Some(v) = opts.service_tier {
-            map.insert("serviceTier".into(), Value::String(v));
+            map.insert("serviceTier".into(), Value::String(v.as_str().to_owned()));
         }
         if let Some(v) = opts.user {
             map.insert("user".into(), Value::String(v));
@@ -142,10 +120,6 @@ impl LanguageProtocol for GroqChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        GROQ_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

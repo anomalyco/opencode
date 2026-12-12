@@ -112,9 +112,12 @@ impl ImageRouteProtocol for XaiImagesProtocol {
             body.insert("n".into(), json!(n.get()));
         }
         if let Some(aspect) = &request.aspect {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
-        if let Some(res) = resolution(request.resolution.as_deref()) {
+        if let Some(res) = resolution(request.resolution.as_ref().map(|r| r.as_str())) {
             body.insert("resolution".into(), Value::String(res.to_owned()));
         }
 

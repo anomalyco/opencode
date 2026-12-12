@@ -20,7 +20,7 @@ use crate::schema::options::NativeOptions;
 const ID: &str = "google-vertex-embed-content";
 const NAME: &str = "Google Vertex embedContent";
 
-/// Typed native options for Vertex `embedContentConfig`; unknown keys pass through unchanged.
+/// Typed options for Vertex `embedContentConfig`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexEmbeddingOptions {
     /// Task type.

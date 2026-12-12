@@ -167,7 +167,7 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
         cassette_client("google-embedding/embeds-an-image-and-text-into-one-vector-each");
     let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../ai/test/fixtures/images/edit-source.jpg");
-    let image = MediaAsset::from_file(&image_path).unwrap();
+    let image = MediaAsset::from_file_sync(&image_path).unwrap();
     assert_eq!(image.media_type, "image/jpeg");
 
     let model = google::Google::from_env()
@@ -412,7 +412,7 @@ async fn rejects_media_values_before_sending_to_openai() {
             model,
             [
                 EmbeddingValue::Text("caption".into()),
-                EmbeddingValue::Media(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+                EmbeddingValue::Media(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
             ],
         ))
         .await
@@ -500,7 +500,7 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
                 model,
                 [
                     EmbeddingValue::Text("a caption".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("iVBORw0KGgo=", "image/png")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("iVBORw0KGgo=", "image/png")),
                 ],
             )
             .dimensions(256)
@@ -670,7 +670,7 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
                 model,
                 [
                     EmbeddingValue::Text("first".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("JVBERi0=", "application/pdf")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("JVBERi0=", "application/pdf")),
                 ],
             )
             .dimensions(128)
@@ -891,7 +891,7 @@ async fn rejects_media_values_before_sending_to_vertex_predict() {
     let err = offline_client()
         .embed(EmbeddingRequest::new(
             model,
-            [MediaAsset::bytes(vec![1, 2, 3], "image/png")],
+            [MediaAsset::from_bytes(vec![1, 2, 3], "image/png")],
         ))
         .await
         .unwrap_err();

@@ -26,7 +26,7 @@ use crate::transport::ExecutedResponse;
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 pub const PATH: &str = "/v1/text-to-speech";
 
-/// Typed provider-native options for ElevenLabs Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsSpeechOptions {
     /// Output format.
@@ -84,7 +84,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Str
     let format = match native_fmt {
         Some(f) => f,
         None => {
-            let requested = request.format.as_deref().unwrap_or("mp3");
+            let requested = request.format.as_ref().map(|f| f.as_str()).unwrap_or("mp3");
             default_output_format(requested)
                 .ok_or_else(|| {
                     AiError::unsupported_for(

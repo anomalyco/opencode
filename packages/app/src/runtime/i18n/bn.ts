@@ -823,7 +823,7 @@ export const dict = {
   "workspace.delete.location": "অবস্থান",
 
   "command.session.location.cycle": "সেশনের অবস্থান পর্যায়ক্রমে বদলান",
-  "dialog.provider.anthropic.note": "API কী-এর মাধ্যমে Claude মডেলে সরাসরি অ্যাক্সেস",
+  "dialog.provider.anthropic.note": "Claude মডেলে সরাসরি অ্যাক্সেস",
   "prompt.toast.uploading.percent": "{{percent}}%",
   "prompt.toast.uploading.cancelFile": "{{filename}}-এর আপলোড বাতিল করুন",
   "prompt.toast.uploadFailed.title": "আপলোড ব্যর্থ হয়েছে",
@@ -903,7 +903,6 @@ export const dict = {
   "dialog.provider.connected": "সংযুক্ত",
   "dialog.provider.connections.count.one": "{{count}}টি সংযোগ",
   "dialog.provider.connections.count.other": "{{count}}টি সংযোগ",
-  "dialog.provider.claudeAgent.note": "আপনার Claude প্ল্যান বা অন্য কোনো Claude Code লগইন ব্যবহার করুন",
   "dialog.model.unavailable": "{{model}} (উপলব্ধ নয়)",
   "dialog.model.chatgptPlan": "ChatGPT প্ল্যান ব্যবহার করা হচ্ছে",
   "dialog.model.chatgptManageUsage": "ব্যবহার পরিচালনা করুন",

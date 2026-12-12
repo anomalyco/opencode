@@ -33,7 +33,7 @@ pub const SSE_PATH: &str = "/tts/sse";
 const DEFAULT_SAMPLE_RATE: u32 = 44100;
 const DEFAULT_BIT_RATE: u32 = 128000;
 
-/// Typed provider-native options for Cartesia Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for Cartesia Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CartesiaSpeechOptions {
     /// Sample rate.
@@ -142,7 +142,8 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     let sse = uses_sse(request, mode);
     let format = request
         .format
-        .as_deref()
+        .as_ref()
+        .map(|f| f.as_str())
         .unwrap_or(if sse { "pcm" } else { "mp3" });
 
     let container_name = match format {
@@ -287,7 +288,7 @@ fn parse_cartesia_frame(route_id: &str, frame: &str) -> Result<CartesiaFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(CartesiaFrame::Error(AiError::new(reason)))
+            Ok(CartesiaFrame::Error(reason))
         }
         _ => Ok(CartesiaFrame::Unknown),
     }

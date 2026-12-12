@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -162,11 +161,11 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
 
     // Mask tags images[0] as base_image and appends mask
     let img = MediaAsset::from_data_url(&format!("data:image/png;base64,{PNG_B64}")).unwrap();
-    let style = MediaAsset::provider_ref(
+    let style = MediaAsset::from_provider_ref(
         "google",
         "https://generativelanguage.googleapis.com/v1beta/files/style",
-        "image/jpeg",
-    );
+    )
+    .media_type("image/jpeg");
     client
         .image()
         .start(
@@ -439,7 +438,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     let uri_res = c_poll.image().result(&model, "v1_img_1").await.unwrap();
     assert_eq!(uri_res.images.len(), 2);
     assert_eq!(
-        c_poll.bytes(&uri_res.images[0]).await.unwrap(),
+        c_poll.media().bytes(&uri_res.images[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     assert_eq!(

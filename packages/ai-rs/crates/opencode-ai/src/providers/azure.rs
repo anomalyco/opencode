@@ -90,7 +90,10 @@ impl AzureBuilder {
 
     /// Set an explicit Azure API key (otherwise reads `AZURE_OPENAI_API_KEY` on each request).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -144,10 +147,12 @@ impl AzureBuilder {
             (Some(u), _) => u.trim_end_matches('/').to_owned(),
             (None, Some(r)) => format!("https://{r}.openai.azure.com/openai"),
             (None, None) => {
-                return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                    provider: "azure".into(),
-                    message: "Azure requires resourceName or baseURL".into(),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::ProviderConfiguration {
+                        provider: "azure".into(),
+                    },
+                    "Azure requires resourceName or baseURL",
+                ));
             }
         };
 
@@ -289,17 +294,9 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
     AuthSource::custom(move |request, override_key| {
         request.headers.remove("authorization");
         let raw = if let Some(key) = override_key {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
-            }
-            v.to_owned()
+            crate::provider::validate_explicit_key("azure", key)?.to_owned()
         } else if let Some(key) = &configured {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
-            }
-            v.to_owned()
+            crate::provider::validate_explicit_key("azure", key)?.to_owned()
         } else {
             std::env::var("AZURE_OPENAI_API_KEY")
                 .ok()
@@ -316,10 +313,6 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
 }
 
 fn missing_azure_key(message: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: Some("missing_azure_api_key".into()),
-    })
+    AiError::new(AiErrorReason::Authentication, message.into())
+        .with_code(Some("missing_azure_api_key".into()))
 }

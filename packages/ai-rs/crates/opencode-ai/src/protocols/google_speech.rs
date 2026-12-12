@@ -25,7 +25,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 
 const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
-/// Typed provider-native `generationConfig` options for Google Speech; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleSpeechOptions {
     /// Sampling temperature controlling randomness.
@@ -131,7 +131,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if request.format.as_deref() == Some("pcm")
+        if request.format.as_ref().map(|f| f.as_str()) == Some("pcm")
             && mode == MediaMode::Generate
             && is_gemini_38_tts(request.model.id())
         {
@@ -145,7 +145,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
                 ),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && format != "pcm"
         {
             return Err(AiError::unsupported_for(
@@ -206,7 +206,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
     ) -> SpeechEventStream {
         let route_id = request.model.api().name().to_owned();
         let route_name = self.name();
-        let requested_format = request.format.clone();
+        let requested_format = request.format.as_ref().map(|f| f.as_str().to_owned());
 
         enum InputPhase {
             Sse(SseStream<crate::transport::TimedBodyStream>),

@@ -21,7 +21,7 @@ use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/listen";
 
-/// Typed provider-native options for Deepgram Transcription; unknown keys pass through as query params.
+/// Typed provider-native options for Deepgram Transcription. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeepgramTranscriptionOptions {
     /// Smart format.
@@ -243,7 +243,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
                     format!("Deepgram returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
 
             let channel = parsed.results.channels.first();
@@ -256,7 +256,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
                     "Deepgram returned no transcript",
                     Some(raw),
                 )
-                .with_http_if_missing(http));
+                .with_http_context(http));
             };
 
             let segments = parsed.results.utterances.map(|utterances| {

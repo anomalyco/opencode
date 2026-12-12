@@ -460,8 +460,8 @@ const invalid = ProviderShared.invalidRequest
 // =============================================================================
 // Anthropic accepts at most 4 explicit cache_control breakpoints per request,
 // across `tools`, `system`, and `messages`. Beyond the cap the API returns a
-// 400 — so the lowering layer counts emitted markers and silently drops any
-// that exceed it.
+// 400 — so the lowering layer counts emitted markers and drops (with a warning)
+// any that exceed it.
 const ANTHROPIC_BREAKPOINT_CAP = 4
 
 const cacheControl = (breakpoints: Cache.Breakpoints, cache: CacheHint | undefined) => {
@@ -517,11 +517,12 @@ const lowerToolChoice = (toolChoice: NonNullable<LLMRequest["toolChoice"]>) =>
 
 const scrubToolCallID = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, "_")
 
-const lowerToolCall = (part: ToolCallPart): AnthropicToolUseBlock => ({
+const lowerToolCall = (part: ToolCallPart, breakpoints: Cache.Breakpoints): AnthropicToolUseBlock => ({
   type: "tool_use",
   id: scrubToolCallID(part.id),
   name: part.name,
   input: part.input,
+  cache_control: cacheControl(breakpoints, part.cache),
 })
 
 const lowerServerToolCall = (part: ToolCallPart): AnthropicServerToolUseBlock => ({
@@ -847,7 +848,7 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
           continue
         }
         if (part.type === "tool-call") {
-          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part))
+          content.push(part.providerExecuted ? lowerServerToolCall(part) : lowerToolCall(part, breakpoints))
           continue
         }
         if (part.type === "tool-result" && part.providerExecuted) {
@@ -1571,6 +1572,8 @@ function requiredBetaHeaders(
 const path = (input: EndpointInput<AnthropicMessagesBody>) =>
   input.request.model.provider === "anthropic" ? `${PATH}?beta=true` : PATH
 
+const VERSION_HEADER = () => ({ "anthropic-version": "2023-06-01" })
+
 /** The Anthropic Messages API, which any host binds with its own base URL and auth. */
 export const api = Api.http({
   name: "messages",
@@ -1578,8 +1581,25 @@ export const api = Api.http({
   protocol,
   path,
   transport: transport<AnthropicMessagesBody>(),
-  headers: () => ({ "anthropic-version": "2023-06-01" }),
+  headers: VERSION_HEADER,
   capabilities: { cache: { explicit: true } },
 })
+
+/** Anthropic Messages over plain HTTP+SSE (without Anthropic's beta-header transport), for compatible hosts. */
+export const compatibleApi = <Body = AnthropicMessagesBody, Event = AnthropicEvent, State = ParserState>(
+  options: {
+    readonly protocol?: Protocol<Body, string, Event, State>
+    readonly headers?: (() => Record<string, string>) | undefined
+  } = {},
+) =>
+  Api.http({
+    name: "messages",
+    kind: "language",
+    protocol: (options.protocol ?? protocol) as Protocol<Body, string, Event, State>,
+    path: PATH,
+    framing,
+    headers: "headers" in options ? options.headers : VERSION_HEADER,
+    capabilities: { cache: { explicit: true } },
+  })
 
 export * as AnthropicMessages from "./anthropic-messages.js"

@@ -149,18 +149,27 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
 #[tokio::test]
 async fn compaction_part_serialization_representation_and_fold_isolation() {
     let encrypted = CompactionPart::encrypted("openai", Some("cmp_1".into()), "opaque");
-    assert!(encrypted.has_valid_representation());
+    assert_eq!(encrypted.encrypted_data(), Some("opaque"));
     let summary = CompactionPart::summary("anthropic", None, Some("sum".into()));
-    assert!(summary.has_valid_representation());
-    let invalid = CompactionPart {
-        provider: Some("openai".into()),
-        id: None,
-        text: None,
-        summary: Some("both".into()),
-        encrypted: Some("both".into()),
-        native: None,
-    };
-    assert!(!invalid.has_valid_representation());
+    assert_eq!(summary.summary_text(), Some(Some("sum")));
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "openai",
+            "summary": "both",
+            "encrypted": "both"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<CompactionPart>(json!({
+            "provider": "anthropic"
+        }))
+        .is_err()
+    );
+    let failed_summary = CompactionPart::summary("anthropic", None, None);
+    let roundtrip: CompactionPart =
+        serde_json::from_value(serde_json::to_value(&failed_summary).unwrap()).unwrap();
+    assert_eq!(roundtrip, failed_summary);
 
     let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
         Ok(StreamEvent::Compaction(encrypted.clone())),
@@ -177,7 +186,7 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
     assert_eq!(res.message.content.len(), 1);
     assert!(matches!(
         &res.message.content[0],
-        AssistantContentPart::Compaction(c) if c.encrypted.as_deref() == Some("opaque")
+        AssistantContentPart::Compaction(c) if c.encrypted_data() == Some("opaque")
     ));
 
     // CompactionResponse serializes `replacement` without a `messages` alias.
@@ -290,7 +299,7 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .unwrap();
     match &res.message.content[0] {
         AssistantContentPart::Compaction(cp) => {
-            assert_eq!(cp.encrypted.as_deref(), Some("enc_1"));
+            assert_eq!(cp.encrypted_data(), Some("enc_1"));
             assert!(cp.id.as_deref().is_some_and(|id| id.starts_with("cmp_")));
         }
         other => panic!("expected compaction, got {other:?}"),
@@ -611,14 +620,9 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
             .await
             .unwrap_err();
         assert!(
-            matches!(
-                err.reason(),
-                AiErrorReason::InvalidOutput {
-                    http: Some(h),
-                    body: Some(_),
-                    ..
-                } if h.status == 200
-            ),
+            matches!(err.reason(), AiErrorReason::InvalidOutput { .. })
+                && err.status() == Some(200)
+                && err.body().is_some(),
             "expected InvalidOutput with HTTP context for {payload}, got {err:?}"
         );
     }
@@ -717,7 +721,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
     let res = client.compact_checkpoint(req).await.unwrap();
     assert_eq!(res.response_id, "resp_1");
     assert_eq!(res.checkpoint.id.as_deref(), Some("cmp_1"));
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert_eq!(
         res.usage.as_ref().and_then(|u| u.cache_read_input_tokens),
         Some(40)
@@ -769,7 +773,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .compact_checkpoint(Request::prompt(model.clone(), "hi"))
         .await
         .unwrap();
-    assert_eq!(res.checkpoint.encrypted.as_deref(), Some("opaque"));
+    assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
     assert!(res.checkpoint.id.is_some());
 
     // Rejects bad terminal states: clean EOF, incomplete, missing response ID, mismatched response ID,
@@ -1007,7 +1011,7 @@ fn message_phase_is_strict() {
     assert!(serde_json::from_str::<MessagePhase>("\"unknown\"").is_err());
 
     let _ = (
-        MediaPart::new(MediaAsset::url("https://example.com/a.png", "image/png")),
+        MediaPart::new(MediaAsset::from_url("https://example.com/a.png").media_type("image/png")),
         UserContentPart::Text(TextPart::new("x")),
         ToolResultPart::new("id", "name", ToolResultValue::text("ok")),
     );

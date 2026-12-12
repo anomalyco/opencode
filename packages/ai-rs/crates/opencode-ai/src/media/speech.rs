@@ -153,8 +153,8 @@ pub struct SpeechRequest {
     pub text: String,
     /// Provider-specific voice identifier.
     pub voice: Option<SpeechVoice>,
-    /// Requested output audio or data format.
-    pub format: Option<String>,
+    /// Target output audio format.
+    pub format: Option<crate::schema::options::SpeechFormat>,
     /// Playback speed multiplier.
     pub speed: Option<SpeechSpeed>,
     /// BCP-47 or provider language identifier.
@@ -197,8 +197,8 @@ impl SpeechRequest {
         self
     }
 
-    /// Set format.
-    pub fn format(mut self, format: impl Into<String>) -> Self {
+    /// Set the desired output audio format.
+    pub fn format(mut self, format: impl Into<crate::schema::options::SpeechFormat>) -> Self {
         self.format = Some(format.into());
         self
     }
@@ -257,7 +257,7 @@ pub struct SpeechResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -270,7 +270,7 @@ pub struct SpeechFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Provider-native options or metadata (unknown keys pass through unchanged).
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -338,6 +338,11 @@ impl SpeechEventStream {
         Self {
             inner: Box::pin(stream),
         }
+    }
+
+    /// Pull the next [`SpeechEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<SpeechEvent>> {
+        self.inner.next().await
     }
 
     /// Set collect response.
@@ -420,6 +425,7 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.speech.generate else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -449,6 +455,7 @@ impl<'a> SpeechClient<'a> {
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
+        #[cfg(feature = "testing")]
         if let Some(test) = self.client.test_backend() {
             let Some(handler) = &test.speech.stream else {
                 return Err(crate::testing::TestBackend::not_implemented(
@@ -516,8 +523,8 @@ impl<'a> SpeechClient<'a> {
 
         let http_ctx = response.http_context();
         let raw_stream = protocol.decode_stream(&resolved, mode, &meta, response);
-        let mapped = raw_stream
-            .map(move |item| item.map_err(|err| err.with_http_if_missing(http_ctx.clone())));
+        let mapped =
+            raw_stream.map(move |item| item.map_err(|err| err.with_http_context(http_ctx.clone())));
         Ok(SpeechEventStream::new(mapped))
     }
 }

@@ -1,4 +1,4 @@
-//! DigitalOcean Gradient AI inference provider (`digitalocean::provider()`).
+//! DigitalOcean Gradient AI inference provider ([`DigitalOcean`]).
 //!
 //! Serves DigitalOcean Chat Completions (`"chat-completions"` with explicit cache markers and
 //! affinity) as default and stateless Open Responses (`"responses"`) via `api: "responses"`.
@@ -29,10 +29,6 @@ impl LanguageProtocol for DigitalOceanChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        openai_chat::NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

@@ -38,7 +38,7 @@ pub struct PromptCacheOptions {
     pub ttl: Option<String>,
 }
 
-/// Typed native options for OpenAI `/decisions`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiDecisionOptions {
     /// Prompt cache key.
@@ -282,12 +282,14 @@ fn encode_input_part(request: &DecisionRequest, part: &DecisionPart) -> Result<V
         DecisionPart::Media { media, .. } => {
             let kind = media.kind();
             if kind != MediaKind::Image {
-                return Err(AiError::new(AiErrorReason::Unsupported {
-                    message: format!("{NAME} takes images only; got {} media", kind.as_str()),
-                    operation: "decision.media".into(),
-                    provider: Some(request.model.provider().to_owned()),
-                    route: Some(request.model.api().name().to_owned()),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Unsupported {
+                        operation: "decision.media".into(),
+                        provider: Some(request.model.provider().to_owned()),
+                        route: Some(request.model.api().name().to_owned()),
+                    },
+                    format!("{NAME} takes images only; got {} media", kind.as_str()),
+                ));
             }
             let reference = media_reference(media, None, &format!("{NAME} image input"))?;
             Ok(json!({ "type": "input_image", "image_url": reference }))
