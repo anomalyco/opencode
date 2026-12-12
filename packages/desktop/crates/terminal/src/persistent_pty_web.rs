@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
@@ -196,6 +197,7 @@ struct PageControl {
     lifecycle: PageLifecycle,
     generation: u64,
     active_ws: Option<(web_sys::WebSocket, Rc<RefCell<State>>)>,
+    active_fetch: Option<(String, Arc<AtomicBool>)>,
 }
 
 impl PageControl {
@@ -207,11 +209,25 @@ impl PageControl {
         self.active_ws = None;
     }
 
-    fn close_for_pagehide(&mut self) {
+    fn set_active_fetch(&mut self, tag: String, cancelled: Arc<AtomicBool>) {
+        self.active_fetch = Some((tag, cancelled));
+    }
+
+    fn clear_active_fetch(&mut self, tag: &str) {
+        if self.active_fetch.as_ref().is_some_and(|(active, _)| active == tag) {
+            self.active_fetch = None;
+        }
+    }
+
+    fn close_for_pagehide(&mut self) -> Option<String> {
         if let Some((ws, state)) = self.active_ws.take() {
             state.borrow_mut().phase.step(PageWsEvent::Suspended);
             close_ws_handle(&ws);
         }
+        self.active_fetch.take().map(|(tag, cancelled)| {
+            cancelled.store(true, Ordering::Release);
+            tag
+        })
     }
 
     fn is_stale(&self, generation: u64) -> bool {
@@ -233,11 +249,15 @@ impl PageLifecycleGuard {
             let control = Rc::clone(control);
             let wait = Arc::clone(wait);
             Closure::<dyn FnMut(web_sys::Event)>::new(move |_ev: web_sys::Event| {
-                let mut ctrl = control.borrow_mut();
-                ctrl.generation = ctrl.generation.wrapping_add(1);
-                ctrl.lifecycle.step(PageLifecycleEvent::PageHide);
-                ctrl.close_for_pagehide();
-                drop(ctrl);
+                let fetch_tag = {
+                    let mut ctrl = control.borrow_mut();
+                    ctrl.generation = ctrl.generation.wrapping_add(1);
+                    ctrl.lifecycle.step(PageLifecycleEvent::PageHide);
+                    ctrl.close_for_pagehide()
+                };
+                if let Some(tag) = fetch_tag {
+                    let _ = ureq_web::abort_tag(&tag);
+                }
                 wait.notify();
             })
         };
@@ -301,9 +321,36 @@ enum FetchOutcome {
     Shutdown,
 }
 
+/// RAII guard registering the active `"terminal-snapshot"` abort tag with [`PageControl`] and
+/// aborting any in-flight `ureq_web` fetch on early exit (`pagehide` / `Stale` or
+/// `WorkerCmd::Shutdown`) so stale requests never pin a finite JSPI fiber or HTTP connection.
+struct FetchAbortGuard {
+    tag: String,
+    cancelled: Arc<AtomicBool>,
+    control: Rc<RefCell<PageControl>>,
+    completed: bool,
+}
+
+impl FetchAbortGuard {
+    fn new(tag: String, cancelled: Arc<AtomicBool>, control: &Rc<RefCell<PageControl>>) -> Self {
+        control.borrow_mut().set_active_fetch(tag.clone(), Arc::clone(&cancelled));
+        Self { tag, cancelled, control: Rc::clone(control), completed: false }
+    }
+}
+
+impl Drop for FetchAbortGuard {
+    fn drop(&mut self) {
+        self.control.borrow_mut().clear_active_fetch(&self.tag);
+        if !self.completed {
+            self.cancelled.store(true, Ordering::Release);
+            let _ = ureq_web::abort_tag(&self.tag);
+        }
+    }
+}
+
 /// Fetches a fresh snapshot and one-use connect ticket stamped with `fetch_gen`, buffering
-/// incoming terminal commands and immediately discarding stale pre-suspension results if
-/// `pagehide`/`pageshow` advances `PageControl::generation`.
+/// incoming terminal commands and immediately aborting / discarding stale pre-suspension or
+/// shutdown requests via [`ureq_web::with_abort_tag`] and [`ureq_web::abort_tag`].
 #[allow(clippy::too_many_arguments)]
 async fn fetch_ticket(
     server: &Server,
@@ -316,13 +363,24 @@ async fn fetch_ticket(
     buffered: &mut BufferedCmds,
     wait: &Arc<SocketWait>,
 ) -> FetchOutcome {
+    let tag = format!("terminal-snapshot:{id}:{fetch_gen}");
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let mut abort_guard = FetchAbortGuard::new(tag.clone(), Arc::clone(&cancelled), control);
     let (tx, rx) = channel();
     let (srv, pty, read_id, read_wait) = (server.clone(), pty_id.to_owned(), id.to_owned(), Arc::clone(wait));
     let started = rune_core::task::spawn("terminal-snapshot", move || {
-        tx.send(fetch(&srv, &pty, &read_id, observer)).ok();
+        if cancelled.load(Ordering::Acquire) {
+            read_wait.notify();
+            return;
+        }
+        let (fetched, aborted) = ureq_web::with_abort_tag(&tag, || fetch(&srv, &pty, &read_id, observer));
+        if !aborted && !cancelled.load(Ordering::Acquire) {
+            tx.send(fetched).ok();
+        }
         read_wait.notify();
     });
     if started.is_err() {
+        abort_guard.completed = true;
         return FetchOutcome::Ready(Err(failed(Failure::Failed)));
     }
     loop {
@@ -337,9 +395,16 @@ async fn fetch_ticket(
                 if control.borrow().is_stale(fetch_gen) {
                     return FetchOutcome::Stale;
                 }
+                abort_guard.completed = true;
                 return FetchOutcome::Ready(fetched);
             }
-            Err(TryRecvError::Disconnected) => return FetchOutcome::Ready(Err(failed(Failure::Failed))),
+            Err(TryRecvError::Disconnected) => {
+                if control.borrow().is_stale(fetch_gen) {
+                    return FetchOutcome::Stale;
+                }
+                abort_guard.completed = true;
+                return FetchOutcome::Ready(Err(failed(Failure::Failed)));
+            }
             Err(TryRecvError::Empty) => wait.wait(None).await,
         }
     }

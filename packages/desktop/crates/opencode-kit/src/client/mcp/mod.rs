@@ -240,6 +240,11 @@ impl CallSink {
 
 pub(super) struct Shared {
     state: Mutex<InnerState>,
+    /// Page-local close bell rung on [`ClientMcp::close`] across every lifecycle phase
+    /// (offline, suspended, token fetch, connecting, open, backoff) so the `wasm32` worker
+    /// wakes immediately with zero polling timers.
+    #[cfg(target_arch = "wasm32")]
+    close_bell: u64,
 }
 
 pub(super) struct InnerState {
@@ -317,13 +322,20 @@ impl ClientMcp {
 
     /// Closes the WebSocket cleanly (`1000 Normal`) and stops reconnecting without blocking on slow dials.
     pub fn close(&mut self) {
-        let mut st = lock(&self.shared.state);
-        if let Conn::Open { out, .. } = std::mem::replace(&mut st.conn, Conn::Closed) {
+        let prev = {
+            let mut st = lock(&self.shared.state);
+            std::mem::replace(&mut st.conn, Conn::Closed)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Conn::Open { out, .. } = prev {
             // The shared reactor may be asleep on the poller; it sees `Closed` once woken.
-            #[cfg(not(target_arch = "wasm32"))]
             out.wake.notify();
-            #[cfg(target_arch = "wasm32")]
-            web::ring(out.bell);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = prev;
+            // Wake the page worker across every lifecycle phase after releasing `shared.state`.
+            web::ring_close(self.shared.close_bell);
         }
     }
 }
@@ -379,6 +391,8 @@ impl Server {
     fn connect_client_mcp_sink(&self, options: ClientMcpOptions, calls: CallSink, waker: Waker) -> ClientMcp {
         let shared = Arc::new(Shared {
             state: Mutex::new(InnerState { conn: Conn::Dialing, tools: Arc::clone(&options.tools), tools_gen: 0 }),
+            #[cfg(target_arch = "wasm32")]
+            close_bell: web::alloc_close_bell(),
         });
         let worker_shared = shared.clone();
         let server = self.clone();

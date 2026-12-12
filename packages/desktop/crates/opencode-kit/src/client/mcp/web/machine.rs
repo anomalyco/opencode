@@ -70,6 +70,10 @@ pub(super) struct BackoffConfig {
 pub(super) enum State {
     /// Browser reported `offline` (non-loopback server): parked with zero reconnect churn.
     Offline,
+    /// Page entered `pagehide` (bfcache/unload) or `freeze`: active WebSocket and token fetch
+    /// were synchronously closed/aborted and the worker is parked with zero timers until
+    /// `pageshow` or `resume`.
+    Suspended,
     /// Ready to start a fresh dial immediately (initial online state, after backoff, or recovery).
     DialReady { delay: Duration },
     /// Fetching a one-use ticket via `POST /api/experimental/client-mcp/token`.
@@ -94,6 +98,10 @@ pub(super) enum Event {
     WentOffline,
     CameOnline,
     BecameVisible { online: bool, idle_past_threshold: bool },
+    PageHide,
+    PageShow { persisted: bool, online: bool },
+    Freeze,
+    Resume { online: bool },
     SleepDetected,
     Shutdown,
 }
@@ -101,14 +109,41 @@ pub(super) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Effect {
     None,
-    /// Abort any active token fetch and wake any active socket, backoff, or offline wait.
+    /// Abort any active token fetch and wake any active socket, backoff, or parked wait.
     Interrupt,
+    /// Synchronously close any active `WebSocket`, abort any active token fetch, and wake
+    /// the worker so `pagehide`/`freeze` unblocks browser bfcache before event dispatch ends.
+    Suspend,
 }
 
 pub(super) fn step(state: &mut State, event: Event, cfg: BackoffConfig) -> Effect {
     let (next, effect) = match (*state, event) {
         (State::Closed, _) => (State::Closed, Effect::None),
-        (_, Event::Shutdown) => (State::Closed, Effect::Interrupt),
+        (_, Event::Shutdown) => (State::Closed, Effect::Suspend),
+        (State::Suspended, Event::PageHide | Event::Freeze) => (State::Suspended, Effect::None),
+        (_, Event::PageHide | Event::Freeze) => (State::Suspended, Effect::Suspend),
+        (State::Suspended, Event::PageShow { online: true, .. } | Event::Resume { online: true }) => {
+            (State::DialReady { delay: cfg.reconnect_min }, Effect::Interrupt)
+        }
+        (State::Suspended, Event::PageShow { online: false, .. } | Event::Resume { online: false }) => {
+            (State::Offline, Effect::Interrupt)
+        }
+        // Stay parked while in bfcache / Page Lifecycle freeze; ignore network/visibility churn.
+        (State::Suspended, _) => (State::Suspended, Effect::None),
+        // Ignore initial non-persisted `pageshow` when not suspended so fresh dials keep going.
+        (other, Event::PageShow { persisted: false, .. }) => (other, Effect::None),
+        (State::Offline, Event::PageShow { persisted: true, online: false } | Event::Resume { online: false }) => {
+            (State::Offline, Effect::None)
+        }
+        (_, Event::PageShow { persisted: true, online: false } | Event::Resume { online: false }) => {
+            (State::Offline, Effect::Interrupt)
+        }
+        // Recover only out of parked/backoff states so a `resume` + `pageshow(persisted: true)`
+        // pair is idempotent and never interrupts a fresh dial already in progress.
+        (
+            State::Offline | State::Backoff { .. },
+            Event::PageShow { persisted: true, online: true } | Event::Resume { online: true },
+        ) => (State::DialReady { delay: cfg.reconnect_min }, Effect::Interrupt),
         (State::DialReady { delay }, Event::BeginTokenFetch) => (State::FetchingToken { delay }, Effect::None),
         (State::FetchingToken { delay }, Event::TokenFetched) => (State::Serving { delay, initialized: false }, Effect::None),
         (State::FetchingToken { delay }, Event::TokenUnsupported) => {

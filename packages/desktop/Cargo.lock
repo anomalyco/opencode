@@ -6443,6 +6443,7 @@ dependencies = [
  "sha2",
  "tungstenite",
  "ureq",
+ "ureq-web",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

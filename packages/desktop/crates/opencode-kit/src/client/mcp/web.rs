@@ -34,10 +34,6 @@ use crate::client::{Server, encode_component};
 /// fetch never hangs the worker indefinitely.
 const TOKEN_FETCH_TIMEOUT_MS: u64 = 10_000;
 
-/// Interval for noticing `ClientMcp::close()` during non-`Open` phases (token fetch, connecting,
-/// backoff, offline), where `Outbox`'s bell is not yet registered.
-const CLOSE_POLL_MS: i32 = 500;
-
 /// Cancels a pending `setTimeout` when dropped early.
 struct ClearTimeout(Option<i32>);
 
@@ -45,20 +41,6 @@ impl Drop for ClearTimeout {
     fn drop(&mut self) {
         if let (Some(window), Some(handle)) = (web_sys::window(), self.0) {
             window.clear_timeout_with_handle(handle);
-        }
-    }
-}
-
-/// Cancels a pending `setInterval` before dropping its JS closure.
-struct ClearInterval {
-    handle: Option<i32>,
-    _cb: Option<Closure<dyn FnMut()>>,
-}
-
-impl Drop for ClearInterval {
-    fn drop(&mut self) {
-        if let (Some(window), Some(handle)) = (web_sys::window(), self.handle) {
-            window.clear_interval_with_handle(handle);
         }
     }
 }
@@ -71,6 +53,7 @@ struct McpControl {
     /// return so healthy active sockets are not disrupted after long background intervals.
     last_activity: ClockSample,
     active_abort: Option<web_sys::AbortController>,
+    active_ws: Option<web_sys::WebSocket>,
     wake: Option<js_sys::Function>,
     socket_events: Option<Weak<RefCell<Events>>>,
 }
@@ -86,44 +69,57 @@ impl McpControl {
             state,
             last_activity: now,
             active_abort: None,
+            active_ws: None,
             wake: None,
             socket_events: None,
         }))
     }
 }
 
-fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool {
-    loopback || window.navigator().on_line()
-}
+fn is_window_online(window: &web_sys::Window, loopback: bool) -> bool { loopback || window.navigator().on_line() }
+fn lifecycle_state(control: &Rc<RefCell<McpControl>>) -> State { control.borrow().state }
+fn socket_state(events: &Rc<RefCell<Events>>) -> SocketState { events.borrow().state }
+fn is_closed(shared: &Shared) -> bool { lock(&shared.state).conn.closed() }
 
-fn lifecycle_state(control: &Rc<RefCell<McpControl>>) -> State {
-    control.borrow().state
-}
-
-fn socket_state(events: &Rc<RefCell<Events>>) -> SocketState {
-    events.borrow().state
-}
-
-fn is_closed(shared: &Shared) -> bool {
-    lock(&shared.state).conn.closed()
+fn close_ws_handle(ws: &web_sys::WebSocket) {
+    ws.set_onopen(None);
+    ws.set_onclose(None);
+    ws.set_onerror(None);
+    ws.set_onmessage(None);
+    if matches!(ws.ready_state(), web_sys::WebSocket::CONNECTING | web_sys::WebSocket::OPEN)
+        && ws.close_with_code(1000).is_err()
+    {
+        ws.close().ok();
+    }
 }
 
 fn apply_event(control: &Rc<RefCell<McpControl>>, event: Event) {
-    let (abort, wake, socket_events) = {
+    let (ws, abort, wake, socket_events) = {
         let mut ctrl = control.borrow_mut();
         let cfg = ctrl.cfg;
-        if matches!(event, Event::CameOnline | Event::BeginTokenFetch | Event::SocketInitialized) {
+        if matches!(
+            event,
+            Event::CameOnline
+                | Event::PageShow { online: true, .. }
+                | Event::Resume { online: true }
+                | Event::BeginTokenFetch
+                | Event::SocketInitialized
+        ) {
             ctrl.last_activity = ClockSample::now();
         }
         match step(&mut ctrl.state, event, cfg) {
-            Effect::None => (None, None, None),
-            Effect::Interrupt => (
+            Effect::None => (None, None, None, None),
+            fx @ (Effect::Interrupt | Effect::Suspend) => (
+                if fx == Effect::Suspend { ctrl.active_ws.take() } else { None },
                 ctrl.active_abort.take(),
                 ctrl.wake.take(),
                 ctrl.socket_events.as_ref().and_then(Weak::upgrade),
             ),
         }
     };
+    if let Some(ws) = ws {
+        close_ws_handle(&ws);
+    }
     if let Some(abort) = abort {
         abort.abort();
     }
@@ -138,57 +134,69 @@ fn apply_event(control: &Rc<RefCell<McpControl>>, event: Event) {
     }
 }
 
-/// RAII listener guard attaching `online`, `offline`, and `visibilitychange` events and removing
-/// them cleanly when the worker task exits.
+type ListenerEntry = (&'static str, Closure<dyn FnMut()>);
+
+fn bind_listener(target: &web_sys::EventTarget, name: &'static str, cb: impl FnMut() + 'static) -> ListenerEntry {
+    let closure = Closure::<dyn FnMut()>::new(cb);
+    target.add_event_listener_with_callback(name, closure.as_ref().unchecked_ref()).ok();
+    (name, closure)
+}
+
+/// RAII listener guard attaching `online`, `offline`, `pagehide`, `pageshow`,
+/// `visibilitychange`, `freeze`, and `resume` events and removing all cleanly on drop.
 struct PageListeners {
     window: web_sys::Window,
-    on_online: Closure<dyn FnMut()>,
-    on_offline: Closure<dyn FnMut()>,
-    doc: Option<(web_sys::Document, Closure<dyn FnMut()>)>,
+    win_listeners: [ListenerEntry; 3],
+    on_pageshow: Closure<dyn FnMut(web_sys::PageTransitionEvent)>,
+    doc: Option<(web_sys::Document, [ListenerEntry; 3])>,
 }
 
 impl PageListeners {
     fn attach(control: &Rc<RefCell<McpControl>>) -> Option<Self> {
         let window = web_sys::window()?;
         let loopback = control.borrow().loopback;
-        let on_online = {
-            let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || apply_event(&c, Event::CameOnline))
-        };
-        let on_offline = {
-            let c = Rc::clone(control);
-            Closure::<dyn FnMut()>::new(move || {
-                if !loopback {
-                    apply_event(&c, Event::WentOffline);
-                }
-            })
-        };
-        window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref()).ok();
-        window.add_event_listener_with_callback("offline", on_offline.as_ref().unchecked_ref()).ok();
-
-        let doc = window.document().map(|document| {
-            let (c, win, d) = (Rc::clone(control), window.clone(), document.clone());
-            let on_visibility = Closure::<dyn FnMut()>::new(move || {
-                if d.hidden() {
-                    return;
-                }
-                let last_activity = c.borrow().last_activity;
-                let idle_past_threshold = ClockSample::now().elapsed_ms_since(last_activity) >= RESUME_IDLE_MS;
-                apply_event(&c, Event::BecameVisible { online: is_window_online(&win, loopback), idle_past_threshold });
-            });
-            document.add_event_listener_with_callback("visibilitychange", on_visibility.as_ref().unchecked_ref()).ok();
-            (document, on_visibility)
+        let (c1, c2, c3) = (Rc::clone(control), Rc::clone(control), Rc::clone(control));
+        let win_listeners = [
+            bind_listener(&window, "online", move || apply_event(&c1, Event::CameOnline)),
+            bind_listener(&window, "offline", move || if !loopback { apply_event(&c2, Event::WentOffline); }),
+            bind_listener(&window, "pagehide", move || apply_event(&c3, Event::PageHide)),
+        ];
+        let (c, win) = (Rc::clone(control), window.clone());
+        let on_pageshow = Closure::<dyn FnMut(web_sys::PageTransitionEvent)>::new(move |ev: web_sys::PageTransitionEvent| {
+            apply_event(&c, Event::PageShow { persisted: ev.persisted(), online: is_window_online(&win, loopback) });
         });
-        Some(Self { window, on_online, on_offline, doc })
+        window.add_event_listener_with_callback("pageshow", on_pageshow.as_ref().unchecked_ref()).ok();
+        let doc = window.document().map(|document| {
+            let (c1, win1, d1) = (Rc::clone(control), window.clone(), document.clone());
+            let (c2, c3, win3) = (Rc::clone(control), Rc::clone(control), window.clone());
+            let listeners = [
+                bind_listener(&document, "visibilitychange", move || {
+                    if d1.hidden() { return; }
+                    let last = c1.borrow().last_activity;
+                    let idle_past_threshold = ClockSample::now().elapsed_ms_since(last) >= RESUME_IDLE_MS;
+                    apply_event(&c1, Event::BecameVisible { online: is_window_online(&win1, loopback), idle_past_threshold });
+                }),
+                bind_listener(&document, "freeze", move || apply_event(&c2, Event::Freeze)),
+                bind_listener(&document, "resume", move || {
+                    apply_event(&c3, Event::Resume { online: is_window_online(&win3, loopback) });
+                }),
+            ];
+            (document, listeners)
+        });
+        Some(Self { window, win_listeners, on_pageshow, doc })
     }
 }
 
 impl Drop for PageListeners {
     fn drop(&mut self) {
-        self.window.remove_event_listener_with_callback("online", self.on_online.as_ref().unchecked_ref()).ok();
-        self.window.remove_event_listener_with_callback("offline", self.on_offline.as_ref().unchecked_ref()).ok();
-        if let Some((document, on_visibility)) = &self.doc {
-            document.remove_event_listener_with_callback("visibilitychange", on_visibility.as_ref().unchecked_ref()).ok();
+        for (name, cb) in &self.win_listeners {
+            self.window.remove_event_listener_with_callback(name, cb.as_ref().unchecked_ref()).ok();
+        }
+        self.window.remove_event_listener_with_callback("pageshow", self.on_pageshow.as_ref().unchecked_ref()).ok();
+        if let Some((document, listeners)) = &self.doc {
+            for (name, cb) in listeners {
+                document.remove_event_listener_with_callback(name, cb.as_ref().unchecked_ref()).ok();
+            }
         }
     }
 }
@@ -225,10 +233,17 @@ fn dispatch(events: &Rc<RefCell<Events>>, event: SocketEvent) {
 }
 
 thread_local! {
-    /// Each open socket's events, by its outbox's bell: a reply, a changed tool list or a close
-    /// from the app wakes the task, which otherwise sleeps until the socket hands it something.
+    /// Each open socket's events, by its outbox's bell: a reply or a changed tool list from the
+    /// app wakes the task, which otherwise sleeps until the socket hands it something.
     static BELLS: RefCell<rune_core::HashMap<u64, Weak<RefCell<Events>>>> = RefCell::default();
+    /// Each live worker's lifecycle control handle, by `Shared::close_bell`: `ClientMcp::close()`
+    /// wakes the worker immediately across every phase with zero polling timers.
+    static CLOSE_BELLS: RefCell<rune_core::HashMap<u64, Weak<RefCell<McpControl>>>> = RefCell::default();
     static NEXT_BELL: Cell<u64> = const { Cell::new(0) };
+}
+
+pub(super) fn alloc_close_bell() -> u64 {
+    NEXT_BELL.with(|n| n.replace(n.get().wrapping_add(1)))
 }
 
 /// Wakes the task serving the socket behind `bell`, if it's waiting.
@@ -238,6 +253,25 @@ pub(super) fn ring(bell: u64) {
     if let Some(wake) = wake {
         wake.call0(&JsValue::NULL).ok();
     }
+}
+
+/// Notifies the worker registered under `bell` that `ClientMcp::close()` was called.
+pub(super) fn ring_close(bell: u64) {
+    let Some(control) = CLOSE_BELLS.with(|b| b.borrow().get(&bell).and_then(Weak::upgrade)) else { return };
+    apply_event(&control, Event::Shutdown);
+}
+
+struct CloseBellGuard(u64);
+
+impl CloseBellGuard {
+    fn register(bell: u64, control: &Rc<RefCell<McpControl>>) -> Self {
+        CLOSE_BELLS.with(|b| b.borrow_mut().insert(bell, Rc::downgrade(control)));
+        Self(bell)
+    }
+}
+
+impl Drop for CloseBellGuard {
+    fn drop(&mut self) { CLOSE_BELLS.with(|b| b.borrow_mut().remove(&self.0)); }
 }
 
 /// RAII guard owning one browser `WebSocket`, its bell registration, and its DOM event closures.
@@ -279,9 +313,13 @@ impl WsGuard {
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         ws.set_onerror(Some(on_close.as_ref().unchecked_ref()));
         ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        let bell = NEXT_BELL.with(|n| n.replace(n.get() + 1));
+        let bell = NEXT_BELL.with(|n| n.replace(n.get().wrapping_add(1)));
         BELLS.with(|b| b.borrow_mut().insert(bell, Rc::downgrade(events)));
-        control.borrow_mut().socket_events = Some(Rc::downgrade(events));
+        {
+            let mut ctrl = control.borrow_mut();
+            ctrl.socket_events = Some(Rc::downgrade(events));
+            ctrl.active_ws = Some(ws.clone());
+        }
         Some(Self {
             ws,
             bell,
@@ -296,16 +334,12 @@ impl WsGuard {
 impl Drop for WsGuard {
     fn drop(&mut self) {
         BELLS.with(|b| b.borrow_mut().remove(&self.bell));
-        self.control.borrow_mut().socket_events = None;
-        self.ws.set_onopen(None);
-        self.ws.set_onclose(None);
-        self.ws.set_onerror(None);
-        self.ws.set_onmessage(None);
-        if matches!(self.ws.ready_state(), web_sys::WebSocket::CONNECTING | web_sys::WebSocket::OPEN)
-            && self.ws.close_with_code(1000).is_err()
         {
-            self.ws.close().ok();
+            let mut ctrl = self.control.borrow_mut();
+            ctrl.socket_events = None;
+            ctrl.active_ws = None;
         }
+        close_ws_handle(&self.ws);
     }
 }
 
@@ -333,29 +367,23 @@ impl Drop for FetchAbortGuard {
     }
 }
 
-enum Ticket {
-    Got(String),
-    Unsupported,
-    Failed,
-    Interrupted,
-    Shutdown,
-}
-
-enum StepOutcome {
-    Done,
-    Interrupted,
-    Shutdown,
-}
+enum Ticket { Unsupported, Failed, Interrupted, Shutdown }
+enum StepOutcome { Done, Interrupted, Shutdown }
 
 /// Dials, serves and redials with backoff until the handle closes or the app stops taking calls.
 pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
     wasm_bindgen_futures::spawn_local(async move {
+        if is_closed(&shared) {
+            waker();
+            return;
+        }
         let cfg = BackoffConfig {
             reconnect_min: options.reconnect_min,
             reconnect_max: options.reconnect_max,
             unsupported_retry: options.unsupported_retry,
         };
         let control = McpControl::new(cfg, crate::client::http::loopback(&server.base));
+        let _close_bell = CloseBellGuard::register(shared.close_bell, &control);
         let _listeners = PageListeners::attach(&control);
 
         loop {
@@ -368,8 +396,8 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                     waker();
                     return;
                 }
-                State::Offline => {
-                    if !wait_offline(&control, &shared, &waker).await {
+                State::Offline | State::Suspended => {
+                    if !wait_parked(&control, &shared, &waker).await {
                         apply_event(&control, Event::Shutdown);
                     }
                 }
@@ -380,8 +408,8 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                     }
                     apply_event(&control, Event::BeginTokenFetch);
                 }
-                State::FetchingToken { .. } => match ticket(&server, &options, &control, &shared).await {
-                    Ticket::Got(tok) => {
+                State::FetchingToken { .. } => match fetch_ticket(&server, &options, &control, &shared).await {
+                    Ok(tok) => {
                         apply_event(&control, Event::TokenFetched);
                         if matches!(lifecycle_state(&control), State::Serving { .. }) {
                             let url = format!(
@@ -396,10 +424,10 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                             }
                         }
                     }
-                    Ticket::Unsupported => apply_event(&control, Event::TokenUnsupported),
-                    Ticket::Failed => apply_event(&control, Event::TokenFailed),
-                    Ticket::Interrupted => {}
-                    Ticket::Shutdown => apply_event(&control, Event::Shutdown),
+                    Err(Ticket::Unsupported) => apply_event(&control, Event::TokenUnsupported),
+                    Err(Ticket::Failed) => apply_event(&control, Event::TokenFailed),
+                    Err(Ticket::Interrupted) => {}
+                    Err(Ticket::Shutdown) => apply_event(&control, Event::Shutdown),
                 },
                 State::Serving { .. } => apply_event(&control, Event::SocketEnded),
                 State::Backoff { wait, unsupported, .. } => match wait_backoff(&control, &shared, wait, unsupported, &waker).await {
@@ -423,16 +451,16 @@ async fn serve(
     shared: &Shared,
     control: &Rc<RefCell<McpControl>>,
 ) -> StepOutcome {
+    if let Some(exit) = check_serving(shared, control) {
+        return exit;
+    }
     let events = Rc::new(RefCell::new(Events::default()));
     let Some(guard) = WsGuard::open(url, &events, control) else { return StepOutcome::Done };
     let dialed = ClockSample::now();
     let connect_ms = super::CONNECT_TIMEOUT.as_millis().min(u64::MAX as u128) as u64;
     loop {
-        if is_closed(shared) {
-            return StepOutcome::Shutdown;
-        }
-        if !matches!(lifecycle_state(control), State::Serving { .. }) {
-            return StepOutcome::Interrupted;
+        if let Some(exit) = check_serving(shared, control) {
+            return exit;
         }
         match socket_state(&events) {
             SocketState::Open | SocketState::Closed => break,
@@ -442,7 +470,7 @@ async fn serve(
                 if elapsed >= connect_ms {
                     return StepOutcome::Done;
                 }
-                wait(&events, Some((connect_ms - elapsed).min(CLOSE_POLL_MS as u64) as i32)).await;
+                wait(&events, Some((connect_ms - elapsed).min(i32::MAX as u64) as i32)).await;
             }
         }
     }
@@ -455,11 +483,8 @@ async fn serve(
     }
     let mut in_flight = 0usize;
     loop {
-        if is_closed(shared) {
-            return StepOutcome::Shutdown;
-        }
-        if !matches!(lifecycle_state(control), State::Serving { .. }) {
-            return StepOutcome::Interrupted;
+        if let Some(exit) = check_serving(shared, control) {
+            return exit;
         }
         while let Ok(reply) = out_rx.try_recv() {
             if guard.ws.send_with_str(&outbound_message(reply, &mut in_flight).to_string()).is_err() {
@@ -500,43 +525,64 @@ async fn serve(
     }
 }
 
-/// Until the socket, outbox, or lifecycle interrupt wakes the task, or `ms` passes.
-async fn wait(events: &Rc<RefCell<Events>>, ms: Option<i32>) {
-    if !events.borrow().frames.is_empty() {
-        return;
+fn check_serving(shared: &Shared, control: &Rc<RefCell<McpControl>>) -> Option<StepOutcome> {
+    if is_closed(shared) {
+        Some(StepOutcome::Shutdown)
+    } else if !matches!(lifecycle_state(control), State::Serving { .. }) {
+        Some(StepOutcome::Interrupted)
+    } else {
+        None
     }
+}
+
+async fn wait_slot(ms: Option<i32>, store: impl FnOnce(js_sys::Function), clear_wake: impl FnOnce()) {
     let mut handle = None;
+    let mut store = Some(store);
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         if let (Some(window), Some(ms)) = (web_sys::window(), ms) {
             handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok();
         }
         if ms.is_some() && handle.is_none() {
             resolve.call0(&JsValue::NULL).ok();
-        } else {
-            events.borrow_mut().wake = Some(resolve);
+        } else if let Some(store) = store.take() {
+            store(resolve);
         }
     });
     let clear = ClearTimeout(handle);
     JsFuture::from(promise).await.ok();
-    events.borrow_mut().wake = None;
+    clear_wake();
     drop(clear);
 }
 
-/// Parks while `Offline`, waking immediately on `online`/`visibilitychange` or noticing close.
-async fn wait_offline(control: &Rc<RefCell<McpControl>>, shared: &Shared, waker: &Waker) -> bool {
+/// Until the socket, outbox, or lifecycle interrupt wakes the task, or `ms` passes.
+async fn wait(events: &Rc<RefCell<Events>>, ms: Option<i32>) {
+    if !events.borrow().frames.is_empty() {
+        return;
+    }
+    wait_slot(ms, |r| events.borrow_mut().wake = Some(r), || events.borrow_mut().wake = None).await;
+}
+
+async fn wait_control(control: &Rc<RefCell<McpControl>>, ms: Option<i32>) {
+    wait_slot(ms, |r| control.borrow_mut().wake = Some(r), || control.borrow_mut().wake = None).await;
+}
+
+/// Parks with zero timers while `Offline` or `Suspended`, waking immediately on lifecycle resume
+/// (`online`/`pageshow`/`resume`/`visibilitychange`) or `ClientMcp::close()`.
+async fn wait_parked(control: &Rc<RefCell<McpControl>>, shared: &Shared, waker: &Waker) -> bool {
     if !transition(shared, |_| Some(Conn::Waiting { unsupported: false }), waker) {
         return false;
     }
-    while matches!(lifecycle_state(control), State::Offline) {
+    while matches!(lifecycle_state(control), State::Offline | State::Suspended) {
         if is_closed(shared) {
             return false;
         }
-        wait_control_or_timeout(control, CLOSE_POLL_MS).await;
+        wait_control(control, None).await;
     }
     !is_closed(shared)
 }
 
-/// Waits out `delay` before the next dial; wakes immediately on `online`/`visibilitychange`.
+/// Waits out `delay` with one bounded timer before the next dial; wakes immediately on
+/// `online`/`visibilitychange`/`pagehide`/`freeze` or `ClientMcp::close()`.
 async fn wait_backoff(
     control: &Rc<RefCell<McpControl>>,
     shared: &Shared,
@@ -560,24 +606,8 @@ async fn wait_backoff(
         if elapsed >= total_ms {
             return StepOutcome::Done;
         }
-        wait_control_or_timeout(control, (total_ms - elapsed).min(CLOSE_POLL_MS as u64) as i32).await;
+        wait_control(control, Some((total_ms - elapsed).min(i32::MAX as u64) as i32)).await;
     }
-}
-
-async fn wait_control_or_timeout(control: &Rc<RefCell<McpControl>>, ms: i32) {
-    let mut handle = None;
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        handle = web_sys::window().and_then(|w| w.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok());
-        if handle.is_none() {
-            resolve.call0(&JsValue::NULL).ok();
-        } else {
-            control.borrow_mut().wake = Some(resolve);
-        }
-    });
-    let clear = ClearTimeout(handle);
-    JsFuture::from(promise).await.ok();
-    control.borrow_mut().wake = None;
-    drop(clear);
 }
 
 /// Marks `promise` handled in the JS engine (CSP-safe, zero leaked closures) so aborting an
@@ -614,23 +644,14 @@ fn remaining_fetch_ms(
     Ok(remaining_ms)
 }
 
-/// Awaits one fetch or body-read promise within `TOKEN_FETCH_TIMEOUT_MS`, aborting the
-/// `AbortController` on timeout, lifecycle interrupt (`offline`/`online`/`visibilitychange`),
-/// or handle shutdown (checked every `CLOSE_POLL_MS`).
-async fn await_abortable(
-    promise: js_sys::Promise,
-    started: ClockSample,
-    guard: &FetchAbortGuard,
-    control: &Rc<RefCell<McpControl>>,
-    shared: &Arc<Shared>,
-) -> Result<JsValue, Ticket> {
+/// Awaits one fetch or body-read promise within `TOKEN_FETCH_TIMEOUT_MS`, aborting on
+/// timeout, lifecycle interrupt, or shutdown via `Shared::close_bell`.
+async fn await_abortable(promise: js_sys::Promise, started: ClockSample, guard: &FetchAbortGuard, control: &Rc<RefCell<McpControl>>, shared: &Shared) -> Result<JsValue, Ticket> {
     silence_rejection(&promise);
     let remaining_ms = remaining_fetch_ms(started, guard, control, shared)?;
 
     let timeout_sentinel: JsValue = js_sys::Object::new().into();
-    let closed_sentinel: JsValue = js_sys::Object::new().into();
     let mut timeout_handle = None;
-    let mut interval_guard = ClearInterval { handle: None, _cb: None };
     let cancel_promise = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(window) = web_sys::window() {
             timeout_handle = window
@@ -640,16 +661,6 @@ async fn await_abortable(
                     &timeout_sentinel,
                 )
                 .ok();
-            let (shared_poll, resolve_poll, closed_val) = (Arc::clone(shared), resolve.clone(), closed_sentinel.clone());
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                if is_closed(&shared_poll) {
-                    resolve_poll.call1(&JsValue::NULL, &closed_val).ok();
-                }
-            });
-            let handle = window
-                .set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), CLOSE_POLL_MS)
-                .ok();
-            interval_guard = ClearInterval { handle, _cb: Some(cb) };
         }
         if timeout_handle.is_none() {
             resolve.call1(&JsValue::NULL, &timeout_sentinel).ok();
@@ -661,17 +672,12 @@ async fn await_abortable(
     let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &cancel_promise))).await;
     control.borrow_mut().wake = None;
     drop(timeout_guard);
-    drop(interval_guard);
 
     check_fetch_active(guard, control, shared)?;
     match answer {
         Ok(val) if js_sys::Object::is(&val, &timeout_sentinel) => {
             guard.abort.abort();
             Err(Ticket::Failed)
-        }
-        Ok(val) if js_sys::Object::is(&val, &closed_sentinel) => {
-            guard.abort.abort();
-            Err(Ticket::Shutdown)
         }
         Ok(val) => Ok(val),
         Err(_) => {
@@ -683,19 +689,7 @@ async fn await_abortable(
 
 /// A one-use ticket for the socket, from `POST /api/experimental/client-mcp/token`, bounded by
 /// `TOKEN_FETCH_TIMEOUT_MS` and aborted on timeout, offline/lifecycle interrupt, or shutdown.
-async fn ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<RefCell<McpControl>>, shared: &Arc<Shared>) -> Ticket {
-    match fetch_ticket(server, options, control, shared).await {
-        Ok(tok) => Ticket::Got(tok),
-        Err(ticket) => ticket,
-    }
-}
-
-async fn fetch_ticket(
-    server: &Server,
-    options: &ClientMcpOptions,
-    control: &Rc<RefCell<McpControl>>,
-    shared: &Arc<Shared>,
-) -> Result<String, Ticket> {
+async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<RefCell<McpControl>>, shared: &Shared) -> Result<String, Ticket> {
     let window = web_sys::window().ok_or(Ticket::Failed)?;
     let abort = web_sys::AbortController::new().map_err(|_| Ticket::Failed)?;
     let mut guard = FetchAbortGuard::new(abort, control);
