@@ -95,19 +95,32 @@ fn snapshot_draft_journal(web: &Rc<RefCell<Web>>) {
         .unwrap_or_default();
     let mut approx_bytes: usize = map.iter().map(|(k, v)| k.len() + v.to_string().len()).sum();
     for (k, v) in pending {
+        let is_tombstone = v.is_none();
         let val = match v {
             Some(text) => JsonValue::String(text.to_string()),
             None => JsonValue::Null,
         };
-        let entry_size = k.len() + val.to_string().len();
-        if approx_bytes + entry_size > MAX_JOURNAL_BYTES {
+        let old_size = map.get(&k).map_or(0, |old| k.len() + old.to_string().len());
+        let new_size = k.len() + val.to_string().len();
+        let next_bytes = approx_bytes
+            .saturating_sub(old_size)
+            .saturating_add(new_size);
+        if !is_tombstone && next_bytes > MAX_JOURNAL_BYTES {
             continue;
         }
-        approx_bytes += entry_size;
+        approx_bytes = next_bytes;
         map.insert(k, val);
     }
-    if let Ok(encoded) = serde_json::to_string(&map) {
-        let _ = ls.set_item(DRAFT_JOURNAL_KEY, &encoded);
+    if let Ok(encoded) = serde_json::to_string(&map)
+        && ls.set_item(DRAFT_JOURNAL_KEY, &encoded).is_err()
+    {
+        let tombstones: Map<String, JsonValue> =
+            map.into_iter().filter(|(_, v)| v.is_null()).collect();
+        if !tombstones.is_empty()
+            && let Ok(compact) = serde_json::to_string(&tombstones)
+        {
+            let _ = ls.set_item(DRAFT_JOURNAL_KEY, &compact);
+        }
     }
 }
 
