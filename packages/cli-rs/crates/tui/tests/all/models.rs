@@ -1116,6 +1116,182 @@ fn a_closed_go_upsell_is_freed() {
     assert_eq!(Rc::strong_count(&marker), 1);
 }
 
+#[test]
+fn labels_the_pay_as_you_go_copy_of_go_models_and_lists_go_first() {
+    let paid = |input: f64, output: f64| json!({ "cost": [{ "input": input, "output": output, "cache": { "read": 0, "write": 0 } }] });
+    let free = paid(0.0, 0.0);
+    for with_go in [true, false] {
+        let dir = "/tmp/opencode/app";
+        let mut providers = vec![json!({
+            "id": "opencode", "name": "Personal / OpenCode", "integrationID": "opencode",
+            "activation": "enabled", "package": "opencode",
+        })];
+        let mut models = vec![
+            support::merge(support::model("opencode", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"), paid(0.5, 1.5)),
+            support::merge(support::model("opencode", "kimi-k3", "Kimi K3"), paid(1.0, 3.0)),
+            support::merge(support::model("opencode", "glm-5.3", "GLM 5.3 Free"), free.clone()),
+            support::merge(support::model("opencode", "claude-sonnet-5", "Claude Sonnet 5"), paid(3.0, 15.0)),
+        ];
+        if with_go {
+            providers.push(json!({
+                "id": "opencode-go", "name": "OpenCode Go", "integrationID": "opencode",
+                "activation": "enabled", "package": "opencode",
+            }));
+            models.extend([
+                support::merge(
+                    support::model("opencode-go", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                    paid(0.5, 1.5),
+                ),
+                support::merge(support::model("opencode-go", "kimi-k3", "Kimi K3"), paid(1.0, 3.0)),
+                support::merge(support::model("opencode-go", "glm-5.3", "GLM 5.3"), paid(0.5, 1.5)),
+            ]);
+        }
+        let providers = Value::Array(providers);
+        let models = Value::Array(models);
+        let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
+            ("GET", "/api/location") => (200, support::location(dir)),
+            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
+            ("GET", "/api/integration") => (
+                200,
+                support::list(
+                    dir,
+                    json!([{
+                        "id": "opencode",
+                        "name": "OpenCode",
+                        "methods": [{ "type": "oauth", "id": "oauth", "label": "OpenCode account" }],
+                        "connections": [{ "type": "credential", "id": "cred_1", "label": "Personal", "method": "oauth" }],
+                    }]),
+                ),
+            ),
+            ("GET", "/api/provider") => (200, support::list(dir, providers.clone())),
+            ("GET", "/api/model") => (200, support::list(dir, models.clone())),
+            _ => support::base(seen, dir),
+        });
+        let home = opencode_util::temp::tempdir().unwrap();
+        let paths = support::home_paths(home.path());
+        std::fs::create_dir_all(&paths.state).unwrap();
+        std::fs::write(
+            paths.state.join("model.json"),
+            json!({
+                "favorite": [
+                    model_ref("opencode", "kimi-k3"),
+                    model_ref("opencode-go", "kimi-k3"),
+                ],
+                "recent": [
+                    model_ref("opencode", "claude-sonnet-5"),
+                    model_ref("opencode", "deepseek-v4.1-flash"),
+                    model_ref("opencode-go", "deepseek-v4.1-flash"),
+                ],
+                "variant": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let deps = Deps {
+            directory: dir.into(),
+            roots: support::roots(paths, "test"),
+            route: Route::Home,
+            ..support::deps(Arc::new(fake))
+        };
+        let h = support::mount(100, 46, deps);
+        let local = h.tui.local.clone();
+        assert!(h.app.wait_until(WAIT, || local.ready() && local.catalog_ready() && local.connected()));
+
+        model::show(&local, None);
+        let screen = h.wait_for("Claude Sonnet 5");
+        let lines: Vec<&str> = screen.lines().collect();
+        let labelled: Vec<&str> = lines.iter().copied().filter(|line| line.contains("uses balance")).collect();
+
+        if !with_go {
+            assert!(labelled.is_empty(), "labelled without Go:\n{screen}");
+            assert!(
+                model::options(&local, "deepseek")
+                    .iter()
+                    .all(|opt| opt.description.as_deref().is_none_or(|d| !d.contains("uses balance"))),
+                "search labelled without Go"
+            );
+            continue;
+        }
+
+        let all = model::options(&local, "");
+        let in_cat = |name: &str| -> Vec<(&Model, Option<&str>)> {
+            all.iter()
+                .filter(|opt| opt.category.as_deref() == Some(name))
+                .map(|opt| (&opt.value, opt.description.as_deref()))
+                .collect()
+        };
+
+        assert_eq!(
+            in_cat("Favorites"),
+            vec![
+                (&Model::new("opencode-go", "kimi-k3"), Some("OpenCode Go")),
+                (&Model::new("opencode", "kimi-k3"), Some("Personal / OpenCode · uses balance")),
+            ],
+            "favorites:\n{screen}"
+        );
+        assert_eq!(
+            in_cat("Recent"),
+            vec![
+                (&Model::new("opencode", "claude-sonnet-5"), Some("Personal / OpenCode")),
+                (&Model::new("opencode-go", "deepseek-v4.1-flash"), Some("OpenCode Go")),
+                (&Model::new("opencode", "deepseek-v4.1-flash"), Some("Personal / OpenCode · uses balance")),
+            ],
+            "recent:\n{screen}"
+        );
+        assert!(in_cat("OpenCode Go").iter().all(|(_, desc)| desc.is_none()), "Go group should not label balance");
+        assert_eq!(
+            in_cat("Personal / OpenCode"),
+            vec![
+                (&Model::new("opencode", "deepseek-v4.1-flash"), Some("Pay as you go · uses balance")),
+                (&Model::new("opencode", "kimi-k3"), Some("Pay as you go · uses balance")),
+                (&Model::new("opencode", "claude-sonnet-5"), None),
+            ],
+            "OpenCode group:\n{screen}"
+        );
+        assert_eq!(in_cat("Free"), vec![(&Model::new("opencode", "glm-5.3"), None)]);
+
+        // Rendered screen shows OpenCode Go before Personal / OpenCode and never labels free/non-twin models.
+        let go_line = lines
+            .iter()
+            .position(|line| line.contains("OpenCode Go") && !line.contains("Kimi") && !line.contains("DeepSeek"))
+            .unwrap();
+        let zen_line = lines.iter().position(|line| line.contains("Pay as you go · uses balance")).unwrap();
+        assert!(go_line < zen_line, "OpenCode Go should render before OpenCode's balance rows:\n{screen}");
+        assert!(
+            labelled.iter().all(|line| !line.contains("GLM 5.3") && !line.contains("Claude Sonnet 5")),
+            "unexpected balance label:\n{screen}"
+        );
+
+        // Search: Go lists ahead of OpenCode even when only OpenCode was used recently.
+        let search = model::options(&local, "deepseek");
+        assert_eq!(
+            search.iter().map(|opt| (&opt.value, opt.description.as_deref())).collect::<Vec<_>>(),
+            vec![
+                (&Model::new("opencode-go", "deepseek-v4.1-flash"), Some("OpenCode Go")),
+                (&Model::new("opencode", "deepseek-v4.1-flash"), Some("Personal / OpenCode · uses balance")),
+            ]
+        );
+        // Whitespace-only filter keeps the provider inline with the balance label on searchDescription.
+        let whitespace = model::options(&local, " ");
+        let ws_zen = whitespace
+            .iter()
+            .find(|opt| {
+                opt.category.as_deref() == Some("Personal / OpenCode")
+                    && opt.value == Model::new("opencode", "deepseek-v4.1-flash")
+            })
+            .unwrap();
+        assert_eq!(ws_zen.search_description.as_deref(), Some("Personal / OpenCode · uses balance"));
+
+        // If only OpenCode's copy is a favorite, search keeps that favorite ahead of an unfavorited Go copy.
+        local.toggle_favorite(&Model::new("opencode-go", "kimi-k3"));
+        let only_zen_fav = model::options(&local, "kimi");
+        assert_eq!(
+            only_zen_fav.iter().map(|opt| &opt.value).collect::<Vec<_>>(),
+            vec![&Model::new("opencode", "kimi-k3"), &Model::new("opencode-go", "kimi-k3")]
+        );
+    }
+}
+
 fn assert_no_writes(fixture: &Server) {
     let seen = fixture.seen();
     assert!(seen.iter().all(|(method, _)| method == "GET"), "a dialog sent a mutating request: {seen:?}");
