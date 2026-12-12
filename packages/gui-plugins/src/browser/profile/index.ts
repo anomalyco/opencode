@@ -8,7 +8,7 @@ import type { Log, Storage } from "@opencode/plugin/gui/main"
 import type { PagePermissions } from "../page-prompts"
 import { guardSession } from "../session-guard"
 import { extensionAccess, extensionCompatibility } from "./compatibility"
-import { browserUserAgent, parseCookieFile, PROBE_COOKIE, type CookieRead } from "./cookie"
+import { parseCookieFile, PROBE_COOKIE, type CookieRead } from "./cookie"
 import { sweepSnapshots, type SnapshotScratch } from "./database"
 import { writeCookies } from "./import"
 import { createExtensionApis } from "./extension-api"
@@ -82,7 +82,9 @@ export async function createBrowserProfile(input: {
 }) {
   const session = electron.session.fromPartition(PARTITION)
   const previews = createPreviews(session, input.signal, input.verifier)
-  session.setUserAgent(browserUserAgent(session.getUserAgent()))
+  // Keep Electron's own user agent. Sign-in pages such as Google's refuse an agent that claims to be Chrome
+  // while the Client Hints still name Chromium as the only brand; Electron's product token sends them to
+  // the embedded-browser flow, which works.
   // Each tab's download handler by its web contents ID; the pane fills it. Guarded before any extension loads or pane
   // exists, so no page of the profile ever has Electron's default handlers, which grant every permission.
   const downloads = new Map<number, (item: Electron.DownloadItem) => void>()
