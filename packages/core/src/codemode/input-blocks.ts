@@ -61,16 +61,70 @@ export function parse(source: string): Parsed {
   }
 }
 
-/** A program's parse failure, with a hint when an input block may have ended early. */
+/**
+ * A program's parse failure with one hint as its last line, after the engine's location and code frame: that an input
+ * block may have ended early, or else that the error's position matches a common mistake: pasted text breaking a
+ * template literal or string, half-quoted JSON keys, or TypeScript.
+ */
 export function explain(parsed: Extract<Parsed, { ok: true }>, error: CodeMode.Diagnostic): CodeMode.Diagnostic {
-  if (error.kind !== "ParseError" || !parsed.collision) return error
-  // The hint goes after the error's text and before its `    at <program>:line:col` line, when it has one.
-  const at = error.message.indexOf("\n    at ")
-  const text = at === -1 ? error.message : error.message.slice(0, at)
-  return {
-    ...error,
-    message: `${text}${text.endsWith(".") ? "" : "."} Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.${at === -1 ? "" : error.message.slice(at)}`,
+  if (error.kind !== "ParseError") return error
+  const hint = parsed.collision
+    ? `Line ${parsed.collision.line} equals the tag of the input block opened at line ${parsed.collision.opener}; if the block ended early before line ${parsed.collision.line}, pick a tag the text doesn't contain.`
+    : syntaxHint(parsed.code, error)
+  return hint === undefined ? error : { ...error, message: `${error.message}\n${hint}` }
+}
+const INPUT_BLOCK =
+  "put the text in an input block (a `// @input: name <<'END'` line, the text, then a line `END`) and read it as `inputs.name`"
+
+// Each pattern is checked against the code before the error's position and the line from there on.
+function syntaxHint(code: string, error: CodeMode.Diagnostic) {
+  if (error.location === undefined) return
+  const lines = code.split("\n")
+  const line = stripCR(lines[error.location.line - 1] ?? "")
+  const before = [...lines.slice(0, error.location.line - 1), line.slice(0, error.location.column - 1)].join("\n")
+  const rest = line.slice(error.location.column - 1)
+  // `{ command": "ls" }` or `{ "command:" "ls" }`: a key half-quoted as JSON.
+  if ((/[{,]\s*[\w$]+$/.test(before) && rest.startsWith('":')) || /[{,]\s*"[\w$]+:"\s*$/.test(before))
+    return 'Object keys are JavaScript, not JSON: write `{ key: "value" }` with the key unquoted or fully quoted.'
+  if (
+    (rest.startsWith(":") &&
+      /(?:\b(?:const|let|var)\s+[\w$]+|\bfunction\b[^{;]*\)|[(,]\s*[\w$]+\??)\s*$/.test(before)) ||
+    (/^as\s+[\w$[{]/.test(rest) && /[\w$)\]]\s+$/.test(before)) ||
+    (/^![.)\];,]/.test(rest) && /[\w$)\]]$/.test(before)) ||
+    /(?:^|\n)\s*(?:export\s+)?(?:type|interface)\s+$/.test(before)
+  )
+    return "This is TypeScript syntax; `execute` runs plain JavaScript, so remove type annotations, `as` casts and `!` assertions."
+  // A backtick right before the error means one in the text closed the template early.
+  if (inTemplate(before) || before.trimEnd().endsWith("`"))
+    return `Text inside a template literal has a backtick, \`\${\` or \`\\\` that ended or changed it: ${INPUT_BLOCK}.`
+  // A word right after a closing quote: a quote mark in the text ended the string.
+  if (
+    /^SyntaxError: (?:Unterminated string constant|.*escape sequence)/.test(error.message) ||
+    (/["']$/.test(before) && /^[\w$]/.test(rest))
+  )
+    return `Text inside a quoted string has a line break, its own quote mark or a \`\\\` that ended or changed it: ${INPUT_BLOCK}.`
+}
+
+// Whether code ends inside a template literal, skipping quoted strings and comments. Substitutions nested in a template
+// aren't tracked, so a backtick inside `${…}` counts as the template's end.
+function inTemplate(code: string) {
+  let quote: string | undefined
+  for (let index = 0; index < code.length; index++) {
+    const char = code[index]
+    if (quote !== undefined) {
+      if (char === "\\") index++
+      else if (char === quote || (char === "\n" && quote !== "`")) quote = undefined
+      continue
+    }
+    if (char === "/" && (code[index + 1] === "/" || code[index + 1] === "*")) {
+      const end = code.indexOf(code[index + 1] === "/" ? "\n" : "*/", index + 2)
+      if (end === -1) return false
+      index = end
+      continue
+    }
+    if (char === "'" || char === '"' || char === "`") quote = char
   }
+  return quote === "`"
 }
 
 function diagnostic(line: number, message: string): CodeMode.Diagnostic {
