@@ -22,6 +22,62 @@ test.use({ serviceWorkers: "block" })
 const row = (page: Page, title: string) =>
   page.locator('[data-component="home-session-row"]').filter({ hasText: title })
 
+for (const platform of ["Web", "Desktop"]) {
+  test(`${platform} Home can return to all projects after widening the window`, async ({ page }) => {
+    const alpha = entry("alpha", 2)
+    const beta = entry("beta", 1)
+
+    const alphaSession = session({
+      id: "ses_alpha",
+      directory: alpha.worktree,
+      projectID: alpha.id,
+      title: "Alpha session",
+    })
+
+    const betaSession = session({ id: "ses_beta", directory: beta.worktree, projectID: beta.id, title: "Beta session" })
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await mockOpenCodeServer(page, {
+      directory: alpha.worktree,
+      project: alpha,
+      projects: () => [alpha, beta],
+      provider: NO_PROVIDER,
+      sessions: [alphaSession, betaSession],
+      pageMessages: () => ({ items: [] }),
+    })
+    await seed(page, { usedProjects: { local: [alpha.id, beta.id] } })
+    await page.goto(
+      platform === "Desktop"
+        ? `/e2e/utils/settings-wsl.html?${new URLSearchParams({ server: SERVER, mode: "stopped", path: "/" })}`
+        : "/",
+    )
+
+    await expect(row(page, alphaSession.title)).toBeVisible()
+    await expect(row(page, betaSession.title)).toBeVisible()
+    const pickerTrigger = page.getByRole("button", { name: "Projects", exact: true })
+    await expect(pickerTrigger).toHaveText("All projects")
+    await pickerTrigger.click()
+    const picker = page.getByRole("dialog", { name: "Projects", exact: true })
+    await expect(picker.getByRole("button", { name: "All projects", exact: true })).toBeVisible()
+    await picker.getByRole("button", { name: /alpha/ }).click()
+    await expect(pickerTrigger.getByText("alpha", { exact: true })).toBeVisible()
+    await expect(row(page, betaSession.title)).toHaveCount(0)
+
+    await page.setViewportSize({ width: 1280, height: 900 })
+    const projects = page.getByRole("complementary", { name: "Projects", exact: true })
+    await expect(projects.getByRole("button", { name: /alpha/ })).toHaveAttribute("aria-current", "page")
+    const allProjects = projects.getByRole("button", { name: "All projects", exact: true })
+    await expect(allProjects).toBeVisible()
+    await allProjects.click()
+    await expect(allProjects).toHaveAttribute("aria-current", "page")
+    await expect(row(page, alphaSession.title)).toBeVisible()
+    await expect(row(page, betaSession.title)).toBeVisible()
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(pickerTrigger).toHaveText("All projects")
+  })
+}
+
 async function openHome(page: Page, input: Parameters<typeof mockStressTimeline>[1] = {}) {
   await mockStressTimeline(page, input)
   await seed(page, { usedProjects: { local: [fixture.project.id] } })
@@ -38,6 +94,8 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
 
   const viewport = page.getByRole("main").getByRole("region", { name: "scrollable content", exact: true })
 
+  const allProjects = projects.getByRole("button", { name: "All projects", exact: true })
+
   const projectButton = projects.getByRole("button", { name: /HomeFocus/ })
 
   const automations = projects.getByRole("button", { name: "Automations", exact: true })
@@ -49,6 +107,9 @@ test("Home projects, utility rows, search and recent sessions show keyboard focu
   await expect(projectButton).toBeVisible()
   await expect(viewport).toHaveAttribute("tabindex", "-1")
   await projects.getByRole("button", { name: "Add project", exact: true }).press("Tab")
+  await expect(allProjects).toBeFocused()
+  await expect(allProjects).toHaveCSS("outline-offset", "-2px")
+  await page.keyboard.press("Tab")
   await expect(projectButton).toBeFocused()
   await expect
     .poll(() =>
