@@ -167,3 +167,27 @@ test("opens a menu trigger's tooltip on the next hover after the menu closes", a
   await page.clock.runFor(600)
   await expect(tooltip).toBeVisible()
 })
+
+test("keeps a row that scrolls under a still pointer closed until the pointer moves", async ({ mount, page }) => {
+  const root = await mount("ui-tooltip--scrolling-list")
+
+  const second = root.getByText("Row 2", { exact: true })
+
+  await root.getByText("Row 1", { exact: true }).hover()
+  await page.clock.runFor(600)
+  await expect(page.getByRole("tooltip", { name: "Row 1 tooltip" })).toBeVisible()
+
+  // One row up: the second row slides under the pointer, and the browser reports it entered. Timers are frozen, so the
+  // skip-delay window that closing the first tooltip starts would open the second at once.
+  await root.getByTestId("tooltip-list").evaluate((element) => element.scrollBy({ top: 32, behavior: "instant" }))
+  await expect.poll(() => second.evaluate((element) => element.matches(":hover"))).toBe(true)
+  await page.clock.runFor(600)
+  // Counted once, not awaited: a tooltip that opened here could close again before a retrying check gave up.
+  expect(await page.getByRole("tooltip", { name: "Row 2 tooltip" }).count()).toBe(0)
+
+  const box = (await second.boundingBox())!
+
+  await page.mouse.move(box.x + 8, box.y + box.height / 2)
+  await page.clock.runFor(600)
+  await expect(page.getByRole("tooltip", { name: "Row 2 tooltip" })).toBeVisible()
+})

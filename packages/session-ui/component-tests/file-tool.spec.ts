@@ -54,7 +54,7 @@ test.fail("empty writes still show a file row", async ({ mount }) => {
 
   await root.getByRole("button", { name: "Complete file tool" }).click()
   const file = root.getByRole("button", { name: /example\.ts/ })
-  await expect(file).toHaveAttribute("aria-expanded", "false")
+  await expect(file).toHaveAttribute("aria-expanded", "false", { timeout: 1_000 })
   await file.click()
   await expect(file).toHaveAttribute("aria-expanded", "true")
   await expect(root.locator('[data-component="file"]')).toBeAttached()

@@ -35,6 +35,7 @@ import { SkillSchema } from "@modelcontextprotocol/core/ext/skills"
 import {
   Cause,
   Clock,
+  Context,
   Duration,
   Effect,
   Exit,
@@ -45,8 +46,10 @@ import {
   Schema,
   Semaphore,
   Stream,
+  type Types,
 } from "effect"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { Mcp } from "@opencode/schema/mcp"
 import type { Session } from "@opencode/schema/session"
 import { isRecord } from "@opencode/util/record"
 import { codecFor } from "../tool/runtime.js"
@@ -78,7 +81,10 @@ const DEFAULT_CATALOG_TIMEOUT = 30_000
 const DEFAULT_EXECUTION_TIMEOUT = 12 * 60 * 60 * 1_000 // 12 hours
 const ATTACHED_EXECUTION_TIMEOUT = 10 * 60 * 1_000 // 10 minutes
 const TERMINATE_TIMEOUT = 1_000
-const PROBE_TIMEOUT = 5_000
+/** How long a server has to answer the version probe before it is taken for a legacy one. */
+export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/ProbeTimeout", {
+  defaultValue: () => 5_000,
+})
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
 const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
@@ -226,6 +232,9 @@ export interface CallToolResult {
   readonly isError: boolean
   readonly structured?: unknown
   readonly content: ReadonlyArray<CallToolContent>
+  /** The content blocks as the server sent them, for MCP App views; `content` is what the model gets. */
+  readonly blocks: ReadonlyArray<Record<string, unknown>>
+  readonly meta?: Record<string, unknown>
 }
 
 export type ElicitationFormParams = ElicitRequestFormParams
@@ -362,6 +371,8 @@ export interface ConnectOptions {
   readonly events?: boolean
   /** Experimental: declares MCP Skills, a beta extension, and exposes `Connection.skills` for a server that offers them. */
   readonly skills?: boolean
+  /** Experimental: declares MCP Apps, so servers attach their interactive views to the tools they list. */
+  readonly apps?: boolean
 }
 
 /**
@@ -438,16 +449,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         // Legacy era only: roots are deprecated as of 2026-07-28 and modern servers cannot request them.
         // Some legacy servers refuse to run without one (https://github.com/anomalyco/opencode/issues/2308).
         ...(options.roots === false ? {} : { roots: {} }),
-        ...(options.events || options.skills
+        ...(options.events || options.skills || options.apps
           ? {
               extensions: {
                 ...(options.events ? { [EVENTS]: {} } : {}),
                 ...(options.skills ? { [SKILLS_EXTENSION_ID]: {} } : {}),
+                ...(options.apps ? { [Mcp.APP_EXTENSION]: { mimeTypes: [Mcp.APP_MIME] } } : {}),
               },
             }
           : {}),
       },
-      versionNegotiation: negotiation(protocol, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
+      versionNegotiation: negotiation(
+        protocol,
+        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
+      ),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -535,7 +550,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     )
       return new NeedsAuthError({ server, message: describe(error) })
     // Our SDK patch fails a request whose response stream ended once nothing is left to resume it from.
-    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded) return new ReplyLostError({ server })
+    if (error instanceof SdkError && error.code === SdkErrorCode.ResponseStreamEnded)
+      return new ReplyLostError({ server })
     // Reconnecting after an expiry closes this client, aborting any other calls still in flight on it.
     if (session.reported && error instanceof SdkError && error.code === SdkErrorCode.ConnectionClosed)
       return new RequestInterruptedError({ server })
@@ -889,22 +905,19 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
-                  const { properties, required, ...inputSchema } = tool.inputSchema
+                  // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
+                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
+                  const { type: _type, properties, required, ...rest } = tool.inputSchema
+                  const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
+                  if (isRecord(properties)) schema.properties = properties
+                  if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
+                    schema.required = required
                   return [
                     {
                       name: tool.name,
                       title: typeof tool.title === "string" ? tool.title : undefined,
                       description: typeof tool.description === "string" ? tool.description : undefined,
-                      // Providers that check tool parameters against the JSON Schema metaschema reject the
-                      // whole request over a malformed top level. Nested property schemas are left as sent.
-                      inputSchema: {
-                        ...inputSchema,
-                        type: "object",
-                        ...(isRecord(properties) ? { properties } : {}),
-                        ...(Array.isArray(required) && required.every((key): key is string => typeof key === "string")
-                          ? { required }
-                          : {}),
-                      },
+                      inputSchema: { ...schema, ...rest },
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
@@ -1150,10 +1163,10 @@ function repeats(error: unknown): boolean {
 }
 
 // Legacy sends the plain initialize handshake with no discover probe.
-function negotiation(protocol: ConfigMCP.Protocol, startup: number): VersionNegotiationOptions | undefined {
+function negotiation(protocol: ConfigMCP.Protocol, timeoutMs: number): VersionNegotiationOptions | undefined {
   if (protocol === "legacy") return undefined
   // Fail fast on servers that never answer the probe; stdio then falls back in place, HTTP through `negotiate`.
-  if (protocol === "auto") return { mode: "auto", probe: { timeoutMs: Math.min(PROBE_TIMEOUT, startup) } }
+  if (protocol === "auto") return { mode: "auto", probe: { timeoutMs } }
   return { mode: { pin: protocol } }
 }
 
@@ -1161,6 +1174,8 @@ function toCallToolResult(result: SdkCallToolResult): CallToolResult {
   return {
     isError: result.isError === true,
     structured: result.structuredContent,
+    ...(isRecord(result._meta) ? { meta: result._meta } : {}),
+    blocks: result.content,
     content: result.content.flatMap((part): CallToolContent[] => {
       if (part.type === "text") return [{ type: "text", text: part.text }]
       if (part.type === "image" || part.type === "audio")

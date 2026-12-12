@@ -372,6 +372,7 @@ function createServerController(
 
         if (id) projects.touch(id)
       },
+      closed: () => projects.closed(),
       // Removes a project from this client's used projects until it is used again; the server keeps it.
       hide(project: Pick<Project, "worktree">) {
         const key = pathKey(project.worktree)

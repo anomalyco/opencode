@@ -31,6 +31,9 @@ struct Inner {
     output: Text,
     error: Text,
     props: RefCell<Option<Props>>,
+    /// The message's output once the shell ended: kept apart from [`Props`], so an update that changes nothing
+    /// compares it instead of copying it.
+    printed: RefCell<Option<String>>,
     spinning: Cell<Option<bool>>,
     spinner: RefCell<Option<Spinner>>,
     expanded: Switch,
@@ -45,7 +48,6 @@ struct Props {
     shell: ShellID,
     command: String,
     running: bool,
-    output: Option<String>,
     error: Option<String>,
     background: bool,
     location: Option<String>,
@@ -79,6 +81,14 @@ enum Reading {
 
 /// What one [`Output::start`] read: the pages' output, the cursor after them, and whether it skipped ahead.
 pub(crate) type Pages = (Vec<String>, i64, bool);
+
+/// What [`Output::finish`] did with a read.
+pub(crate) struct Finished {
+    /// Another drain was asked for while it ran.
+    pub(crate) again: bool,
+    /// The text changed: the read found output, or skipped some.
+    pub(crate) changed: bool,
+}
 
 impl Output {
     /// Reads from the cursor; `drain` keeps reading to the end, skipping to the last [`LIMIT`] characters. `None`
@@ -133,8 +143,9 @@ impl Output {
         })
     }
 
-    /// Append the finished read and report whether another drain is pending.
-    pub(crate) fn finish(&mut self, (chunks, cursor, skipped): Pages) -> bool {
+    /// Appends the finished read.
+    pub(crate) fn finish(&mut self, (chunks, cursor, skipped): Pages) -> Finished {
+        let changed = !chunks.is_empty() || skipped && !self.truncated;
         for chunk in chunks {
             let next = strip_ansi_sequences(&format!("{}{chunk}", self.text));
             let tail = text_boundary::tail(&next, LIMIT);
@@ -147,7 +158,7 @@ impl Output {
         }
         self.truncated |= skipped;
         self.cursor = cursor;
-        std::mem::take(&mut self.reading) == Reading::ThenDrain
+        Finished { again: std::mem::take(&mut self.reading) == Reading::ThenDrain, changed }
     }
 }
 
@@ -184,6 +195,7 @@ impl Shell {
             output,
             error,
             props: RefCell::default(),
+            printed: RefCell::default(),
             spinning: Cell::new(None),
             spinner: RefCell::default(),
             expanded: cx.toggles.switch(),
@@ -244,14 +256,16 @@ impl Shell {
             shell: message.shell_id.clone(),
             command: message.command.clone(),
             running: message.status == SessionMessageShellStatus::Running,
-            output: message.output.as_ref().map(|output| output.output.clone()),
             error,
             background: shell.is_some(),
             // A session can move while its shell still runs in the original location.
             location: shell.map(|shell| shell.location.directory.clone()).or_else(|| cx.directory.map(str::to_owned)),
             width: cx.content_width(),
         };
-        if self.0.props.borrow().as_ref() == Some(&props) {
+        let printed = message.output.as_ref().map(|output| output.output.as_str());
+        if self.0.printed.borrow().as_deref() != printed {
+            *self.0.printed.borrow_mut() = printed.map(str::to_owned);
+        } else if self.0.props.borrow().as_ref() == Some(&props) {
             return;
         }
         let background = props.background;
@@ -301,7 +315,7 @@ impl Inner {
 
     fn load(&self, drain: bool) {
         let Some(props) = self.props.borrow().clone() else { return };
-        if !props.running && props.output.is_some() {
+        if !props.running && self.printed.borrow().is_some() {
             return;
         }
         let pages = self.read.borrow_mut().output.start(self.data.client(), props.shell, props.location, drain);
@@ -309,9 +323,12 @@ impl Inner {
         self.app.spawn(
             pages,
             bind!(self.this, |inner, _, pages| {
-                let again = inner.read.borrow_mut().output.finish(pages);
-                inner.render();
-                if again {
+                let read = inner.read.borrow_mut().output.finish(pages);
+                // A poll of a running shell that read nothing shows nothing new.
+                if read.changed {
+                    inner.render();
+                }
+                if read.again {
                     inner.load(true);
                 }
             }),
@@ -325,7 +342,7 @@ impl Inner {
         let expanded = self.expanded.get();
         let output = {
             let read = &self.read.borrow().output;
-            match (&props.output, props.running) {
+            match (&*self.printed.borrow(), props.running) {
                 (Some(output), false) => strip_ansi_sequences(output.trim()),
                 (output, _) => {
                     let current =
@@ -393,7 +410,7 @@ pub struct Collapsed {
 
 pub fn collapse_shell_output(input: &str, output: &str, max_lines: usize, max_chars: usize) -> Collapsed {
     if input.is_empty() {
-        let overflow = collapse_tool_output(output, max_lines, max_chars).1;
+        let overflow = overflows(output, max_lines, max_chars);
         return Collapsed {
             input: String::new(),
             output: if overflow { collapse_tail(output, max_lines, max_chars) } else { output.to_owned() },
@@ -407,7 +424,7 @@ pub fn collapse_shell_output(input: &str, output: &str, max_lines: usize, max_ch
     }
     let lines = max_lines.saturating_sub(command_lines + 1).max(1);
     let chars = max_chars.saturating_sub(command.chars().count() + 2).max(1);
-    let overflow = collapse_tool_output(output, lines, chars).1;
+    let overflow = overflows(output, lines, chars);
     Collapsed {
         input: command,
         output: if overflow { collapse_tail(output, lines, chars) } else { output.to_owned() },
@@ -415,24 +432,29 @@ pub fn collapse_shell_output(input: &str, output: &str, max_lines: usize, max_ch
     }
 }
 
+/// Whether `output` has more than `max_lines` lines or `max_chars` characters. It reads no further than that, as the
+/// collapsed previews do: a row shows ten lines of an output of any size.
+fn overflows(output: &str, max_lines: usize, max_chars: usize) -> bool {
+    max_lines == 0 || newlines(output).nth(max_lines - 1).is_some() || output.chars().nth(max_chars).is_some()
+}
+
+fn newlines(text: &str) -> impl DoubleEndedIterator<Item = usize> + '_ {
+    text.bytes().enumerate().filter_map(|(at, byte)| (byte == b'\n').then_some(at))
+}
+
 /// `collapseToolOutput`: the first `max_lines` lines and `max_chars` characters, and whether it cut.
 pub(crate) fn collapse_tool_output(output: &str, max_lines: usize, max_chars: usize) -> (String, bool) {
-    let lines: Vec<&str> = output.split('\n').collect();
-    if lines.len() <= max_lines && output.chars().count() <= max_chars {
+    if !overflows(output, max_lines, max_chars) {
         return (output.to_owned(), false);
     }
-    let mut visible: Vec<String> = lines.iter().take(max_lines).map(|line| (*line).to_owned()).collect();
-    if lines.len() > max_lines
-        && let Some(last) = visible.last_mut()
-    {
-        last.push('…');
+    let end = if max_lines == 0 { Some(0) } else { newlines(output).nth(max_lines - 1) };
+    let head = &output[..end.unwrap_or(output.len())];
+    let ellipsis = end.is_some() && max_lines > 0;
+    if head.chars().take(max_chars + 1).count() + usize::from(ellipsis) > max_chars {
+        let cut = head.char_indices().nth(max_chars.saturating_sub(1)).map_or(head.len(), |(at, _)| at);
+        return (format!("{}…", &head[..cut]), true);
     }
-    let preview = visible.join("\n");
-    if preview.chars().count() > max_chars {
-        let cut: String = preview.chars().take(max_chars.saturating_sub(1)).collect();
-        return (format!("{cut}…"), true);
-    }
-    (preview, true)
+    (format!("{head}{}", if ellipsis { "…" } else { "" }), true)
 }
 
 pub(crate) fn collapse_command(input: &str, max_lines: usize, line_width: usize) -> (String, bool, usize) {
@@ -476,22 +498,22 @@ pub(crate) fn collapse_command(input: &str, max_lines: usize, line_width: usize)
 
 /// `collapseTail`: `(N earlier lines)` and the last lines that fit.
 pub(crate) fn collapse_tail(output: &str, max_lines: usize, max_chars: usize) -> String {
-    let lines: Vec<&str> = output.split('\n').collect();
-    if lines.len() <= max_lines && output.chars().count() <= max_chars {
+    if !overflows(output, max_lines, max_chars) {
         return output.to_owned();
     }
-    let count = lines.len().saturating_sub(max_lines.saturating_sub(1)).max(1);
+    let count = (newlines(output).count() + 1).saturating_sub(max_lines.saturating_sub(1)).max(1);
     let label = format!("({count} earlier {})", if count == 1 { "line" } else { "lines" });
     if max_lines <= 1 {
         return label;
     }
-    let preview: Vec<char> = lines[lines.len() - (max_lines - 1).min(lines.len())..].join("\n").chars().collect();
+    let start = newlines(output).nth_back(max_lines - 2).map_or(0, |at| at + 1);
     let available = max_chars as isize - label.chars().count() as isize - 1;
     if available <= 0 {
         return label;
     }
-    let tail: String = preview[preview.len().saturating_sub(available as usize)..].iter().collect();
-    format!("{label}\n{tail}")
+    let preview = &output[start..];
+    let cut = preview.char_indices().nth_back(available as usize - 1).map_or(0, |(at, _)| at);
+    format!("{label}\n{}", &preview[cut..])
 }
 
 #[cfg(test)]

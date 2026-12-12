@@ -173,9 +173,34 @@ jobs:
           path: .cache/models-catalog/api.json
           if-no-files-found: error
 
+  # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
+  # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
+  build-windows-helpers:
+    needs: [plan, tag]
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+      - name: Stage Windows helpers
+        run: bun packages/cli/script/stage-windows-helpers.ts --outdir="$RUNNER_TEMP/windows-helpers"
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
+        with:
+          name: build-windows-helpers
+          path: ${{ runner.temp }}/windows-helpers
+
   build-cli:
-    needs: [plan, tag, models-catalog]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
+    needs: [plan, tag, models-catalog, sign-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -191,12 +216,19 @@ jobs:
         with:
           name: models-catalog
           path: .cache/models-catalog
+      - name: Download signed Windows helpers
+        uses: ./.github/release/download
+        with:
+          pattern: sign-windows-helpers
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          require-digests: "true"
       - name: Build
         working-directory: packages/cli
         run: bun run build && rm -rf dist/.bun
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_SIGNED_HELPERS_DIR: ${{ runner.temp }}/in/sign-windows-helpers
           OPENCODE_RELEASE_NOTES: ${{ needs.plan.outputs.channel == 'latest' && inputs.release_notes || '' }}
           GH_TOKEN: ${{ github.token }} # read-only; raises the rate limit for Bun release downloads
       - name: Verify bundled models catalog
@@ -210,8 +242,8 @@ jobs:
           path: packages/cli/dist
 
   build-node:
-    needs: [plan, tag, models-catalog]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.plan.outputs.node == 'true' }}
+    needs: [plan, tag, models-catalog, sign-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.plan.outputs.node == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -232,12 +264,20 @@ jobs:
         with:
           node-version: "26.4.0"
       - *download-models-catalog
+      - name: Download signed Windows helpers
+        if: startsWith(matrix.target, 'windows')
+        uses: ./.github/release/download
+        with:
+          pattern: sign-windows-helpers
+          digests: sign-windows-helpers=${{ needs.sign-windows-helpers.outputs.digest }}
+          require-digests: "true"
       - name: Build
         working-directory: packages/cli
         run: bun run build:node
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_SIGNED_HELPERS_DIR: ${{ startsWith(matrix.target, 'windows') && format('{0}/in/sign-windows-helpers', runner.temp) || '' }}
       - name: Test
         if: matrix.target != 'windows-arm64'
         working-directory: packages/cli
@@ -551,6 +591,39 @@ jobs:
         with:
           name: sign-desktop-windows-x64
           path: ${{ runner.temp }}/work/desktop-windows-x64
+
+  # Signs the Windows helper executables (rg.exe, opencode-pty.exe) before build-cli and build-node embed them.
+  sign-windows-helpers:
+    needs: [plan, tag, build-windows-helpers]
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' }}
+    runs-on: windows-2025
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - *checkout-release
+      - name: Download
+        uses: ./.github/release/download
+        with:
+          pattern: build-windows-helpers
+          digests: build-windows-helpers=${{ needs.build-windows-helpers.outputs.digest }}
+          require-digests: "true"
+      - name: Stage
+        run: bash .github/release/stage-windows-helpers.sh "$RUNNER_TEMP/in" "$RUNNER_TEMP/work"
+      - *azure-login
+      - *azure-sign
+      - name: Verify signatures
+        run: bash .github/release/verify-signatures-windows.sh "$RUNNER_TEMP/work"
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
+        with:
+          name: sign-windows-helpers
+          path: ${{ runner.temp }}/work
 
   sign-desktop-windows-installer:
     needs: [plan, build-desktop-windows-installer]

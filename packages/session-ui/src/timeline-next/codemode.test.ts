@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { useI18n } from "@opencode/ui/context/i18n"
 import { Predicate } from "effect"
 import type { SessionMessageInfo } from "@opencode/client/promise"
-import { currentToolImages } from "../message/current-tool-state"
+import { currentToolImages, currentToolMetadata } from "../message/current-tool-state"
 import { labTool } from "../lab/current-session-scenarios"
 import { timelinePresets } from "../timeline/detail"
 import {
@@ -360,6 +360,30 @@ describe("Code Mode flattening in New timeline", () => {
     ).toEqual(["exec_flat_diffs:call:0", "exec_flat_diffs:file:0:app.ts", "exec_flat_diffs:error"])
   })
 
+  test("gives the flattened row of a completed call that call's metadata, such as its MCP App", () => {
+    const view = { server: "charts", resourceUri: "ui://charts/view", content: [] }
+
+    const script = labTool(
+      "exec_app",
+      "execute",
+      "running",
+      { code: "await tools.charts.chart({}); await tools.charts.chart({ range: 'week' })" },
+      {
+        metadata: {
+          toolCalls: [
+            { tool: "charts.chart", status: "completed", metadata: { mcpApp: view, fromExecute: false } },
+            { tool: "charts.chart", status: "running", input: { range: "week" }, metadata: { mcpApp: view } },
+          ],
+        },
+      },
+    )
+
+    const [done, running] = flattenExecuteParts(script).parts.map((part) => currentToolMetadata(part.content))
+
+    expect(done).toMatchObject({ mcpApp: view, fromExecute: true, sourceCallID: "exec_app" })
+    expect(running?.mcpApp).toBeUndefined()
+  })
+
   test("findSourceExecute locates the parent execute tool for flattened calls only", () => {
     const exec = labTool(
       "exec_src",
@@ -466,5 +490,89 @@ describe("Code Mode flattening in New timeline", () => {
     expect(splitToolNamespace("read")).toBeUndefined()
     expect(splitToolNamespace(".bad")).toBeUndefined()
     expect(splitToolNamespace("bad.")).toBeUndefined()
+  })
+
+  test("preserves failure status when an interrupted duplicate follows", () => {
+    const dup = labTool(
+      "exec_dup",
+      "execute",
+      "completed",
+      { code: "await Promise.all([tools.read({ path: '/repo/a.ts' }), tools.read({ path: '/repo/a.ts' })])" },
+      {
+        metadata: {
+          error: true,
+          toolCalls: [
+            { tool: "read", status: "error", input: { path: "/repo/a.ts" } },
+            { tool: "read", status: "interrupted", input: { path: "/repo/a.ts" } },
+          ],
+        },
+      },
+    )
+
+    expect(collapseExecuteCalls(dup)).toEqual([
+      { tool: "read", status: "error", input: { path: "/repo/a.ts" }, count: 2 },
+    ])
+  })
+
+  test("attributes runtime errors past interrupted siblings and surfaces script crashes separately", () => {
+    const batch = labTool(
+      "exec_batch",
+      "execute",
+      "completed",
+      { code: "await Promise.all([read1, read2, shell1])" },
+      {
+        output: "Error: File not found: /repo/tooltip.tsx",
+        metadata: {
+          error: true,
+          toolCalls: [
+            { tool: "read", status: "interrupted", input: { path: "/repo/a.tsx" } },
+            { tool: "read", status: "error", input: { path: "/repo/tooltip.tsx" } },
+            { tool: "shell", status: "interrupted", input: { command: "rg foo" } },
+          ],
+        },
+      },
+    )
+
+    const batchFlat = flattenExecuteParts(batch)
+    expect(batchFlat.flattened).toBe(true)
+    expect(batchFlat.parts.map((part) => part.partID)).toEqual([
+      "exec_batch:call:0",
+      "exec_batch:call:1",
+      "exec_batch:call:2",
+    ])
+    expect(batchFlat.parts[0]?.content.state).toMatchObject({
+      status: "error",
+      error: { type: "aborted", message: "Tool execution interrupted" },
+    })
+    expect(batchFlat.parts[1]?.content.state).toMatchObject({
+      status: "error",
+      error: { type: "ToolExecutionError", message: "File not found: /repo/tooltip.tsx" },
+    })
+
+    const jsCrash = labTool(
+      "exec_js_crash",
+      "execute",
+      "completed",
+      { code: "await Promise.all([tools.shell({ command: 'git show' }), new Intl.RelativeTimeFormat('en')])" },
+      {
+        output: "ReferenceError: Unknown identifier 'Intl'.",
+        metadata: {
+          error: true,
+          toolCalls: [{ tool: "shell", status: "interrupted", input: { command: "git show" } }],
+        },
+      },
+    )
+
+    const crashFlat = flattenExecuteParts(jsCrash)
+    expect(crashFlat.flattened).toBe(true)
+    expect(crashFlat.parts.map((part) => part.partID)).toEqual(["exec_js_crash:call:0", "exec_js_crash:error"])
+    expect(crashFlat.parts[0]?.content.state).toMatchObject({
+      status: "error",
+      error: { type: "aborted" },
+    })
+    expect(crashFlat.parts[1]?.content.state).toMatchObject({
+      status: "error",
+      error: { type: "ToolExecutionError", message: "ReferenceError: Unknown identifier 'Intl'." },
+    })
   })
 })

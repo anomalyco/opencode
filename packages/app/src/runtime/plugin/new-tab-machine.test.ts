@@ -148,22 +148,16 @@ describe("new tab machine", () => {
     expect(next.state).toBe(state)
   })
 
-  test("opening an empty side region opens one New tab per opening", () => {
+  test("opening an empty side region leaves the strip with zero New tabs", () => {
     const empty: Region = { sideOpen: true }
     const opened = run([sync({}), sync(empty)])
 
-    expect(selectPaneNewTabs(opened.state, "side")).toEqual(["new:1"])
+    expect(selectPaneNewTabs(opened.state, "side")).toEqual([])
+    expect(selectHasNewTabs(opened.state)).toBe(false)
 
-    // Closing it inside the same opening does not bring it back.
-    const dismissed = run([{ type: "dismiss", id: "new:1", empty: true }, sync(empty)], opened.state)
+    const reopened = run([sync({}), sync(empty)], opened.state)
 
-    expect(dismissed.emptied).toBe(1)
-    expect(selectHasNewTabs(dismissed.state)).toBe(false)
-
-    // The next opening shows one again.
-    const reopened = run([sync({}), sync(empty)], dismissed.state)
-
-    expect(selectPaneNewTabs(reopened.state, "side")).toEqual(["new:2"])
+    expect(selectPaneNewTabs(reopened.state, "side")).toEqual([])
   })
 
   test("an opening keeps a New tab left from an earlier one rather than adding another", () => {
@@ -172,10 +166,10 @@ describe("new tab machine", () => {
     expect(selectPaneNewTabs(result.state, "side")).toEqual(["new:1"])
   })
 
-  test("routing into an open, empty side region opens a New tab for that session", () => {
+  test("routing into an open, empty side region stays at zero New tabs", () => {
     const result = run([sync({ sideOpen: true }), sync({ sideOpen: true, session: "s2" })])
 
-    expect(selectPaneNewTabs(result.state, "side")).toEqual(["new:2"])
+    expect(selectPaneNewTabs(result.state, "side")).toEqual([])
   })
 
   test("closing the shown New tab shows the one after it, else the one before", () => {
@@ -207,11 +201,11 @@ describe("new tab machine", () => {
     expect(selectNewTabFocus(transitionNewTabs(opened, { type: "focus.taken" }).state, "side")).toBe(false)
   })
 
-  test("opening the side region takes the keyboard into the New tab it opens on, not into a tab", () => {
+  test("opening the side region clears focus request when no New tab is shown", () => {
     const empty = run([sync({}), { type: "focus.requested", pane: "side" }, sync({ sideOpen: true })]).state
 
-    expect(shown(empty, { sideOpen: true }, "side")).toBe("new:1")
-    expect(selectNewTabFocus(empty, "side")).toBe(true)
+    expect(shown(empty, { sideOpen: true }, "side")).toBeUndefined()
+    expect(selectNewTabFocus(empty, "side")).toBe(false)
 
     const tab: Region = { sideOpen: true, regionActive: "file://a.ts", side: { active: "file://a.ts", keys: ["file://a.ts"] } }
     const onTab = run([sync({ ...tab, sideOpen: false }), { type: "focus.requested", pane: "side" }, sync(tab)]).state
@@ -219,10 +213,10 @@ describe("new tab machine", () => {
     expect(selectNewTabFocus(onTab, "side")).toBe(false)
   })
 
-  test("a New tab that opens by itself, as another session routes into an open side region, takes no keyboard", () => {
+  test("routing another session into an open empty side region takes no keyboard", () => {
     const routed = run([sync({ sideOpen: true }), sync({ session: "s2", sideOpen: true })]).state
 
-    expect(shown(routed, { session: "s2", sideOpen: true }, "side")).toBe("new:2")
+    expect(shown(routed, { session: "s2", sideOpen: true }, "side")).toBeUndefined()
     expect(selectNewTabFocus(routed, "side")).toBe(false)
   })
 

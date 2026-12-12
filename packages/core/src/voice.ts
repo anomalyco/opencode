@@ -1,6 +1,6 @@
 export * as Voice from "./voice.js"
 
-import { type AIError } from "@opencode/ai/effect"
+import { Secret, type AIError } from "@opencode/ai/effect"
 import {
   Realtime,
   type RealtimeEngine,
@@ -9,12 +9,11 @@ import {
   type RealtimeTransportInput,
   type RealtimeTransportType,
 } from "@opencode/ai/experimental"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
+import { HttpClient } from "effect/http"
 import { Credential } from "./credential.js"
-import { requestExecutor } from "./effect/app-node-platform.js"
-import { Flag } from "./flag.js"
+import { AIHttpClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { Model } from "./model.js"
 import { ModelsDev } from "./models-dev.js"
@@ -60,11 +59,10 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vo
 export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const executor = yield* RequestExecutor.Service
+    const http = yield* AIHttpClient
     const integrations = yield* Integration.Service
     const modelService = yield* Model.Service
     const modelsDev = yield* ModelsDev.Service
-    const flags = yield* Effect.serviceOption(Flag.Service)
 
     // Integration lists the active credential first, then newer stored credentials, then non-empty env vars.
     const findConnection = (provider: string, methods: readonly string[] = ["key"]) =>
@@ -88,7 +86,7 @@ export const layer = Layer.effect(
     // offers the realtime models its config leaves on, at the URL config gives them; one without lists models.dev's,
     // unavailable. models.dev says which voice API each model speaks.
     const offered = Effect.fnUntraced(function* () {
-      const catalog = yield* modelsDev.get(Option.isSome(flags) && flags.value.current().model_speeds.enabled)
+      const catalog = yield* modelsDev.get()
       const realtime = yield* modelService.available(["realtime"])
       const lists = yield* Effect.forEach(Realtime.engines, (engine) =>
         source(engine).pipe(
@@ -151,10 +149,10 @@ export const layer = Layer.effect(
         transport: input.transport,
         ...access,
       }).pipe(
-        Effect.provideService(RequestExecutor.Service, executor),
+        Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(
           (error: AIError): Error =>
-            error.reason._tag === "InvalidRequest" || error.reason._tag === "UnsupportedOperation"
+            REJECTED.has(error.reason._tag)
               ? new InvalidRequestError({ message: error.message })
               : new UnavailableError({ message: error.message, service: found.provider }),
         ),
@@ -168,7 +166,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, Model.node, ModelsDev.node, Flag.node, requestExecutor],
+  deps: [Integration.node, Model.node, ModelsDev.node, aiHttpClient],
 })
 
 /** OpenCode hosts GPT-Live on its OpenAI account, billed to the workspace whose credential starts a session. */
@@ -180,12 +178,12 @@ const openCodeLive = { provider: "opencode" } as const
  */
 const sessionAccess = (provider: string, credential: Credential.Value, model: Model.Info | undefined) => {
   if (provider !== openCodeLive.provider)
-    return credential.type === "key" ? { apiKey: Redacted.make(credential.key) } : undefined
+    return credential.type === "key" ? { apiKey: Secret.make(credential.key) } : undefined
   const baseURL = model?.settings?.baseURL
   if (credential.type === "external" || typeof baseURL !== "string") return undefined
   const orgID = credential.metadata?.orgID
   return {
-    apiKey: Redacted.make(credential.type === "oauth" ? credential.access : credential.key),
+    apiKey: Secret.make(credential.type === "oauth" ? credential.access : credential.key),
     baseURL,
     ...(typeof orgID === "string" ? { headers: { "x-opencode-org-id": orgID } } : {}),
   }
@@ -201,3 +199,13 @@ const missingKeyMessage = {
   google:
     "Voice needs a Google API key on the server (a stored key, GEMINI_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, or GOOGLE_API_KEY).",
 } as const
+
+// The provider or the route rejected the request itself, rather than failing to serve it.
+const REJECTED = new Set<AIError["reason"]["_tag"]>([
+  "InvalidRequest",
+  "ContextOverflow",
+  "PayloadTooLarge",
+  "MediaLimit",
+  "InvalidReasoning",
+  "Unsupported",
+])

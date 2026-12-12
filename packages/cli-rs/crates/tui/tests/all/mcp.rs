@@ -369,7 +369,7 @@ fn mcp_skill_load_error_shows_its_message_on_prompt_submit() {
         ..support::deps(Arc::new(fake))
     };
     let h = support::mount(100, 30, deps);
-    h.wait_for("opencode");
+    h.wait_for("commands");
     h.tui.keymap.dispatch("prompt.skills", None);
     h.wait_for("team:deploy");
     h.app.press("return");

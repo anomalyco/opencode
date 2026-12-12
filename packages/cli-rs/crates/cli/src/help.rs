@@ -13,7 +13,7 @@ pub const VERSION: &str = match option_env!("OPENCODE_VERSION") {
     None => "local",
 };
 
-/// The source commit CI stamps into a preview build; only the log shows it, so `--version` matches TypeScript.
+/// The source commit CI stamps into a release build; only the log shows it, so `--version` matches TypeScript.
 pub const COMMIT: &str = match option_env!("OPENCODE_NATIVE_COMMIT") {
     Some(commit) => commit,
     None => "unknown",

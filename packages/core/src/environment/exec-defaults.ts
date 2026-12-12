@@ -171,7 +171,7 @@ export const execSpawnToFile =
           extendEnv: true,
           stdin: "ignore",
           stdout: "ignore",
-          detached: paths !== path.win32,
+          detached: paths.sep !== "\\",
           forceKillAfter: input.forceKillAfter,
         }),
       )

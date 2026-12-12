@@ -4,6 +4,7 @@ import type { ModelInfo } from "@opencode/client"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { useConfig } from "../../config"
 import type { ThinkingMode } from "../../context/thinking"
+import type { MediaItem } from "../../component/media/model"
 import type { createTimelineAnchors } from "./anchors"
 import type { FindMatch, FindPart } from "./find"
 import type { GroupKind } from "./grouping/session"
@@ -13,11 +14,7 @@ export type PendingAction = "steer" | "queue" | "cancel"
 export const context = createContext<{
   /** Content width: terminal width minus vertical tabs, sidebar, and padding. */
   width: number
-  /**
-   * Shared reactive terminal size. Transcript-row components must read this
-   * instead of calling useTerminalDimensions(), which registers one renderer
-   * resize listener per mounted component and grows with transcript length.
-   */
+  /** Shared reactive terminal size for transcript rows. */
   terminal: { width: number; height: number }
   sessionID: string
   anchors: ReturnType<typeof createTimelineAnchors>
@@ -45,6 +42,8 @@ export const context = createContext<{
     /** A part reports the screen row of the current match, so a pending seek can reach it. */
     located: (match: FindMatch, row: () => number | undefined) => void
   }
+  /** Every image and video in the loaded transcript, in order, while the `rich_media` flag is on. */
+  media?: () => readonly MediaItem[]
 }>()
 
 export function use() {

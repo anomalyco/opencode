@@ -13,16 +13,19 @@ import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
+import { Flag } from "../../flag.js"
 
 export const name = "subagent"
 
-const backgroundResult = (sessionID: SessionSchema.ID) => ({
+export const backgroundResult = (sessionID: SessionSchema.ID, wait: boolean) => ({
   sessionID,
   status: "running" as const,
   output: [
     `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later round of work.`,
     "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
-    "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
+    wait
+      ? "Keep working on other tasks, or call `wait` when you have nothing else to do."
+      : "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
     "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
   ].join("\n"),
 })
@@ -48,13 +51,16 @@ export const Output = Schema.Struct({
   status: Schema.Literal("running"),
   output: Schema.String,
 })
-export const description = [
-  "Spawns an agent in a child session to work on the specified task.",
-  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
-  "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
-  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
-].join("\n")
+export const description = (wait: boolean) =>
+  [
+    "Spawns an agent in a child session to work on the specified task.",
+    'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
+    wait
+      ? "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do. Do not sleep, poll, or proactively check on the child's progress."
+      : "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
+    "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
+    "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+  ].join("\n")
 
 export const Plugin = {
   id: "opencode.tool.subagent",
@@ -63,6 +69,7 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
+    const flags = yield* Flag.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
@@ -74,7 +81,7 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description,
+          description: description(flags.current().full_codemode.enabled),
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -151,7 +158,14 @@ export const Plugin = {
                   })
                   .pipe(
                     Effect.mapError(
-                      (error) => new ToolFailure({ message: `Parent session not found: ${context.sessionID}`, error }),
+                      (error) =>
+                        new ToolFailure({
+                          message:
+                            error._tag === "Session.FolderNotFoundError"
+                              ? error.message
+                              : `Parent session not found: ${context.sessionID}`,
+                          error,
+                        }),
                     ),
                   ))
 
@@ -185,7 +199,7 @@ export const Plugin = {
                 description: input.description,
               }
               yield* subagents.start(recovery)
-              return backgroundResult(child.id)
+              return backgroundResult(child.id, flags.current().full_codemode.enabled)
             }).pipe(
               Effect.map((output) => ({
                 output,
@@ -244,30 +258,7 @@ export const resolveModelRef = Effect.fn("SubagentTool.resolveModel")(function* 
   models: Model.Interface,
   input: string,
 ) {
-  const ref = yield* Effect.try({
-    try: () => Model.Ref.parse(input),
-    catch: () =>
-      new ToolFailure({
-        message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-      }),
-  })
-  const model = (yield* models.available()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
-  if (model === undefined) {
-    const other = (yield* models.available(["image", "video", "decision"])).find(
-      (model) => model.providerID === ref.providerID && model.id === ref.id,
-    )
-    return yield* new ToolFailure({
-      message: other
-        ? `Model "${ref.providerID}/${ref.id}" is ${other.type === "image" ? "an image" : other.type === "video" ? "a video" : "a decision"} model; subagents need a chat model. Use the models tool to find one.`
-        : `Model "${ref.providerID}/${ref.id}" is not available. Use the models tool to see what is available.`,
-    })
-  }
-  if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-    return yield* new ToolFailure({
-      message:
-        model.variants.length === 0
-          ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-          : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-    })
-  return ref
+  return yield* Model.resolveRef(models, input).pipe(
+    Effect.mapError((error) => new ToolFailure({ message: error.reason })),
+  )
 })

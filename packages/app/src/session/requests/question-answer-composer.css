@@ -20,7 +20,8 @@
     padding-block: 10px 6px;
     padding-inline-start: 16px;
 
-    &:not(:has([data-slot="question-option"]:first-child [data-slot="option-description"])) {
+    /* Open only: folded, the card drops the gap to the hidden answers. */
+    &:not([data-minimized] *):not(:has([data-slot="question-option"]:first-child [data-slot="option-description"])) {
       gap: 2px;
     }
   }
@@ -276,5 +277,138 @@
     &[data-unchosen] {
       color: var(--v2-text-text-faint);
     }
+  }
+}
+
+/* Folded, the New question UI keeps only its header. Clicking the header folds and unfolds it, and the header shows
+   that on hover with a tint, keeping the default desktop cursor. Open, its fold button shows on hover where there are no
+   progress dashes, and in their place on keyboard focus, so the header's right side gains nothing at rest; folded, a
+   restore button sits beside ×. */
+[data-component="session-question-dock"][data-composer] > [data-component="dock-prompt"] {
+  [data-slot="question-header"] {
+    position: relative;
+    isolation: isolate;
+
+    /* The tint is its own layer, 8px around the question text, so the dock keeps its size and spacing. */
+    &::before {
+      content: "";
+      position: absolute;
+      position-anchor: --question-fold-text;
+      inset-block-start: calc(anchor(top) - 8px);
+      inset-block-end: calc(anchor(bottom) - 8px);
+      inset-inline: -10px -6px;
+      z-index: -1;
+      border-radius: 8px;
+      pointer-events: none;
+      transition: background-color 120ms ease-out;
+    }
+  }
+
+  [data-slot="question-text"] {
+    anchor-name: --question-fold-text;
+  }
+
+  [data-slot="question-fold-swap"] {
+    display: grid;
+    align-items: center;
+    justify-items: end;
+
+    > * {
+      grid-area: 1 / 1;
+    }
+  }
+
+  [data-slot="question-fold-toggle"] {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 24px;
+    block-size: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--v2-icon-icon-muted);
+    outline: none;
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+
+    &:focus-visible {
+      position: relative;
+      z-index: 1;
+      opacity: 1;
+      outline: 2px solid var(--v2-border-border-focus);
+      outline-offset: -2px;
+    }
+  }
+
+  /* Desktop controls keep the default cursor, so it doesn't flicker between the dashes and their gaps either. */
+  [data-slot="question-progress-segment"]:not(:disabled) {
+    cursor: default;
+  }
+
+  [data-slot="question-fold-swap"]:has([data-slot="question-fold-toggle"]:focus-visible)
+    [data-slot="question-progress"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* The dashes take the pointer, folded or not, so the chevron beneath them never catches a hover or a click. */
+[data-component="session-question-dock"][data-composer]
+  > [data-component="dock-prompt"]
+  [data-slot="question-fold-swap"]:has([data-slot="question-progress"])
+  > [data-slot="question-fold-toggle"] {
+  pointer-events: none;
+}
+
+[data-component="session-question-dock"][data-composer][data-minimized] > [data-component="dock-prompt"] {
+  [data-slot="question-footer"] {
+    display: none;
+  }
+
+  /* The gap to the answers changes with them, so folded it goes, and the header sits 12px from both edges whichever
+     question shows. */
+  [data-slot="question-body"] {
+    gap: 0;
+    padding-block: 12px;
+  }
+
+  /* The tint sits 8px inside the card on both sides. */
+  [data-slot="question-header"]::before {
+    inset-block: -4px;
+  }
+}
+
+/* The dashes and × keep their own clicks, so the header reads as one target away from them, and on the fold button. */
+@media (hover: hover) {
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-header"] {
+    &:hover:not(:has([data-slot="question-header-actions"]:hover)),
+    &:has([data-slot="question-fold-toggle"]:hover) {
+      &::before {
+        background-color: var(--v2-background-bg-layer-01);
+      }
+
+      /* The chevron shows only without dashes: swapping the two in one spot flickered as the pointer crossed a dash's
+         edge. */
+      [data-slot="question-fold-swap"]:not(:has([data-slot="question-progress"])) > [data-slot="question-fold-toggle"] {
+        opacity: 1;
+      }
+    }
+  }
+
+  /* While the header is the hover target, the keyboard's highlighted answer steps back, so only one thing reads as
+     hovered. The keyboard position is unchanged. */
+  [data-component="session-question-dock"][data-composer]
+    > [data-component="dock-prompt"]
+    [data-slot="question-body"]:is(
+      :has([data-slot="question-header"]:hover):not(:has([data-slot="question-header-actions"]:hover)),
+      :has([data-slot="question-fold-toggle"]:hover)
+    )
+    [data-slot="question-option"][data-active]:not([data-picked="true"])::before {
+    opacity: 0;
   }
 }

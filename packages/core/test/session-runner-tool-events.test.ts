@@ -22,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
 import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
+import { HOSTED_JSON_RESULT_KEY } from "@opencode/core/session/runner/to-llm-message"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
@@ -31,7 +32,7 @@ const sessionID = Session.ID.make("ses_tool_event_test")
 const base64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
 
 const capture = (
-  providerMetadataKey = "anthropic",
+  metadataKey = "anthropic",
   options?: {
     readonly interruptProgress?: boolean
     readonly beforeTextDelta?: Effect.Effect<void>
@@ -65,7 +66,7 @@ const capture = (
         id: Model.ID.make("model"),
         providerID: Provider.ID.opencode,
       },
-      providerMetadataKey,
+      metadataKey,
       pendingSnapshot: options?.pendingSnapshot,
       started: 0,
       assistantMessageID: SessionMessage.ID.create(),
@@ -160,7 +161,7 @@ test("provider-executed success derives content and retains provider result stat
       StreamEvent.toolResult({
         ...hostedResult,
         providerExecuted: true,
-        providerMetadata: { anthropic: { result: { type: "content", value: [] } } },
+        native: { anthropic: { result: { type: "content", value: [] } } },
       }),
     ),
   )
@@ -173,6 +174,63 @@ test("provider-executed success derives content and retains provider result stat
       { type: "file", uri: `data:image/png;base64,${base64}`, mime: "image/png" },
     ],
     native: { result: { type: "content" } },
+  })
+})
+
+test("provider-executed JSON success encodes canonical JSON once and marks native for replay", async () => {
+  const { published, publisher } = capture()
+  const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolCall({
+        id: "ws_1",
+        name: "web_search",
+        input: item.action,
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "ws_1",
+        name: "web_search",
+        result: { type: "json", value: item },
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  const success = published.find((event) => event.type === "session.tool.success.2")
+  expect(success?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: JSON.stringify(item) }],
+    native: { itemId: "ws_1", [HOSTED_JSON_RESULT_KEY]: true },
+  })
+  expect(JSON.stringify(success).split("web_search_call")).toHaveLength(2)
+
+  // JSON string values must stay JSON-quoted so replay restores a string instead of failing to parse.
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolCall({ id: "str_1", name: "clock", input: {}, providerExecuted: true })),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "str_1",
+        name: "clock",
+        result: { type: "json", value: "2026-12-12T00:00:00Z" },
+        providerExecuted: true,
+      }),
+    ),
+  )
+  const strSuccess = published.find(
+    (event) => event.type === "session.tool.success.2" && (event.data as { id?: string }).id === "str_1",
+  )
+  expect(strSuccess?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: '"2026-12-12T00:00:00Z"' }],
+    native: { [HOSTED_JSON_RESULT_KEY]: true },
   })
 })
 
@@ -208,7 +266,7 @@ testEffect(
         assistantMessageID,
         agent: Agent.defaultID,
         model: { id: Model.ID.make("test-model"), providerID: Provider.ID.opencode },
-        providerMetadataKey: "openai",
+        metadataKey: "openai",
         started: 0,
       },
     )
@@ -338,7 +396,7 @@ test("reasoning state from start, empty delta, and end is merged", async () => {
   const { published, publisher } = capture()
   await Effect.runPromise(
     publisher.publish(
-      StreamEvent.reasoningStart({ id: "reasoning", providerMetadata: { anthropic: { blockType: "thinking" } } }),
+      StreamEvent.reasoningStart({ id: "reasoning", native: { anthropic: { blockType: "thinking" } } }),
     ),
   )
   await Effect.runPromise(
@@ -346,14 +404,12 @@ test("reasoning state from start, empty delta, and end is merged", async () => {
       StreamEvent.reasoningDelta({
         id: "reasoning",
         text: "",
-        providerMetadata: { anthropic: { signature: "signed" }, gateway: { traceID: "trace" } },
+        native: { anthropic: { signature: "signed" }, gateway: { traceID: "trace" } },
       }),
     ),
   )
   await Effect.runPromise(
-    publisher.publish(
-      StreamEvent.reasoningEnd({ id: "reasoning", providerMetadata: { anthropic: { stopReason: "tool_use" } } }),
-    ),
+    publisher.publish(StreamEvent.reasoningEnd({ id: "reasoning", native: { anthropic: { stopReason: "tool_use" } } })),
   )
 
   expect(published.find((event) => event.type === "session.reasoning.ended.1")?.data).toMatchObject({
@@ -541,7 +597,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { openai: { itemId: "call" } },
+        native: { openai: { itemId: "call" } },
       }),
     ),
   )
@@ -552,7 +608,7 @@ test("provider-executed tool metadata is flattened using the route key", async (
         name: "web_search",
         result: { type: "json", value: { found: true } },
         providerExecuted: true,
-        providerMetadata: { openai: { itemId: "result" } },
+        native: { openai: { itemId: "result" } },
       }),
     ),
   )
@@ -604,7 +660,7 @@ test("content-filter finish retains failure evidence until step closeout", async
       StreamEvent.finish({
         reason: "content-filter",
         raw: "refusal",
-        providerMetadata: {
+        native: {
           anthropic: {
             stopDetails: { type: "refusal", category: "safety", explanation: "Blocked" },
           },

@@ -70,9 +70,7 @@ for (const item of [
         })
         expectWeatherToolLoop(events)
         expect(
-          events
-            .filter((event) => event.type === "finish")
-            .every((event) => event.providerMetadata?.gateway !== undefined),
+          events.filter((event) => event.type === "finish").every((event) => event.native?.gateway !== undefined),
         ).toBe(true)
         if (item.reasoning) expect(events.some((event) => event.type === "reasoning-end")).toBe(true)
       }),

@@ -9,7 +9,8 @@ import { Integration } from "@opencode/core/integration"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpOAuth } from "@opencode/core/mcp/oauth"
 import { McpTarget } from "@opencode/core/mcp/target"
-import { absurd, Cause, Effect, Exit, ManagedRuntime, Result, type Scope } from "effect"
+import { absurd, Cause, Effect, Exit, Layer, Logger, ManagedRuntime, Result, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
@@ -962,5 +963,37 @@ describe("MCP OAuth across processes", () => {
       UnauthorizedError,
     )
     expect(endpoint.sent).toEqual([])
+  })
+})
+
+describe("loggedFetch", () => {
+  test("logs a warning and returns a rejected promise when injected fetch throws synchronously", async () => {
+    const warnings: unknown[] = []
+    const failure = new Error("sync boom")
+    const throwingFetch: typeof fetch = Object.assign(
+      () => {
+        throw failure
+      },
+      { preconnect: () => {} },
+    )
+    const request = await Effect.runPromise(
+      McpOAuth.loggedFetch({ server: "demo" }).pipe(
+        Effect.provide(
+          Layer.merge(
+            Layer.succeed(FetchHttpClient.Fetch, throwingFetch),
+            Logger.layer([
+              Logger.make((entry) => {
+                if (entry.logLevel === "Warn") warnings.push(entry.message)
+              }),
+            ]),
+          ),
+        ),
+      ),
+    )
+
+    const pending = request("https://example.com/mcp")
+    expect(pending).toBeInstanceOf(Promise)
+    await expect(pending).rejects.toBe(failure)
+    expect(warnings.some((message) => Array.isArray(message) && message.includes("mcp http request failed"))).toBe(true)
   })
 })

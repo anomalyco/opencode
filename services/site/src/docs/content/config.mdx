@@ -57,11 +57,20 @@ machine-wide one:
 /Library/Managed Preferences/ai.opencode.managed.plist
 ```
 
+On Windows, OpenCode also reads the `Config` string value of the
+`HKLM\SOFTWARE\Policies\opencode` registry key, which Intune and Group Policy
+can set and only administrators can change. It holds the same JSON as
+`opencode.json`:
+
+```cmd
+reg add HKLM\SOFTWARE\Policies\opencode /v Config /t REG_SZ /d "{\"share\":\"disabled\"}" /f
+```
+
 Managed settings have the highest precedence, so users and projects cannot
-override the values they set, and managed preferences override the system
-directory. Settings alone cannot stop users from adding providers, MCP servers,
-agents, or plugins; use [policies](/policies#precedence) in managed
-configuration to enforce restrictions.
+override the values they set, and managed preferences and the registry key
+override the system directory. Settings alone cannot stop users from adding
+providers, MCP servers, agents, or plugins; use [policies](/policies#precedence)
+in managed configuration to enforce restrictions.
 
 Put user settings for every project in the global configuration:
 

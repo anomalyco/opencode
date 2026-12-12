@@ -185,6 +185,7 @@ export function AutomationsScreen() {
                               {(entry) => (
                                 <AutomationListRow
                                   entry={entry}
+                                  running={controller.running(entry)}
                                   selected={controller.selected()?.key === entry.key}
                                   onSelect={() => controller.select(entry.key)}
                                 />
@@ -206,6 +207,7 @@ export function AutomationsScreen() {
                 <AutomationInspector
                   entry={entry()}
                   busy={controller.busy()}
+                  running={controller.running(entry())}
                   context={controller.context(entry())}
                   onTogglePause={() => controller.update(entry(), entry().row.status === "paused" ? "resume" : "pause")}
                   onRunNow={() => controller.update(entry(), "run")}

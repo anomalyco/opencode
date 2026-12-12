@@ -440,7 +440,7 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
     actions.region.toggle()
   }
 
-  const openSideTab = () => actions.region.openNewTab(focusedPane())
+  const openSideTab = () => actions.region.openAddMenu(focusedPane())
 
   const selectAdjacentSideTab = (offset: -1 | 1) => {
     const key = adjacentTabKey(actions.region.keys(), actions.region.active(), offset)

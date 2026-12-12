@@ -3,9 +3,12 @@ import { IconButton } from "@opencode/ui/icon-button"
 import { Loader } from "@opencode/ui/loader"
 import { Menu } from "@opencode/ui/menu"
 import { MenuScroll } from "@opencode/ui/menu-scroll"
+import { hasProviderIcon, ProviderIcon } from "@opencode/ui/provider-icon"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { SessionProgressIndicatorV2 } from "@opencode/session-ui/v2/session-progress-indicator-v2"
 import type { ShellOutputInput, ShellOutputOutput } from "@opencode/client/promise"
 import { stripAnsi } from "@opencode/session-ui/tools/ansi"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { Key } from "@solid-primitives/keyed"
 import { Match } from "effect"
 import { createEffect, createMemo, createSignal, on, onCleanup, Show, untrack } from "solid-js"
@@ -15,6 +18,12 @@ import { composerLanePlacement, useComposerLaneAlignment } from "./composer-lane
 import { createShellPanel, createShellTail } from "./shell-panel"
 import type { ShellEnd } from "./shell-panel-machine"
 import "./activity-chips.css"
+
+export type SessionActivityModel = {
+  providerIcon?: string
+  name: string
+  variant?: string
+}
 
 export type SessionActivityItem = {
   key: string
@@ -27,6 +36,7 @@ export type SessionActivityItem = {
   | {
       type: "subagent"
       sessionID: string
+      model?: SessionActivityModel
       // Running jobs in its tree, which its Stop cancels.
       jobs?: readonly string[]
     }
@@ -71,7 +81,7 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
 
   if (a.type !== "subagent" || b.type !== "subagent") return true
 
-  if (a.sessionID !== b.sessionID) return false
+  if (a.sessionID !== b.sessionID || !sameActivityModel(a.model, b.model)) return false
 
   const aJobs = a.jobs
   const bJobs = b.jobs
@@ -81,6 +91,14 @@ function sameActivityItem(a: SessionActivityItem, b: SessionActivityItem) {
   if (!aJobs || !bJobs || aJobs.length !== bJobs.length) return false
 
   return aJobs.every((job, index) => job === bJobs[index])
+}
+
+function sameActivityModel(a: SessionActivityModel | undefined, b: SessionActivityModel | undefined) {
+  if (a === b) return true
+
+  if (!a || !b) return false
+
+  return a.providerIcon === b.providerIcon && a.name === b.name && a.variant === b.variant
 }
 
 type DurationKey =
@@ -209,6 +227,15 @@ export function SessionActivityChips(props: {
     onCleanup(() => clearInterval(timer))
   })
 
+  // A row's model tooltip sits beside the row on its leading side, so it covers no other row. Without room
+  // there or on the far side, it goes above the row as a last resort.
+  const rtl = () => language.direction() === "rtl"
+
+  // Whether the keyboard moved the highlight last, so a row it highlights shows its model tooltip.
+  const [keyboard, setKeyboard] = createSignal(false)
+  makeEventListener(window, "keydown", () => setKeyboard(true), { capture: true })
+  makeEventListener(window, "pointermove", () => setKeyboard(false), { capture: true, passive: true })
+
   // The run time and the stop button share the row's end; hovering a row swaps one for the other.
   const end = (item: () => SessionActivityItem) => {
     const key = untrack(() => item().key)
@@ -299,28 +326,95 @@ export function SessionActivityChips(props: {
                       {(item) => {
                         const handlers = row(item, true)
 
-                        return (
-                          <Menu.Item {...handlers}>
-                            <SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />
-                            <span class="shrink-0 font-[530]">
-                              <bdi>
-                                {(() => {
-                                  const agent = item().agent
+                        const model = () => {
+                          const current = item()
 
-                                  return agent
-                                    ? `${agent[0].toUpperCase()}${agent.slice(1)}`
-                                    : language.t("ui.tool.agent.default")
-                                })()}
-                              </bdi>
-                            </span>
-                            <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
-                              {item().label}
-                            </span>
-                            {end(item)}
-                          </Menu.Item>
+                          return current.type === "subagent" ? current.model : undefined
+                        }
+
+                        const variant = () => {
+                          const value = model()?.variant
+
+                          return value && value !== "default" ? value : undefined
+                        }
+
+                        const providerIcon = () => {
+                          const id = model()?.providerIcon
+
+                          return id && id !== "synthetic" && hasProviderIcon(id) ? id : undefined
+                        }
+
+                        // The whole row is the tooltip's trigger. It opens on hover after the usual delay, and at once when the
+                        // keyboard highlights the row: focus lands on the menu item inside, which the trigger does not open for.
+                        const [focused, setFocused] = createSignal(false)
+
+                        return (
+                          <Tooltip
+                            inactive={!model()}
+                            forceOpen={focused() && keyboard() ? true : undefined}
+                            placement={rtl() ? "right" : "left"}
+                            flip={`${rtl() ? "left" : "right"} top-start bottom-start`}
+                            gutter={9}
+                            value={
+                              <span data-slot="session-activity-model-tooltip">
+                                <bdi dir="auto">{model()?.name}</bdi>
+                                <Show when={variant()}>
+                                  {(effort) => <span class="capitalize opacity-[0.66]"> {effort()}</span>}
+                                </Show>
+                              </span>
+                            }
+                            class="session-activity-row-tooltip"
+                          >
+                            <Menu.Item {...handlers} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
+                              <Show
+                                when={model()}
+                                fallback={<SessionProgressIndicatorV2 class="shrink-0 text-v2-icon-icon-muted" />}
+                              >
+                                {(info) => (
+                                  <span
+                                    data-slot="session-activity-model-icon"
+                                    aria-label={[info().name, variant()].filter(Boolean).join(" ")}
+                                    role="img"
+                                  >
+                                    <Show
+                                      when={providerIcon()}
+                                      fallback={<SessionProgressIndicatorV2 class="text-v2-icon-icon-muted" />}
+                                    >
+                                      {(id) => <ProviderIcon id={id()} width={16} height={16} aria-hidden="true" />}
+                                    </Show>
+                                  </span>
+                                )}
+                              </Show>
+                              <div
+                                data-slot="session-activity-headline"
+                                class="flex min-w-0 flex-1 items-center gap-1.5"
+                              >
+                                <span class="shrink-0 font-[530]">
+                                  <bdi>
+                                    {(() => {
+                                      const agent = item().agent
+
+                                      return agent
+                                        ? `${agent[0].toUpperCase()}${agent.slice(1)}`
+                                        : language.t("ui.tool.agent.default")
+                                    })()}
+                                  </bdi>
+                                </span>
+                                <span dir="auto" class="min-w-0 flex-1 truncate text-v2-text-text-muted">
+                                  {item().label}
+                                </span>
+                              </div>
+                              {end(item)}
+                            </Menu.Item>
+                          </Tooltip>
                         )
                       }}
                     </Key>
+                    <Show
+                      when={props.subagents.length > 0 && ((props.scripts?.length ?? 0) > 0 || props.shells.length > 0)}
+                    >
+                      <Menu.Separator />
+                    </Show>
                     <Key each={props.scripts} by="key">
                       {(item) => {
                         const handlers = row(item, false)

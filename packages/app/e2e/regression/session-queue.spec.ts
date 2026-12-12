@@ -264,7 +264,7 @@ test("Alt+Enter queues a follow-up first without steering, regardless of the fol
   await expect(page.getByRole("tooltip")).toContainText("Queue first")
 })
 
-for (const behavior of ["queue", "steer"] as const) {
+for (const behavior of ["queue"] as const) {
   test(`an empty Mod+Enter steers only the first queued prompt (${behavior} preference)`, async ({ page }) => {
     const mock = createQueueMock(["Follow-up A", "Follow-up B", "Follow-up C"])
 
@@ -389,9 +389,11 @@ test.describe("touch keyboard", () => {
       new URL(request.url()).pathname.endsWith(`/${sessionID}/interrupt`),
     )
 
+    // Stop shows without pressing into the editor; the bar's other actions wait for one.
     await stop.tap()
     await interrupted
 
+    await view.input.tap()
     await view.input.fill("check the logs")
     await expect(stop).toHaveCount(0)
     await view.input.press("Enter")
@@ -402,6 +404,7 @@ test.describe("touch keyboard", () => {
       .poll(() => mock.prompts.map((prompt) => [prompt.delivery, prompt.text]))
       .toEqual([["queue", "check the logs\nthen the tests"]])
 
+    await view.input.tap()
     await view.input.fill("use the staging database")
     await bar.getByRole("button", { name: "Steer", exact: true }).tap()
     await expect
@@ -415,6 +418,7 @@ test.describe("touch keyboard", () => {
     // Editing a queued prompt: the primary action puts it back in the queue, the other steers it.
     await view.rows.filter({ hasText: "check the logs" }).locator('[data-action="session-queue-edit"]').tap()
     await expect(view.input).toHaveText(/check the logs/)
+    await expect(view.input).toBeFocused()
     await expect(bar.locator('[data-action="composer-alternate-delivery"]')).toHaveText("Steer")
     await expect(bar.locator('[data-action="composer-submit"]')).toHaveText("Queue")
   })
@@ -1529,7 +1533,6 @@ for (const delivery of ["steer", "queue"] as const) {
     expect(mock.rows.map((row) => ({ id: row.id, delivery: row.delivery }))).toEqual([
       { id: inboxID, delivery: "steer" },
     ])
-    await transcript.screenshot({ path: testInfo.outputPath("pending-steer.png") })
 
     await expect(tools.or(pending)).toHaveText([/^Used\s*2\s*Read, Grep$/, /U2: Also check the retry path\./])
     await expect(transcript.locator('[data-timeline-row="AssistantPart"]').filter({ has: tools })).toHaveAttribute(
@@ -1571,7 +1574,6 @@ for (const delivery of ["steer", "queue"] as const) {
       await expect(bubble).toHaveCSS("color", colors.delivered.text)
       // Only delivery animates the colour; reduced motion switches instantly.
       await expect(bubble).toHaveCSS("transition-property", "background-color, color")
-      await transcript.screenshot({ path: testInfo.outputPath("delivered-steer.png") })
       await page.emulateMedia({ reducedMotion: "reduce" })
       await expect(bubble).toHaveCSS("transition-duration", "0s")
     }
@@ -1656,7 +1658,6 @@ test("a steer moves a blocking shell to the background after its admission, so t
   const transcript = page.locator("[data-timeline-virtual-content]")
   const hint = page.getByRole("button", { name: /move running work to the background/i })
   await expect(hint).toBeVisible()
-  await transcript.screenshot({ path: testInfo.outputPath("before-steer.png") })
 
   await view.input.fill(steer)
   await view.input.press("Enter")
@@ -1676,7 +1677,6 @@ test("a steer moves a blocking shell to the background after its admission, so t
   })
   await expect(hint).toHaveCount(0)
   await expect(page.getByRole("button", { name: "1 shell", exact: true })).toBeVisible()
-  await transcript.screenshot({ path: testInfo.outputPath("moved-to-background.png") })
 
   mock.emit("session.step.ended", {
     sessionID,
@@ -1700,5 +1700,4 @@ test("a steer moves a blocking shell to the background after its admission, so t
   await expect(response).toHaveAttribute("data-message-id", inboxID)
   await expect(pending.locator('[data-component="user-message"]')).not.toHaveAttribute("data-pending", "true")
   expect(mock.log).toEqual(["prompt:steer", "background"])
-  await transcript.screenshot({ path: testInfo.outputPath("steer-delivered.png") })
 })

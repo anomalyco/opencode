@@ -180,9 +180,10 @@ async function runSide(box: Sandbox, side: Side, label: string, scenario: SimSce
     await Bun.write(path.join(box.cwd, file), contents)
   await Bun.write(
     path.join(box.env.XDG_CONFIG_HOME, "opencode", "cli.json"),
-    // The TS CLI from source is the `local` channel, which shows the DevTools bar by default.
+    // The TS CLI from source is the `local` channel, which shows the DevTools bar and turns rich media on by default;
+    // the Rust client follows a release (T08-devtools-channel, RM-flag-channel).
     JSON.stringify({
-      experimental: { "new-designs": true },
+      experimental: { "new-designs": true, rich_media: false },
       animations: false,
       debug: { devtools: false },
       ...scenario.config,

@@ -542,6 +542,94 @@ test.describe("New question UI", () => {
     await expect(component.locator("output")).not.toHaveText(/Answered/)
   })
 
+  test("folds to its header from a header click, and its dashes and × keep their own clicks", async ({
+    mount,
+    page,
+  }) => {
+    const component = await mount("session-question-switch--composer-fold")
+
+    const dock = component.locator('[data-component="session-question-dock"][data-composer]')
+
+    const list = dock.getByRole("listbox")
+
+    const question = dock.locator('[data-slot="question-text"]')
+
+    await expect(list).toBeFocused()
+    const fold = dock.getByRole("button", { name: "Minimize question", exact: true })
+
+    await question.click()
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(dock.getByRole("button", { name: "Restore question", exact: true })).toBeFocused()
+    await expect(fold).toHaveCount(0)
+    await expect(list).toBeHidden()
+    await expect(dock.getByRole("textbox", { name: "Type your answer…", exact: true })).toBeHidden()
+    await expect(component.locator('[data-component="composer-editor"]')).toBeHidden()
+
+    await page.keyboard.press("Enter")
+    await expect(dock).not.toHaveAttribute("data-minimized")
+    await expect(fold).toHaveAttribute("aria-expanded", "true")
+    await expect(list).toBeFocused()
+
+    const text = await question.innerText()
+
+    await dock.getByRole("button", { name: "Question 2", exact: true }).click()
+    await expect(question).not.toHaveText(text)
+    await expect(dock).not.toHaveAttribute("data-minimized")
+
+    const box = await question.boundingBox()
+
+    expect(box).not.toBeNull()
+    await page.mouse.move(box!.x + 1, box!.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + 8, { steps: 8 })
+    await page.mouse.up()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+
+    // Folded, a dash switches the question the header shows, and the question stays folded.
+    await page.evaluate(() => window.getSelection()?.removeAllRanges())
+    await question.click()
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+
+    const third = dock.getByRole("button", { name: "Question 3", exact: true })
+
+    await third.click()
+    await expect(third).toHaveAttribute("aria-current", "step")
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+    await expect(third).toBeFocused()
+    await expect(question).not.toHaveText(text)
+
+    await question.click()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+
+    await dock.getByRole("button", { name: "Dismiss", exact: true }).click()
+    await expect(component.locator("output")).toHaveText("Dismissed the question locally")
+  })
+
+  test("folds a single question from its chevron, and a button beside × unfolds it", async ({ mount }) => {
+    const component = await mount("session-question-switch--composer-fold", { args: { series: false } })
+
+    const dock = component.locator('[data-component="session-question-dock"][data-composer]')
+
+    const fold = dock.locator('[data-slot="question-fold-toggle"]')
+
+    await expect(dock.getByRole("listbox")).toBeFocused()
+    await fold.hover()
+    await expect(fold).toHaveCSS("opacity", "1")
+    await fold.click()
+    await expect(dock).toHaveAttribute("data-minimized", "true")
+
+    // Folded, a visible button beside × unfolds the question.
+    const restore = dock.getByRole("button", { name: "Restore question", exact: true })
+
+    await expect(restore).toBeVisible()
+    await expect(restore).toHaveAttribute("aria-expanded", "false")
+    await expect(restore).toBeFocused()
+
+    await restore.click()
+    await expect(dock).not.toHaveAttribute("data-minimized")
+    await expect(dock.getByRole("listbox")).toBeFocused()
+  })
+
   test("leaves the field with Escape, then dismisses and gives focus back to the chat draft", async ({
     mount,
     page,

@@ -1,9 +1,11 @@
-import { Config } from "effect"
+import { Effect } from "effect"
 import { ChatCompletions } from "../src/apis.js"
-import { routeOf, type DecisionModelRoute, type VideoRoute } from "../src/internal.js"
+import { Api } from "../src/effect.js"
+import { CompactionPart } from "../src/index.js"
+import type { openai } from "../src/providers.js"
 import { Auth } from "../src/route/auth.js"
-import { DecisionModel, DecisionModelCompatibility } from "../src/decision.js"
-import { EmbeddingModel } from "../src/embedding.js"
+import type { DecisionModel } from "../src/decision.js"
+import type { EmbeddingModel } from "../src/embedding.js"
 import type { ImageModel } from "../src/image.js"
 import type { SpeechModel } from "../src/speech.js"
 import type { TranscriptionModel } from "../src/transcription.js"
@@ -15,9 +17,9 @@ import * as Azure from "../src/providers/azure.js"
 import * as Google from "../src/providers/google.js"
 import * as GoogleVertex from "../src/providers/google-vertex.js"
 import * as OpenAI from "../src/providers/openai.js"
+import * as TypeSafeAI from "../src/providers/typesafe-ai.js"
 import type { LanguageModel } from "../src/schema/index.js"
-
-const configApiKey = Config.Redacted("OPENAI_API_KEY")
+import { Secret } from "../src/secret.js"
 
 const local = Provider.make({
   id: "local",
@@ -28,16 +30,16 @@ const local = Provider.make({
 
 const chat: LanguageModel = local().model("m")
 local({ apiKey: "key" }).model("m", { api: "chat-completions" })
-local({ apiKey: configApiKey, headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
+local({ apiKey: Secret.make("key"), headers: { "x-source": "test" }, native: { temperature: 1 } }).model("m")
 local({ apiKey: false }).model("m")
 
 // @ts-expect-error the provider serves no API of that name.
 local().model("m", { api: "responses" })
 
-// @ts-expect-error apiKey only accepts string, Redacted<string>, Config<string | Redacted<string>>, or false.
+// @ts-expect-error apiKey only accepts a string, a Secret, or false.
 local({ apiKey: true })
 
-const image: ImageModel = OpenAI.openai().model("gpt-image-2", { api: "openai-images" })
+const image: ImageModel = OpenAI.openai().image("gpt-image-2", { api: "openai-images" })
 OpenAI.openai({ organization: "org", queryParams: { a: "b" } }).model("gpt-5.4", { api: "chat-completions" })
 
 OpenAI.model("gpt-5.4", { apiKey: "sk-test", reasoningEffort: "high" })
@@ -57,14 +59,20 @@ local().apis.language.protocol
 // @ts-expect-error
 chat.api.transport
 // @ts-expect-error
-chat.api.metadataKey
-// @ts-expect-error
 ChatCompletions.path
 ChatCompletions.with({ baseURL: "https://example.test", auth: Provider.apiKey("EXAMPLE_API_KEY") })
-// @ts-expect-error cache marker placement is internal.
-ChatCompletions.with({ cachePolicy: "none" })
 // @ts-expect-error per-model base URLs are internal.
 ChatCompletions.with({ baseURL: (modelID: string) => `https://example.test/${modelID}` })
+// @ts-expect-error Promise-visible `with({ baseURL })` rejects an Effect; use `Api.with` from `@opencode/ai/effect`.
+ChatCompletions.with({ baseURL: Effect.succeed("https://example.test") })
+// @ts-expect-error Model `api.with({ baseURL })` rejects an Effect too.
+chat.api.with({ baseURL: Effect.succeed("https://example.test") })
+// Effect callers keep Effect-typed `baseURL` via `Api.with` from `@opencode/ai/effect`.
+Api.with(ChatCompletions, { baseURL: Effect.succeed("https://example.test") })
+Api.with(chat.api, { baseURL: Effect.succeed("https://example.test") })
+// `CompactionPart.make` accepts a plain provider string.
+CompactionPart.make({ provider: "anthropic", text: "summary" })
+void (undefined as unknown as typeof openai)
 
 // Auth is data: an API key, its variables and header.
 Provider.make({
@@ -87,6 +95,10 @@ GoogleVertex.googleVertex().embedding("gemini-embedding-001", { api: "google-ver
 Anthropic.anthropic().video("model")
 // @ts-expect-error a language provider has no image accessor.
 local().image("m")
+// `model` exists only for a provider with a language API, like every other kind's accessor.
+TypeSafeAI.typesafeAI().decision("jev-latest") satisfies DecisionModel
+// @ts-expect-error a decision-only provider has no language models.
+TypeSafeAI.typesafeAI().model("jev-latest")
 // @ts-expect-error `api` names an API of the accessor's kind.
 OpenAI.openai().image("gpt-image-2", { api: "openai-speech" })
 // @ts-expect-error an image model is not a video model.
@@ -99,28 +111,12 @@ const served: Provider.Provider = Google.google()
 // @ts-expect-error the plain type doesn't promise any kind.
 served.video("model")
 
-// A decision or embedding model's route is only ever a built one; a hand-written `{ id }` is not a route.
+// Models are plain records: a spread copies one, and its kind keeps it from standing in for another kind's.
 const decision = OpenAI.openai().decision("gpt-6-luna")
-new DecisionModel({ ...decision, compatibility: DecisionModelCompatibility.make({ mediaInput: "state" }) })
+const adapted: DecisionModel = { ...decision, compatibility: { mediaInput: "state" } }
 // @ts-expect-error
-new DecisionModel({ id: decision.id, provider: decision.provider, route: { id: "x" } })
-// @ts-expect-error
-EmbeddingModel.make({ id: "m", provider: "p", route: { id: "x" } })
+const misused: DecisionModel = OpenAI.openai().embedding("text-embedding-3-small")
+const routeID: string = gptImage.api.name
+const routeKind: "image" = gptImage.kind
 
-// A media model's route shows its name and how it runs; how it encodes requests and reaches its host stays internal.
-const routeID: string = gptImage.route.id
-const routeKind: "inline" | "stream" | "queued" = gptImage.route.kind
-// @ts-expect-error
-gptImage.route.generate
-// @ts-expect-error
-OpenAI.openai().transcription("gpt-4o-transcribe").route.stream
-// @ts-expect-error
-Google.google().video("veo-3.1-generate-preview").route.start
-// @ts-expect-error
-OpenAI.openai().decision("gpt-6-luna").route.generate
-// @ts-expect-error
-OpenAI.openai().embedding("text-embedding-3-small").route.generate
-routeOf(Google.google().video("veo-3.1-generate-preview")).start satisfies VideoRoute["start"]
-routeOf(OpenAI.openai().decision("gpt-6-luna")).generate satisfies DecisionModelRoute["generate"]
-
-export { anyVideo, chat, gptImage, image, name, providers, routeID, routeKind }
+export { adapted, anyVideo, chat, gptImage, image, misused, name, providers, routeID, routeKind }

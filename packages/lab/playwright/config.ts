@@ -12,7 +12,7 @@ export function componentConfig(directory: string) {
     fullyParallel: true,
     forbidOnly: !!process.env.CI,
     retries: process.env.CI ? 2 : 0,
-    workers: process.env.CI ? 2 : undefined,
+    workers: Number(process.env.PLAYWRIGHT_WORKERS ?? (process.env.CI ? 4 : 0)) || undefined,
     reporter: [["html", { outputFolder: `${directory}/component-tests/playwright-report`, open: "never" }], ["line"]],
     webServer: {
       // Vite runs on Node: Bun 1.4.2's node:http crashes the server with an uncaught "write after end" when a browser

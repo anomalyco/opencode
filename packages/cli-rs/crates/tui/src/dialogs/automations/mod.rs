@@ -1,6 +1,5 @@
-//! `/automations`, behind the `automations` experiment: the current directory's project's automations in one list,
-//! each row with its schedule, its last run and its next run in columns, and one automation opened in the same frame
-//! with what it does and its last output. Pause, resume, run now and delete act on the row in both.
+//! `/automations`: the current directory's project's automations in one list, each row with its schedule, its last run
+//! and its next run in columns, and one automation opened in the same frame with what it does and its last output. Pause, resume, run now and delete act on the row in both.
 
 pub mod format;
 

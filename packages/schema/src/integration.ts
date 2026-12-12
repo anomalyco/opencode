@@ -99,6 +99,8 @@ export class Attempt extends Schema.Class<Attempt>("Integration.Attempt")({
   mode: Schema.Literals(["auto", "code"]),
   /** An `auto` attempt also accepts the redirect URL pasted from the browser as its `code`. */
   paste: Schema.optionalKey(Schema.Literal(true)),
+  /** A note the provider wants shown while the user signs in, such as terms that apply. */
+  notice: Schema.optionalKey(Schema.String),
   time: AttemptTime,
 }) {}
 

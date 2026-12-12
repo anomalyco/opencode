@@ -19,6 +19,17 @@ export const withProcessEnv =
       (previous) => Effect.sync(() => apply(previous)),
     )
 
+/** Run `make` with `process.env` overrides, restoring the previous values afterwards. */
+export const inProcessEnv = <A>(env: Record<string, string | undefined>, make: () => A): A => {
+  const previous = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]))
+  apply(env)
+  try {
+    return make()
+  } finally {
+    apply(previous)
+  }
+}
+
 const apply = (env: Record<string, string | undefined>) => {
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) {

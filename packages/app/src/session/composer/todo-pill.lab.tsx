@@ -43,6 +43,7 @@ const activity = {
       type: "subagent",
       label: "Audit the composer lane",
       agent: "explore",
+      model: { providerIcon: "anthropic", name: "Claude Opus 4.6", variant: "high" },
       sessionID: "ses_child_audit",
       target: "ses_child_audit",
       started: Date.now() - 42_000,

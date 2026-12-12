@@ -7,6 +7,7 @@
     "cargo": "bun run script/opentui-native.ts --quiet && cargo",
     "opentui:native": "bun run script/opentui-native.ts",
     "generate": "bun run script/generate.ts",
+    "generate:api": "bun run script/generate-api.ts",
     "fixtures": "bun run parity/fixtures.ts",
     "check:drift": "bun run script/drift.ts",
     "check:deny": "cargo deny --workspace --frozen check --hide-inclusion-graph licenses bans sources",

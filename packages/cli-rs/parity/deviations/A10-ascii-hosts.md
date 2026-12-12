@@ -12,10 +12,10 @@ rejects a host that is not ASCII after percent-decoding before `url` sees it (th
 some such hosts, for example `https://Bücher.example`). The message is "<url>: a host name must be
 ASCII; write an international name in its punycode (xn--) form", from:
 
-- `--server` and any other base URL given to `opencode_api::Client`;
+- any base URL given to `opencode_api::Client`;
 - `auth login <url>`, `mcp add --url`, `session import <url>` and opening a link in the TUI;
-- `pair --url`, as a usage error: "Invalid value for flag --url: "<url>". Expected: a host name
-  must be ASCII; ...";
+- `--server` and `pair --url`, as a usage error: "Invalid value for flag --url: "<url>". Expected: a
+  host name must be ASCII; ...";
 - MCP and form URL fields (`format: uri`), in the CLI prompt and the TUI form.
 
 A pasted `file://` path with a non-ASCII host stays as typed, as any other non-local host does.

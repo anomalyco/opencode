@@ -7,7 +7,7 @@ use opencode_plugin::slot;
 use opencode_ui::tool_info::{Todo, TodoStatus, parse_todos, todo_marker};
 
 use super::sidebar_mcp::{section, unfolded};
-use super::{hidden, kept};
+use super::{hidden, kept, recent};
 use crate::prelude::*;
 
 pub fn plugin() -> abi::Plugin {
@@ -22,18 +22,17 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     setup.command(Command::new(FOLD), |host, _| {
         host.storage_merge("view", serde_json::Map::from_iter([("open".to_owned(), json!(!unfolded(host)))]));
     });
-    let last: RefCell<Option<Last>> = RefCell::default();
+    let last: RefCell<Vec<Last>> = RefCell::default();
     let surface = Surface::new("todo", Place::Slot(Placement::append(slot::SIDEBAR_CONTENT)), move |cx| {
         let Some(session) = cx.input.slot.as_ref().and_then(|slot| slot.session_id.as_deref()) else {
             return hidden(ROOT);
         };
         let changed = &cx.input.changed;
         let mut last = last.borrow_mut();
-        let fresh = changed.all || changed.local || last.as_ref().is_none_or(|last| last.session != session);
-        let last = match &mut *last {
-            Some(last) if !fresh => last,
-            last => last.insert(Last { session: session.to_owned(), boundary: None, input: None, source: None }),
-        };
+        let fresh = changed.all || changed.local || last.first().is_none_or(|last| last.session != session);
+        // A fresh read keeps the list it read at the tail, while the transcript is away from it.
+        let new = || Last { session: session.to_owned(), boundary: None, input: None, source: None };
+        let last = recent(&mut last, |last| last.session == session, new);
         if !last.update(cx.read, changed, fresh) && !fresh {
             return kept(ROOT);
         }
@@ -58,12 +57,14 @@ struct Last {
 impl Last {
     /// Refresh the displayed list only when a relevant message or boundary changes.
     fn update(&mut self, read: &dyn abi::Read, changed: &Changed, fresh: bool) -> bool {
-        let info = fresh || changed.session(&self.session);
-        if info {
-            self.boundary =
+        let mut messages = fresh || changed.list(&self.session);
+        // Status and usage change the session's info every step; only its revert boundary moves the list.
+        if fresh || changed.session(&self.session) {
+            let boundary =
                 read.session(&self.session).and_then(|session| session.info.revert).map(|revert| revert.message_id.0);
+            messages |= boundary != self.boundary;
+            self.boundary = boundary;
         }
-        let mut messages = info || changed.list(&self.session);
         // Inspect changed messages individually; unrelated deltas must not rescan the transcript.
         for (session, id) in &changed.messages {
             if messages {
@@ -74,7 +75,8 @@ impl Last {
                 read.message(&self.session, id, &mut |message| messages |= message.is_some_and(writes_todos));
             }
         }
-        if !messages {
+        // Away from the tail, the loaded messages are older history: the list read at the tail stands.
+        if !messages || !read.at_tail(&self.session) {
             return false;
         }
         let mut same = true;

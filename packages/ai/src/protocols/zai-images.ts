@@ -1,7 +1,7 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { ImageSizing } from "./utils/image-sizing.js"
@@ -61,6 +61,12 @@ const limits = (model: string) =>
     : { multiple: 16, minEdge: 512, maxEdge: 2048, maxPixels: 2 ** 21 }
 
 const fromRequest = Effect.fn("ZAIImages.fromRequest")(function* (request: Request) {
+  // Z.ai has no n on the wire and returns one image, so n=1 asks for exactly what the route already does.
+  if (request.n !== undefined && request.n !== 1)
+    return yield* route.unsupported(
+      "media.n",
+      `${route.name} returns one image per request; call it once per image instead of n=${request.n}`,
+    )
   const size = yield* ImageSizing.exact(route, request, limits(request.model.id))
   return MediaProtocol.json(
     mergeJsonRecords(
@@ -90,7 +96,7 @@ const decodeResponse = Effect.fn("ZAIImages.decodeResponse")(function* (
   return new ImageResponse({
     // Z.ai returns only URLs and no content type; the media type resolves when the asset is materialized.
     images: yield* Effect.forEach(decoded.data, (item) => MediaProtocol.expiringUrl(item.url, OUTPUT_RETENTION)),
-    providerMetadata: {
+    native: {
       zai: {
         created: decoded.created,
         id: decoded.id,
@@ -106,7 +112,7 @@ const decodeResponse = Effect.fn("ZAIImages.decodeResponse")(function* (
 // ---------------------------------------------------------------------------
 
 export const protocol = MediaProtocol.inline<Request, ImageResponse>(route, {
-  unsupported: ["images", "n"],
+  unsupported: ["images"],
   body: { from: fromRequest },
   response: { decode: decodeResponse },
 })

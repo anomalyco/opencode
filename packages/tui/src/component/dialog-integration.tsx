@@ -1,5 +1,5 @@
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../util/terminal-dimensions"
 import type {
   ConnectionInfo,
   IntegrationCommandConnectOutput,
@@ -25,6 +25,7 @@ import { useTheme } from "../context/theme"
 import {
   DIALOG_INSET,
   DIALOG_LIST_INSET,
+  dialogWidth,
   DialogBleed,
   DialogFooter,
   DialogHeader,
@@ -36,6 +37,7 @@ import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
 import { errorMessage } from "../util/error"
+import { Locale } from "../util/locale"
 import {
   formInitialValues,
   formLabel,
@@ -57,7 +59,12 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   google: 7,
 }
 
+// Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
+// that is where people look for a Claude subscription.
+const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
+
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
+type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
 type IntegrationAttempt = IntegrationOauthConnectOutput["data"]
 type CommandAttempt = IntegrationCommandConnectOutput["data"]
 type OnIntegrationConnected = (integrationID?: string) => void
@@ -72,12 +79,24 @@ const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 export function integrationOptions(list: IntegrationInfo[]) {
   return list
     .filter((integration) => integration.id !== "opencode-go" || credentialConnections(integration).length > 0)
+    .filter((integration) => !list.some((item) => item.id === LISTED_UNDER[integration.id]))
     .toSorted(
       (a, b) =>
         (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
         a.name.localeCompare(b.name) ||
         a.id.localeCompare(b.id),
     )
+}
+
+/** The integration and the ones listed under it, whose sign-ins and accounts its row offers. */
+export function integrationMembers(integration: IntegrationInfo, list: IntegrationInfo[]) {
+  return [integration, ...list.filter((item) => LISTED_UNDER[item.id] === integration.id)]
+}
+
+export function connectChoices(members: IntegrationInfo[]): ConnectChoice[] {
+  return members
+    .flatMap((integration) => connectMethods(integration).map((method) => ({ integration, method })))
+    .toSorted((a, b) => Number(a.method.type === "key") - Number(b.method.type === "key"))
 }
 
 export function connectMethods(integration: IntegrationInfo): ConnectMethod[] {
@@ -93,7 +112,7 @@ export function credentialConnections(integration: IntegrationInfo) {
 }
 
 // A count keeps several long labels from squeezing the integration name off the row.
-export function connectionSummary(integration: IntegrationInfo) {
+export function connectionSummary(integration: Pick<IntegrationInfo, "connections">) {
   const connections = integration.connections
   if (connections.length > 1) return `${connections.length} connections`
   const connection = connections[0]
@@ -110,8 +129,9 @@ export function DialogIntegration(
   const theme = useTheme().surface("dialog")
   const location = currentLocation.ref ?? data.location.default()
   // The MCP dialog signs its servers in through `integrationID`; the connect menu leaves them to it.
+  const list = createMemo(() => data.location.integration.list(location) ?? [])
   const integrations = createMemo(() =>
-    integrationOptions(data.location.integration.list(location) ?? []).filter((integration) =>
+    integrationOptions(list()).filter((integration) =>
       props.integrationID === undefined
         ? integration.metadata?.source !== "mcp"
         : integration.id === props.integrationID,
@@ -122,38 +142,40 @@ export function DialogIntegration(
     if (!props.autoConnect) return
     const integration = integrations()[0]
     if (!integration) return
-    const methods = connectMethods(integration)
-    if (credentialConnections(integration).length) {
-      manageConnections(integration, methods, location, dialog, props.onConnected)
+    const members = integrationMembers(integration, list())
+    const choices = connectChoices(members)
+    if (members.some((member) => credentialConnections(member).length)) {
+      manageConnections(members, choices, location, dialog, props.onConnected)
       return
     }
-    selectMethod(integration, methods, location, dialog, props.onConnected)
+    selectMethod(integration, choices, location, dialog, props.onConnected)
   })
 
   const options = createMemo(() => {
     return integrations().map((integration) => {
-      const methods = connectMethods(integration)
-      const credentials = credentialConnections(integration)
+      const members = integrationMembers(integration, list())
+      const choices = connectChoices(members)
+      const credentials = members.flatMap(credentialConnections)
+      const connections = members.flatMap((member) => member.connections)
       let category = "Services"
       if (integration.id in INTEGRATION_PRIORITY) category = "Popular"
-      const status = integration.connections[0]?.status
+      const status = members.map((member) => member.connections[0]?.status).find((status) => status !== undefined)
       return {
         title: integration.name,
         value: integration.id,
-        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
-        searchText: integration.id,
-        description: methods.length === 0 ? "Environment only" : undefined,
-        footer: status ? "Sign in required →" : connectionSummary(integration) || undefined,
+        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what is
+        // listed under the row, so "claude" finds Anthropic.
+        searchText: [integration.id, ...members.slice(1).flatMap((member) => [member.id, member.name])].join(" "),
+        description: choices.length === 0 ? "Environment only" : undefined,
+        footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
         category,
-        disabled: methods.length === 0 && credentials.length === 0,
+        disabled: choices.length === 0 && credentials.length === 0,
         gutter:
-          integration.connections.length > 0 && !status
-            ? () => <text fg={theme.text.feedback.success.base}>✓</text>
-            : undefined,
+          connections.length > 0 && !status ? () => <text fg={theme.text.feedback.success.base}>✓</text> : undefined,
         onSelect: () => {
-          if (credentials.length) return manageConnections(integration, methods, location, dialog, props.onConnected)
-          return selectMethod(integration, methods, location, dialog, props.onConnected)
+          if (credentials.length) return manageConnections(members, choices, location, dialog, props.onConnected)
+          return selectMethod(integration, choices, location, dialog, props.onConnected)
         },
       }
     })
@@ -178,8 +200,8 @@ export function DialogIntegration(
 }
 
 function manageConnections(
-  integration: IntegrationInfo,
-  methods: ConnectMethod[],
+  members: IntegrationInfo[],
+  choices: ConnectChoice[],
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
@@ -192,15 +214,34 @@ function manageConnections(
     const shortcuts = Keymap.useShortcuts()
     const newDesigns = useNewDesigns()
     const [deleting, setDeleting] = createSignal<string>()
-    const [selected, setSelected] = createSignal(methods.length ? "add" : credentialConnections(integration)[0]?.id)
-    const current = createMemo(() =>
-      data.location.integration.list(location)?.find((item) => item.id === integration.id),
+    const integration = members[0]
+    const current = createMemo(() => {
+      const list = data.location.integration.list(location) ?? []
+      return members.map((member) => list.find((item) => item.id === member.id) ?? member)
+    })
+    const credentials = createMemo(() =>
+      current().flatMap((member) => credentialConnections(member).map((connection) => ({ member, connection }))),
     )
+    // Each member has its own active account: an API key and a Claude Agent login are both in use.
+    const active = createMemo(() =>
+      current().flatMap((member) =>
+        credentialConnections(member)
+          .slice(0, 1)
+          .map((connection) => connection.id),
+      ),
+    )
+    // An identity has one sign-in: once it is signed in, another account would only sign in again, and its label
+    // belongs to everything that uses the identity.
+    const identity = (id: string | undefined) =>
+      credentials().find((item) => item.connection.id === id)?.connection.experimental?.identity
+    const adding = createMemo(
+      () => choices.length > 0 && !credentials().some((item) => item.connection.experimental?.identity),
+    )
+    const [selected, setSelected] = createSignal(adding() ? "add" : credentials()[0]?.connection.id)
 
     return (
       <DialogSelect
         title={integration.name}
-        current={credentialConnections(current() ?? integration)[0]?.id}
         focusCurrent={false}
         preserveSelection
         onMove={(option) => {
@@ -208,34 +249,47 @@ function manageConnections(
           setDeleting(undefined)
         }}
         options={[
-          ...(methods.length
+          ...(adding()
             ? [
                 {
                   title: "Add account",
                   value: "add",
-                  onSelect: () => selectMethod(current() ?? integration, methods, location, dialog, onConnected),
+                  onSelect: () => selectMethod(integration, choices, location, dialog, onConnected),
                 },
               ]
             : []),
-          ...credentialConnections(current() ?? integration)
-            .toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
-            .map((connection) => {
+          ...credentials()
+            .toSorted(
+              (a, b) =>
+                a.connection.label.localeCompare(b.connection.label) || a.connection.id.localeCompare(b.connection.id),
+            )
+            .map(({ member, connection }) => {
               const confirming = deleting() === connection.id
               return {
+                // A shared identity's sign-in belongs to every provider and MCP server that uses it.
                 title: confirming
-                  ? `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
+                  ? connection.experimental?.identity
+                    ? `Press ${shortcuts.get("dialog.integration.delete")} again to sign out of ${connection.experimental.identity}`
+                    : `Press ${shortcuts.get("dialog.integration.delete")} again to confirm`
                   : connection.label,
                 value: connection.id,
                 footer: connection.status ? "Sign in required →" : undefined,
                 footerColor: connection.status ? theme.text.feedback.warning.base : undefined,
                 category: "Connected accounts",
+                current: active().includes(connection.id),
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
                 fg: confirming ? theme.text.action.destructive.focused : undefined,
                 onSelect: () => {
                   if (connection.status?.url) return void openUrl(connection.status.url).catch(toast.error)
                   if (connection.status)
-                    return selectMethod(current() ?? integration, methods, location, dialog, onConnected)
-                  if (credentialConnections(current() ?? integration)[0]?.id === connection.id) return
+                    return selectMethod(
+                      integration,
+                      choices.filter((choice) => choice.integration.id === member.id),
+                      location,
+                      dialog,
+                      onConnected,
+                    )
+                  if (active().includes(connection.id)) return
                   void client.api.credential.activate({ credentialID: connection.id }).catch(toast.error)
                 },
               }
@@ -245,22 +299,20 @@ function manageConnections(
           {
             command: "dialog.integration.rename",
             title: "rename",
-            hidden: selected() === "add",
-            disabled: (option) => !option || option.value === "add",
+            hidden: selected() === "add" || identity(selected()) !== undefined,
+            disabled: (option) => !option || option.value === "add" || identity(option.value) !== undefined,
             onTrigger: (option) => {
               dialog.replace(() => (
                 <DialogPrompt
                   title="Rename account"
                   placeholder="Account name"
-                  value={
-                    credentialConnections(current() ?? integration).find((item) => item.id === option.value)?.label
-                  }
+                  value={credentials().find((item) => item.connection.id === option.value)?.connection.label}
                   onConfirm={(value) => {
                     const label = value.trim()
                     if (!label) return
                     void client.api.credential
                       .update({ credentialID: option.value, label })
-                      .then(() => manageConnections(integration, methods, location, dialog, onConnected))
+                      .then(() => manageConnections(members, choices, location, dialog, onConnected))
                       .catch(toast.error)
                   }}
                 />
@@ -274,13 +326,17 @@ function manageConnections(
             disabled: (option) => !option || option.value === "add",
             onTrigger: (option) => {
               if (deleting() !== option.value) return setDeleting(option.value)
-              const final = credentialConnections(current() ?? integration).length === 1
+              const final = credentials().length === 1
+              const signedOut = identity(option.value)
               void client.api.credential
                 .remove({ credentialID: option.value })
                 .then(() => {
                   setDeleting(undefined)
                   if (!final) return
-                  toast.show({ variant: "success", message: `Disconnected ${integration.name}` })
+                  toast.show({
+                    variant: "success",
+                    message: signedOut ? `Signed out of ${signedOut} everywhere` : `Disconnected ${integration.name}`,
+                  })
                   dialog.clear()
                 })
                 .catch((error) => {
@@ -297,22 +353,22 @@ function manageConnections(
 
 function selectMethod(
   integration: IntegrationInfo,
-  methods: ConnectMethod[],
+  choices: ConnectChoice[],
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
 ) {
-  if (methods.length === 1) return openMethod(integration, methods[0], location, dialog, onConnected)
+  if (choices.length === 1) return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected)
   dialog.replace(() => {
     const newDesigns = useNewDesigns()
     return (
       <DialogSelect
         title={`Connect ${integration.name}`}
         renderFilter={!newDesigns()}
-        options={methods.map((method) => ({
-          title: method.type === "key" ? (method.label ?? "API key") : method.label,
-          value: method.type === "key" ? "key" : method.id,
-          onSelect: () => openMethod(integration, method, location, dialog, onConnected),
+        options={choices.map((choice) => ({
+          title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
+          value: choice.method.type === "key" ? "key" : choice.method.id,
+          onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
     )
@@ -660,6 +716,32 @@ function OAuthStarting(props: {
   return <OAuthView title={props.method.label} message="Starting authorization…" />
 }
 
+// The authorize link gets at most two rows, broken where a URL would wrap, with the second truncated when the URL is
+// longer. The copy, open and hyperlink actions keep the full URL.
+function LinkRows(props: { url: string }) {
+  const theme = useTheme().surface("dialog")
+  const dimensions = useTerminalDimensions()
+  const rows = createMemo(() => {
+    const width = Math.min(dialogWidth("medium"), dimensions().width - 2) - DIALOG_INSET * 2
+    if (Locale.takeWidth(props.url, width) === props.url) return [props.url]
+    const head = props.url.slice(0, width)
+    const cut = Math.max(head.lastIndexOf("/"), head.lastIndexOf("?"), head.lastIndexOf("&"))
+    const at = cut > 0 && cut < width ? cut + 1 : width
+    return [props.url.slice(0, at), Locale.truncateWidth(props.url.slice(at), width)]
+  })
+  return (
+    <box>
+      <For each={rows()}>
+        {(row) => (
+          <Link href={props.url} fg={theme.markdown.link} wrapMode="none">
+            {row}
+          </Link>
+        )}
+      </For>
+    </box>
+  )
+}
+
 function OAuthAuto(props: {
   integration: IntegrationInfo
   title: string
@@ -746,7 +828,10 @@ function OAuthAuto(props: {
       })
   }
 
-  onMount(poll)
+  onMount(() => {
+    dialog.setFit(true)
+    poll()
+  })
   onCleanup(() => {
     if (timer) clearTimeout(timer)
     if (settled) return
@@ -765,6 +850,7 @@ function OAuthAuto(props: {
           title={props.title}
           url={props.attempt.url}
           instructions={props.attempt.instructions}
+          notice={props.attempt.notice}
           message="Waiting for authorization…"
           onCopy={copy}
           onOpen={open}
@@ -786,7 +872,10 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Link href={props.attempt.url} fg={theme.markdown.link} />
+            <Show when={props.attempt.notice}>
+              {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
+            </Show>
+            <LinkRows url={props.attempt.url} />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
               the URL it was redirected to.
@@ -813,6 +902,8 @@ function OAuthCode(props: {
   const theme = useTheme().surface("dialog")
   const [error, setError] = createSignal<string>()
   let settled = false
+
+  onMount(() => dialog.setFit(true))
 
   onCleanup(() => {
     if (settled) return
@@ -845,7 +936,10 @@ function OAuthCode(props: {
       description={() => (
         <box gap={1}>
           <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-          <Link href={props.attempt.url} fg={theme.markdown.link} />
+          <Show when={props.attempt.notice}>
+            {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
+          </Show>
+          <LinkRows url={props.attempt.url} />
           <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
         </box>
       )}
@@ -857,6 +951,7 @@ function OAuthView(props: {
   title: string
   url?: string
   instructions?: string
+  notice?: string
   message: string
   onCopy?: () => void
   onOpen?: () => void
@@ -896,9 +991,12 @@ function OAuthView(props: {
         <Show when={props.url}>
           {(url) => (
             <box gap={1}>
-              <Link href={url()} fg={theme.markdown.link} />
+              <LinkRows url={url()} />
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
+              </Show>
+              <Show when={props.notice}>
+                {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
               </Show>
             </box>
           )}
@@ -1315,7 +1413,12 @@ async function connected(
     data.location.model.sync(location),
     data.location.provider.sync(location),
   ])
-  toast.show({ variant: "success", message: `Connected ${integration.name}` })
+  // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
+  const before = new Set(credentialConnections(integration).map((connection) => connection.id))
+  const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
+  const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
+  const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
+  toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
     // model picker that follows lists all of them rather than the first.

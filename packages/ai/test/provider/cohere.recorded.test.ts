@@ -24,7 +24,7 @@ recorded.effect(
       expect(response.usage.inputTokens).toBeGreaterThan(0)
       expect(response.usage.outputTokens).toBeGreaterThan(0)
       expect(response.finish).toEqual({ reason: "stop", raw: "COMPLETE" })
-      expect(response.usage.providerMetadata?.cohere?.billed_units).toBeDefined()
+      expect(response.usage.native?.cohere?.billed_units).toBeDefined()
     }),
   60_000,
 )

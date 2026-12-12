@@ -12,6 +12,8 @@ import { ServerConnection } from "@/runtime/server/registry"
 import {
   DEFAULT_ROW_LAYOUT,
   FORM_ITEMS,
+  ITEM_FORMS,
+  PROJECT_FORMS,
   LANES,
   navigationKey,
   ROW_ITEMS,
@@ -60,9 +62,11 @@ const SECTION: Section = {
   collapsible: false,
   collapsed: false,
   rows: [],
-  total: 0,
   more: 0,
   hiddenMark: undefined,
+  unread: [],
+  read: [],
+  running: 0,
 }
 
 const noop = () => {}
@@ -184,13 +188,14 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
         />
       </DialogHeader>
       <DialogBody class="overflow-y-auto">
-        <div data-component="navigation-layout-editor" class="flex flex-col gap-4 px-4 pb-1">
+        {/* The preview gives up height first, so every line stays in view in the dialog's 680px. */}
+        <div data-component="navigation-layout-editor" class="flex min-h-0 flex-1 flex-col gap-4 px-4 pb-1">
           <div
             data-slot="navigation-layout-preview"
             role="group"
             aria-label={language.t("navigation.layout.preview")}
             inert
-            class="flex border-x border-v2-border-border-muted bg-v2-background-bg-deep [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
+            class="flex min-h-40 overflow-hidden border-x border-v2-border-border-muted bg-v2-background-bg-deep [mask-image:linear-gradient(to_bottom,transparent,black_24px,black_calc(100%-24px),transparent)]"
           >
             <div class="flex w-[280px] shrink-0 flex-col px-[3px] py-4">
               <For each={rows}>{(row) => <NavigationSessionRow ctx={ctx()} row={row} section={SECTION} />}</For>
@@ -277,24 +282,23 @@ export function NavigationLayoutDialog(props: { layout: RowLayout; onSave: (layo
               </For>
             </div>
           </DragDropProvider>
-          <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
-            <Button
-              variant="ghost"
-              size="small"
-              icon="outline-reset"
-              class="ms-[68px] self-start"
-              data-action="navigation-layout-reset"
-              onClick={() => update(() => resetLayout())}
-            >
-              {language.t("navigation.layout.reset")}
-            </Button>
-          </Show>
           <span class="sr-only" aria-live="polite">
             {announcement()}
           </span>
         </div>
       </DialogBody>
       <DialogFooter>
+        <Show when={!sameLayout(layout(), DEFAULT_ROW_LAYOUT)}>
+          <Button
+            variant="ghost"
+            icon="outline-reset"
+            class="me-auto"
+            data-action="navigation-layout-reset"
+            onClick={() => update(() => resetLayout())}
+          >
+            {language.t("navigation.layout.reset")}
+          </Button>
+        </Show>
         <Button variant="ghost" onClick={() => dialog.close()}>
           {language.t("common.cancel")}
         </Button>
@@ -337,7 +341,7 @@ function LaneView(props: ChipActions & { lane: Lane; layout: RowLayout; dragging
         role="list"
         aria-label={props.laneLabel(props.lane)}
         data-drop-target={droppable.isDropTarget() ? "" : undefined}
-        class="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-[8px] border border-dashed border-v2-border-border-base p-1.5 data-[drop-target]:border-v2-background-bg-accent data-[drop-target]:bg-v2-overlay-simple-overlay-hover"
+        class="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-[8px] border border-dashed border-v2-border-border-base p-1.5 data-[drop-target]:border-v2-border-border-focus data-[drop-target]:bg-v2-overlay-simple-overlay-hover"
         classList={{ "border-solid bg-v2-background-bg-base": props.lane !== "hidden" }}
       >
         <For
@@ -381,14 +385,15 @@ function Chip(
     },
   })
 
-  // A chip takes drops before itself; the one being dragged follows the pointer, so it takes none.
+  // A chip takes drops before itself; the one being dragged follows the pointer, so it takes none. Hidden has no
+  // order to show, so its chips take none either and a drop there lands on the lane.
   const droppable = useDroppable({
     get id() {
       return `chip:${props.item}`
     },
     collisionPriority: 2,
     get disabled() {
-      return props.dragging === props.item || (props.lane === "hidden" && props.dragging === "title")
+      return props.dragging === props.item || props.lane === "hidden"
     },
   })
 
@@ -412,7 +417,7 @@ function Chip(
       <Show when={droppable.isDropTarget()}>
         <span
           aria-hidden="true"
-          class="absolute -start-[5px] inset-y-0.5 w-0.5 rounded-full bg-v2-background-bg-accent"
+          class="absolute -start-[5px] inset-y-0.5 w-0.5 rounded-full bg-v2-border-border-focus"
         />
       </Show>
       <span aria-hidden="true" class="grid shrink-0 grid-cols-2 gap-x-[2px] gap-y-[2.25px] px-0.5">
@@ -462,11 +467,16 @@ function Chip(
                   <Menu.RadioGroup
                     value={props.form}
                     onChange={(value) => {
-                      if (value === "icon" || value === "name") props.onForm(item(), value)
+                      const form = ITEM_FORMS.find((entry) => entry === value)
+
+                      if (form) props.onForm(item(), form)
                     }}
                   >
-                    <Menu.RadioItem value="icon">{language.t("navigation.layout.form.icon")}</Menu.RadioItem>
-                    <Menu.RadioItem value="name">{language.t("navigation.layout.form.name")}</Menu.RadioItem>
+                    <For each={item() === "projectName" ? PROJECT_FORMS : (["icon", "name"] as const)}>
+                      {(form) => (
+                        <Menu.RadioItem value={form}>{language.t(`navigation.layout.form.${form}`)}</Menu.RadioItem>
+                      )}
+                    </For>
                   </Menu.RadioGroup>
                 </>
               )}

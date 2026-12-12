@@ -32,6 +32,9 @@ function UnreadBadge(props: { show: boolean; ring: "base" | "deep" }) {
 // 74px from the window edge. macOS 15 and earlier end at 68px.
 const macTrafficLightsBaseWidth = 74
 
+/** The height the traffic lights need above a macOS window's vertical sidebar. */
+export const macTrafficLightsTopClearance = 28
+
 // Native buttons stay 14pt while their centers follow renderer zoom.
 export function macVerticalTrafficLights(zoom: number) {
   const x = 27 * zoom - 7

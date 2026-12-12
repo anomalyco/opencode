@@ -119,6 +119,9 @@ test("inspects event and timer automations and manages the selected row", async 
 
   await detail.getByRole("button", { name: "Run now", exact: true }).click()
   await run
+  await expect(detail.getByRole("button", { name: "Running…", exact: true })).toBeVisible()
+  await expect(detail.getByText("Running", { exact: true })).toBeVisible()
+  await expect(page.getByRole("button", { name: /Nightly smoke test/ })).toContainText("Running")
 
   await page.getByRole("button", { name: /Documentation review/ }).click()
   await expect(detail.getByText("Sends a prompt to a new reviewer subagent")).toBeVisible()

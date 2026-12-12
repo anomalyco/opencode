@@ -1,7 +1,9 @@
+import { resolve } from "../../src/route/credential.js"
+import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Moonshot } from "../../src/providers/moonshot.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
@@ -11,13 +13,19 @@ import { Endpoint } from "../../src/route/endpoint.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 it.effect("Moonshot composes shared protocols with explicit endpoints and bearer authentication", () =>
   Effect.gen(function* () {
     const moonshot = Moonshot.moonshot()
     expect(moonshot.model("kimi-k3").api.name).toBe("chat-completions")
-    expect(moonshot.model("kimi-k3", { api: "messages" }).api.protocol.body).toBe(AnthropicMessages.protocol.body)
-    expect(moonshot.model("kimi-k3", { api: "responses" }).api.protocol.body).toBe(OpenResponses.protocol.body)
+    expect(internal(moonshot.model("kimi-k3", { api: "messages" }).api).protocol.body).toBe(
+      AnthropicMessages.protocol.body,
+    )
+    expect(internal(moonshot.model("kimi-k3", { api: "responses" }).api).protocol.body).toBe(
+      OpenResponses.protocol.body,
+    )
     for (const item of [
       { model: moonshot.model("kimi-k3"), path: "/v1/chat/completions" },
       { model: moonshot.model("kimi-k3", { api: "messages" }), path: "/anthropic/v1/messages" },
@@ -25,11 +33,11 @@ it.effect("Moonshot composes shared protocols with explicit endpoints and bearer
     ]) {
       const request = ai.request({ model: item.model, prompt: "Hello" })
       const compiled = yield* compileRequest(request)
-      const url = Endpoint.render(item.model.api, { request, body: compiled.body }).toString()
+      const url = (yield* Endpoint.render(internal(item.model.api), { request, body: compiled.body })).toString()
       expect(url).toBe(`https://api.moonshot.ai${item.path}`)
       expect(item.model.provider).toBe("moonshotai")
       expect(item.model.api.metadataKey).toBe("moonshot")
-      const headers = yield* item.model.api.auth.apply({
+      const headers = yield* resolve(internal(item.model.api).auth, item.model.auth).apply({
         request,
         method: "POST",
         url,
@@ -52,7 +60,11 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
     const moonshot = Moonshot.moonshot({ baseURL: "https://gateway.example/v1" })
     for (const id of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed", "kimi-k3", "future-model"]) {
       const base = moonshot.model(id)
-      const model = LanguageModel.update(base, { api: base.api.with({ auth: Auth.header("x-api-key", "fixture") }) })
+      const model = languageModel({
+        ...base,
+        auth: undefined,
+        api: base.api.with({ auth: Auth.header("x-api-key", "fixture") }),
+      })
       const request = ai.request({ model, prompt: "Hello", maxTokens: 100 })
       const compiled = yield* compileRequest(request)
       expect(compiled.body).toMatchObject({ model: id, max_tokens: 100, stream: true })
@@ -61,7 +73,7 @@ it.effect("Moonshot preserves default reasoning across model IDs on custom endpo
       expect(compiled.body.thinking).toBeUndefined()
       expect(compiled.body.reasoning_effort).toBeUndefined()
       expect(model.api.baseURL).toBe("https://gateway.example/v1")
-      const headers = yield* model.api.auth.apply({
+      const headers = yield* resolve(internal(model.api).auth, model.auth).apply({
         request,
         method: "POST",
         url: "https://gateway.example/v1/chat/completions",
@@ -160,7 +172,7 @@ it.effect("Moonshot retains unsigned and signed Messages reasoning and projects 
           Message.assistant([
             ReasoningPart.make("Unsigned"),
             ReasoningPart.make("Signed", {
-              providerMetadata: { moonshot: { signature: "opaque-signature" } },
+              native: { moonshot: { signature: "opaque-signature" } },
             }),
           ]),
         ],
@@ -207,11 +219,10 @@ it.effect("Moonshot Responses uses HTTP even with a WebSocket executor", () =>
         model: Moonshot.moonshot({ apiKey: "fixture" }).model("kimi-k3", { api: "responses" }),
         prompt: "Hello",
       }),
-      {
-        webSocket: { execute: () => Effect.die("Unexpected WebSocket request") },
-      },
+      { webSocket: session },
     )
     .pipe(
+      Effect.provideContext(unused("Unexpected WebSocket request")),
       Effect.provide(
         dynamicResponse((input) =>
           Effect.sync(() => {

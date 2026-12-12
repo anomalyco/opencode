@@ -68,7 +68,7 @@ export default function NewSessionPage(props: { draftId: string }) {
       cycle: workspace.selection.cycle,
     },
   })
-  // Focus once the draft loads. restoreFocus reads the stored cursor, so tracking it here would reapply
+  // Focus once the draft loads. focusDraft reads the stored cursor, so tracking it here would reapply
   // a stale cursor a frame after every key-up and yank the caret from a key pressed in that frame.
   createEffect(
     on(composer.ready, (ready) => {
@@ -84,12 +84,12 @@ export default function NewSessionPage(props: { draftId: string }) {
       const selection = tabs.takeDraftSelection(props.draftId)
 
       if (selection) {
-        model.restoreFocus(selection.start, selection.end)
+        model.focusDraft(selection.start, selection.end)
 
         return
       }
 
-      model.restoreFocus()
+      model.focusDraft()
     }),
   )
   createEffect(() => {

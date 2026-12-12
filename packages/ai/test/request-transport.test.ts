@@ -55,7 +55,7 @@ describe("request transport fields", () => {
     )
 
     const response = await ai.image.generate({
-      model: openai.model("gpt-image-1", { api: "openai-images" }),
+      model: openai.image("gpt-image-1", { api: "openai-images" }),
       prompt: "A lighthouse",
       http: { fetch: recorder.fetch, headers: { "x-call": "yes" } },
     })

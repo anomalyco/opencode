@@ -1,20 +1,13 @@
 export * as WorkspaceDriver from "./driver.js"
 
-import { Workspace } from "@opencode/schema/workspace"
+import type { Workspace } from "@opencode/schema/workspace"
 import { Context, Effect } from "effect"
 import type { Scope } from "effect"
 import type { EnvironmentDriver } from "../environment/driver.js"
 import { Identity } from "../machine/identity.js"
-import { WorkspaceProvider } from "./provider.js"
+import { Binding, Error, ProviderNotFound, WorkspaceProvider } from "./provider.js"
 
-export const Binding = Workspace.Binding
-export type Binding = Workspace.Binding
-
-export const Error = Workspace.ProviderError
-export type Error = Workspace.ProviderError
-
-export const ProviderNotFound = Workspace.ProviderNotFound
-export type ProviderNotFound = Workspace.ProviderNotFound
+export { Binding, Error, ProviderNotFound }
 
 export interface Interface {
   /**

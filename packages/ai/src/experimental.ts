@@ -1,11 +1,11 @@
-export { Extraction, ExtractionModel, ExtractionResponse } from "./experimental/extraction.js"
+export { Extraction, ExtractionResponse } from "./experimental/extraction.js"
 export { cloudflareWorkersAIExtractionModel } from "./experimental/cloudflare-run-extraction.js"
 export type {
   ExtractionAnswerFor,
   ExtractionAnswersFor,
   ExtractionField,
   ExtractionFields,
-  ExtractionModelOptions,
+  ExtractionModel,
   ExtractionOptions,
   ExtractionRequest,
   ExtractionRequestInput,

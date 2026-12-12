@@ -34,6 +34,11 @@ export function snake(value: string) {
   return keywords.has(safe) ? `r#${safe}` : safe
 }
 
+// Other names a field also reads. `Prompt.MediaFileAttachment`, which a message read with the
+// `experimental-media-uri` capability may return, names its bytes by a `media:<hash>` ref in `uri`; ClientApi has only
+// `Prompt.FileAttachment`, so its `data` holds either the base64 or the ref.
+const ALIASES: Record<string, Record<string, string>> = { PromptFileAttachment: { data: "uri" } }
+
 /** Turns representations into Rust items. `type(r, hint)` returns a Rust type expression and emits what it names. */
 export class Types {
   readonly items: Array<string> = []
@@ -225,9 +230,12 @@ export class Types {
       for (let i = 2; used.has(ident); i++) ident = `${snake(key)}_${i}`
       used.add(ident)
       const plain = ident.replace(/^r#/, "")
-      const attrs = [plain === key ? undefined : `rename = ${JSON.stringify(key)}`, ...field.attrs].filter(
-        (attr) => attr !== undefined,
-      )
+      const alias = ALIASES[name]?.[key]
+      const attrs = [
+        plain === key ? undefined : `rename = ${JSON.stringify(key)}`,
+        alias === undefined ? undefined : `alias = ${JSON.stringify(alias)}`,
+        ...field.attrs,
+      ].filter((attr) => attr !== undefined)
       record.push({ key, ident, type: field.type, attrs })
       const doc = docOf(property.annotations)
       return [
@@ -384,7 +392,15 @@ export class Types {
         return wrap(values.every(Number.isInteger) ? "i64" : "f64")
       return wrap("serde_json::Value")
     }
-    if (resolved.every((member) => ["Literal", "String", "TemplateLiteral"].includes(member._tag)))
+    // A string that may also be `false` (`"10 minutes" | false`) isn't a Rust String.
+    if (
+      resolved.every(
+        (member) =>
+          member._tag === "String" ||
+          member._tag === "TemplateLiteral" ||
+          (member._tag === "Literal" && typeof member.literal === "string"),
+      )
+    )
       return wrap("String")
     // A member may itself be a union of objects (`Session.Message.Compaction`, tagged by `status`),
     // as long as all of its objects carry the outer tag.

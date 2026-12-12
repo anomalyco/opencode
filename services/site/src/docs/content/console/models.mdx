@@ -38,6 +38,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 
 | Model                       | Model ID                    | Endpoint                                                                                    | AI SDK Package              |
 | --------------------------- | --------------------------- | ------------------------------------------------------------------------------------------- | --------------------------- |
+| GPT 6.3 Astra               | gpt-6.3-astra               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6.2 Astra               | gpt-6.2-astra               | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6.2 Sol                 | gpt-6.2-sol                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Astra                 | gpt-6-astra                 | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
@@ -76,7 +77,6 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Claude Sonnet 5.5           | claude-sonnet-5-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 5             | claude-sonnet-5             | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Sonnet 4.6           | claude-sonnet-4-6           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| Claude Sonnet 4.5           | claude-sonnet-4-5           | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 5.5            | claude-haiku-5-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Claude Haiku 4.5            | claude-haiku-4-5            | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Gemini 4 Neon               | gemini-4-neon               | `https://opencode.ai/inference/google/v1beta/models/gemini-4-neon`                          | `@ai-sdk/google`            |
@@ -96,10 +96,12 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Muse Wonder 1.0             | muse-wonder-1.0             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Muse Spark 1.3              | muse-spark-1.3              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Muse Spark 1.2              | muse-spark-1.2              | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Qwen3.8 Omni Flash          | qwen3.8-omni-flash          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Qwen3.8 Max                 | qwen3.8-max                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
+| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -112,14 +114,19 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Amazon Ergo 1.0             | amazon-ergo-1.0             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.13                    | jev-1.13                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.13 Free               | jev-1.13-free               | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | GPT Image 2.5 Sunburst      | gpt-image-2.5-sunburst      | `https://opencode.ai/inference/openai/v1/images/generations`                                | `@ai-sdk/openai`            |
+| Nano Banana 3               | gemini-nano-banana-3        | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent`   | `@ai-sdk/google`            |
 | Nano Banana 2.1             | gemini-nano-banana-2.1      | `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-2.1:generateContent` | `@ai-sdk/google`            |
 | Grok Imagine Image 2.0      | grok-imagine-image-2.0      | `https://opencode.ai/inference/xai/v1/images/generations`                                   | `@ai-sdk/xai`               |
+| Seedream 5.5                | seedream-5.5                | `https://opencode.ai/inference/openrouter/api/v1/images`                                    | `@openrouter/ai-sdk-provider` |
+| Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
+| Grok Imagine Video 1.5 Lite | grok-imagine-video-1.5-lite | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | text-embedding-3-large      | text-embedding-3-large      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Gemini Embedding 2          | gemini-embedding-2          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
@@ -133,12 +140,11 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Tinsel Alpha Free           | tinsel-alpha-free           | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| Muse Ember 1.1 Free         | muse-ember-1.1-free         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Seaglass Alpha Free         | seaglass-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Flint 40B Free              | flint-40b-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -146,6 +152,8 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | SubQ Savant 1.4 Free        | subq-savant-1.4-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 
 </div>
+
+Qwen3.8 Omni Flash accepts text, images, audio and video on Chat Completions. Send audio and video as a `data:` URL or a public HTTPS URL, since raw base64 is rejected. OpenCode sessions currently send text and images only; use the Chat Completions API directly for audio and video.
 
 These AI SDK packages are for applications calling the endpoints directly. To select a [model](/models) in OpenCode,
 use the format `opencode/<model-id>`:
@@ -242,9 +250,10 @@ curl https://opencode.ai/inference/systemone/v1/systemone \
 
 ### Image models
 
-`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, and `grok-imagine-image-2.0` generate and edit images. They aren't chat models, so they never appear in `/models` or the models endpoint,
-and `opencode/<model-id>` doesn't select them. Call them on their native API with a Console key, or let OpenCode's
-[`generate_image`](/tools#image-generate) tool use an image model by setting
+`gpt-image-2.5-sunburst`, `gemini-nano-banana-2.1`, `gemini-nano-banana-3`, `grok-imagine-image-2.0`, and `seedream-5.5`
+generate and edit images. They aren't chat models, so they never appear in `/models`, and `opencode/<model-id>` doesn't
+select them. The models endpoint lists them with a `type` of `image`. Call them on their native API with a Console key,
+or let OpenCode's [`generate_image`](/tools#image-generate) tool use an image model by setting
 `experimental.image_generate.model`, for example `opencode/gpt-image-2.5-sunburst`.
 
 ```bash
@@ -259,7 +268,27 @@ curl https://opencode.ai/inference/openai/v1/images/generations \
 ```
 
 Google takes its native `contents` and `generationConfig`, and xAI its native options such as `resolution` and
-`quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`.
+`quality`. OpenAI Images and xAI Images also accept edits at `/images/edits`. See the [Images API](/console/api/images)
+for request and edit examples.
+
+The `seedream-5.5` endpoint is `https://opencode.ai/inference/openrouter/api/v1/images`; a compatibility endpoint is
+also available at `https://opencode.ai/inference/openrouter/api/v1/images/generations`. It accepts up to 10
+`input_references` for edits, returns PNG or JPEG, and supports RGBA transparency. Layer decomposition sets
+`provider.options.seed.layer_decomposition` to `true` and `layer_decomposition_options.max_images` to 2–16; a
+decomposition takes one reference and an opaque background, and `n` must be `1`. Watermarks are disabled and cannot be
+enabled.
+
+### Video models
+
+`grok-imagine-video-1.5` and `grok-imagine-video-1.5-lite` generate videos on xAI's Grok Imagine API. They aren't chat
+models. The models endpoint lists them with a `type` of `video`, and you call them on the native API with a Console key.
+The `@opencode/ai/providers/xai/videos` package drives the create and poll from an application.
+
+A create posts to `https://opencode.ai/inference/xai/v1/videos/generations` and answers a `request_id`. Poll
+`https://opencode.ai/inference/xai/v1/videos/<request_id>` for `status` and `progress`, and once the job is done, for
+`video.url` and `usage`. xAI offers no cancel for a running job, so a job finishes on its own. xAI retains these
+requests for 30 days, as [Privacy](#privacy) notes. See the [Videos API](/console/api/videos) for request and response
+examples.
 
 ### Embedding models
 
@@ -288,20 +317,19 @@ Vectors from different models aren't comparable, so embed your documents and you
 
 ## Pricing
 
-Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image where
-noted.
+Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image and
+video models priced per second where noted.
 
 <div class="docs-table-scroll" role="region" aria-label="Console model pricing" tabIndex={0}>
 
 | Model                               | Input           | Output            | Cached Read        | Cached Write |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | Free            | Free              | Free               | -            |
-| Tinsel Alpha Free                   | Free            | Free              | Free               | -            |
+| Muse Ember 1.1 Free                 | Free            | Free              | Free               | -            |
 | Tidepool Alpha Free                 | Free            | Free              | Free               | -            |
-| Seaglass Alpha Free                 | Free            | Free              | Free               | -            |
 | Iceman Free                         | Free            | Free              | Free               | -            |
 | DeepSeek V4.1 Flash Free            | Free            | Free              | Free               | -            |
-| Flint 40B Free                      | Free            | Free              | Free               | -            |
+| Flint 1.1 Free                      | Free            | Free              | Free               | -            |
 | Hy4 flash Free                      | Free            | Free              | Free               | -            |
 | MiMo-V2.6-Flash Free                | Free            | Free              | Free               | -            |
 | Nemotron 3.5 Lightning Free         | Free            | Free              | Free               | -            |
@@ -323,10 +351,13 @@ noted.
 | Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% off)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
+| Amazon Ergo 1.0                     | $1.10           | $3.30             | $0.033             | $1.375       |
+| Qwen3.8 Omni Flash                  | $0.113          | $0.382            | $0.014             | $0.113       |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
+| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
 | DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
@@ -341,8 +372,6 @@ noted.
 | Claude Sonnet 5.5                   | $2.00           | $10.00            | $0.10              | $2.50        |
 | Claude Sonnet 5                     | $2.00           | $10.00            | $0.20              | $2.50        |
 | Claude Sonnet 4.6                   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (≤ 200K tokens)   | $3.00           | $15.00            | $0.30              | $3.75        |
-| Claude Sonnet 4.5 (> 200K tokens)   | $6.00           | $22.50            | $0.60              | $7.50        |
 | Claude Haiku 5.5 (≤ 100K tokens)    | $0.10           | $0.50             | $0.01              | $0.125       |
 | Claude Haiku 5.5 (> 100K tokens)    | $0.50           | $2.50             | $0.05              | $0.625       |
 | Claude Haiku 4.5                    | $1.00           | $5.00             | $0.10              | $1.25        |
@@ -367,6 +396,8 @@ noted.
 | Muse Wonder 1.0                     | $4.00           | $20.00            | $0.20              | -            |
 | Muse Spark 1.3                      | $1.25           | $4.25             | $0.15              | -            |
 | Muse Spark 1.2                      | $1.25           | $4.25             | $0.15              | -            |
+| GPT 6.3 Astra (≤ 272K tokens)       | $8.00           | $40.00            | $0.40              | $10.00       |
+| GPT 6.3 Astra (> 272K tokens)       | $16.00          | $60.00            | $0.80              | $20.00       |
 | GPT 6.2 Astra (≤ 272K tokens)       | $8.00           | $40.00            | $0.40              | $10.00       |
 | GPT 6.2 Astra (> 272K tokens)       | $16.00          | $60.00            | $0.80              | $20.00       |
 | GPT 6.2 Sol (≤ 272K tokens)         | $2.00           | $10.00            | $0.10              | $2.50        |
@@ -409,6 +440,8 @@ noted.
 
 **Gemini 3.8 Flash, Gemini 3.7 Flash, and Gemini 3.6 Flash:** The 50% discount applies through December 31, 2026.
 
+**DeepSeek V4.1 Flash Ultra Fast:** This ultra-fast version is temporary and only available for a limited time.
+
 You may notice [low-cost models](/models), such as Haiku, Nano, or Flash, in your usage history. OpenCode uses these
 models to generate session titles.
 
@@ -421,8 +454,31 @@ models to generate session titles.
 | Model                  | Price                                | Notes                                                                                        |
 | ---------------------- | ------------------------------------ | -------------------------------------------------------------------------------------------- |
 | GPT Image 2.5 Sunburst | $1.00 / image                        | Plus $8 / $30 per 1M input / output tokens, and $2 per 1M cached input tokens.               |
+| Nano Banana 3          | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Nano Banana 2.1        | $1.50 / $7.50 / $30.00 per 1M tokens | Input / text output / image output. About $0.034 per 1K image, $0.050 per 2K, $0.113 per 4K. |
 | Grok Imagine Image 2.0 | $0.04 / image                        | $0.01 per input image; quality and resolution can raise the output price to $0.05–$0.08.     |
+| Seedream 5.5           | $0.020–$0.035 / image                | $0.008 per input image. Output billed by returned pixels; each layer bills as an image.      |
+
+**Nano Banana 3:** Takes text and images and returns text and images, with a 131,072-token context and up to 65,536
+output tokens. Batch requests are billed at half price. Requests are retained for up to 55 days for abuse monitoring, as
+[Privacy](#privacy) notes, and aren't used to train models. It isn't available in Afghanistan, Belarus, Bouvet Island,
+China (including Hong Kong and Macau), Cuba, French Polynesia, the French Southern Territories, Guadeloupe, Iran,
+Martinique, Mayotte, Myanmar, North Korea, Russia, Saint Martin, Sint Maarten, or Svalbard and Jan Mayen.
+
+**Seedream 5.5:** The returned image decides the output price, not the requested resolution. A 1K 1024×1024 image
+is $0.020; the default 2048×2048 image is $0.035; a 2K 16:9 image at 2048×1152 is $0.020. Output is $0.020 up to
+2.60 MP and $0.035 up to 4.62 MP. A reference image costs $0.008, and a layer decomposition bills each returned layer as
+an output image.
+
+### Video pricing
+
+Grok Imagine Video models charge for the seconds of video they deliver, at the per-second rate for the resolution you
+asked for when you created the job, plus $0.01 for each input image. A job that fails isn't charged.
+
+| Model                       | 480p           | 720p           | 1080p          | Input image   |
+| --------------------------- | -------------- | -------------- | -------------- | ------------- |
+| Grok Imagine Video 1.5      | $0.08 / second | $0.14 / second | $0.25 / second | $0.01 / image |
+| Grok Imagine Video 1.5 Lite | $0.02 / second | $0.03 / second | $0.14 / second | $0.01 / image |
 
 ### Embedding pricing
 
@@ -450,11 +506,10 @@ Embedding models charge for input tokens only. Prices are **per 1M tokens**.
 - Nemotron 3.5 Lightning Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Nemotron 3.5 Super VL Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Big Pickle is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
-- Tinsel Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model. It's only available in certain regions.
+- Muse Ember 1.1 Free is free on OpenCode for a limited time. It's only available in certain regions and has its own daily request limit.
 - Tidepool Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
-- Seaglass Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Iceman Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
-- Flint 40B Free is free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
+- Flint 1.1 Free is free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Hy4 flash Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
 - SubQ Savant 1.4 Free is free on OpenCode for a limited time, with its own daily request limit. Its provider does not use your data for model training.
 - Jev 1.13 Free is available on OpenCode for a limited time.
@@ -472,6 +527,7 @@ To hide free models in OpenCode, set `OPENCODE_DISABLE_FREE_MODELS=1`. See [free
 
 | Model                   | Deprecation date  |
 | ----------------------- | ----------------- |
+| Claude Sonnet 4.5       | December 7, 2026  |
 | Kimi K2.7 Code          | December 1, 2026  |
 | LongCat-2.0             | November 22, 2026 |
 | GLM 5.2                 | November 19, 2026 |
@@ -503,11 +559,10 @@ To hide free models in OpenCode, set `OPENCODE_DISABLE_FREE_MODELS=1`. See [free
 All our models are hosted in the US and EU. Our providers follow a zero-retention policy and do not use your data for model training, with the following exceptions:
 
 - Big Pickle: During its free period, collected data may be used to improve the model.
-- Tinsel Alpha Free: Not used for model training. Data is retained for 30 days.
+- Muse Ember 1.1 Free: Not used for model training. Data is retained for 30 days.
 - Tidepool Alpha Free: During its free period, collected data is retained and used to improve the model.
-- Seaglass Alpha Free: During its free period, collected data is retained and used to improve the model.
 - Iceman Free: During its free period, collected data is retained and used to improve the model.
-- Flint 40B Free: During its free period, collected data may be used to improve the model. Data is retained for 30 days.
+- Flint 1.1 Free: During its free period, collected data may be used to improve the model. Data is retained for 30 days.
 - SubQ Savant 1.4 Free: Not used for model training, but requests are retained and may be reviewed by the provider to detect misuse.
 - Nemotron 3.5 Lightning Free (NVIDIA free endpoints): Trial use only — do not submit personal or confidential data. Your use is logged for security purposes and to improve NVIDIA products and services. The logged session data for improvement purposes is not linked to your identity or any persistent identifier. For more information about our data processing practices, see our [Privacy Policy](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). By interacting with this endpoint, you consent to our collection, recording, and use of such information and the [NVIDIA API Trial Terms of Service](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
 - Nemotron 3.5 Super VL Free (NVIDIA free endpoints): Trial use only — do not submit personal or confidential data. Your use is logged for security purposes and to improve NVIDIA products and services. The logged session data for improvement purposes is not linked to your identity or any persistent identifier. For more information about our data processing practices, see our [Privacy Policy](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf). By interacting with this endpoint, you consent to our collection, recording, and use of such information and the [NVIDIA API Trial Terms of Service](https://assets.ngc.nvidia.com/products/api-catalog/legal/NVIDIA%20API%20Trial%20Terms%20of%20Service.pdf).
@@ -516,6 +571,7 @@ All our models are hosted in the US and EU. Our providers follow a zero-retentio
 - Mistral APIs: Prompts and other inputs are not used for training. Data is retained in accordance with [Mistral's Data Retention Policy](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
 - Google APIs: Requests are retained for up to 55 days for abuse monitoring in accordance with [Google's Gemini API Terms](https://ai.google.dev/gemini-api/terms).
 - xAI APIs: Requests are retained for 30 days in accordance with [xAI's Privacy Policy](https://x.ai/legal/privacy-policy).
+- Seedream 5.5: Not eligible for zero data retention.
 - Batches: The provider running a batch keeps its requests and results for up to about 30 days, even for models whose regular requests have zero retention. See [Batch API data retention](/console/api/batches#data-retention).
 
 For subscription models, see [Go privacy](/console/go#privacy).

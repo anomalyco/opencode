@@ -130,7 +130,7 @@ export const Plugin = define({
         // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
         // step can leave more history than the model takes.
         Effect.catchIf(
-          (error) => error instanceof AIError && error.details.kind === "context-overflow",
+          (error) => error instanceof AIError && error.reason._tag === "ContextOverflow",
           () => Effect.succeed("overflow" as const),
         ),
       )

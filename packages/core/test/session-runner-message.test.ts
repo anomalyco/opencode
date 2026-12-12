@@ -3,9 +3,10 @@ import { Message, Media, TextPart } from "@opencode/ai/effect"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Credential } from "@opencode/schema/credential"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
 import { Skill } from "@opencode/schema/skill"
-import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
+import { HOSTED_JSON_RESULT_KEY, toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { Agent } from "@opencode/core/agent"
 import { Shell } from "@opencode/schema/shell"
 import { Location } from "@opencode/schema/location"
@@ -376,6 +377,83 @@ Earlier work
           { type: "text", text: "<skill_content>Use Effect</skill_content>" },
           { type: "text", text: "<skill_content>Design APIs</skill_content>" },
           { type: "text", text: "Use @effect and @api-design" },
+        ],
+      }),
+    ])
+  })
+
+  test("names a pasted attachment's stored file, and offers types the model can't view as files", () => {
+    const image = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "image/png",
+      source: { type: "inline" },
+      name: "cat.png",
+    })
+    const sheet = FileAttachment.make({
+      data: Base64.make("aGVsbG8="),
+      mime: "application/vnd.ms-excel",
+      source: { type: "inline" },
+      name: "data.xls",
+    })
+    const message = SessionMessage.User.make({
+      id: id("pasted"),
+      type: "user",
+      text: "Look",
+      files: [image, sheet],
+      time: { created },
+    })
+    // Keyed by the attachments the message holds, as the runner passes them.
+    const [held, heldSheet] = message.files as FileAttachment[]
+    const paths = new Map([
+      [held!, "/data/blobs/abc"],
+      [heldSheet!, "/data/blobs/def"],
+    ])
+
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted"),
+        role: "user",
+        content: [
+          TextPart.make("Look"),
+          TextPart.make(
+            'The attached file "cat.png" is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
+          TextPart.make(
+            'File "data.xls" is saved, read-only, at "/data/blobs/def" (application/vnd.ms-excel). Read it with your file tools when you need its contents. To edit or move it, copy it to a path ending in .xls and make the copy writable.',
+          ),
+        ],
+      }),
+    ])
+  })
+
+  test("combines an @-mention and stored blob path into one line", () => {
+    const message = SessionMessage.User.make({
+      id: id("pasted-mentioned"),
+      type: "user",
+      text: "Compare @cat.png",
+      files: [
+        FileAttachment.create({
+          data: Base64.make("aGVsbG8="),
+          mime: "image/png",
+          source: { type: "inline" },
+          name: "cat.png",
+          mention: { text: "@cat.png", start: 8, end: 16 },
+        }),
+      ],
+      time: { created },
+    })
+    const paths = new Map([[message.files![0]!, "/data/blobs/abc"]])
+    expect(toLLMMessages([message], model, undefined, paths)).toEqual([
+      Message.make({
+        id: id("pasted-mentioned"),
+        role: "user",
+        content: [
+          TextPart.make("Compare @cat.png"),
+          TextPart.make(
+            'The attached file "cat.png" (@cat.png) is also saved, read-only, at "/data/blobs/abc" (image/png). To edit or move it, copy it to a path ending in .png and make the copy writable.',
+          ),
+          { type: "media", media: Media.base64(Base64.make("aGVsbG8="), "image/png"), filename: "cat.png" },
         ],
       }),
     ])
@@ -895,7 +973,7 @@ Earlier work
     expect(messages.map((message) => message.role)).toEqual(["assistant", "tool"])
     expect(messages[0]?.content).toEqual([
       { type: "text", text: "Checking" },
-      { type: "reasoning", text: "Think", providerMetadata: { provider: { signature: "sig_1" } } },
+      { type: "reasoning", text: "Think", native: { provider: { signature: "sig_1" } } },
       { type: "tool-call", id: "pending", name: "read", input: { path: "README.md" } },
       { type: "tool-call", id: "running", name: "read", input: { path: "README.md" } },
       {
@@ -910,14 +988,14 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "hosted" } },
+        native: { provider: { continuation: "hosted" } },
       },
       {
         type: "tool-result",
         id: "hosted",
         name: "web_search",
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "hosted" } },
+        native: { provider: { continuation: "hosted" } },
         result: { type: "text", value: "Found it" },
       },
       {
@@ -926,14 +1004,14 @@ Earlier work
         name: "write",
         input: { path: "README.md" },
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "failed" } },
+        native: { provider: { continuation: "failed" } },
       },
       {
         type: "tool-result",
         id: "hosted-failed",
         name: "write",
         providerExecuted: true,
-        providerMetadata: { provider: { continuation: "failed" } },
+        native: { provider: { continuation: "failed" } },
         result: {
           type: "error",
           value: { error: { type: "unknown", message: "Denied" }, content: [] },
@@ -982,7 +1060,7 @@ Earlier work
       {
         type: "reasoning",
         text: "Think",
-        providerMetadata: { provider: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
+        native: { provider: { itemId: "rs_1", reasoningEncryptedContent: "encrypted-state" } },
       },
     ])
   })
@@ -1012,7 +1090,7 @@ Earlier work
     )
 
     expect(messages[0]?.content).toEqual([
-      { type: "reasoning", text: "Think", providerMetadata: { anthropic: { signature: "signed" } } },
+      { type: "reasoning", text: "Think", native: { anthropic: { signature: "signed" } } },
     ])
   })
 
@@ -1119,7 +1197,7 @@ Earlier work
       {
         type: "reasoning",
         text: "Finished thought",
-        providerMetadata: { provider: { itemId: "rs_failed", reasoningEncryptedContent: null } },
+        native: { provider: { itemId: "rs_failed", reasoningEncryptedContent: null } },
       },
       {
         type: "tool-call",
@@ -1127,7 +1205,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { itemId: "hosted_completed" } },
+        native: { provider: { itemId: "hosted_completed" } },
       },
       {
         type: "tool-result",
@@ -1136,7 +1214,7 @@ Earlier work
         result: { type: "text", value: '{"found":true}' },
         providerExecuted: true,
         cache: undefined,
-        providerMetadata: { provider: { itemId: "hosted_completed" } },
+        native: { provider: { itemId: "hosted_completed" } },
       },
       {
         type: "tool-call",
@@ -1144,7 +1222,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: { provider: { itemId: "hosted_failed" } },
+        native: { provider: { itemId: "hosted_failed" } },
       },
       {
         type: "tool-result",
@@ -1159,7 +1237,7 @@ Earlier work
         },
         providerExecuted: true,
         cache: undefined,
-        providerMetadata: { provider: { itemId: "hosted_failed" } },
+        native: { provider: { itemId: "hosted_failed" } },
       },
       { type: "tool-call", id: "local-ran", name: "read", input: { path: "README.md" } },
     ])
@@ -1252,7 +1330,7 @@ Earlier work
         name: "web_search",
         input: { query: "Effect" },
         providerExecuted: true,
-        providerMetadata: undefined,
+        native: undefined,
       },
       {
         type: "tool-result",
@@ -1263,7 +1341,7 @@ Earlier work
         cache: undefined,
         // Hosted result payloads are provider-format state and must survive a
         // model switch within the same provider for replay to stay valid.
-        providerMetadata: { provider: { itemId: "hosted-old-model", result: { signature: "result-sig" } } },
+        native: { provider: { itemId: "hosted-old-model", result: { signature: "result-sig" } } },
       },
       {
         type: "tool-call",
@@ -1271,7 +1349,7 @@ Earlier work
         name: "read",
         input: { path: "README.md" },
         providerExecuted: false,
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
     expect(messages[1]?.content).toEqual([
@@ -1282,11 +1360,46 @@ Earlier work
         result: { type: "text", value: "Hello" },
         providerExecuted: false,
         cache: undefined,
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
   })
 
+  test("drops reasoning provider state after a credential switch but keeps it when either credential is unknown", () => {
+    const first = Credential.ID.make("cred_first")
+    const lower = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
+      toLLMMessages(
+        [
+          SessionMessage.Assistant.make({
+            id: id("assistant-credential"),
+            type: "assistant",
+            agent: build,
+            model,
+            credentialID: recorded,
+            content: [
+              SessionMessage.AssistantReasoning.make({
+                type: "reasoning",
+                text: "Visible thought",
+                native: { signature: "sig" },
+              }),
+            ],
+            finish: "stop",
+            time: { created, completed: created },
+          }),
+        ],
+        model,
+        undefined,
+        undefined,
+        current,
+      )[0]?.content
+    const native = { provider: { signature: "sig" } }
+
+    expect(lower(first, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    // A step recorded before credentials were, and a request served by an environment key.
+    expect(lower(undefined, first)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, undefined)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
+    expect(lower(first, Credential.ID.make("cred_second"))).toEqual([{ type: "reasoning", text: "Visible thought" }])
+  })
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [
@@ -1312,7 +1425,7 @@ Earlier work
       {
         type: "text",
         text: "Checking.",
-        providerMetadata: undefined,
+        native: undefined,
       },
     ])
 
@@ -1373,19 +1486,19 @@ Earlier work
         {
           type: "reasoning",
           text: "Finished thought",
-          providerMetadata: { provider: { signature: "sig_kept" } },
+          native: { provider: { signature: "sig_kept" } },
         },
         {
           type: "text",
           text: "Closed commentary.",
-          providerMetadata: { provider: { phase: "commentary" } },
+          native: { provider: { phase: "commentary" } },
         },
       ],
       [
         {
           type: "text",
           text: "Cut off sentence",
-          providerMetadata: undefined,
+          native: undefined,
         },
       ],
     ])
@@ -1438,7 +1551,7 @@ Earlier work
     expect(failedTurns[0]?.content[0]).toEqual({
       type: "text",
       text: "Reading first",
-      providerMetadata: { provider: { phase: "commentary" } },
+      native: { provider: { phase: "commentary" } },
     })
 
     const supersededFailed = toLLMMessages(
@@ -1492,7 +1605,7 @@ Earlier work
       {
         type: "text",
         text: "Clean retry answer",
-        providerMetadata: { provider: { phase: "final_answer" } },
+        native: { provider: { phase: "final_answer" } },
       },
     ])
 
@@ -1570,14 +1683,14 @@ Earlier work
       {
         type: "reasoning",
         text: "Part 0",
-        providerMetadata: { provider: { itemId: "rs_done", reasoningEncryptedContent: null } },
+        native: { provider: { itemId: "rs_done", reasoningEncryptedContent: null } },
       },
       {
         type: "reasoning",
         text: "Part 1",
-        providerMetadata: { provider: { itemId: "rs_done", reasoningEncryptedContent: "encrypted" } },
+        native: { provider: { itemId: "rs_done", reasoningEncryptedContent: "encrypted" } },
       },
-      { type: "text", text: "Visible answer before Esc", providerMetadata: undefined },
+      { type: "text", text: "Visible answer before Esc", native: undefined },
     ])
 
     // A cut stream drops a hosted call that never ran (marked executed at input start) but keeps input
@@ -1681,7 +1794,115 @@ Earlier work
       {
         type: "text",
         text: "Checking.",
-        providerMetadata: { provider: { phase: "commentary" } },
+        native: { provider: { phase: "commentary" } },
+      },
+    ])
+  })
+
+  test("restores hosted JSON tool results and strips the internal replay marker", () => {
+    const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-hosted-json"),
+          type: "assistant",
+          agent: build,
+          model,
+          content: [
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "ws_1",
+              name: "web_search",
+              executed: true,
+              native: { itemId: "ws_1", [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: item.action,
+                content: [{ type: "text", text: JSON.stringify(item) }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "bare_json",
+              name: "clock",
+              executed: true,
+              native: { [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: '"2026-12-12T00:00:00Z"' }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "invalid_json",
+              name: "clock",
+              executed: true,
+              native: { itemId: "bad_1", [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: "not-json" }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+          ],
+          finish: "stop",
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content).toEqual([
+      {
+        type: "tool-call",
+        id: "ws_1",
+        name: "web_search",
+        input: item.action,
+        providerExecuted: true,
+        native: { provider: { itemId: "ws_1" } },
+      },
+      {
+        type: "tool-result",
+        id: "ws_1",
+        name: "web_search",
+        result: { type: "json", value: item },
+        providerExecuted: true,
+        native: { provider: { itemId: "ws_1" } },
+      },
+      {
+        type: "tool-call",
+        id: "bare_json",
+        name: "clock",
+        input: {},
+        providerExecuted: true,
+      },
+      {
+        type: "tool-result",
+        id: "bare_json",
+        name: "clock",
+        result: { type: "json", value: "2026-12-12T00:00:00Z" },
+        providerExecuted: true,
+      },
+      {
+        type: "tool-call",
+        id: "invalid_json",
+        name: "clock",
+        input: {},
+        providerExecuted: true,
+        native: { provider: { itemId: "bad_1" } },
+      },
+      {
+        type: "tool-result",
+        id: "invalid_json",
+        name: "clock",
+        result: { type: "text", value: "not-json" },
+        providerExecuted: true,
+        native: { provider: { itemId: "bad_1" } },
       },
     ])
   })

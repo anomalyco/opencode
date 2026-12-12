@@ -380,6 +380,12 @@ const fixtureIntegrations = [
     connections: [],
   },
   {
+    id: "acme-terms",
+    name: "Acme Terms",
+    methods: [{ type: "oauth", id: "browser", label: "Sign in" }],
+    connections: [],
+  },
+  {
     id: "acme-broken",
     name: "Acme Broken",
     methods: [{ type: "oauth", id: "browser", label: "Sign in" }],
@@ -395,6 +401,12 @@ const fixtureIntegrations = [
     id: "google",
     name: "Google",
     methods: [{ type: "key", label: "API key" }],
+    connections: [],
+  },
+  {
+    id: "google-ai-plan",
+    name: "Google AI Ultra plan",
+    methods: [{ type: "oauth", id: "google", label: "Sign in with Google (AI Ultra)" }],
     connections: [],
   },
   {
@@ -503,7 +515,18 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
 }
 
-const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex"]
+const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex", "google-ai-plan"]
+
+const SIGN_IN_NOTICES = new Map([
+  [
+    "google-ai-plan",
+    "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services",
+  ],
+  [
+    "acme-terms",
+    "Acme logs requests for review. https://acme.example/terms Plan limits also apply. https://acme.example/limits Ask your admin to raise them.",
+  ],
+])
 
 /** Package plugins for the Plugins tab: two with a newer version, so its update controls show. */
 const labPlugins: PluginInfo[] = [
@@ -668,6 +691,7 @@ export function createLabFetch(
             instructions: "",
             mode: integrationID === "acme-code" ? "code" : "auto",
             paste: REDIRECT_PASTE.includes(integrationID) ? true : undefined,
+            notice: SIGN_IN_NOTICES.get(integrationID),
             time: { created: now, expires: now + 600_000 },
           },
         })

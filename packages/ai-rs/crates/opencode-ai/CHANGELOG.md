@@ -1,0 +1,67 @@
+# Changelog
+
+All notable changes to `opencode-ai` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Fixed
+
+- **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
+- **Cancelling dropped queued generations:** dropping a polling `generate` future or `stream` while a queued media job is still running now spawns a best-effort upstream `cancel` (bounded at 5s on the client `Clock`).
+- **Bodiless POST requests:** sent `Content-Length: 0` in `ReqwestTransport` when a `POST` request has no body (such as Google Interactions job cancellations), preventing HTTP 411 responses.
+
+## [0.1.1] - 2026-12-11
+
+### Fixed
+
+- **Crate license file:** bundled a copy of the MIT `LICENSE` file in the published `opencode-ai` crate tarball.
+
+## [0.1.0] - 2026-12-11
+
+Initial `0.1.0` release of `opencode-ai`, the async Rust port of `@opencode/ai` (Rust 2024 edition, MSRV 1.88). It shares wire formats, defaults, error classification, and recorded replay cassettes with `@opencode/ai`.
+
+### Added
+
+- **Core client and modalities:** `Client` (and top-level `opencode_ai::ai` helpers) covering text (`text`, `generate`, `stream`, `agent_loop`, provider compaction), images (inline, streaming previews, queued jobs, Google Interactions `interactions-images`), video (queued jobs), speech (including xAI and OpenCode), transcription (streaming, timestamps, diarization, queued jobs), decisions, embeddings, and experimental extraction.
+- **38 built-in providers behind Cargo features:** `default` enables `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`. Opt into `all-providers`, `all-media`, `full`, individual provider or modality features, `websocket`, `native-tls`, `experimental`, or `testing` (`TestLlm`, `TestClient`, `compile_request`).
+- **Bundled model catalogs:** the `catalog` feature (on by default) bundles models.dev catalogs for OpenAI, Anthropic, and OpenCode.
+- **OpenAI Responses WebSockets and async tools:** pooled WebSocket streaming (`websocket` feature) with automatic rotation, idle eviction, and HTTP fallback, plus async tool calls on Responses models (other protocols fold the final result into the running slot).
+- **Audio input on OpenAI Responses:** inline audio parts are sent as `input_audio` data URLs, and `audio/pcm` parts include `format: { type: "audio/pcm", sample_rate }` from `MediaInfo::sample_rate`.
+- **Video understanding on OpenAI Responses:** `openai::video_read()` declares OpenAI's hosted `video_read` tool (server execution). A video part built with `MediaAsset::from_provider_ref("openai", file_id).media_type("video/mp4")` is sent as `input_video_reference`, and the `video_metadata_call`, `video_metadata_call_output`, `video_read_call` and `video_read_call_output` items come back as provider-executed `video_read` tool calls whose results keep the whole item, so stateless follow-ups replay them unchanged.
+- **Custom providers and HTTP hooks:** build custom providers with `Provider::builder` and reusable wire APIs in `opencode_ai::apis`, attach client-wide or per-call `HttpMiddleware`, and configure per-phase HTTP timeouts (`total`, `headers`, `chunk`).
+- **Incremental streaming:** pull-based incremental SSE, AWS event-stream, and WebSocket decoders.
+- **Intentional Rust API divergences from `@opencode/ai`:**
+  - Fluent `IntoFuture` call builders (`client.generate(req).websocket(ws).await?`, `client.agent_loop(req).until(stop).collect().await?`) instead of trailing option arguments, with `Client::close(self)` consuming `self`.
+  - Typed per-provider handles (`OpenAi::from_env()`, `Anthropic::from_env()`, `Azure::resource(...).build()?`) that expose only supported modalities at compile time, fallible `try_*` methods on dynamic `Provider`, and `Arc`-backed `Model`.
+  - Closed, protocol-validated typed `ProviderOptions` via `.provider_options(...)` (plus `Request::reasoning_effort(...)`) instead of untyped `native` pass-through maps; arbitrary wire JSON overrides go through `HttpOptions::body(serde_json::Value)`.
+  - `serde_json::Value` on public request and tool seams, typed open enums (`ServiceTier`, `AnthropicSpeed`, `AspectRatio`, `Resolution`, `SpeechFormat`, `ToolChoiceCapability`, `ReasoningEffort`), `std::time::Duration` for durations and timeouts, and `CompactionContent::{Encrypted, Summary}`.
+  - HTTP metadata (`http`, `body`, `status`, `code`, `retry_after`, and predicate helpers) hoisted onto `AiError` so `AiErrorReason` stays minimal.
+  - Inherent `.next().await` on all five `*EventStream` types (while still implementing `futures_core::Stream`), `collect_text()` / `collect_response()` / `collect_loop()`, and helper accessors on `StreamEvent`.
+  - Unified `Tool::typed::<I>(name, desc)` builder, `Tool::raw(...)`, and `ToolHandler` trait via `Tool::from_handler`.
+  - `#[non_exhaustive]` on public enums and open config structs, and uniform `MediaAsset::from_*` constructors with async `from_file` (and explicit `from_file_sync`).
+
+### Changed
+
+- **Minimum Rust version:** raised `rust-version` (MSRV) from `1.85` to `1.88`.
+- **Cloudflare AI Gateway decisions:** `CloudflareAiGateway::decision` and `decision_with` now return `Result<Model>` and report missing gateway configuration as `AiErrorReason::ProviderConfiguration`.
+
+### Fixed
+
+- **Array-wrapped Google error bodies:** unwrapped one-element array error envelopes (`[{"error": {...}}]`) returned by Google/Vertex endpoints such as `:streamRawPredict` so `AiError` preserves the provider's `message` and `code`.
+- **OpenAI:** skipped default GPT-5 reasoning options when the bundled catalog marks reasoning unsupported (such as `gpt-5-search-api`), and validated `image_generation_call` items before base64 decoding.
+- **Anthropic and Amazon Bedrock:** emitted prompt-cache markers on tool-call parts in Anthropic Messages and on media and tool-call parts in Amazon Bedrock Converse, dropped blank text blocks in Bedrock Converse requests, and attached the bundled models.dev catalog to `Anthropic::from_env()`.
+- **Media usage, retries, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and cost metadata in Gemini media usage, ignored empty and negative speech usage headers, preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status, and routed transcription read retries and polling sleeps through the client `Clock`.
+- **Venice and bundled catalogs:** forwarded `VeniceOptions::prompt_cache_key` (respecting cache-affinity gating), and synced the bundled OpenAI and OpenCode catalogs with `@opencode/ai` (including `gpt-6.3-astra`).
+- **Authentication and API keys:** resolved async authentication (such as Google ADC) and custom auth hooks in media, embeddings, decisions, extraction, and compaction requests, rejected `"<redacted>"` placeholder API keys with `AiErrorReason::Authentication`, and fell back to environment variables when passed `.api_key("")`.
+- **Protocol wrappers and tool normalization:** forwarded effort updates, tool updates, async-tool support, schema sanitizers, and request paths across gateway, Open Responses, and compatible provider routes (Alibaba, Meta, xAI, Z.ai, OpenRouter), aligned Mistral and Bedrock tool-call ID hashing with `@opencode/ai`, and deduplicated flattened tool names by keeping the last definition at its first-seen position.
+- **WebSocket pool lifecycle:** cleaned up `WebSocketPool` sessions, transport checkouts, and locks when a stream or execution future is dropped mid-flight, and removed idle session entries after an idle close.
+- **Error classification and timeout safety:** stopped classifying non-count unit errors (such as image token or pixel limits) as `MediaLimit`, parsed RFC 9110 HTTP-date `Retry-After` headers, and avoided `Instant` overflow panics on large HTTP/WebSocket timeouts and Google ADC token TTLs.
+
+### Security
+
+- **Cross-origin redirect protection on media downloads:** credentialed media downloads follow redirects manually (up to 10 hops) and drop download headers and middleware when a redirect leaves the original origin.
+- **Credential redaction:** `Secret` redacts values as `"<redacted>"` in `Debug`, `Display`, and `Serialize`; `ClientTls` stores `key_pem` and `passphrase` as `Secret`.
+- **Debug output redaction:** `Debug` formatting for `HttpContext`, `HttpOptions`, `HttpRequest`, `HttpResponse`, `ExecutedResponse`, `WebSocketHandshake`, `MediaSource`, `Provider`, `Model`, `ApiOverrides`, and `OpenAiBuilder` redacts sensitive headers, query parameters, and URL query credentials, and internal Google ADC credential structs no longer implement `Debug`.
+- **Memory safety and frame bounds:** the workspace denies `unsafe_code` and enforces a 16 MiB limit on incoming WebSocket frames.

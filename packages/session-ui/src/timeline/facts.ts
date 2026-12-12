@@ -45,7 +45,7 @@ export type PlaceFact = {
   mode: FactMode
   status: Tool["state"]["status"] | "user"
   failed: boolean
-  /** The user stopped it, by stopping the turn or cancelling its command. */
+  /** Stopped before finishing (user interrupted the turn or command, or a script aborted an in-flight call). */
   stopped: boolean
   /** The model finished writing what to call it with. */
   called: boolean
@@ -338,7 +338,7 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
 
     const status = call.status
 
-    if (status !== "running" && status !== "completed" && status !== "error") return []
+    if (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return []
 
     const input = Predicate.isObject(call.input) ? call.input : {}
     const bun = call.tool === "Bun" && Predicate.isString(input.method) ? bunTools.get(input.method) : undefined
@@ -346,6 +346,7 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
     if (call.tool === "Bun" && !bun) return []
 
     const name = bun ?? toolName(call.tool)
+    const interrupted = status === "interrupted"
 
     const fact: CallFact = {
       kind: "call",
@@ -353,9 +354,9 @@ function stepFacts(metadata: Schema.JsonObject, id: string): CallFact[] {
       name,
       tool: bun ?? call.tool,
       mode: modes.get(name) ?? "tool",
-      status,
+      status: interrupted ? "error" : status,
       failed: status === "error",
-      stopped: false,
+      stopped: interrupted,
       called: true,
       groupedRead: name === "read",
       // Code Mode's shell has no background.

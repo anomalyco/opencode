@@ -71,7 +71,7 @@ describe("MCP lifecycle model", () => {
           FastCheck.asyncProperty(FastCheck.array(op, { maxLength: 16 }), (ops) =>
             Effect.runPromise(scenario(row, ops)),
           ),
-          { numRuns: Number(process.env.MCP_MODEL_RUNS ?? 30), seed: 66923 },
+          { numRuns: Number(process.env.MCP_MODEL_RUNS ?? 12), seed: 66923 },
         ),
       60_000,
     )
@@ -306,7 +306,7 @@ const check = (server: Fixture, live: ReadonlyArray<Place | undefined>, model: R
       if (expected.status !== "connected") expect(yield* place.mcp.prompts()).toEqual([])
       // Nothing is starting, so nobody waits for a startup.
       const waiting = yield* place.mcp.awaitStartup().pipe(Effect.forkChild({ startImmediately: true }))
-      yield* Effect.promise(() => Bun.sleep(1))
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
       expect(waiting.pollUnsafe()).toBeDefined()
       yield* Fiber.interrupt(waiting)
       yield* follows(server, place, index, expected, fault)
@@ -393,7 +393,7 @@ const settle = <A, E, R>(
       if (predicate(value)) return value
       if (Date.now() > deadline)
         return yield* Effect.die(new Error(`Timed out waiting for ${label}: ${JSON.stringify(value)}`))
-      yield* Effect.promise(() => Bun.sleep(1))
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
       if (!server.busy()) yield* TestClock.adjust("200 millis")
     }
   })

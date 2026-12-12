@@ -32,6 +32,10 @@ unicode-width.workspace = true
 url.workspace = true
 rand.workspace = true
 
+# Pins the thread that reads a video's still (`media/stills.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["thread"] }
+
 [features]
 # TypeScript TUI plugins on the JS host: the pipe carrier, the JS host and its embedded `host.ts` and `compat.js`
 # (ts-feature). On by default; `OPENCODE_PLUGIN_JS=0` still turns the host off at run time.

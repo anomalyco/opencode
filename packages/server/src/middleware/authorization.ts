@@ -84,6 +84,17 @@ export function authorizedRequest(request: HttpServerRequest.HttpServerRequest, 
   )
 }
 
+/** Whether the request signs in with a session a pairing link issued rather than the server password, which wins. */
+export function pairedRequest(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
+  return credentialFromRequest(request).pipe(
+    Effect.map((credential) => {
+      const session = ServerAuth.verifySession(Redacted.value(credential.password), config)
+      if (!session && ServerAuth.authorized(credential, config)) return false
+      return session || authorizedSessionCookie(request, config)
+    }),
+  )
+}
+
 function authorizedSessionCookie(request: HttpServerRequest.HttpServerRequest, config: ServerAuth.Info) {
   const token = request.cookies[ServerAuth.sessionCookieName(request.headers.host)]
   if (!token) return false

@@ -147,12 +147,16 @@ export function selectHasNewTabs(state: NewTabsState) {
 }
 
 function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
-  // Another session starts with none, and opens one when it routes into an open, empty side region.
+  // Another session starts with none; an open, empty side region shows the flat launcher stack directly.
   if (snapshot.session !== state.session) {
-    const reset = { ...state, session: snapshot.session, panes: emptyPanes(), focus: undefined, snapshot }
-    const openedEmpty = snapshot.sideOpen && snapshot.empty
-
-    return openedEmpty ? open({ ...reset, openedEmpty }, "side") : { ...reset, openedEmpty }
+    return {
+      ...state,
+      session: snapshot.session,
+      panes: emptyPanes(),
+      focus: undefined,
+      openedEmpty: snapshot.sideOpen && snapshot.empty,
+      snapshot,
+    }
   }
 
   const previous = state.snapshot
@@ -184,15 +188,8 @@ function sync(state: NewTabsState, snapshot: RegionTabSnapshot): NewTabsState {
     snapshot: previous && sameSnapshot(previous, snapshot) ? previous : snapshot,
   }
 
-  // Opening the side region with no tabs shows a New tab, once per opening. One left from an earlier opening shows
-  // again rather than being joined by another.
   const want = snapshot.sideOpen && snapshot.empty
-  const opened = want && !state.openedEmpty
-
-  const opening =
-    opened && selectShownNewTab(synced, "side", snapshot.panes.side.active) === undefined
-      ? open({ ...synced, openedEmpty: true }, "side")
-      : { ...synced, openedEmpty: want }
+  const opening = { ...synced, openedEmpty: want }
 
   // A request whose pane shows a tab rather than a New tab is over: the person opened the region onto a tab, or picked
   // one. The side pane's waits while the region is closed, as the request comes just before it opens.

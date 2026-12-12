@@ -39,6 +39,8 @@ import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
+import { EnvSecret } from "./env-secret.js"
+import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
 import { ShellSelect } from "./shell/select.js"
@@ -56,6 +58,10 @@ export const RETENTION = Duration.days(7)
 export const DIRECTORY = "shell"
 const SPAN_COMMAND_LIMIT = 200
 const STOP_GRACE = Duration.seconds(3)
+
+export const StopGrace = Context.Reference<Duration.Input>("@opencode/Shell/StopGrace", {
+  defaultValue: () => STOP_GRACE,
+})
 // Bounds the reads a result needs when the daemon did not report the line count, so stopping a call stays quick.
 const COUNT_NEWLINES_LIMIT = 16 * 1024 * 1024
 
@@ -279,6 +285,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<Fiber.Fiber<void>>
   readonly persistent: boolean
   readonly lost: string
+  readonly stopGrace?: Duration.Input
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
@@ -391,7 +398,10 @@ const makeRunPool = <E, Extra = {}>(options: {
       yield* run.process.signal("SIGTERM").pipe(Effect.ignore)
       run.stopping = yield* options.fork(
         Effect.gen(function* () {
-          const ended = yield* Deferred.await(run.done).pipe(Effect.timeoutOption(STOP_GRACE), Effect.exit)
+          const ended = yield* Deferred.await(run.done).pipe(
+            Effect.timeoutOption(options.stopGrace ?? STOP_GRACE),
+            Effect.exit,
+          )
           if (Exit.isSuccess(ended) && Option.isNone(ended.value))
             yield* run.process.signal("SIGKILL").pipe(Effect.ignore)
         }),
@@ -688,6 +698,8 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
+      const envSecrets = yield* EnvSecret.Service
+      const flags = yield* Flag.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -710,12 +722,14 @@ const layer = () =>
         runFork(ShellCapture.sweepRemoteOutputDir(target, dir, keep, RETENTION))
       }
 
+      const stopGrace = yield* StopGrace
       const spawned = makeRunPool<AppProcess.AppProcessError, { readonly target: Environment.Interface }>({
         location,
         bus,
         fork: (effect) => Effect.sync(() => runFork(effect)),
         persistent: false,
         lost: "Command was killed",
+        stopGrace,
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
       yield* Effect.addFinalizer(() => spawned.teardown)
@@ -791,9 +805,52 @@ const layer = () =>
         const first = splitCharacter(bytes, from, running)?.end ?? from
         const last = splitCharacter(bytes, to, running)
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
+        const nextCursor = offset + Math.max(first, end)
+        if (!(yield* flags.enabled("env_secrets"))) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        const redactor = yield* envSecrets.redactor(location.project.id)
+        if (!redactor.active) {
+          return {
+            output: bytes.toString("utf8", first, end),
+            cursor: nextCursor,
+            size,
+            truncated: false,
+          }
+        }
+        // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
+        // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
+        const overlap = redactor.maxNeedleLength
+        const safeByteLimit = running ? Math.max(start, size - overlap) : size
+        const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
+        const safeCursor = offset + Math.max(first, safeEnd)
+        const body = bytes.toString("utf8", first, safeEnd)
+        if (body.length === 0) {
+          return {
+            output: "",
+            cursor: start,
+            size,
+            truncated: false,
+          }
+        }
+        const absStart = offset + first
+        const absEnd = offset + safeEnd
+        const prefixStart = Math.max(0, absStart - overlap)
+        const suffixEnd = Math.min(size, absEnd + overlap)
+        const [prefixBytes, suffixBytes] = yield* Effect.all([
+          run.process.output.read(prefixStart, absStart - prefixStart),
+          run.process.output.read(absEnd, suffixEnd - absEnd),
+        ])
         return {
-          output: bytes.toString("utf8", first, end),
-          cursor: offset + Math.max(first, end),
+          output: redactor.window(prefixBytes.toString("utf8"), body, suffixBytes.toString("utf8"), {
+            emitLeading: false,
+          }),
+          cursor: safeCursor,
           size,
           truncated: false,
         }
@@ -835,6 +892,9 @@ const layer = () =>
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
+          const redactor = (yield* flags.enabled("env_secrets"))
+            ? yield* envSecrets.redactor(location.project.id)
+            : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
@@ -842,7 +902,8 @@ const layer = () =>
           const killed = run.killed ? { killed: run.killed } : {}
           if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
             const stoppedEarly = formatStoppedEarly()
-            const text = whole.toString("utf8")
+            const rawText = whole.toString("utf8")
+            const text = redactor?.active ? redactor.text(rawText) : rawText
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
@@ -864,9 +925,28 @@ const layer = () =>
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
               : newlines + (tail.at(-1) === 10 ? 0 : 1)
+          let startText = ends.start.toString("utf8")
+          let endText = ends.end.toString("utf8")
+          if (redactor?.active) {
+            const overlap = redactor.maxNeedleLength
+            const startSuffixLen = Math.min(size - ends.start.length, overlap)
+            const endAbsStart = size - ends.end.length
+            const endPrefixStart = Math.max(0, endAbsStart - overlap)
+            const [startSuffix, endPrefix] = yield* Effect.all(
+              [
+                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
+                endAbsStart > endPrefixStart
+                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
+                  : Effect.succeed(Buffer.alloc(0)),
+              ],
+              { concurrency: "unbounded" },
+            )
+            startText = redactor.window("", startText, startSuffix.toString("utf8"), { emitLeading: true })
+            endText = redactor.window(endPrefix.toString("utf8"), endText, "", { emitLeading: true })
+          }
           return {
             output:
-              [ends.start.toString(), cutNote(ends, total, info.file), ends.end.toString()]
+              [startText, cutNote(ends, total, info.file), endText]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -1292,6 +1372,8 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionEnvironment.node,
     Config.node,
+    EnvSecret.node,
+    Flag.node,
     daemonNode,
     cleanupNode,
   ],

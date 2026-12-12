@@ -1,7 +1,7 @@
 import { Duration, Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
-import { ImageModel, ImageResponse, type ImageRequest } from "../image.js"
+import { type ImageModel, ImageResponse, type ImageRequest } from "../image.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
 import { JsonObject, ProviderShared, lenient } from "./shared.js"
@@ -107,7 +107,7 @@ const decodeResponse = Effect.fn("AlibabaImages.decodeResponse")(function* (
   return new ImageResponse({
     images: yield* Effect.forEach(urls, (url) => MediaProtocol.expiringUrl(url, OUTPUT_RETENTION)),
     usage: count === undefined || count <= 0 ? undefined : new Usage({ image: { output: { images: count } } }),
-    providerMetadata: { alibaba: { requestID: decoded.request_id, usage: decoded.usage } },
+    native: { alibaba: { requestID: decoded.request_id, usage: decoded.usage } },
   })
 })
 

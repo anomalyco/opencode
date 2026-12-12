@@ -1,10 +1,13 @@
 import {
+  DATE_SECTIONS,
+  effectiveGroupBy,
   navigationKey,
+  SUBAGENT_LIMIT,
+  type DateSection,
   type DraftRow,
   type FamilyRequest,
   type ListView,
   type NavDraft,
-  type NavigationFilters,
   type NavigationKey,
   type NavigationSettings,
   type NavSession,
@@ -13,7 +16,6 @@ import {
   type SectionHeading,
   type SectionKind,
   type SessionRow,
-  type ShowCount,
   type Status,
   type ViewInput,
 } from "./model"
@@ -42,13 +44,9 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
 
   const listed = (session: NavSession) => settings.subagents || parentOf(session) === undefined
 
-  const shown = input.sessions.filter((session) => {
-    if (!listed(session)) return false
-
-    if (session.key !== input.selected && !active(session) && !settings.archived) return false
-
-    return sessionMatches(session, status(session), input.view.filters)
-  })
+  const shown = input.sessions.filter(
+    (session) => listed(session) && (session.key === input.selected || active(session) || settings.archived),
+  )
 
   const pins = new Set(input.pins)
 
@@ -100,10 +98,31 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     runningChildren: running.get(session.key),
   })
 
-  const flatten = (session: NavSession, depth: number): Entry[] => [
-    { row: row(session, depth), parent: depth > 0 ? parentOf(session) : undefined },
-    ...(children.get(session.key) ?? []).toSorted(compare).flatMap((child) => flatten(child, depth + 1)),
-  ]
+  // A subagent must show while it, or one below it, needs you or is selected, so the way down to it stays.
+  const mustShow = (session: NavSession): boolean =>
+    needsYou(session) || session.key === input.selected || (children.get(session.key) ?? []).some(mustShow)
+
+  // Subagents list while they or one below them run, besides those that must show.
+  const listedBelow = (session: NavSession) =>
+    mustShow(session) || status(session) === "working" || running.has(session.key)
+
+  const flatten = (session: NavSession, depth: number): Entry[] => {
+    const own = { row: row(session, depth), parent: depth > 0 ? parentOf(session) : undefined }
+
+    const all = (children.get(session.key) ?? []).toSorted(compare)
+
+    const kept = capChildren(all.filter(listedBelow), mustShow)
+
+    const below = kept.flatMap((child) => flatten(child, depth + 1))
+
+    const last = below.at(-1)
+
+    if (kept.length === all.length || !last || last.row.kind !== "session") return [own, ...below]
+
+    const more = { parent: session.key, count: all.length, depth: depth + 1 }
+
+    return [own, ...below.slice(0, -1), { ...last, row: { ...last.row, more: [...(last.row.more ?? []), more] } }]
+  }
 
   const entries = (list: NavSession[], order = compare) =>
     list.toSorted(order).flatMap((session) => flatten(session, 0))
@@ -126,10 +145,11 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
 
   const drafts = input.drafts
     .toSorted((a, b) => b.updated - a.updated)
-    .flatMap((draft): Entry[] =>
-      draft.key === input.selected || draftMatches(draft, input.view.filters)
-        ? [{ row: draftRow(draft, open.has(draft.key), input.selected === draft.key), parent: undefined }]
-        : [],
+    .map(
+      (draft): Entry => ({
+        row: draftRow(draft, open.has(draft.key), input.selected === draft.key),
+        parent: undefined,
+      }),
     )
 
   const unshelved = placed.filter((session) => !shelf.has(session.key))
@@ -186,9 +206,33 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     ),
   ]
 
-  const sections = specs.flatMap((item) =>
-    item.entries.length > 0 || item.heading?.type === "group" ? [finish(item, input, settings)] : [],
-  )
+  const dates = dateWindow(grouped, input, settings)
+
+  // A date section outside Show's window lists only what must show, and drops out when that's nothing.
+  const finished = specs.flatMap((item) => {
+    if (item.entries.length === 0 && item.heading?.type !== "group") return []
+
+    const section = finish(item, input, settings, dates.get(item.id))
+
+    return dates.get(item.id)?.open === false && section.rows.length === 0 ? [] : [section]
+  })
+
+  // A project or server with nothing in Show's window drops out, and projects get no Show more, unless none of them
+  // would keep a row; then they all stay, with Show more, so older sessions stay reachable. Pinned, the Running tray
+  // and Archived don't count: a pinned session alone mustn't hide every project.
+  const headed = (section: Section) => section.heading?.type === "project" || section.heading?.type === "server"
+
+  const kept = finished.flatMap((section) => {
+    const type = section.heading?.type
+
+    if (!headed(section)) return [section]
+
+    if (!section.collapsed && section.rows.length === 0) return []
+
+    return [type === "project" ? { ...section, more: 0 } : section]
+  })
+
+  const sections = kept.some((section) => headed(section) && section.rows.length > 0) ? kept : finished
 
   const base = input.sessions.filter((session) => listed(session) && (active(session) || settings.archived))
 
@@ -196,8 +240,18 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     sections,
     order: sections.flatMap((section) => section.rows.map((item) => item.key)),
     empty: base.length === 0 && input.drafts.length === 0,
-    filteredOut: (base.length > 0 || input.drafts.length > 0) && shown.length === 0 && drafts.length === 0,
   }
+}
+
+/** The newest `SUBAGENT_LIMIT` children, and any that must show, in their order. */
+function capChildren(children: NavSession[], must: (child: NavSession) => boolean) {
+  if (children.length <= SUBAGENT_LIMIT) return children
+
+  const forced = children.filter(must)
+
+  const rest = children.filter((child) => !must(child)).slice(0, Math.max(0, SUBAGENT_LIMIT - forced.length))
+
+  return children.filter((child) => forced.includes(child) || rest.includes(child))
 }
 
 /** Running sessions below each session, at any depth. Sessions with none are left out. */
@@ -225,13 +279,6 @@ export function runningDescendants(sessions: NavSession[]) {
     .forEach((session) => climb(session, new Set([session.key])))
 
   return counts
-}
-
-/** How many rows Show more adds to the list or to a headed group. */
-export function moreStep(show: ShowCount) {
-  if (show === "5" || show === "30") return Number(show)
-
-  return 10
 }
 
 /**
@@ -268,8 +315,6 @@ export function familyRequests(sessions: NavSession[], subagents: boolean) {
   )
 }
 
-const WEEK = 7 * 24 * 60 * 60 * 1000
-
 type Zone = "pinned" | "archived" | "active"
 
 type Entry = { row: Row; parent: NavigationKey | undefined }
@@ -295,9 +340,22 @@ const draftRow = (draft: NavDraft, open: boolean, selected: boolean): DraftRow =
   selected,
 })
 
-const showLimit = (show: ShowCount) => (show === "week" || show === "all" ? Infinity : Number(show))
+const DAY = 24 * 60 * 60 * 1000
 
-const showSince = (show: ShowCount, now: number) => (show === "week" ? now - WEEK : -Infinity)
+/** The windows Show more widens through, in days. */
+const SHOW_STEPS = [1, 7, 30, Infinity]
+
+export function showWindowDays(settings: Pick<NavigationSettings, "show" | "showDays">) {
+  if (settings.show === "day") return 1
+
+  if (settings.show === "week") return 7
+
+  if (settings.show === "month") return 30
+
+  if (settings.show === "custom") return settings.showDays
+
+  return Infinity
+}
 
 const byKey: Order = (a, b) => {
   if (a.key === b.key) return 0
@@ -319,9 +377,11 @@ function groupedSpecs(
   request: Map<NavigationKey, FamilyRequest>,
   entries: (sessions: NavSession[], order?: Order) => Entry[],
 ): Spec[] {
-  if (settings.groupBy === "none") return [spec("main", "main", undefined, entries(sessions))]
+  const groupBy = effectiveGroupBy(settings.groupBy, input.servers.length)
 
-  if (settings.groupBy === "status") {
+  if (groupBy === "none") return [spec("main", "main", undefined, entries(sessions))]
+
+  if (groupBy === "status") {
     const sectionOf = (session: NavSession) => {
       if (request.has(session.key)) return "attention"
 
@@ -347,7 +407,20 @@ function groupedSpecs(
     )
   }
 
-  const bucketOf = bucketer(input, settings.groupBy)
+  if (groupBy === "date") {
+    const sectionOf = dateSectioner(input.now, input.weekStart ?? 1)
+
+    return DATE_SECTIONS.map((date) =>
+      spec(
+        `date:${date}`,
+        "group",
+        { type: "date", date },
+        entries(sessions.filter((session) => sectionOf(session.activity) === date)),
+      ),
+    )
+  }
+
+  const bucketOf = bucketer(input, groupBy)
 
   const tagged = sessions.map((session) => ({ session, bucket: bucketOf(session) }))
 
@@ -402,42 +475,17 @@ function bucketer(input: ViewInput, groupBy: "project" | "server"): (session: Na
   }
 }
 
-function projectFilterKey(server: string, projectID: string | undefined) {
-  return projectID === undefined ? "none" : navigationKey(server, projectID)
-}
-
-function sessionMatches(session: NavSession, status: Status, filters: NavigationFilters) {
-  const query = filters.query.trim().toLowerCase()
-
-  if (query !== "" && !session.title.toLowerCase().includes(query)) return false
-
-  if (filters.status.length > 0 && !filters.status.includes(status)) return false
-
-  if (filters.server.length > 0 && !filters.server.includes(session.server)) return false
-
-  return filters.project.length === 0 || filters.project.includes(projectFilterKey(session.server, session.projectID))
-}
-
-function draftMatches(draft: NavDraft, filters: NavigationFilters) {
-  const query = filters.query.trim().toLowerCase()
-
-  if (filters.status.length > 0) return false
-
-  if (query !== "" && !draft.preview.toLowerCase().includes(query)) return false
-
-  if (filters.server.length > 0 && !filters.server.includes(draft.server)) return false
-
-  return filters.project.length === 0 || filters.project.includes(projectFilterKey(draft.server, draft.projectID))
-}
-
-function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Section {
-  const collapsible = item.heading !== undefined
+function finish(item: Spec, input: ViewInput, settings: NavigationSettings, date?: DateWindow): Section {
+  // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
+  const collapsible = item.heading !== undefined && !(item.heading.type === "date" && item.heading.date === "today")
 
   const collapsed = collapsible && input.view.collapsed[item.id] === true
 
   const rows = collapsed
     ? item.entries.filter((entry) => entry.row.selected).map((entry) => entry.row)
-    : limited(item, input, settings)
+    : date?.open
+      ? item.entries.map((entry) => entry.row)
+      : limited(item, input, settings, date ? Infinity : undefined)
 
   const rendered = new Set<string>(rows.map((row) => row.key))
 
@@ -450,19 +498,21 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     collapsible,
     collapsed,
     rows,
-    total: item.entries.length,
-    more: collapsed ? 0 : hidden.length,
+    more: collapsed ? 0 : (date?.more ?? hidden.length),
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
+    unread: sessionKeys(item, (status) => status === "unread" || status === "failed"),
+    read: sessionKeys(item, (status) => status === "idle"),
+    running: sessionKeys(item, (status) => status === "working").length,
   }
 }
 
-/** The rows the limit allows, plus every row that needs you or is selected, each with the parents it nests under. */
-function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
-  const limit = sectionLimit(item, input, settings)
+/** The rows inside the window, plus every row that is selected, needs you or is running, each with its parents. */
+function limited(item: Spec, input: ViewInput, settings: NavigationSettings, from?: number) {
+  const since = from ?? sectionSince(item, input, settings)
 
-  if (limit === undefined) return item.entries.map((entry) => entry.row)
+  if (since === undefined) return item.entries.map((entry) => entry.row)
 
-  const fresh = (row: Row) => row.kind === "draft" || row.session.activity >= limit.since
+  const fresh = (row: Row) => row.kind === "draft" || row.session.activity >= since
 
   const parents = new Map<string, NavigationKey | undefined>(item.entries.map((entry) => [entry.row.key, entry.parent]))
 
@@ -473,27 +523,138 @@ function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
   }
 
   const keep = new Set(
-    item.entries.flatMap((entry, index) =>
-      (index < limit.count && fresh(entry.row)) || forced(entry.row) ? lineage(entry.row.key) : [],
-    ),
+    item.entries.flatMap((entry, index) => (fresh(entry.row) || forced(entry.row) ? lineage(entry.row.key) : [])),
   )
 
   return item.entries.filter((entry) => keep.has(entry.row.key)).map((entry) => entry.row)
 }
 
-function sectionLimit(item: Spec, input: ViewInput, settings: NavigationSettings) {
-  const extra = input.view.expanded[item.id] ?? 0
-
+/**
+ * Where the section's window starts, or undefined when it shows everything. Each Show more widens it to the next of
+ * `SHOW_STEPS` that adds a row, so a click never reveals nothing.
+ */
+function sectionSince(item: Spec, input: ViewInput, settings: NavigationSettings) {
   if (item.kind !== "group" && item.kind !== "main") return undefined
 
-  return {
-    count: showLimit(settings.show) + extra,
-    since: extra > 0 ? -Infinity : showSince(settings.show, input.now),
+  const base = showWindowDays(settings)
+
+  const inside = (days: number) =>
+    item.entries.filter(
+      (entry) =>
+        entry.row.kind === "draft" || forced(entry.row) || entry.row.session.activity >= input.now - days * DAY,
+    ).length
+
+  const reveals: number[] = []
+
+  SHOW_STEPS.forEach((days) => {
+    if (days > base && inside(days) > inside(reveals.at(-1) ?? base)) reveals.push(days)
+  })
+
+  const days = [base, ...reveals][Math.min(input.view.expanded[item.id] ?? 0, reveals.length)]
+
+  return days === Infinity ? undefined : input.now - days * DAY
+}
+
+type DateWindow = { open: boolean; more: number }
+
+/**
+ * Group by Date shows whole sections: every one with a session inside Show's window lists all of it, or the newest
+ * one when none has. Each Show more, under the last open section, opens the next. The others list only what must show.
+ */
+function dateWindow(specs: Spec[], input: ViewInput, settings: NavigationSettings) {
+  const dates = specs.filter((item) => item.heading?.type === "date")
+
+  const days = showWindowDays(settings)
+
+  const since = days === Infinity ? -Infinity : input.now - days * DAY
+
+  const optional = (item: Spec) => item.entries.filter((entry) => !forced(entry.row))
+
+  const held = dates.filter((item) => optional(item).length > 0)
+
+  const reached = held.filter((item) =>
+    optional(item).some((entry) => entry.row.kind === "session" && entry.row.session.activity >= since),
+  ).length
+
+  const extra = dates.reduce((sum, item) => sum + (input.view.expanded[item.id] ?? 0), 0)
+
+  const count = Math.min(held.length, Math.max(reached, Math.min(1, held.length)) + extra)
+
+  const open = new Set(held.slice(0, count).map((item) => item.id))
+
+  const later = held.slice(count).reduce((sum, item) => sum + optional(item).length, 0)
+
+  return new Map<string, DateWindow>(
+    dates.map((item) => [item.id, { open: open.has(item.id), more: item.id === held[count - 1]?.id ? later : 0 }]),
+  )
+}
+
+/** Which date section an activity time falls in, from local midnight and the week start (0 Sunday … 6 Saturday). */
+export function dateSectioner(now: number, weekStart: number) {
+  const day = (offset: number, from = now) => {
+    const date = new Date(from)
+
+    date.setHours(0, 0, 0, 0)
+    date.setDate(date.getDate() + offset)
+
+    return date.getTime()
+  }
+
+  const today = day(0)
+
+  const yesterday = day(-1)
+
+  const week = day(-((new Date(today).getDay() - weekStart + 7) % 7))
+
+  const lastWeek = day(-7, week)
+
+  const month = new Date(today).setDate(1)
+
+  return (activity: number): DateSection => {
+    if (activity >= today) return "today"
+
+    if (activity >= yesterday) return "yesterday"
+
+    if (activity >= week) return "week"
+
+    if (activity >= lastWeek) return "lastWeek"
+
+    if (activity >= month) return "month"
+
+    return "older"
   }
 }
 
+/**
+ * Week info, which TypeScript's lib doesn't declare yet: `getWeekInfo()` in current Chromium and Safari, a `weekInfo`
+ * getter in older ones, and neither in Firefox.
+ */
+type WeekLocale = Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } }
+
+/** The locale's first day of the week, 0 for Sunday … 6 for Saturday; Monday where the browser can't tell. */
+export function localeWeekStart(locale: string) {
+  const value = weekLocale(locale)
+
+  return ((value?.getWeekInfo?.() ?? value?.weekInfo)?.firstDay ?? 1) % 7
+}
+
+// Some Linux webviews report `navigator.language` as "", "C" or "C.UTF-8", which `Intl.Locale` rejects with a RangeError.
+function weekLocale(locale: string): WeekLocale | undefined {
+  try {
+    return new Intl.Locale(locale)
+  } catch {
+    return undefined
+  }
+}
+
+function sessionKeys(item: Spec, matches: (status: Status) => boolean) {
+  return item.entries.flatMap((entry) =>
+    entry.row.kind === "session" && matches(entry.row.status) ? [entry.row.key] : [],
+  )
+}
+
 function forced(row: Row) {
-  return row.selected || (row.kind === "session" && row.request !== undefined)
+  return row.selected || (row.kind === "session" && (row.request !== undefined || row.status === "working"))
 }
 
 function hiddenMark(rows: Row[]): Section["hiddenMark"] {
@@ -502,6 +663,8 @@ function hiddenMark(rows: Row[]): Section["hiddenMark"] {
   if (sessions.some((row) => row.request !== undefined)) return "attention"
 
   if (sessions.some((row) => row.status === "unread" || row.status === "failed")) return "unread"
+
+  if (sessions.some((row) => row.status === "working")) return "working"
 
   return undefined
 }

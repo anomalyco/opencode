@@ -101,8 +101,13 @@ export const { use: useAutomationSource, provider: AutomationSourceProvider } = 
             item.ctx.sdk.api.experimental.automation.list(undefined, { signal }),
           select: (rows: AutomationInfo[]) => () => rows,
           retry: false,
+          // Poll faster while a run is in progress, so its output appears soon after it finishes.
           refetchInterval: (query: { state: { data?: AutomationInfo[] } }) =>
-            query.state.data?.length || offered ? interval : false,
+            open && query.state.data?.some((row) => row.running)
+              ? 1_000
+              : query.state.data?.length || offered
+                ? interval
+                : false,
         }
       }),
     }))

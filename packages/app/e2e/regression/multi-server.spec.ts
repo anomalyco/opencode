@@ -532,7 +532,7 @@ test("customized vertical sidebar merges a project across servers and narrows it
   await expect(sidebar.getByRole("button", { name: recent.title })).toBeVisible()
 
   // Collapsing the group that holds the current session keeps only that session below it.
-  const header = groups.first().locator("button[aria-expanded]")
+  const header = groups.first().locator("button[aria-expanded]:not([aria-haspopup])")
 
   await header.click()
   await expect(header).toHaveAttribute("aria-expanded", "false")

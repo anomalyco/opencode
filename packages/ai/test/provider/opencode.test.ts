@@ -1,7 +1,8 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AI, ai } from "../../src/effect.js"
-import { opencode } from "../../src/providers/opencode.js"
+import { Anthropic } from "../../src/providers/anthropic.js"
+import { OpenCode, opencode } from "../../src/providers/opencode.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, observe, type Call } from "../lib/http.js"
 
@@ -9,6 +10,53 @@ const provider = opencode({ apiKey: "opencode-key" })
 const text = (model: ReturnType<typeof provider.model>) => ai.generate({ model, prompt: "Say hello." })
 
 describe("OpenCode", () => {
+  test("a bundled model gets its models.dev definition unless the caller defines it", () => {
+    const bundled = provider.model("claude-opus-5-5")
+    expect(bundled.api.name).toBe("messages")
+    expect(bundled.limits).toEqual({ context: 1_000_000, output: 128_000 })
+    expect(bundled.capabilities?.reasoning?.updates).toBe(true)
+    expect(provider.models).toContain("claude-opus-5-5")
+
+    // A definition replaces the bundled one whole, even with only `api` or only one fact in it.
+    const named = provider.model("claude-opus-5-5", { api: "messages" })
+    expect([named.capabilities, named.limits]).toEqual([{ cache: { explicit: true } }, undefined])
+    const defined = provider.model("claude-opus-5-5", { limits: { context: 200_000 } })
+    expect([defined.api.name, defined.capabilities, defined.limits]).toEqual([
+      "chat-completions",
+      undefined,
+      { context: 200_000 },
+    ])
+
+    const unknown = provider.model("new-model")
+    expect([unknown.api.name, unknown.limits]).toEqual(["chat-completions", undefined])
+    // Package paths are how hosts with their own catalog build models, so they never read the bundled one.
+    expect(Anthropic.model("claude-opus-5-5", { apiKey: "key" }).limits).toBeUndefined()
+  })
+
+  test("package path model() resolves identically to opencode(settings).model(id)", () => {
+    const settings = { apiKey: "opencode-key", headers: { "x-trace": "1" } }
+    for (const id of [
+      "claude-opus-5-5",
+      "gpt-5",
+      "gemini-3.5-flash",
+      "mistral-large-4",
+      "kimi-k3",
+      "new-model",
+    ] as const) {
+      const fromPath = OpenCode.model(id, settings)
+      const fromProvider = opencode(settings).model(id)
+      expect(fromPath.api.name).toBe(fromProvider.api.name)
+      expect(fromPath.api.baseURL).toBe(fromProvider.api.baseURL)
+      expect(fromPath.api.metadataKey).toBe(fromProvider.api.metadataKey)
+      expect(fromPath.limits).toEqual(fromProvider.limits)
+      expect(fromPath.capabilities).toEqual(fromProvider.capabilities)
+      expect(fromPath.options).toEqual(fromProvider.options)
+    }
+    expect(OpenCode.model("claude-opus-5-5", { apiKey: "opencode-key", custom: true }).options?.native).toEqual({
+      custom: true,
+    })
+  })
+
   it.effect("sends each API to its endpoint with the auth header it expects", () =>
     Effect.gen(function* () {
       const cases = [

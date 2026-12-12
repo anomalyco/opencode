@@ -177,7 +177,7 @@ void electron.app.whenReady().then(async () => {
   const waited = { done: false }
 
   const wait = page
-    .execute({ action: { type: "wait", tabID, condition: "delay", timeoutMs: 3_000 }, files: [] }, signal, "agent")
+    .execute({ action: { type: "wait", tabID, condition: "delay", timeoutMs: 800 }, files: [] }, signal, "agent")
     .finally(() => {
       waited.done = true
     })

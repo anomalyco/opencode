@@ -156,6 +156,16 @@ function priceSource(account: AccountInfo, baseURL: string | undefined) {
   return PRICE_SOURCES[account.apiProvider]
 }
 
+// Claude Code's model list names a model by its `/model` picker label: "Opus 5.5", "Fable", "Sonnet 4.6 (1M context)".
+// Every other provider says "Claude Opus 5.5", so a label that starts with a family gets the brand. A label that
+// doesn't is a raw ID (`us.anthropic.claude-opus-4-6-v1` on Bedrock, Vertex or Foundry), a name the user set in
+// `ANTHROPIC_DEFAULT_*_MODEL_NAME`, or one Anthropic's server sent, and stays as Claude Code gave it.
+const FAMILY_LABEL = /^(Opus|Sonnet|Haiku|Fable|Mythos)\b/
+
+function modelName(label: string) {
+  return FAMILY_LABEL.test(label) ? `Claude ${label}` : label
+}
+
 function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | undefined): Model.Info {
   const defaults = Model.Info.default(ID, Model.ID.make(model.id))
   // The 1M context version's price tiers are on the base model
@@ -164,7 +174,7 @@ function toModel(model: CatalogModel, prices: ReadonlyMap<string, Model.Info> | 
   const priced = prices?.get(id) ?? prices?.get(id.replace(/^anthropic\./, "")) ?? prices?.get(`${id}@default`)
   return {
     ...defaults,
-    name: model.name,
+    name: modelName(model.name),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
     limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
     // OpenCode picks the title model by family (Model.small).

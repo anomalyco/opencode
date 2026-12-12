@@ -16,9 +16,12 @@ import { sseEvents } from "./lib/sse.js"
 
 const openai = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" })
 const xai = XAI.xai({ apiKey: "test", baseURL: "https://xai.test/v1" })
-const assemblyai = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {
-  api: "assemblyai-transcription",
-})
+const assemblyai = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
+  "universal-2",
+  {
+    api: "assemblyai-transcription",
+  },
+)
 const audio = Media.url("https://audio.test/hello.mp3")
 
 const chatBody = sseEvents(
@@ -33,11 +36,12 @@ const chatBody = sseEvents(
  * transcription with JSON or SSE text deltas, AssemblyAI transcripts that complete on the second poll, and `slow.test`
  * chat completions that send one text delta and never finish.
  */
-const executor = (seen: Array<string>) =>
+const executor = (seen: Array<string>, requested?: (url: string) => void) =>
   handlerFetch((input) =>
     Effect.gen(function* () {
       const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
       seen.push(web.url)
+      requested?.(web.url)
       if (web.url.endsWith("/images/generations"))
         return JSON.parse(input.text).stream === true
           ? input.respond(
@@ -129,6 +133,14 @@ const executor = (seen: Array<string>) =>
   )
 
 describe("AI promise client", () => {
+  test("the default client has no dispose to kill its shared runtime", () => {
+    expect("dispose" in ai).toBe(false)
+    expect(Symbol.asyncDispose in ai).toBe(false)
+    // @ts-expect-error The default client cannot be disposed with `await using`.
+    const disposable: AsyncDisposable = ai
+    void disposable
+  })
+
   test("generates text, images, and streams over one managed runtime, and queues images", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
@@ -147,7 +159,7 @@ describe("AI promise client", () => {
     ).toBe("Hello world")
 
     const image = await ai.image.generate({
-      model: openai.model("gpt-image-2", { api: "openai-images" }),
+      model: openai.image("gpt-image-2", { api: "openai-images" }),
       prompt: "A lighthouse",
     })
     expect(image.images[0]).toBeInstanceOf(Media.Asset)
@@ -155,7 +167,7 @@ describe("AI promise client", () => {
     expect(await ai.bytes(image.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
     expect(await ai.dataUrl(image.images[0])).toBe("data:image/png;base64,AQID")
     const requested = await ai.image.generate(
-      ai.image.request({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
+      ai.image.request({ model: openai.image("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse" }),
     )
     expect(requested.images[0].mediaType).toBe("image/png")
 
@@ -175,7 +187,7 @@ describe("AI promise client", () => {
 
     const imageEvents: Array<string> = []
     for await (const event of ai.image.stream({
-      model: openai.model("gpt-image-2", { api: "openai-images" }),
+      model: openai.image("gpt-image-2", { api: "openai-images" }),
       prompt: "A lighthouse",
     })) {
       imageEvents.push(event.type)
@@ -198,7 +210,7 @@ describe("AI promise client", () => {
   test("starts video jobs and reads their status and result by token over the same runtime", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
-    const model = xai.model("grok-imagine-video-1.5", { api: "xai-video" })
+    const model = xai.video("grok-imagine-video-1.5", { api: "xai-video" })
 
     const job = await ai.video.start({ model, prompt: "A kite" })
     expect(job).toEqual({ id: "req_1" })
@@ -211,7 +223,7 @@ describe("AI promise client", () => {
     expect(response.videos[0]).toBeInstanceOf(Media.Asset)
     expect(response.videos[0].source).toMatchObject({ type: "url", url: "https://vidgen.x.ai/out.mp4" })
     expect(await ai.video.cancel(model, id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation" },
+      reason: { _tag: "Unsupported" },
     })
 
     expect(seen).toEqual([
@@ -226,7 +238,7 @@ describe("AI promise client", () => {
   test("rejects image job calls on an inline route without a request", async () => {
     const seen: Array<string> = []
     const ai = AI.make({ fetch: executor(seen) })
-    const model = openai.model("gpt-image-2", { api: "openai-images" })
+    const model = openai.image("gpt-image-2", { api: "openai-images" })
     const reasons = await Promise.all(
       [
         ai.image.start({ model, prompt: "A lighthouse" }),
@@ -238,7 +250,7 @@ describe("AI promise client", () => {
     expect(reasons).toEqual(
       ["start", "status", "result", "cancel"].map((operation) =>
         expect.objectContaining({
-          reason: expect.objectContaining({ _tag: "UnsupportedOperation", operation: `image.${operation}` }),
+          reason: expect.objectContaining({ _tag: "Unsupported", operation: `image.${operation}` }),
         }),
       ),
     )
@@ -277,7 +289,7 @@ describe("AI promise client", () => {
     expect(await ai.transcription.status(assemblyai, job.id)).toEqual({ status: "completed" })
     expect((await ai.transcription.result(assemblyai, job.id)).text).toBe("Hello there.")
     expect(await ai.transcription.cancel(assemblyai, job.id).catch((error: unknown) => error)).toMatchObject({
-      reason: { _tag: "UnsupportedOperation", operation: "transcription.cancel" },
+      reason: { _tag: "Unsupported", operation: "transcription.cancel" },
     })
     await ai.dispose()
   })
@@ -351,7 +363,7 @@ describe("AI promise client", () => {
     expect(
       (
         await ai.transcription.generate({
-          model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+          model: openai.transcription("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
           audio: bytes,
         })
       ).text,
@@ -359,15 +371,18 @@ describe("AI promise client", () => {
 
     const deltas: Array<string> = []
     for await (const event of ai.transcription.stream({
-      model: openai.model("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
+      model: openai.transcription("gpt-4o-mini-transcribe", { api: "openai-transcription" }),
       audio: bytes,
     }))
       if (event.type === "text-delta") deltas.push(event.text)
     expect(deltas).toEqual(["Hello", " there."])
 
-    const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).model("universal-2", {
-      api: "assemblyai-transcription",
-    })
+    const model = AssemblyAI.assemblyai({ apiKey: "test", baseURL: "https://assemblyai.test" }).transcription(
+      "universal-2",
+      {
+        api: "assemblyai-transcription",
+      },
+    )
     expect(await ai.transcription.start({ model, audio })).toEqual({ id: "tr_1" })
     expect((await ai.transcription.generate({ model, audio }, { poll: { interval: 10 } })).text).toBe("Hello there.")
     await ai.dispose()
@@ -375,7 +390,7 @@ describe("AI promise client", () => {
 
   test("generates and streams speech over the same runtime", async () => {
     const ai = AI.make({ fetch: executor([]) })
-    const model = openai.model("gpt-4o-mini-tts", { api: "openai-speech" })
+    const model = openai.speech("gpt-4o-mini-tts", { api: "openai-speech" })
 
     const response = await ai.speech.generate({ model, text: "Hello", voice: "coral", format: "pcm" })
     expect(await ai.bytes(response.audio)).toEqual(Uint8Array.from([1, 2, 3]))
@@ -405,7 +420,7 @@ describe("AI promise client", () => {
     expect(invalidLLM instanceof AIError && invalidLLM.reason._tag).toBe("InvalidRequest")
 
     const invalid = await ai.image
-      .generate({ model: openai.model("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse", n: 1.5 })
+      .generate({ model: openai.image("gpt-image-2", { api: "openai-images" }), prompt: "A lighthouse", n: 1.5 })
       .catch((error: unknown) => error)
     expect(invalid instanceof AIError && invalid.reason._tag).toBe("InvalidRequest")
 
@@ -422,8 +437,39 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an already aborted call rejects with no request, value or file", async () => {
+    const seen: Array<string> = []
+    const ai = AI.make({ fetch: executor(seen) })
+    const controller = new AbortController()
+    controller.abort()
+    const signal = controller.signal
+    const asset = Media.bytes(Uint8Array.from([1, 2, 3]), "image/png")
+    const directory = await mkdtemp(join(tmpdir(), "ai-aborted-"))
+    try {
+      const results = await Promise.all(
+        [
+          ai.bytes(asset, { signal }),
+          ai.generate({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }, { signal }),
+          ai.write(asset, join(directory, "out.png"), { signal }),
+        ].map((call) =>
+          call.then(
+            () => "resolved",
+            (error: unknown) => error === signal.reason,
+          ),
+        ),
+      )
+      expect(results).toEqual([true, true, true])
+      expect(seen).toEqual([])
+      expect(await readdir(directory)).toEqual([])
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+      await ai.dispose()
+    }
+  })
+
   test("aborted calls reject and aborted streams throw with the signal's reason", async () => {
-    const ai = AI.make({ fetch: executor([]) })
+    let requested = Promise.withResolvers<void>()
+    const ai = AI.make({ fetch: executor([], () => requested.resolve()) })
     const slow = OpenAI.openai({ apiKey: "test", baseURL: "https://slow.test/v1" }).model("gpt-4o-mini", {
       api: "chat-completions",
     })
@@ -438,14 +484,17 @@ describe("AI promise client", () => {
     expect(rejected).toMatchObject({ name: "AbortError" })
 
     const inFlight = new AbortController()
-    setTimeout(() => inFlight.abort(reason), 10)
-    expect(
-      await ai.generate({ model: slow, prompt: "Hello" }, { signal: inFlight.signal }).catch((error: unknown) => error),
-    ).toBe(reason)
+    requested = Promise.withResolvers<void>()
+    const pending = ai
+      .generate({ model: slow, prompt: "Hello" }, { signal: inFlight.signal })
+      .catch((error: unknown) => error)
+    await requested.promise
+    inFlight.abort(reason)
+    expect(await pending).toBe(reason)
 
     const preAborted = await Array.fromAsync(
       ai.speech.stream(
-        { model: openai.model("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
+        { model: openai.speech("gpt-4o-mini-tts", { api: "openai-speech" }), text: "Hello" },
         { signal: aborted.signal },
       ),
     ).catch((error: unknown) => error)
@@ -554,6 +603,42 @@ describe("AI promise client", () => {
     await ai.dispose()
   })
 
+  test("an abort during a tool rejects the loop instead of sending the tool's abort to the model", async () => {
+    const bodies: Array<string> = []
+    const ai = AI.make({
+      fetch: handlerFetch((input) => {
+        bodies.push(input.text)
+        return Effect.succeed(
+          input.respond(sseEvents(toolCallChunk("call-1", "wait", "{}"), finishChunk("tool_calls")), {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        )
+      }),
+    })
+    const controller = new AbortController()
+    const wait = tool({
+      name: "wait",
+      description: "Wait until aborted.",
+      input: Schema.Struct({}),
+      execute: (_input, context) =>
+        new Promise((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(context.signal.reason))
+          controller.abort()
+        }),
+    })
+
+    const rejected = await Array.fromAsync(
+      ai.loop(
+        { model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Wait.", tools: [wait] },
+        { signal: controller.signal },
+      ),
+    ).catch((error: unknown) => error)
+
+    expect(rejected).toBe(controller.signal.reason)
+    expect(bodies).toHaveLength(1)
+    await ai.dispose()
+  })
+
   test("collects a stream and a loop into their final results", async () => {
     const ai = AI.make({
       fetch: handlerFetch((input) =>
@@ -570,15 +655,18 @@ describe("AI promise client", () => {
         ),
       ),
     })
+    const execute = async () => "hello"
     const read_file = tool({
       name: "read_file",
       description: "Read a file.",
       input: Schema.Struct({ path: Schema.String }),
-      execute: async () => "hello",
+      execute,
     })
     const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    // The tool keeps the given `execute`, and the loop still runs a spread copy of it.
+    expect(read_file.execute).toBe(execute)
 
-    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [read_file] }))
+    const looped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [{ ...read_file }] }))
     expect(Message.text(looped.message)).toBe("Hello world")
     expect(looped.steps).toHaveLength(2)
     expect(looped.messages.map((message) => message.role)).toEqual(["assistant", "tool", "assistant"])
@@ -588,34 +676,90 @@ describe("AI promise client", () => {
     expect(streamed.steps).toHaveLength(1)
     expect(streamed.messages).toEqual([streamed.steps[0].message])
     expect(streamed.finish.reason).toBe("tool-calls")
+
+    // Spreading a Promise tool with a replaced execute still runs, receives AbortSignal, and converts errors.
+    let receivedSignal: AbortSignal | undefined
+    const replaced = {
+      ...read_file,
+      execute: async (input: { readonly path: string }, context: { readonly signal: AbortSignal }) => {
+        receivedSignal = context.signal
+        return `replaced:${input.path}`
+      },
+    }
+    const spreadLooped = await ai.collect(ai.loop({ model, prompt: "Read the file.", tools: [replaced] }))
+    expect(receivedSignal).toBeInstanceOf(AbortSignal)
+    expect(Message.text(spreadLooped.message)).toBe("Hello world")
+    expect(spreadLooped.messages[1]?.role === "tool" && spreadLooped.messages[1].content[0]?.result).toEqual({
+      type: "text",
+      value: "replaced:a.txt",
+    })
+
+    // Same for a spread Promise tool added via Message.tools(...).
+    let addedSignal: AbortSignal | undefined
+    const added = {
+      ...read_file,
+      execute: async (input: { readonly path: string }, context: { readonly signal: AbortSignal }) => {
+        addedSignal = context.signal
+        return `added:${input.path}`
+      },
+    }
+    const addedLooped = await ai.collect(
+      ai.loop({ model, messages: [Message.user("Read the file."), Message.tools({ add: [added] })], tools: [] }),
+    )
+    expect(addedSignal).toBeInstanceOf(AbortSignal)
+    expect(addedLooped.messages[1]?.role === "tool" && addedLooped.messages[1].content[0]?.result).toEqual({
+      type: "text",
+      value: "added:a.txt",
+    })
     await ai.dispose()
   })
 
-  test("generates a decoded object", async () => {
-    const ai = AI.make({
-      fetch: handlerFetch((input) =>
-        Effect.succeed(
-          input.respond(
-            sseEvents(
-              toolCallChunk("call-1", "generate_object", JSON.stringify({ city: "Paris" })),
-              finishChunk("tool_calls"),
-            ),
-            { headers: { "content-type": "text/event-stream" } },
-          ),
-        ),
-      ),
+  test("rejects calls on a disposed client with InvalidRequest and makes dispose idempotent", async () => {
+    let calls = 0
+    const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const countingFetch = handlerFetch((input) => {
+      calls++
+      return Effect.succeed(input.respond(chatBody, { headers: { "content-type": "text/event-stream" } }))
     })
 
-    const response = await ai.generate({
-      model: openai.model("gpt-4o-mini", { api: "chat-completions" }),
-      prompt: "Pick a city.",
-      schema: Schema.Struct({ city: Schema.String }),
-    })
+    // 1) Client disposed after use
+    const used = AI.make({ fetch: countingFetch })
+    expect(await used.text({ model, prompt: "Hi" })).toBe("Hello world")
+    expect(calls).toBe(1)
+    await used.dispose()
+    await used.dispose()
 
-    expect(response.object.city).toBe("Paris")
-    await ai.dispose()
+    const textError = await used.text({ model, prompt: "Hi" }).catch((error: unknown) => error)
+    expect(textError).toBeInstanceOf(AIError)
+    expect((textError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    const streamError = await (async () => {
+      try {
+        for await (const _ of used.stream({ model, prompt: "Hi" })) {
+          // should not yield
+        }
+        return undefined
+      } catch (error) {
+        return error
+      }
+    })()
+    expect(streamError).toBeInstanceOf(AIError)
+    expect((streamError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    const writeError = await used
+      .write(Media.bytes(Uint8Array.from([1, 2]), "image/png"), join(tmpdir(), "should-not-exist.png"))
+      .catch((error: unknown) => error)
+    expect(writeError).toBeInstanceOf(AIError)
+    expect((writeError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+
+    // 2) Client disposed before first use never builds a runtime or hits the network
+    const unused = AI.make({ fetch: countingFetch })
+    await unused.dispose()
+    const unusedError = await unused.text({ model, prompt: "Hi" }).catch((error: unknown) => error)
+    expect(unusedError).toBeInstanceOf(AIError)
+    expect((unusedError as AIError).reason).toMatchObject({ _tag: "InvalidRequest", message: "client is disposed" })
+    expect(calls).toBe(1)
   })
-
   test("compacts through the endpoint and the trigger, and rejects unsupported routes with AIError", async () => {
     const checkpoint = { type: "compaction", id: "cmp_1", encrypted_content: "opaque" }
     const paths: Array<string> = []
@@ -653,9 +797,41 @@ describe("AI promise client", () => {
       // @ts-expect-error Untyped callers on routes without a compact endpoint must reject with AIError.
       .compact(ai.request({ model: openai.model("gpt-4o-mini", { api: "chat-completions" }), prompt: "Hello" }))
       .catch((error: unknown) => error)
-    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("UnsupportedOperation")
+    expect(unsupported instanceof AIError && unsupported.reason._tag).toBe("Unsupported")
     expect(paths).toHaveLength(2)
     await ai.dispose()
+  })
+
+  test("text rejects built requests and tools at runtime without sending", async () => {
+    const seen: Array<string> = []
+    const client = AI.make({ fetch: executor(seen) })
+    const model = openai.model("gpt-4o-mini", { api: "chat-completions" })
+    const built = client.request({ model, prompt: "Hello" })
+
+    const calls = [
+      // @ts-expect-error Built requests are rejected at compile time and runtime.
+      () => client.text(built),
+      // @ts-expect-error Plain input with `tools` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", tools: [] }),
+      // @ts-expect-error Plain input with `toolChoice` is rejected at compile time and runtime.
+      () => client.text({ model, prompt: "Hello", toolChoice: "auto" }),
+      () =>
+        client.text({
+          model,
+          messages: [
+            Message.tools({ add: [tool({ name: "echo", description: "Echo", input: Schema.String })] }),
+            Message.user("Hello"),
+          ],
+        }),
+    ]
+    for (const call of calls) {
+      const error = await call().catch((err: unknown) => err)
+      expect(error).toBeInstanceOf(AIError)
+      expect(error instanceof AIError && error.reason._tag).toBe("InvalidRequest")
+      expect(error instanceof AIError && error.message).toContain("ai.generate")
+    }
+    expect(seen).toEqual([])
+    await client.dispose()
   })
 
   test("the default client is created lazily", () => {
@@ -663,5 +839,55 @@ describe("AI promise client", () => {
     expect(typeof ai.image.generate).toBe("function")
     expect(typeof ai.video.start).toBe("function")
     expect(typeof ai.speech.generate).toBe("function")
+  })
+
+  test("await using closes the client's own WebSocket pool when the block exits", async () => {
+    const state = { opens: 0, closes: 0 }
+    const closed = Promise.withResolvers<void>()
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, server) => (server.upgrade(request) ? undefined : new Response("upgrade", { status: 426 })),
+      websocket: {
+        open: () => void state.opens++,
+        close: () => {
+          state.closes++
+          closed.resolve()
+        },
+        message: (socket) => {
+          const item = { type: "message", id: "msg_1", role: "assistant", status: "completed" }
+          const frames = [
+            { type: "response.created", response: { id: "resp_1" } },
+            { type: "response.output_item.added", output_index: 0, item },
+            { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hi" },
+            {
+              type: "response.output_item.done",
+              output_index: 0,
+              item: { ...item, content: [{ type: "output_text", text: "Hi" }] },
+            },
+            { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+          ]
+          frames.forEach((frame) => socket.send(JSON.stringify(frame)))
+        },
+      },
+    })
+    try {
+      const model = OpenAI.openai({ apiKey: "test", baseURL: server.url.toString() }).model("gpt-5.3-codex")
+      {
+        await using client = AI.make({
+          fetch: handlerFetch(() => Effect.die("unexpected HTTP")),
+          webSocket: true,
+        })
+        const response = await client.generate({ model, prompt: "hi" }, { webSocket: { session: "chat" } })
+        expect(Message.text(response.message)).toBe("Hi")
+        expect(state.opens).toBe(1)
+        expect(state.closes).toBe(0)
+      }
+      await closed.promise
+      expect(state.opens).toBe(1)
+      expect(state.closes).toBe(1)
+    } finally {
+      await server.stop(true)
+    }
   })
 })

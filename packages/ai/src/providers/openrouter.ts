@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect"
+import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
@@ -105,39 +106,29 @@ const Options = Schema.Struct({
 })
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
-const OpenRouterBody = Schema.StructWithRest(
-  Schema.Struct({
-    ...OpenAIChat.bodyFields,
-    ...Options.fields,
-    usage: Schema.optional(JsonObject),
-  }),
-  [JsonObject],
-)
-const protocol = Protocol.make({
+const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "openrouter-chat",
-  body: {
-    schema: OpenRouterBody,
-    from: (request) =>
-      OpenAIChat.fromRequest(request, {
-        cacheControl: cacheControl(),
-        assistant: (source, message) => {
-          if (message.role !== "assistant") return message
-          const reasoning = source.content
-            .filter((part) => part.type === "reasoning")
-            .map((part) => part.text)
-            .join("")
-          const reasoningDetails = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined
-          return {
-            ...message,
-            reasoning_content: undefined,
-            reasoning_text: undefined,
-            reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
-            reasoning_details: reasoningDetails,
-          }
-        },
-      }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
-  },
-  stream: OpenAIChat.protocol.stream,
+  // `promptCacheKey` is never sent; OpenRouter takes `prompt_cache_key` from the request's affinity.
+  nativeKeys: [...Object.keys(Options.fields), "promptCacheKey"],
+  from: (request) =>
+    OpenAIChat.fromRequest(request, {
+      cacheControl: cacheControl(),
+      assistant: (source, message) => {
+        if (message.role !== "assistant") return message
+        const reasoning = source.content
+          .filter((part) => part.type === "reasoning")
+          .map((part) => part.text)
+          .join("")
+        const reasoningDetails = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined
+        return {
+          ...message,
+          reasoning_content: undefined,
+          reasoning_text: undefined,
+          reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
+          reasoning_details: reasoningDetails,
+        }
+      },
+    }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
 })
 
 // OpenRouter forwards `reasoning.max_tokens` as the upstream thinking budget. Upstreams such as Anthropic and Alibaba
@@ -149,9 +140,6 @@ const fitReasoning = (reasoning: Record<string, unknown>, maxTokens: number | un
 
 const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens: number | undefined) => {
   const openrouter = isRecord(input) ? input : {}
-  const options = Object.fromEntries(
-    Object.entries(openrouter).filter(([key]) => !(key in Options.fields) && key !== "promptCacheKey"),
-  )
   const known = decodeOptions(openrouter)
   const usage =
     openrouter.usage === undefined || known.usage === true
@@ -160,7 +148,6 @@ const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens:
         ? { include: false }
         : known.usage
   return {
-    ...options,
     ...body,
     ...(usage !== undefined ? { usage } : {}),
     ...sharedOptions(known),
@@ -192,23 +179,13 @@ const sharedOptions = (known: typeof SharedOptions.Type) => ({
   ...(known.user !== undefined ? { user: known.user } : {}),
 })
 
-const OpenRouterResponsesBody = Schema.Struct({
-  ...OpenResponses.OpenResponsesBody.fields,
-  ...SharedOptions.fields,
-})
-type OpenRouterResponsesBody = Schema.Schema.Type<typeof OpenRouterResponsesBody>
+type OpenRouterResponsesBody = OpenResponses.OpenResponsesBody & ReturnType<typeof sharedOptions>
 
-const responsesProtocol = Protocol.make({
+const responsesProtocol = Protocol.extend(OpenResponses.protocol, {
   id: "openrouter-responses",
-  body: {
-    schema: OpenRouterResponsesBody,
-    from: (request) =>
-      OpenResponses.fromRequest(request).pipe(
-        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),
-      ),
-  },
-  stream: OpenResponses.protocol.stream,
-  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+  nativeKeys: Object.keys(SharedOptions.fields),
+  from: (request, base) =>
+    base(request).pipe(Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) }))),
 })
 
 export const openrouter = Provider.make({
@@ -217,13 +194,9 @@ export const openrouter = Provider.make({
   auth: Provider.apiKey("OPENROUTER_API_KEY"),
   apis: {
     language: [
-      Api.http({
-        name: "chat-completions",
-        kind: "language",
-        protocol,
-        path: OpenAIChat.PATH,
-        framing: OpenAIChat.framing,
-      }).with<OpenRouterNativeOptionsInput>({ capabilities: { cache: { affinity: true } }, cachePolicy: "gateway" }),
+      { ...OpenAIChat.api, protocol }.with<OpenRouterNativeOptionsInput>({
+        capabilities: (modelID) => ({ cache: { affinity: true, explicit: gatewayCache(modelID) } }),
+      }),
       Api.http({
         name: "responses",
         kind: "language",

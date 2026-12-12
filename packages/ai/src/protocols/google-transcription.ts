@@ -4,7 +4,7 @@ import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, type OpenString } from "../schema/index.js"
 import {
   TranscriptionFinishEvent,
-  TranscriptionModel,
+  type TranscriptionModel,
   TranscriptionSegmentEvent,
   TranscriptionTextDeltaEvent,
   type TranscriptionRequest,
@@ -154,9 +154,8 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
     .filter((item) => item.length > 0)
     .join(" ")
   const delta = text.length === 0 || state.text.length === 0 ? text : ` ${text}`
-  const withheld =
-    state.text.length + delta.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
-  if (withheld !== undefined) return yield* withheld
+  const stopped = GeminiGenerateContent.stopped(route.name, chunk, frame, state.text + delta)
+  if (stopped !== undefined) return yield* stopped
   const events: ReadonlyArray<TranscriptionEvent> = [
     ...(delta.length === 0 ? [] : [TranscriptionTextDeltaEvent.make({ text: delta })]),
     ...segments.map((segment) => TranscriptionSegmentEvent.make({ segment })),
@@ -172,7 +171,7 @@ const finish = (state: State) => {
       segments: state.segments.length === 0 ? undefined : state.segments,
       words: state.words.length === 0 ? undefined : state.words,
       usage: GeminiGenerateContent.usage(state.usage),
-      providerMetadata: GeminiGenerateContent.providerMetadata(state),
+      native: GeminiGenerateContent.nativeMetadata(state),
     }),
   ])
 }

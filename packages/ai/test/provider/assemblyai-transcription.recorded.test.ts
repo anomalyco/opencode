@@ -10,7 +10,7 @@ import { queuedPoll } from "./queued-recording.js"
 const model = AssemblyAI.assemblyai({
   apiKey: process.env.ASSEMBLYAI_API_KEY ?? "fixture",
   baseURL: "https://api.eu.assemblyai.com",
-}).model("universal-3-5-pro", { api: "assemblyai-transcription" })
+}).transcription("universal-3-5-pro", { api: "assemblyai-transcription" })
 
 const recorded = recordedTests({
   prefix: "assemblyai-transcription",

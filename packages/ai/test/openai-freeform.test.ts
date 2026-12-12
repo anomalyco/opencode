@@ -243,12 +243,12 @@ describe("OpenAI freeform tools with other parameters", () => {
       id: "call_1",
       name: "run",
       input: OpenAIFreeform.streamStart(options, raw),
-      providerMetadata: { openai: { itemId: "ctc_1", custom: true } },
+      native: { openai: { itemId: "ctc_1", custom: true } },
     })
     const closed = OpenAIFreeform.close(started, [0], new Map([["run", options]]), "openai")
     expect(closed.events).toMatchObject([{ type: "tool-input-delta", text: '"}' }])
     expect(JSON.parse(closed.tools[0]?.input ?? "")).toEqual({ code: "x", background: true })
-    expect(closed.tools[0]?.providerMetadata).toEqual({
+    expect(closed.tools[0]?.native).toEqual({
       openai: { itemId: "ctc_1", custom: true, header: '// @options: {"background": true}' },
     })
   })

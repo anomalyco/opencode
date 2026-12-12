@@ -1,11 +1,11 @@
-# E16: the model picker experiment
+# E16: the model picker
 
 **TypeScript.** `DialogModel` searches each model's title and provider name with fuzzysort
-(`packages/tui/src/component/dialog-model.tsx:150-157`). The Experiments dialog lists no model picker experiment.
+(`packages/tui/src/component/dialog-model.tsx:150-157`).
 
-**Rust.** The Rust-only experiment `model-picker` (`experimental["model-picker"]` in `cli.json`, listed in the
-Experiments dialog as "Model picker") changes the picker as follows. Off, the picker searches as in TypeScript, apart
-from E16-model-search-ties.
+**Rust.** The picker differs from TypeScript's as follows; the `model-picker` experiment that introduced it is
+graduated (X02-new-designs-graduated), and a `cli.json` that still names it is read and written unchanged. The P-COMP
+recordings `E.16/model` and `E.16/model-filter` are gone with it.
 
 1. Search by ID. The model ID and the provider ID are search keys next to the title and the provider name, so
    `gpt-6.2-sol` finds GPT-6.2 Sol. A query with `/` matches a model in either reading: the whole query against the
@@ -41,14 +41,11 @@ from E16-model-search-ties.
    TypeScript matches nothing for `high`.
 
 **Reason.** A person often knows a model by its ID or as `provider/model`, the form the CLI and config use, and today
-those queries find nothing. The rules sit behind one experiment so the lead can try them before they replace the
-TypeScript behaviour (`next/model-picker/plan.md`). `parity/component/E.18a-settings.tsx` records the Experiments
-dialog with the same registry as Rust, as it does for X02-new-designs-graduated.
+those queries find nothing (`next/model-picker/plan.md`).
 
-## Collapse older versions (`model-picker-collapse`)
+## Collapse older versions
 
-A second Rust-only experiment, `experimental["model-picker-collapse"]` ("Model picker: older versions" in the
-Experiments dialog), takes effect only with `model-picker` on too. In the list without a search, each group shows the
+In the list without a search, each group shows the
 newest version of a model, and the older versions sit under one muted `+N more` row at the group's end, the form the
 client uses for what a list leaves out (queued toasts, attachments); Enter on that row lists them in its place.
 Versions of a model share their models.dev `family` and their title without version numbers (`GPT-6.2 Sol` and
