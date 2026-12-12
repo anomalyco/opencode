@@ -1,22 +1,34 @@
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
-import { Effect, Queue } from "effect"
+import { Duration, Effect, Option, Queue } from "effect"
 import { Socket } from "effect/socket"
 
 export type Outbound = string | Uint8Array | Socket.CloseEvent
 
 // Outbound frames flow through one queue drained by a single writer so replay, live output, and the close
 // frame keep their order. Either side closing ends the connection normally, and every exit detaches.
+//
+// With `keepalive`, its frame is written whenever nothing else was for `interval`. A reverse proxy drops a WebSocket
+// that carries nothing for its read timeout (nginx's is 60 seconds by default), so a terminal whose program is quiet,
+// such as a watcher, would otherwise be disconnected.
 export function runPtySocket<R>(input: {
   readonly socket: Socket.Socket
   readonly outbox: Queue.Dequeue<Outbound>
   readonly onOpen?: Effect.Effect<void, never, R>
   readonly onMessage: (message: string | Uint8Array) => Effect.Effect<void, never, R>
   readonly detach: () => void
+  readonly keepalive?: { readonly frame: string; readonly interval: Duration.Input }
 }) {
+  const keepalive = input.keepalive
+  const take = keepalive
+    ? Queue.take(input.outbox).pipe(
+        Effect.timeoutOption(keepalive.interval),
+        Effect.map(Option.getOrElse(() => keepalive.frame)),
+      )
+    : Queue.take(input.outbox)
   const drain = Effect.gen(function* () {
     const writer = yield* input.socket.writer
     while (true) {
-      const item = yield* Queue.take(input.outbox)
+      const item = yield* take
       yield* writer.write(item)
       if (item instanceof Socket.CloseEvent) return
     }
