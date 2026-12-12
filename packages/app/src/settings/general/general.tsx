@@ -13,6 +13,7 @@ import {
   type FollowUpBehavior,
   type QuestionSubmitKey,
   type TimelineWidth,
+  type WorkspaceBaseBranch,
   type WorkspaceDefaultDestination,
   useSettings,
 } from "@/settings/model"
@@ -54,22 +55,65 @@ const WorkspaceDestinationSetting: Component = () => {
     { value: "new", label: language.t("settings.workspaces.default.new") },
   ])
 
+  const bases = createMemo((): { value: WorkspaceBaseBranch; label: string; description: string }[] => [
+    {
+      value: "current",
+      label: language.t("settings.workspaces.base.current"),
+      description: language.t("settings.workspaces.base.current.description"),
+    },
+    {
+      value: "default",
+      label: language.t("settings.workspaces.base.default"),
+      description: language.t("settings.workspaces.base.default.description"),
+    },
+    {
+      value: "last-used",
+      label: language.t("settings.workspaces.base.lastUsed"),
+      description: language.t("settings.workspaces.base.lastUsed.description"),
+    },
+  ])
+
+  const base = createMemo(() => bases().find((option) => option.value === settings.workspaces.baseBranch()))
+  // Local never creates a worktree; last-used may, so the base row stays for it.
+  const creates = () => settings.workspaces.defaultDestination() !== "local"
+
   return (
-    <SettingsRow
-      title={language.t("settings.workspaces.default.title")}
-      description={language.t("settings.workspaces.default.description")}
-    >
-      <Select
-        data-action="settings-workspace-destination"
-        options={options()}
-        current={options().find((option) => option.value === settings.workspaces.defaultDestination())}
-        value={(option) => option.value}
-        label={(option) => option.label}
-        placement="bottom-end"
-        gutter={6}
-        onSelect={(option) => option && settings.workspaces.setDefaultDestination(option.value)}
-      />
-    </SettingsRow>
+    <>
+      <SettingsRow
+        title={language.t("settings.workspaces.default.title")}
+        description={language.t("settings.workspaces.default.description")}
+        nested={creates() ? "parent" : undefined}
+      >
+        <Select
+          data-action="settings-workspace-destination"
+          options={options()}
+          current={options().find((option) => option.value === settings.workspaces.defaultDestination())}
+          value={(option) => option.value}
+          label={(option) => option.label}
+          placement="bottom-end"
+          gutter={6}
+          onSelect={(option) => option && settings.workspaces.setDefaultDestination(option.value)}
+        />
+      </SettingsRow>
+      <Show when={creates()}>
+        <SettingsRow
+          title={language.t("settings.workspaces.base.title")}
+          description={base()?.description ?? ""}
+          nested="child"
+        >
+          <Select
+            data-action="settings-workspace-base-branch"
+            options={bases()}
+            current={base()}
+            value={(option) => option.value}
+            label={(option) => option.label}
+            placement="bottom-end"
+            gutter={6}
+            onSelect={(option) => option && settings.workspaces.setBaseBranch(option.value)}
+          />
+        </SettingsRow>
+      </Show>
+    </>
   )
 }
 
