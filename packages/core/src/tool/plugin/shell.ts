@@ -398,14 +398,22 @@ export const Plugin = {
     const isPairedMachine = (target: FileAccess.Target) =>
       target.machine !== undefined && !Workspace.isID(target.machine)
 
-    const validateWorkdir = (target: FileAccess.Target) =>
+    const validateWorkdir = (
+      target: FileAccess.Target,
+      session?: { readonly environment: { readonly id: unknown }; readonly absolute: string },
+    ) =>
       Environment.typeFollowing(target.environment.files, target.absolute).pipe(
         Effect.catchTag("Environment.NotFound", () =>
           Effect.fail(
             new Error(
-              target.machine === undefined
+              (target.machine === undefined
                 ? `Working directory does not exist: ${target.absolute}`
-                : `Working directory does not exist on ${target.machine}: ${target.absolute}`,
+                : `Working directory does not exist on ${target.machine}: ${target.absolute}`) +
+                (session !== undefined &&
+                target.environment.id === session.environment.id &&
+                target.absolute === session.absolute
+                  ? ". The session directory was removed; set workdir to an existing directory or move the session."
+                  : ""),
             ),
           ),
         ),
@@ -455,7 +463,7 @@ export const Plugin = {
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.
-      if (!isPairedMachine(target)) yield* validateWorkdir(target)
+      if (!isPairedMachine(target)) yield* validateWorkdir(target, workingDirectory)
       return { timeout, target }
     })
 
