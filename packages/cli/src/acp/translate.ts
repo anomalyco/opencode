@@ -11,6 +11,7 @@ import {
   completedToolUpdate,
   errorToolUpdate,
   pendingToolCall,
+  planUpdate,
   runningToolUpdate,
   type DiffSource,
   type ToolInput,
@@ -398,6 +399,8 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
       const tool = state.tools.get(key) ?? newTool(event.data.sessionID, event.data.id)
       // A shell moved to the background reports its end through a notice that wakes the session.
       const shellID = event.data.metadata?.status === "running" ? event.data.metadata.shellID : undefined
+      // Only the root session's todos drive the client's plan, so a subagent's list does not replace it.
+      const plan = child ? undefined : planUpdate(tool.name, tool.input)
       return {
         state: {
           ...state,
@@ -407,20 +410,23 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
             ? { shells: new Map(state.shells).set(shellID, undefined) }
             : {}),
         },
-        outputs: send({
-          sessionUpdate: "tool_call_update",
-          ...completedToolUpdate({
-            toolCallId: event.data.id,
-            toolName: tool.name,
-            input: tool.input,
-            metadata: event.data.metadata,
-            content: event.data.content,
-            cwd: ctx.cwd,
-          }),
-        }).map((output) => ({
-          ...output,
-          diff: { toolName: tool.name, input: tool.input, metadata: event.data.metadata },
-        })),
+        outputs: [
+          ...send({
+            sessionUpdate: "tool_call_update",
+            ...completedToolUpdate({
+              toolCallId: event.data.id,
+              toolName: tool.name,
+              input: tool.input,
+              metadata: event.data.metadata,
+              content: event.data.content,
+              cwd: ctx.cwd,
+            }),
+          }).map((output) => ({
+            ...output,
+            diff: { toolName: tool.name, input: tool.input, metadata: event.data.metadata },
+          })),
+          ...(plan ? send(plan) : []),
+        ],
       }
     }
     case "session.tool.failed": {
