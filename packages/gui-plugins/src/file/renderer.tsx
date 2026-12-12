@@ -12,7 +12,7 @@ import {
 } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { Icon } from "@opencode/ui/icon"
-import { encodeFilePath, getFilename, isMachinePath } from "@opencode/util/path"
+import { encodeFilePath, getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import {
   Command,
   createKeyed,
@@ -34,7 +34,7 @@ import { artifactKind } from "@opencode/util/artifact"
 import { uuid } from "@opencode/util/uuid"
 import { resolveArtifactPath } from "./artifact"
 import { FileContext, type FileShared } from "./context"
-import { downloadFile, pickFiles, uploadFiles } from "./transfer"
+import { downloadFile, startUpload } from "./transfer"
 import { FileSource } from "./contract"
 import {
   ARRIVAL_GUARD_MS,
@@ -609,7 +609,9 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
     const screen = ctx.screen.current()
 
     if (!session || !screen) return
-    pickFiles((files) => void uploadFiles(ctx, session, screen, files))
+    const id = focused.get(screen)
+    const initial = id && isFileTab(id) ? getDirectory(fileTabPath(screen.file, id)) : ""
+    void startUpload(ctx, session, screen, initial)
   }
 
   const download = () => {

@@ -68,4 +68,11 @@ export default {
   "upload.done": "Files uploaded",
   "upload.failed.title": "Upload failed",
   "download.failed.title": "Download failed",
+  "folder.title": "Upload to folder",
+  "folder.root": "Project root",
+  "folder.parent": "Up one level",
+  "folder.empty": "No subfolders",
+  "folder.error": "Couldn’t read this folder",
+  "folder.select": "Upload here",
+  "upload.progress": "Uploading {{done}} of {{total}}",
 }

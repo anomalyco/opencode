@@ -61,4 +61,11 @@ export default {
   "upload.done": "Berkas diunggah",
   "upload.failed.title": "Gagal mengunggah",
   "download.failed.title": "Gagal mengunduh",
+  "folder.title": "Upload ke folder",
+  "folder.root": "Root project",
+  "folder.parent": "Naik satu level",
+  "folder.empty": "Tidak ada subfolder",
+  "folder.error": "Tidak dapat membaca folder ini",
+  "folder.select": "Upload di sini",
+  "upload.progress": "Mengunggah {{done}} dari {{total}}",
 }

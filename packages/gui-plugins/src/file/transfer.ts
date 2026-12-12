@@ -1,7 +1,10 @@
 import { getFilename } from "@opencode/util/path"
 import type { MountedSession, SessionScreen, usePlugin } from "@opencode/plugin/gui"
+import { pickFolder } from "./folder-picker"
 
-type PluginContext = Pick<ReturnType<typeof usePlugin>, "t" | "dialogs" | "toast">
+export type PluginContext = Pick<ReturnType<typeof usePlugin>, "t" | "dialogs" | "toast">
+
+export type UploadProgress = { readonly done: number; readonly total: number }
 
 /** Opens the browser's file picker. A cancelled picker leaves the input behind, which is harmless and hidden. */
 export function pickFiles(onFiles: (files: readonly File[]) => void) {
@@ -21,52 +24,103 @@ export function pickFiles(onFiles: (files: readonly File[]) => void) {
   input.click()
 }
 
-/** Writes the picked files into the routed workspace's root and refreshes the file tree. */
+/** Asks for a target folder, then picks the files to write there. */
+export async function startUpload(
+  ctx: PluginContext,
+  session: MountedSession,
+  screen: SessionScreen,
+  initial = "",
+  onProgress?: (progress: UploadProgress | undefined) => void,
+) {
+  const folder = await pickFolder(ctx, session, screen, initial)
+
+  if (folder === undefined) return
+  pickFiles((files) => void uploadFiles(ctx, session, screen, files, folder, onProgress))
+}
+
+/** Writes the picked files into the chosen workspace folder and reports progress while it runs. */
 export async function uploadFiles(
   ctx: PluginContext,
   session: MountedSession,
   screen: SessionScreen,
   files: readonly File[],
+  folder = "",
+  onProgress?: (progress: UploadProgress | undefined) => void,
 ) {
   const root = screen.file.root
 
   if (!root) return
 
+  const directory = folder.replace(/\/+$/, "")
+  const total = files.length
+  let processed = 0
   let written = 0
+  onProgress?.({ done: 0, total })
 
-  for (const file of files) {
-    const name = getFilename(file.name.replaceAll("\\", "/"))
+  let progress = ctx.toast.show({
+    variant: "loading",
+    title: ctx.t("upload.progress", { done: 0, total }),
+    persistent: true,
+  })
 
-    if (await screen.file.exists(name)) {
-      const confirmed = await ctx.dialogs.confirm({
-        title: ctx.t("upload.overwrite.title", { name }),
-        description: ctx.t("upload.overwrite.description"),
-        confirm: ctx.t("upload.overwrite.confirm"),
-        danger: true,
+  try {
+    for (const file of files) {
+      const name = getFilename(file.name.replaceAll("\\", "/"))
+      const target = directory ? `${directory}/${name}` : name
+
+      if (await screen.file.exists(target)) {
+        const confirmed = await ctx.dialogs.confirm({
+          title: ctx.t("upload.overwrite.title", { name }),
+          description: ctx.t("upload.overwrite.description"),
+          confirm: ctx.t("upload.overwrite.confirm"),
+          danger: true,
+        })
+
+        if (!confirmed) {
+          processed += 1
+          onProgress?.({ done: processed, total })
+          progress.dismiss()
+          progress = ctx.toast.show({
+            variant: "loading",
+            title: ctx.t("upload.progress", { done: processed, total }),
+            persistent: true,
+          })
+          continue
+        }
+      }
+
+      try {
+        await session.server.client.experimental.file.write({
+          location: { directory: root },
+          path: target,
+          payload: file,
+        })
+        written += 1
+      } catch (cause) {
+        ctx.toast.show({
+          variant: "error",
+          title: ctx.t("upload.failed.title"),
+          description: message(cause),
+        })
+      }
+
+      processed += 1
+      onProgress?.({ done: processed, total })
+      progress.dismiss()
+      progress = ctx.toast.show({
+        variant: "loading",
+        title: ctx.t("upload.progress", { done: processed, total }),
+        persistent: true,
       })
-
-      if (!confirmed) continue
     }
-
-    try {
-      await session.server.client.experimental.file.write({
-        location: { directory: root },
-        path: name,
-        payload: file,
-      })
-      written += 1
-    } catch (cause) {
-      ctx.toast.show({
-        variant: "error",
-        title: ctx.t("upload.failed.title"),
-        description: message(cause),
-      })
-    }
+  } finally {
+    progress.dismiss()
+    onProgress?.(undefined)
   }
 
   if (written === 0) return
 
-  await screen.file.tree.sync("", { force: true })
+  await screen.file.tree.sync(directory, { force: true })
   ctx.toast.show({ variant: "success", title: ctx.t("upload.done") })
 }
 
