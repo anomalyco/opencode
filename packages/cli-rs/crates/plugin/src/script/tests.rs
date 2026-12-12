@@ -1230,7 +1230,7 @@ fn a_manifest_reads_its_flat_keys() {
     for (toml, expected) in [
         ("id = \"x\"\ncontract = \"1.0\"", "contract 1.0"),
         ("id = [\"x\"]", "only `key = \"string\"`"),
-        ("entry = \"../x.js\"\nid = \"x\"", "not a .js file"),
+        ("entry = \"../x.js\"\nid = \"x\"", "not a .js or .ts file"),
         ("entry = \"types.d.ts\"\nid = \"x\"", "declaration file"),
     ] {
         let got = err(toml);
@@ -1238,17 +1238,81 @@ fn a_manifest_reads_its_flat_keys() {
     }
 }
 
-#[test]
-fn typescript_is_refused_as_javascript_only() {
-    let ts = Sources::from_files([("plugin.toml", "id = \"test.ts\"\n"), ("init.ts", "export default () => {}")]);
-    let err = define(&ts, None).err().expect("init.ts refused");
-    assert_eq!(err, "script plugins are JavaScript: rename init.ts to init.js and remove its types");
+fn ts_sources(init: &str) -> Sources {
+    Sources::from_files([("plugin.toml", "id = \"test.script\"\n"), ("init.ts", init)])
+}
 
-    // A `.js` plugin that imports a `.ts` module hears the same refusal, naming the module.
-    let mut imported = script_sources("import { x } from \"./lib/x.ts\"\nexport default () => x\n");
-    imported.files.insert("lib/x.ts".into(), b"export const x = 1".to_vec());
-    let err = define(&imported, None).err().expect("./lib/x.ts refused");
-    assert_eq!(err, "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types");
+#[test]
+fn a_typescript_plugin_runs_with_its_types_erased() {
+    let mut srcs = ts_sources(
+        r#"import { define } from "opencode:plugin"
+import type { State } from "./lib/state.ts"
+import { bump, state, type Named } from "./lib/state.ts"
+import { suffix } from "./lib/suffix.js"
+interface Shown { text: string }
+type Label<T extends Named> = (item: T) => string
+const label: Label<Named> = (item) => item.name + suffix
+let count = 0
+bump<number>(2)
+state()!.ready = true
+state()!.count! += 1
+bump?.(1)!
+state()!.count!++
+count = (state() satisfies State | undefined)!.count
+export default define((setup) => {
+  const shown = { text: label({ name: "n" }) + count + state()!.ready } as const satisfies Shown
+  setup.command({ name: "show" }, (host) => host.toast({ variant: "info", message: shown.text }))
+  setup.command({ name: "boom" }, () => label(null as unknown as Named))
+})
+"#,
+    );
+    let state = "export interface State { count: number; ready: boolean }\nexport type Named = { name: string }\n\
+                 const s: State = { count: 0, ready: false }\nexport const state = (): State | undefined => s\n\
+                 export function bump<T extends number>(by: T): void { s.count += by }\n";
+    srcs.files.insert("lib/state.ts".into(), state.as_bytes().to_vec());
+    srcs.files.insert("lib/suffix.js".into(), b"export const suffix = '!'".to_vec());
+    // A file no module imports, such as a TUI module beside the plugin, is not screened.
+    srcs.files.insert("tui.ts".into(), b"export const re = /(a+)+$/".to_vec());
+    let h = host();
+    let reg = running(&h, define(&srcs, None).unwrap().0);
+    run_cmd(&h, "show", None);
+    assert_eq!((failure(&reg, "test.script"), said(&h)), (None, vec!["n!5true".into()]));
+
+    run_cmd(&h, "boom", None);
+    let error = failure(&reg, "test.script").unwrap();
+    assert!(error.starts_with("test.script: init.ts:7:") && error.contains("TypeError:"), "{error}");
+}
+
+#[test]
+fn typescript_that_does_not_erase_and_a_runaway_pattern_are_refused_where_they_are() {
+    let built = |code: &str| define(&ts_sources(&format!("let n: number = 1\n{code}\nexport default () => n\n")), None);
+    for (code, expected) in [
+        ("enum Mode { A }", "test.script: init.ts:2:1: SyntaxError: TypeScript enums are not supported."),
+        (
+            "const re = /(a+)+$/ as const satisfies RegExp",
+            "test.script: init.ts:2:12: the regular expression /(a+)+$/ is refused: a repeat inside a repeat",
+        ),
+        // Types the parser recurses through without a bracket overflowed its stack and aborted the client.
+        (&*format!("type A = {}x{}", "B<".repeat(300), ">".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (&*format!("type K = {}x", "keyof ".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("type A = {}x{}", "B<0, ".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        (
+            &*format!("type A = {}x{}", "B<\n".repeat(300), ">".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+        // After a line break `!` is a prefix; after `f<T>` a `/` divides.
+        (&*format!("const a = 1\n{}true", "!".repeat(300)), "test.script: init.ts: nested more than 256"),
+        (
+            &*format!("const x = f<T> / {}1{} / 1", "(".repeat(300), ")".repeat(300)),
+            "test.script: init.ts: nested more than 256",
+        ),
+    ] {
+        let err = built(code).err().unwrap_or_else(|| panic!("{code} loaded"));
+        assert!(err.starts_with(expected), "{code}: {err}");
+    }
 }
 
 #[test]
