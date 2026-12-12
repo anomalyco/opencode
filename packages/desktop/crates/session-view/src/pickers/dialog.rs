@@ -218,7 +218,7 @@ fn memo_model_row<S: PickerHost>(
     let mut h = FxHasher::default();
     (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
     (opencode_i18n::locale().id(), opencode_i18n::direction() as u8).hash(&mut h);
-    (item.key.as_str(), item.label.as_str(), item.group.as_str(), item.note.as_str(), item.free, item.latest).hash(&mut h);
+    (item.key.as_str(), item.label.as_str(), item.group.as_str(), item.note.as_str(), item.free, item.balance, item.latest).hash(&mut h);
     (lit, selected, starred, has_flyout).hash(&mut h);
     (
         mark.as_ref().map(|r| (r.start, r.end)),
@@ -249,6 +249,7 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs)
         .children(starred.then(|| favorite_star(p)))
         .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(UI).color(p.faint).shrink().truncate()))
         .children(show_free_badge.then(|| pop::badge(p, opencode_i18n::t!("model.tag.free"))))
+        .children(item.balance.then(|| pop::badge(p, opencode_i18n::t!("model.tag.balance"))))
         .children(item.latest.then(|| pop::badge(p, opencode_i18n::t!("model.tag.latest"))));
     let variant = effort.as_ref().map(|label| {
         row().key("variant").shrink().min_w(0.0).max_w(VARIANT_W).center_y()
@@ -266,6 +267,9 @@ fn model_row<S: PickerHost>(s: &S, p: &Pal, item: &Item, inputs: ModelRowInputs)
     }
     if show_free_badge {
         desc_parts.push(opencode_i18n::t!("model.tag.free"));
+    }
+    if item.balance {
+        desc_parts.push(opencode_i18n::t!("model.tag.balance"));
     }
     if item.latest {
         desc_parts.push(opencode_i18n::t!("model.tag.latest"));

@@ -118,6 +118,8 @@ pub struct Item {
     /// Faint after the label: a model's provider in Favorites and Recent.
     pub note: String,
     pub free: bool,
+    /// OpenCode's pay-as-you-go copy of a model that OpenCode Go also serves (`opencode#70491`).
+    pub balance: bool,
     pub latest: bool,
     /// Whether this row's section heads or follows inside the Console OpenCode group (`opencode#66848`).
     pub workspace: Option<WorkspaceRole>,

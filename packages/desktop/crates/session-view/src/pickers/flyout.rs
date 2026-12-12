@@ -26,6 +26,8 @@ const MARGIN: f32 = 8.0;
 const GAP: f32 = pop::LIST.inset + 6.0;
 /// The model stats that close it: 11 on 16 (`select-dialog.css:238-244`).
 const STATS: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
+/// Pay-as-you-go balance notice at the top of the flyout (`select-dialog.tsx`: `text-[12px] leading-5`).
+const BALANCE: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0);
 
 /// The flyout's actions, for any [`PickerHost`].
 pub trait EffortFlyout: PickerHost + Sized + 'static {
@@ -70,14 +72,24 @@ pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
 pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     let pk = s.pickers();
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
-    if !s.picker_items().iter().any(|it| it.key == flyout) {
-        return None;
-    }
+    let bills_balance = s.picker_items().iter().find(|it| it.key == flyout)?.balance;
     let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
     let keyed = active_option_key(s);
     let lit = keyed.as_deref().or_else(|| pk.hover.lit());
     let now = s.model_effort(flyout).unwrap_or_default();
     let mut list = col().key("effort-options").w_full().py(MENU.inset);
+    if bills_balance {
+        list = list
+            .child(
+                col()
+                    .key("effort-balance")
+                    .w_full()
+                    .px(12.0 + MENU.inset)
+                    .py(6.0)
+                    .child(text(opencode_i18n::t!("model.balance.description")).font(BALANCE).color(p.muted).wrap()),
+            )
+            .child(separator(p, "balance-rule"));
+    }
     if let Some((label, reached)) = s.model_budget(flyout) {
         list = list.child(text(label).font(UI).color(if reached { p.v2.danger.fg } else { p.muted }).padding(8.0)).child(separator(p, "budget-rule"));
     }

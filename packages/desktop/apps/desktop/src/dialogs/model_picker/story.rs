@@ -122,7 +122,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     }
 }
 
-fn seed_free_group_catalog(s: &mut App) {
+fn seed_free_group_catalog(s: &mut App, zen_copy: bool) {
     use crate::connect::catalog::ProviderInfo;
     use opencode_kit::integration::{Connection, Integration};
 
@@ -135,13 +135,17 @@ fn seed_free_group_catalog(s: &mut App) {
     let free = |id: &str, provider: &str, name: &str| {
         serde_json::json!({"id": id, "providerID": provider, "name": name, "variants": efforts, "cost": [{"input": 0.0}]})
     };
-    let models = serde_json::json!([
+    let mut models = vec![
         paid("kimi", "opencode-go", "Kimi K2.5"),
         free("big-pickle", "opencode", "Big Pickle"),
         paid("claude-opus", "opencode", "Claude Opus 4.6"),
         paid("sonnet", "anthropic", "Claude Sonnet 4.6"),
         paid("gemini", "console-google", "Gemini 3.1 Pro"),
-    ]);
+    ];
+    if zen_copy {
+        models.push(paid("kimi", "opencode", "Kimi K2.5"));
+    }
+    let models = serde_json::Value::Array(models);
     let providers = serde_json::json!([
         { "id": "opencode-go", "name": "NVIDIA / OpenCode Go", "integrationID": "opencode" },
         { "id": "opencode", "name": "NVIDIA / OpenCode", "integrationID": "opencode" },
@@ -151,6 +155,9 @@ fn seed_free_group_catalog(s: &mut App) {
     s.composer_ext.pickers.load_live(&models, &serde_json::json!([{"id": "build"}]));
     s.composer_ext.pickers.load_providers(&providers);
     s.composer_ext.pickers.prefs = Default::default();
+    if zen_copy {
+        s.composer_ext.pickers.prefs.favorites = vec!["opencode:kimi".to_owned(), "opencode-go:kimi".to_owned()];
+    }
     s.composer.focused = false;
     s.seed_catalogs(
         vec![
@@ -177,15 +184,21 @@ rune_register::register!(crate::stories::STORY_LIST: Story = [
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("model-picker-free-group", |s| {
-        seed_free_group_catalog(s);
+        seed_free_group_catalog(s, false);
         s.open_picker(Kind::Model);
     }),
+    ("model-picker-balance-twin", |s| {
+        seed_free_group_catalog(s, true);
+        s.open_picker(Kind::Model);
+        s.composer_ext.pickers.activate("opencode:kimi".into());
+        s.toggle_effort_flyout("opencode:kimi");
+    }),
     ("manage-models-free-group", |s| {
-        seed_free_group_catalog(s);
+        seed_free_group_catalog(s, false);
         s.composer_ext.pickers.open_manage();
     }),
     ("settings-models-free-group", |s| {
-        seed_free_group_catalog(s);
+        seed_free_group_catalog(s, false);
         s.open_settings_at(opencode_feature_settings::pages::Page::Models);
     }),
 ]);

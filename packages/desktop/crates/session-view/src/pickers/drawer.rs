@@ -131,10 +131,18 @@ fn provider<S: PickerHost>(s: &S, p: &Pal, items: &[Item], selected: &str) -> El
                 .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                     .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
                     // The drawer leaves Favorites out, so every favorite shows its star here.
-                    .children(starred.then(|| super::dialog::favorite_star(p))))
+                    .children(starred.then(|| super::dialog::favorite_star(p)))
+                    .children(item.balance.then(|| pop::badge(p, opencode_i18n::t!("model.tag.balance")))))
                 .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
+            let mut desc_parts: Vec<&str> = Vec::new();
             if starred {
-                opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
+                desc_parts.push(opencode_i18n::t!("rune.model.favorited"));
+            }
+            if item.balance {
+                desc_parts.push(opencode_i18n::t!("model.tag.balance"));
+            }
+            if !desc_parts.is_empty() {
+                opt = opt.description(desc_parts.join(", "));
             }
             card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
         },
