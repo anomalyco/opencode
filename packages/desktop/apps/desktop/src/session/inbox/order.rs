@@ -300,8 +300,18 @@ impl App {
         if self.tab_layout() != crate::layout_state::TabLayout::Inbox {
             return;
         }
+        let order = self.inbox_order();
+        self.record_inbox_shown_with(&order);
+    }
+
+    /// Like [`Self::record_inbox_shown`], reusing a pre-computed [`Order`] so callers such as
+    /// `inbox_model::poll` compute `inbox_order()` once instead of twice.
+    pub(crate) fn record_inbox_shown_with(&mut self, order: &Order) {
+        if self.tab_layout() != crate::layout_state::TabLayout::Inbox {
+            return;
+        }
         let inputs = ShownInputs {
-            generation: self.inbox_order().generation,
+            generation: order.generation,
             ui: self.kernel.slots.get(&crate::restore::RESTORE).inbox,
             surface: self.nav_surface(),
             versions: [

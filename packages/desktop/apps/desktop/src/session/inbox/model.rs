@@ -283,8 +283,9 @@ pub struct SidebarInboxState {
     /// The archives and unarchives sent and not answered yet.
     pub(crate) moves: super::moves::Moves,
     /// The root sessions of each server the window isn't checked out on, in listing order, as of
-    /// its last checkout (`snap`).
-    pub(super) servers: Vec<(ServerKey, Vec<Row>)>,
+    /// its last checkout (`snap`), paired with a monotonic `other_servers_gen` counter bumped
+    /// strictly on mutation so `other_servers_hash` stays O(1).
+    pub(super) servers: ParkedServers,
     /// Version stamp of each server's last `snap`, skipping unchanged rebuilds during `runtime::poll`.
     /// Stored behind `RefCell` so no-op snapshots record their stamp without bumping `Tracked`.
     pub(super) snap_stamps: std::cell::RefCell<HashMap<ServerKey, super::snap::SnapStamp>>,
@@ -308,29 +309,68 @@ enum TickWake { #[default] Idle, Armed { due_ms: i64, due_clock: f64 } }
 /// Branch lookups each run git on the server, so a few at a time (`BRANCH_BATCH`).
 pub use super::branches::Branches;
 
+/// Cached non-active-server inbox snapshots with an O(1) monotonic generation counter bumped
+/// strictly when `servers` mutates (`DerefMut` / `IndexMut`), replacing per-poll string hashing.
+#[derive(Default)]
+pub(super) struct ParkedServers {
+    list: Vec<(ServerKey, Vec<Row>)>,
+    other_servers_gen: u64,
+}
+
+impl ParkedServers {
+    #[inline]
+    pub(crate) fn generation(&self) -> u64 {
+        self.other_servers_gen
+    }
+}
+
+impl std::ops::Deref for ParkedServers {
+    type Target = Vec<(ServerKey, Vec<Row>)>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for ParkedServers {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.other_servers_gen = self.other_servers_gen.wrapping_add(1);
+        &mut self.list
+    }
+}
+
+impl std::ops::Index<usize> for ParkedServers {
+    type Output = (ServerKey, Vec<Row>);
+    #[inline]
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.list[index]
+    }
+}
+
+impl std::ops::IndexMut<usize> for ParkedServers {
+    #[inline]
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        self.other_servers_gen = self.other_servers_gen.wrapping_add(1);
+        &mut self.list[index]
+    }
+}
+
+impl<'a> IntoIterator for &'a ParkedServers {
+    type Item = &'a (ServerKey, Vec<Row>);
+    type IntoIter = std::slice::Iter<'a, (ServerKey, Vec<Row>)>;
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
 impl SidebarInboxState {
-    /// What of the other servers' rows a row's place depends on (`inbox_order`).
+    /// O(1) generation stamp over the other servers' cached rows (`inbox_order`,
+    /// `sidebar::list_stamp`), bumped only when `servers` mutates.
     pub(crate) fn other_servers_hash(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
-        for (server, rows) in &self.servers {
-            server.hash(h);
-            rows.len().hash(h);
-            for r in rows {
-                (
-                    &r.session.id,
-                    &r.session.title,
-                    &r.session.directory,
-                    r.session.updated,
-                    r.session.created,
-                    r.session.busy,
-                    r.session.idle,
-                    r.session.archived(),
-                    r.status,
-                    r.since,
-                )
-                    .hash(h);
-            }
-        }
+        self.servers.generation().hash(h);
     }
 
     /// Whether cached snapshots from non-active servers are present for multi-server Inbox.
@@ -411,8 +451,8 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= load_archived(s, now, tx);
-    s.record_inbox_shown();
     let order = s.inbox_order();
+    s.record_inbox_shown_with(&order);
     let working = order.rows.iter().any(|r| r.working);
     // The rows' folders go to the branch reads once per reading of the rows, not every poll.
     // Check untracked so idle polls never bump `Tracked`, and write through `DerefMut` when

@@ -720,13 +720,21 @@ pub(crate) fn branch_dirs(s: &App) -> Vec<String> {
     if !shows_branch {
         return Vec::new();
     }
-    let (_, view) = super::cached_view(s);
+    let nav_state = s.kernel.slots.untracked(&super::NEW_NAV);
     let server = crate::servers::runtime::active(s);
     let branches = rune::Tracked::untracked(&s.sidebar_inbox.branches);
-    let branches_id = (rune::Tracked::id(&s.sidebar_inbox.branches), branches.version().0);
     let source = rune::Tracked::untracked(&s.source);
+    // Read the already-cached `ListView` from the last rendered sidebar frame rather than
+    // triggering a full multi-server `super::cached_view(s)` projection inside `poll.react_shell`.
+    let Some(view) = nav_state.view_cache.borrow().as_ref().map(|(_, _, _, list)| Rc::clone(list)) else {
+        return if branches.is_quiet(server, source, *s.clock) {
+            Vec::new()
+        } else {
+            vec![String::new()]
+        };
+    };
+    let branches_id = (rune::Tracked::id(&s.sidebar_inbox.branches), branches.version().0);
     let live = matches!(source, crate::Source::Live { .. });
-    let nav_state = s.kernel.slots.untracked(&super::NEW_NAV);
     let mut cache = nav_state.session_cache.borrow_mut();
     let already_synced = cache.last_branch_sync.as_ref().is_some_and(|prev| {
         prev.view.strong_count() > 0

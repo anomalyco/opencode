@@ -18,8 +18,12 @@ use serde_json::{Value, json};
 
 pub use self::drafts::{draft_document_of, draft_documents, draft_tab_key};
 use self::drafts::{drafts_now, sync_active_draft, sync_all_drafts, sync_all_drafts_stamped};
+pub use self::side::{RestoreSideHost, SIDE_REST_MAX_SESSIONS};
 pub(crate) use self::side::hot_side_hash;
-use self::side::{clear_side_rest_cache, note_hot_versions, side_rest_json, sync_side_restore};
+use self::side::{
+    clear_side_rest_cache, note_hot_versions, side_rest_json, sync_side_restore,
+    sync_side_restore_native,
+};
 use crate::state::{
     Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
     RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str, digest_value,
@@ -317,16 +321,26 @@ fn full_drafts_changed(a: RestoreVersions, b: RestoreVersions) -> bool {
     (a.restore, a.tabs, a.route, a.checkout) != (b.restore, b.tabs, b.route, b.checkout)
 }
 
-fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: bool) {
-    let prev = host.restore().versions.get();
-    let deferred = host.restore().side_deferred.get();
+/// Clears the cached `written` digest for window row `key` when an off-UI native writer
+/// supersedes the boot-recorded digest, so synchronous shutdown flushes never skip writing.
+pub fn clear_written_window_key(host: &dyn RestoreHost, key: &'static str) {
+    host.restore().written.borrow_mut().keys.remove(key);
+}
+
+fn poll_restore_versioned_before_side(
+    host: &mut dyn RestoreHost,
+    prev: Option<RestoreVersions>,
+    v: RestoreVersions,
+    deferred: bool,
+    now: bool,
+) -> bool {
     if prev == Some(v) && (!deferred || (!now && host.side_resizing())) {
-        return;
+        return false;
     }
     sync_exit_route_if_changed(host, v.route);
     if !host.persists() {
         host.restore().versions.set(Some(v));
-        return;
+        return false;
     }
     if prev.is_none_or(|p| route_recent_key(p) != route_recent_key(v)) {
         save_window_entries(
@@ -337,7 +351,14 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
             ],
         );
     }
-    sync_side_restore(host, prev, v, deferred, now);
+    true
+}
+
+fn poll_restore_versioned_after_side(
+    host: &mut dyn RestoreHost,
+    prev: Option<RestoreVersions>,
+    v: RestoreVersions,
+) {
     // `unread_closed` only changes during `restore_ui` / `hydrate_restore`, both of which
     // invalidate `versions` to `None`.
     if v.hydrated && prev.is_none_or(|p| !p.hydrated || p.closed != v.closed) {
@@ -371,6 +392,28 @@ fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: b
     r.last_seen_route.set(after.map(|a| a.route));
     r.last_seen_hot_ver.set(after.map(|a| (a.tabs, a.route)));
     RouteDraftDebounce::reset(&r.route_draft_debounce);
+}
+
+fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: bool) {
+    let prev = host.restore().versions.get();
+    let deferred = host.restore().side_deferred.get();
+    if !poll_restore_versioned_before_side(host, prev, v, deferred, now) {
+        return;
+    }
+    sync_side_restore(host, prev, v, deferred, now);
+    poll_restore_versioned_after_side(host, prev, v);
+}
+
+fn poll_restore_versioned_side(host: &mut dyn RestoreSideHost, v: RestoreVersions, now: bool) {
+    let prev = host.restore().versions.get();
+    let force_side = host.restore().side_deferred.get()
+        || host.has_aborted_side_writes()
+        || (now && host.has_pending_side_writes());
+    if !poll_restore_versioned_before_side(host.as_restore_host_mut(), prev, v, force_side, now) {
+        return;
+    }
+    sync_side_restore_native(host, prev, v, force_side, now);
+    poll_restore_versioned_after_side(host.as_restore_host_mut(), prev, v);
 }
 
 /// Journals typed composer draft edits and deletions immediately while layout/tab/side rows wait
@@ -442,12 +485,17 @@ pub fn poll_restore_debounced(host: &mut dyn RestoreHost, now: f64, tx: &mut run
     let _ = poll_restore_debounced_with(host, now, tx, versions);
 }
 
-fn poll_restore_debounced_with(
+enum DebouncedOutcome {
+    Done(Option<RestoreVersions>),
+    Flush(RestoreVersions),
+}
+
+fn prepare_debounced_restore(
     host: &mut dyn RestoreHost,
     now: f64,
     tx: &mut rune::Tx,
     mut versions: Option<RestoreVersions>,
-) -> Option<RestoreVersions> {
+) -> DebouncedOutcome {
     let persists = host.persists();
     let mut polled_blobs = false;
     if persists
@@ -459,7 +507,7 @@ fn poll_restore_debounced_with(
     }
     let Some(mut v) = versions else {
         poll_restore(host);
-        return None;
+        return DebouncedOutcome::Done(None);
     };
     sync_exit_route_if_changed(host, v.route);
     if !persists {
@@ -467,7 +515,7 @@ fn poll_restore_debounced_with(
         r.versions.set(Some(v));
         r.last_seen_route.set(Some(v.route));
         mark_debounce_flushed(r);
-        return Some(v);
+        return DebouncedOutcome::Done(Some(v));
     }
     note_hot_versions(host, v);
     let mut persisted = host.restore().versions.get();
@@ -485,16 +533,41 @@ fn poll_restore_debounced_with(
         now,
     };
     match step_cell(&host.restore().debounce, event, PersistDebounce::step) {
-        PersistDebounceEffect::Skip => Some(v),
+        PersistDebounceEffect::Skip => DebouncedOutcome::Done(Some(v)),
         PersistDebounceEffect::WakeAt(at) => {
             tx.wake_at(at);
-            Some(v)
+            DebouncedOutcome::Done(Some(v))
         }
-        PersistDebounceEffect::FlushNow => {
+        PersistDebounceEffect::FlushNow => DebouncedOutcome::Flush(v),
+    }
+}
+
+fn poll_restore_debounced_with(
+    host: &mut dyn RestoreHost,
+    now: f64,
+    tx: &mut rune::Tx,
+    versions: Option<RestoreVersions>,
+) -> Option<RestoreVersions> {
+    match prepare_debounced_restore(host, now, tx, versions) {
+        DebouncedOutcome::Done(v) => v,
+        DebouncedOutcome::Flush(v) => {
             poll_restore_versioned(host, v, false);
             host.restore_versions()
         }
     }
+}
+
+fn persist_tick_is_clean(host: &dyn RestoreHost, versions: Option<RestoreVersions>) -> bool {
+    let r = host.restore();
+    versions.is_some_and(|v| {
+        r.versions.get() == Some(v)
+            && r.exit_route_ver.get() == Some(v.route)
+            && r.last_seen_route.get() == Some(v.route)
+    }) && !r.blobs.has_arrived()
+        && !r.blobs.has_deferred_queue_edit()
+        && !r.side_deferred.get()
+        && matches!(r.debounce.get(), PersistDebounce::Clean)
+        && !r.route_draft_debounce.get().is_pending()
 }
 
 /// Scheduled per-frame persistence, preview, and offline-copy tick sharing one
@@ -507,25 +580,50 @@ pub fn poll_persist_tick(
     is_settings: bool,
 ) -> bool {
     let mut versions = host.restore_versions();
-    if !is_settings {
-        let clean = {
-            let r = host.restore();
-            versions.is_some_and(|v| {
-                r.versions.get() == Some(v)
-                    && r.exit_route_ver.get() == Some(v.route)
-                    && r.last_seen_route.get() == Some(v.route)
-            }) && !r.blobs.has_arrived()
-                && !r.blobs.has_deferred_queue_edit()
-                && !r.side_deferred.get()
-                && matches!(r.debounce.get(), PersistDebounce::Clean)
-                && !r.route_draft_debounce.get().is_pending()
-        };
-        if !clean {
-            versions = poll_restore_debounced_with(host, now, tx, versions);
-        }
+    if !is_settings && !persist_tick_is_clean(host, versions) {
+        versions = poll_restore_debounced_with(host, now, tx, versions);
     }
     crate::preview::poll_preview_with(host, false, versions);
     crate::copies::poll_copies(host, tx)
+}
+
+/// Like [`poll_persist_tick`], using [`RestoreSideHost`] for zero-`Value` native `SideState`
+/// persistence, off-UI `SideSnapshot` serialization, and liveness-cached preview polling.
+pub fn poll_persist_tick_side(
+    host: &mut dyn RestoreSideHost,
+    now: f64,
+    tx: &mut rune::Tx,
+    is_settings: bool,
+) -> bool {
+    let mut versions = host.restore_versions();
+    let aborted_side = !is_settings && host.has_aborted_side_writes();
+    if !is_settings && (!persist_tick_is_clean(host.as_restore_host(), versions) || aborted_side) {
+        versions = match prepare_debounced_restore(host.as_restore_host_mut(), now, tx, versions) {
+            DebouncedOutcome::Done(Some(v)) if aborted_side && !host.side_resizing() => {
+                poll_restore_versioned_side(host, v, false);
+                host.restore_versions()
+            }
+            DebouncedOutcome::Done(v) => v,
+            DebouncedOutcome::Flush(v) => {
+                poll_restore_versioned_side(host, v, false);
+                host.restore_versions()
+            }
+        };
+    }
+    crate::preview::poll_preview_with_side(host, false, versions);
+    crate::copies::poll_copies(host.as_restore_host_mut(), tx)
+}
+
+/// Immediate or forced persistence using [`RestoreSideHost`]'s native `SideState` boundary.
+pub fn poll_restore_side(host: &mut dyn RestoreSideHost, now: bool) {
+    mark_debounce_flushed(host.restore());
+    if host.persists() {
+        draft_doc::poll_draft_files(host.as_restore_host_mut());
+    }
+    if let Some(v) = host.restore_versions() {
+        return poll_restore_versioned_side(host, v, now);
+    }
+    poll_restore_mode(host.as_restore_host_mut(), now);
 }
 
 /// Immediate persistence check respecting active panel resize drags. Callers outside the

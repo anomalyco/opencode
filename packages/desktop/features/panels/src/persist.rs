@@ -63,6 +63,11 @@ impl SessionSideState {
         })
     }
 
+    /// Most recent `closed_ms` among closed side tabs for this session (`None` when empty).
+    pub fn latest_closed_ms(&self) -> Option<i64> {
+        self.closed.iter().map(|c| c.closed_ms).max()
+    }
+
     pub fn from_json(v: &Value) -> Self {
         let finite = |key: &str| v[key].as_f64().map(|n| n as f32).filter(|n| n.is_finite());
         let mut visibility = if v["open"].as_bool().unwrap_or(false) { Visibility::Shown } else { Visibility::Unseen };
@@ -145,6 +150,56 @@ fn hash_session_side_entry(session_key: &str, st: &SessionSideState, h: &mut imp
     bottom_height.map(f32::to_bits).hash(h);
 }
 
+/// Compact `Send + 'static` snapshot of a selected subset of [`SideState`] entries (sorted
+/// ascending by session key), ready for off-UI JSON serialization with identical wire format to
+/// [`SideState::to_json_where`].
+#[derive(Clone, Debug)]
+pub struct SideSnapshot {
+    pub shared_open: Option<bool>,
+    pub sessions: Vec<(String, SessionSideState)>,
+}
+
+impl SideSnapshot {
+    /// Serializes this snapshot into the canonical `side` / `side.rest` JSON shape.
+    pub fn to_json(&self) -> Value {
+        let sessions: serde_json::Map<String, Value> = self
+            .sessions
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_json()))
+            .collect();
+        match self.shared_open {
+            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
+            None => json!({ "sessions": sessions }),
+        }
+    }
+
+    /// Serializes this snapshot directly to compact JSON text (for off-UI persistence workers).
+    pub fn to_json_string(&self) -> String {
+        self.to_json().to_string()
+    }
+}
+
+fn finish_side_stamp(
+    shared_open: Option<bool>,
+    count: usize,
+    sum_a: u64,
+    sum_b: u64,
+    xor_a: u64,
+    xor_b: u64,
+) -> (u64, u64) {
+    let mut out = DefaultHasher::new();
+    shared_open.hash(&mut out);
+    count.hash(&mut out);
+    sum_a.hash(&mut out);
+    sum_b.hash(&mut out);
+    xor_a.hash(&mut out);
+    xor_b.hash(&mut out);
+    let lo = out.finish();
+    1u8.hash(&mut out);
+    let hi = out.finish();
+    (lo, hi)
+}
+
 impl SideState {
     /// Zero-allocation, order-independent 128-bit stamp over every persisted field of the sessions
     /// matched by `keep` plus `shared_open`. Matches the logical output of
@@ -167,17 +222,99 @@ impl SideState {
             xor_a ^= a;
             xor_b ^= b;
         }
-        let mut out = DefaultHasher::new();
-        self.shared_open.hash(&mut out);
-        count.hash(&mut out);
-        sum_a.hash(&mut out);
-        sum_b.hash(&mut out);
-        xor_a.hash(&mut out);
-        xor_b.hash(&mut out);
-        let lo = out.finish();
-        1u8.hash(&mut out);
-        let hi = out.finish();
-        (lo, hi)
+        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+    }
+
+    /// Zero-allocation, order-independent 128-bit stamp over `shared_open` and the persisted
+    /// fields of `keys` present in `self.sessions`, matching [`Self::stamp_hash_where`].
+    pub fn stamp_hash_keys(&self, keys: &[&str]) -> (u64, u64) {
+        let mut count = 0usize;
+        let (mut sum_a, mut sum_b, mut xor_a, mut xor_b) = (0u64, 0u64, 0u64, 0u64);
+        for &k in keys {
+            let Some(st) = self.sessions.get(k) else {
+                continue;
+            };
+            count += 1;
+            let mut eh = DefaultHasher::new();
+            hash_session_side_entry(k, st, &mut eh);
+            let a = eh.finish();
+            1u8.hash(&mut eh);
+            let b = eh.finish();
+            sum_a = sum_a.wrapping_add(a);
+            sum_b = sum_b.wrapping_add(b);
+            xor_a ^= a;
+            xor_b ^= b;
+        }
+        finish_side_stamp(self.shared_open, count, sum_a, sum_b, xor_a, xor_b)
+    }
+
+    /// Number of session entries in `self.sessions` matching `keep`.
+    pub fn count_where(&self, keep: impl Fn(&str) -> bool) -> usize {
+        self.sessions.keys().filter(|k| keep(k)).count()
+    }
+
+    /// Selects up to `max` session keys matching `keep`, ranked by `rank` (smallest first,
+    /// tie-broken ascending by key) only when more than `max` match, returned in canonical
+    /// ascending key order with zero `String` clones and zero `serde_json::Value` allocations.
+    pub fn select_keys_where<'a, K: Ord>(
+        &'a self,
+        keep: impl Fn(&str) -> bool,
+        max: usize,
+        mut rank: impl FnMut(&'a str, &'a SessionSideState) -> K,
+    ) -> Vec<&'a str> {
+        let entries: Vec<(&'a str, &'a SessionSideState)> = self
+            .sessions
+            .iter()
+            .filter(|(k, _)| keep(k))
+            .map(|(k, v)| (k.as_str(), v))
+            .collect();
+        if entries.len() > max {
+            let mut ranked: Vec<(K, &'a str)> = entries
+                .into_iter()
+                .map(|(k, v)| (rank(k, v), k))
+                .collect();
+            ranked.select_nth_unstable_by(max, |a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+            let mut keys: Vec<&'a str> = ranked[..max].iter().map(|(_, k)| *k).collect();
+            keys.sort_unstable();
+            return keys;
+        }
+        let mut keys: Vec<&'a str> = entries.into_iter().map(|(k, _)| k).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Clones a key-sorted native [`SideSnapshot`] of entries matching `keep` for off-UI JSON
+    /// serialization (zero `serde_json::Value` allocations on the UI thread).
+    pub fn snapshot_where(&self, keep: impl Fn(&str) -> bool) -> SideSnapshot {
+        let mut keys: Vec<&str> = self
+            .sessions
+            .keys()
+            .map(String::as_str)
+            .filter(|k| keep(k))
+            .collect();
+        keys.sort_unstable();
+        self.snapshot_sorted_keys(&keys)
+    }
+
+    /// Clones a native [`SideSnapshot`] for the pre-sorted session keys in `keys`.
+    pub fn snapshot_sorted_keys(&self, keys: &[&str]) -> SideSnapshot {
+        let sessions = keys
+            .iter()
+            .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.clone())))
+            .collect();
+        SideSnapshot { shared_open: self.shared_open, sessions }
+    }
+
+    /// Builds canonical JSON only for the pre-sorted session keys in `keys`.
+    pub fn to_json_sorted_keys(&self, keys: &[&str]) -> Value {
+        let sessions: serde_json::Map<String, Value> = keys
+            .iter()
+            .filter_map(|&k| self.sessions.get(k).map(|v| (k.to_owned(), v.to_json())))
+            .collect();
+        match self.shared_open {
+            Some(open) => json!({ "sessions": sessions, "sharedOpen": open }),
+            None => json!({ "sessions": sessions }),
+        }
     }
 
     pub fn to_json(&self) -> Value {
