@@ -2,7 +2,9 @@ export * as Machine from "./index.js"
 
 export {
   type Connection,
+  ChannelsUnannounced,
   describeRefusal,
+  ForwardUnsupported,
   type Interface,
   InvalidVersion,
   make,

@@ -37,6 +37,12 @@ const BULK_THRESHOLD = 64 * 1024
 /** Cap whole-file buffered `files.read` over `bulk-read` (64 MiB on Node/Bun, 16 MiB on workerd's 128 MB isolates; use `stream` for larger files). */
 const MAX_BUFFERED_BULK_READ = 64 * 1024 * 1024
 const MAX_WORKERD_BUFFERED_BULK_READ = 16 * 1024 * 1024
+/** Receive window asked for on each forwarded connection: enough for interactive traffic without holding the link's budget. */
+const FORWARD_CREDIT = 256 * 1024
+/** How long a forwarded connection waits for the worker to answer its open, above the worker's own 30-second connect. */
+const FORWARD_OPEN_DEADLINE = "45 seconds"
+/** How long a forward waits for a worker's `SETTINGS` to say whether it takes `forward` channels. */
+const SETTINGS_DEADLINE = "10 seconds"
 const utf8 = new TextEncoder()
 
 export { Refusal }
@@ -112,6 +118,27 @@ export class PeerFailed extends Schema.TaggedError<PeerFailed>()("Machine.PeerFa
 }) {
   override get message() {
     return `${this.machine}: ${this.reason}`
+  }
+}
+
+/**
+ * A worker that cannot take connections forwarded from the home: its link carries no `mux-v1` channels (protocol 3), or
+ * its `SETTINGS` do not list `forward`.
+ */
+export class ForwardUnsupported extends Schema.TaggedError<ForwardUnsupported>()("Machine.ForwardUnsupported", {
+  machine: Environment.ID,
+}) {
+  override get message() {
+    return `${this.machine}'s worker cannot take ports forwarded from this server; update opencode-worker on ${this.machine}.`
+  }
+}
+
+/** A worker that did not send its `SETTINGS` in time, so whether it takes `forward` channels is unknown. */
+export class ChannelsUnannounced extends Schema.TaggedError<ChannelsUnannounced>()("Machine.ChannelsUnannounced", {
+  machine: Environment.ID,
+}) {
+  override get message() {
+    return `${this.machine}'s worker did not announce its channels`
   }
 }
 
@@ -234,6 +261,24 @@ export interface Interface {
   readonly status: () => Status
   /** Sends one peer request on the current connection and waits for its answer. */
   readonly peer: (request: PeerRequest) => Effect.Effect<void, PeerFailed | NotSent | Unknown>
+  /**
+   * Succeeds while the current connection can carry `forward` channels (protocol 4, with `forward` among the channels
+   * the worker's `SETTINGS` list), so a forward fails before it listens.
+   */
+  readonly forwardable: Effect.Effect<void, NotSent | ForwardUnsupported | ChannelsUnannounced>
+  /**
+   * Opens a `forward` channel on the current connection: the worker connects to `127.0.0.1:<port>` and the channel
+   * carries that connection, a FIN half-closing it. The worker's refusal fails the open with its reason, and so does its
+   * silence past `FORWARD_OPEN_DEADLINE`, resetting the channel.
+   */
+  readonly forward: (
+    port: number,
+  ) => Effect.Effect<Mux.Channel, NotSent | ForwardUnsupported | ChannelsUnannounced | Mux.ChannelError>
+  /**
+   * Completes once the current connection is no longer current: lost, or replaced by a newer one. Completes at once
+   * while offline.
+   */
+  readonly detached: Effect.Effect<void>
   /** The peer links that are up, as the current connection's hello and messages since report them. */
   readonly links: () => ReadonlySet<PeerLink>
   /**
@@ -357,6 +402,24 @@ export const make = (id: Environment.ID): Interface => {
     const current = link()
     return current ? Effect.succeed(current.hello) : Effect.fail(notSent())
   })
+  // A protocol 4 worker that predates `forward` cannot decode its OPEN, so only one whose SETTINGS list it gets one.
+  const forwarding = Effect.suspend(
+    (): Effect.Effect<NonNullable<Link["mux"]>, NotSent | ForwardUnsupported | ChannelsUnannounced> => {
+      const current = link()
+      if (!current) return Effect.fail(notSent())
+      const mux = current.mux
+      if (!mux) return Effect.fail(new ForwardUnsupported({ machine: id }))
+      return mux.peerChannels.pipe(
+        Effect.timeoutOrElse({
+          duration: SETTINGS_DEADLINE,
+          orElse: () => Effect.fail(new ChannelsUnannounced({ machine: id })),
+        }),
+        Effect.flatMap((channels) =>
+          channels.includes("forward") ? Effect.succeed(mux) : Effect.fail(new ForwardUnsupported({ machine: id })),
+        ),
+      )
+    },
+  )
   const platform = (method: string) => (cause: Error) =>
     PlatformError.systemError({ _tag: "Unknown", module: "Machine", method, description: cause.message, cause })
   const unsupported = (what: string) =>
@@ -1230,6 +1293,27 @@ export const make = (id: Environment.ID): Interface => {
       if (state._tag !== "Connected") state = { _tag: "Refused", reason }
     },
     connected,
+    forwardable: Effect.asVoid(forwarding),
+    forward: (port) =>
+      Effect.flatMap(forwarding, (mux) =>
+        mux.open({ kind: "forward", port, initialCredit: FORWARD_CREDIT }, "forward").pipe(
+          // Interrupting the open resets the channel, so a worker that answers late finds it gone.
+          Effect.timeoutOrElse({
+            duration: FORWARD_OPEN_DEADLINE,
+            orElse: () =>
+              Effect.fail(
+                new Mux.ChannelError({
+                  code: Mux.ResetCode.Cancel,
+                  message: `${id}'s worker did not answer within ${FORWARD_OPEN_DEADLINE}`,
+                }),
+              ),
+          }),
+        ),
+      ),
+    detached: Effect.suspend(() => {
+      const current = link()
+      return current ? Effect.asVoid(Deferred.await(current.detached)) : Effect.void
+    }),
     links: () => link()?.links ?? new Set(),
     caseInsensitive,
     status: () => {
