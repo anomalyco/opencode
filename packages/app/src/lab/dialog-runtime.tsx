@@ -1,8 +1,10 @@
 import type { IntegrationInfo, PluginInfo, UsageLimitsInfo } from "@opencode/client/promise"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { ParentProps } from "solid-js"
+import { GO_INSTALL_ID_KEY, goOnboardingArm, type GoArm } from "@/onboarding/arm"
 import { LocalProvider } from "@/providers/models/selection"
 import { ModelsProvider } from "@/providers/models/models"
+import { Persist } from "@/runtime/persistence/storage"
 import { PlatformProvider, type Platform } from "@/runtime/platform/platform"
 import { PluginRoot } from "@/runtime/plugin/root"
 import { ServerProvider } from "@/runtime/server/current"
@@ -513,6 +515,14 @@ type DialogLabRuntimeOptions = {
   integrations?: IntegrationInfo[]
   /** The Console usage limits the location reports; signed out (`null`) by default. */
   usageLimits?: UsageLimitsInfo | null
+  /** Flags the location reports as on; every flag is off by default. */
+  flags?: string[]
+  /** Pins the Go onboarding experiment for a Desktop platform; `on` whenever the flag is on. */
+  arm?: GoArm
+  /** Runs as the Desktop app, where the Go onboarding experiment buckets installs. Web is the default. */
+  desktop?: boolean
+  /** Nothing connected yet, so only the keyless OpenCode provider and its models are listed. */
+  firstRun?: boolean
 }
 
 const REDIRECT_PASTE = ["openai", "gitlab", "snowflake-cortex", "google-ai-plan"]
@@ -551,13 +561,22 @@ const labPlugins: PluginInfo[] = [
 ]
 
 export function createLabFetch(
-  overrides: IntegrationInfo[] = [],
-  usageLimits: UsageLimitsInfo | null = null,
+  options: Pick<DialogLabRuntimeOptions, "integrations" | "usageLimits" | "flags" | "firstRun"> = {},
 ): typeof fetch {
-  const integrations = [
+  const overrides = options.integrations ?? []
+
+  const fixtures = [
     ...overrides,
     ...fixtureIntegrations.filter((item) => !overrides.some((override) => override.id === item.id)),
   ]
+
+  const integrations = options.firstRun ? fixtures.map((item) => ({ ...item, connections: [] })) : fixtures
+
+  const providers = options.firstRun ? defaultProviders.filter((item) => item.id === "opencode") : defaultProviders
+
+  const models = options.firstRun ? defaultModels.filter((item) => item.providerID === "opencode") : defaultModels
+
+  const flags = Object.fromEntries((options.flags ?? []).map((key) => [key, true]))
 
   const encoder = new TextEncoder()
 
@@ -643,12 +662,12 @@ export function createLabFetch(
       return jsonResponse({ location, data: findMatchingPaths(directory, query, type) })
     }
 
-    if (pathname === "/api/provider") return jsonResponse({ location, data: defaultProviders })
+    if (pathname === "/api/provider") return jsonResponse({ location, data: providers })
 
-    if (pathname === "/api/model") return jsonResponse({ location, data: defaultModels })
+    if (pathname === "/api/model") return jsonResponse({ location, data: models })
 
     if (pathname === "/api/model/default") {
-      return jsonResponse({ location, data: defaultModels.find((item) => item.id === "claude-opus-5-5") ?? null })
+      return jsonResponse({ location, data: models.find((item) => item.id === "claude-opus-5-5") ?? null })
     }
 
     if (pathname === "/api/integration") return jsonResponse({ location, data: integrations })
@@ -735,7 +754,7 @@ export function createLabFetch(
     if (pathname.startsWith("/api/credential/")) return noContentResponse()
 
     if (pathname === "/api/experimental/usage/limits") {
-      return jsonResponse({ location, data: usageLimits })
+      return jsonResponse({ location, data: options.usageLimits ?? null })
     }
 
     if (pathname === "/api/agent") {
@@ -780,7 +799,7 @@ export function createLabFetch(
 
     if (pathname.startsWith("/api/experimental/media/")) return new Response(null, { status: 404 })
 
-    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: {} })
+    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: flags })
 
     return jsonResponse({ location, data: [] })
   }
@@ -816,19 +835,60 @@ export function createMemoryStorage() {
   }
 }
 
+/** Writes the install id the arm reader takes, so a lab page pins its arm like a real install would. */
+function seedInstallID(storage: NonNullable<Platform["storage"]>, arm: GoArm) {
+  const id = Array.from({ length: 1_000 }, (_, index) => `lab-install-${index}`).find(
+    (candidate) => goOnboardingArm(candidate) === arm,
+  )
+
+  if (!id) throw new Error(`No lab install id buckets to ${arm}`)
+  const target = Persist.global(GO_INSTALL_ID_KEY)
+  storage(target.storage).setItem(target.key, JSON.stringify({ id }))
+}
+
+// The app's desktop storage survives the process; namespaced localStorage gives a lab the same across a reload
+// without touching the plain web keys the app reads.
+function createLabStorage() {
+  return (name = "default") => ({
+    getItem: (key: string) => localStorage.getItem(`opencode.lab:${name}:${key}`),
+    setItem: (key: string, value: string) => localStorage.setItem(`opencode.lab:${name}:${key}`, value),
+    removeItem: (key: string) => localStorage.removeItem(`opencode.lab:${name}:${key}`),
+  })
+}
+
 // Standalone lab-server fixtures only: web persistence does not honor the storage override.
 // Callers use *.standalone.lab.tsx so the in-app lab never mounts these providers.
 export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
   const servers = () => props.servers ?? [LAB_SERVER]
 
-  const platform: Platform = props.platform ?? {
-    platform: "web",
-    openExternal() {},
-    restart: async () => {},
-    notify: async () => {},
-    storage: createMemoryStorage(),
-    fetch: createLabFetch(props.integrations, props.usageLimits),
-  }
+  const platform: Platform =
+    props.platform ??
+    (props.desktop
+      ? {
+          platform: "desktop",
+          os: "macos",
+          windowID: "lab-window",
+          openDirectoryPickerDialog: async () => null,
+          openExternal() {},
+          restart: async () => {},
+          notify: async () => {},
+          storage: createLabStorage(),
+          fetch: createLabFetch(props),
+        }
+      : {
+          platform: "web",
+          openExternal() {},
+          restart: async () => {},
+          notify: async () => {},
+          storage: createMemoryStorage(),
+          fetch: createLabFetch(props),
+        })
+
+  // A Desktop page that turns Go onboarding on shows the treatment arm unless it pins the control. The id is seeded
+  // before the app reads it, so the same bucket as a real install decides the page. Web is never bucketed.
+  const arm = props.arm ?? (props.flags?.includes("go_onboarding") ? "on" : undefined)
+
+  if (arm && platform.platform === "desktop" && platform.storage) seedInstallID(platform.storage, arm)
 
   const client = new QueryClient({
     defaultOptions: {

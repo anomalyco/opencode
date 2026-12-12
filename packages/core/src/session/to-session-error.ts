@@ -184,7 +184,7 @@ function goLimit(reason: AIError["reason"]): SessionError.Error {
   const name = /"limitName"\s*:\s*"([^"]+)"/.exec(reason.body ?? "")?.[1]
   return {
     ...providerError("provider.go-limit", reason),
-    message: `OpenCode Go ${name ? `${name} ` : ""}usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.`,
+    message: `OpenCode Go ${name ? `${name} ` : ""}usage limit reached. Switch to a free model, or turn on Use balance on the Go page in OpenCode Console to keep going.`,
   }
 }
 

@@ -40,6 +40,7 @@ import { Identity } from "@opencode/core/machine/identity"
 import { Machines } from "@opencode/core/machine/machines"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
 import { ModelsDev } from "@opencode/core/models-dev"
+import { ModelsDevKill } from "@opencode/core/models-dev/kill"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
 import { PluginUpdate } from "@opencode/core/plugin/update"
@@ -82,6 +83,8 @@ const applicationServiceNodes = [
   // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
   CodeModeSnapshotFile.node,
   Global.node,
+  // The catalog's kill switch, which flag reporting reads without booting the catalog and its network refresh.
+  ModelsDevKill.node,
   FSUtil.node,
   Database.node,
   KV.node,

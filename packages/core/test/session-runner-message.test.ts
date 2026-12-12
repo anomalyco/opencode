@@ -6,7 +6,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { Credential } from "@opencode/schema/credential"
 import { AgentAttachment, Base64, FileAttachment, SkillAttachment } from "@opencode/schema/prompt"
 import { Skill } from "@opencode/schema/skill"
-import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
+import { HOSTED_JSON_RESULT_KEY, toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { Agent } from "@opencode/core/agent"
 import { Shell } from "@opencode/schema/shell"
 import { Location } from "@opencode/schema/location"
@@ -1795,6 +1795,114 @@ Earlier work
         type: "text",
         text: "Checking.",
         native: { provider: { phase: "commentary" } },
+      },
+    ])
+  })
+
+  test("restores hosted JSON tool results and strips the internal replay marker", () => {
+    const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+    const messages = toLLMMessages(
+      [
+        SessionMessage.Assistant.make({
+          id: id("assistant-hosted-json"),
+          type: "assistant",
+          agent: build,
+          model,
+          content: [
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "ws_1",
+              name: "web_search",
+              executed: true,
+              native: { itemId: "ws_1", [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: item.action,
+                content: [{ type: "text", text: JSON.stringify(item) }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "bare_json",
+              name: "clock",
+              executed: true,
+              native: { [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: '"2026-12-12T00:00:00Z"' }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+            SessionMessage.AssistantTool.make({
+              type: "tool",
+              id: "invalid_json",
+              name: "clock",
+              executed: true,
+              native: { itemId: "bad_1", [HOSTED_JSON_RESULT_KEY]: true },
+              state: SessionMessage.ToolStateCompleted.make({
+                status: "completed",
+                input: {},
+                content: [{ type: "text", text: "not-json" }],
+              }),
+              time: { created, completed: created, ran: created },
+            }),
+          ],
+          finish: "stop",
+          time: { created, completed: created },
+        }),
+      ],
+      model,
+    )
+
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.content).toEqual([
+      {
+        type: "tool-call",
+        id: "ws_1",
+        name: "web_search",
+        input: item.action,
+        providerExecuted: true,
+        native: { provider: { itemId: "ws_1" } },
+      },
+      {
+        type: "tool-result",
+        id: "ws_1",
+        name: "web_search",
+        result: { type: "json", value: item },
+        providerExecuted: true,
+        native: { provider: { itemId: "ws_1" } },
+      },
+      {
+        type: "tool-call",
+        id: "bare_json",
+        name: "clock",
+        input: {},
+        providerExecuted: true,
+      },
+      {
+        type: "tool-result",
+        id: "bare_json",
+        name: "clock",
+        result: { type: "json", value: "2026-12-12T00:00:00Z" },
+        providerExecuted: true,
+      },
+      {
+        type: "tool-call",
+        id: "invalid_json",
+        name: "clock",
+        input: {},
+        providerExecuted: true,
+        native: { provider: { itemId: "bad_1" } },
+      },
+      {
+        type: "tool-result",
+        id: "invalid_json",
+        name: "clock",
+        result: { type: "text", value: "not-json" },
+        providerExecuted: true,
+        native: { provider: { itemId: "bad_1" } },
       },
     ])
   })

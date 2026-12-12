@@ -8,10 +8,12 @@ import { Menu } from "@opencode/ui/menu"
 import { showToast } from "@/shell/notifications/toast"
 import { popularProviders, useProviders } from "@/providers/catalog/providers"
 import { useIntegrations } from "@/providers/catalog/integrations"
+import { listedUnder } from "@/providers/catalog/order"
 import { createEffect, createMemo, createSignal, on, untrack, type Component, For, type JSX, Show } from "solid-js"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
+import { useGoOnboardingEnabled } from "@/onboarding/arm"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
@@ -58,6 +60,7 @@ export const SettingsProviders: Component<{
   const integrations = useIntegrations(() => props.directory)
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
+  const goOnboarding = useGoOnboardingEnabled(() => props.directory)
 
   const [pageState, setPageState] = createSignal(createSettingsProvidersState<ProviderItem>())
   const accountView = createMemo(() => providerAccountView(pageState()))
@@ -179,6 +182,17 @@ export const SettingsProviders: Component<{
   // Console workspace providers from the catalog can't flash rows behind the dialog.
   const connect = (provider?: string) => dispatch({ type: "dialog.opened", provider, catalog: untrack(available) })
 
+  const goConnected = () =>
+    integrations
+      .list()
+      .some((entry) => entry.id === "opencode-go" && entry.connections.some((item) => item.type === "credential"))
+
+  // With Go onboarding, Go's row opens the Go dialog until Go is connected.
+  const connectPopular = (provider: string) => {
+    if (provider !== "opencode-go" || !goOnboarding() || goConnected()) return connect(provider)
+    void import("@/onboarding/go-dialog").then((x) => x.openGoOnboarding(dialog, { directory: props.directory }))
+  }
+
   const liveAvailable = createMemo(() => {
     const connected = providers.connected()
 
@@ -221,13 +235,13 @@ export const SettingsProviders: Component<{
     // key, including one imported from a v1 auth.json, makes Zen "connected" without any account, so
     // the Popular list keeps the sign-in row until the active credential is an OAuth grant. Until the
     // integration list arrives the row is still the models.dev Zen provider, so dedupe it as before.
-    // OpenCode Go connects through OpenCode, so it's only listed for people who already saved a Go key.
+    // OpenCode Go connects through OpenCode, so without Go onboarding it's only listed for people who already saved
+    // a Go key.
     const account = integrations.list().find((entry) => entry.id === CONSOLE_INTEGRATION)
-    const go = integrations.list().find((entry) => entry.id === "opencode-go")
 
     const items = providers
       .popular()
-      .filter((p) => p.id !== "opencode-go" || !!go?.connections.some((connection) => connection.type === "credential"))
+      .filter((p) => p.id !== "opencode-go" || goOnboarding() || goConnected())
       .filter((p) => {
         if (p.id !== CONSOLE_INTEGRATION || !account) return !connectedIDs.has(p.id)
 
@@ -236,8 +250,10 @@ export const SettingsProviders: Component<{
       .slice()
 
     items.sort((a, b) => popularProviders.indexOf(a.id) - popularProviders.indexOf(b.id))
+    const ids = new Set(items.map((p) => p.id))
 
-    return items
+    // Claude Agent connects from Anthropic's row while both are still to connect.
+    return items.filter((p) => !ids.has(listedUnder.get(p.id) ?? ""))
   })
 
   // Connection state comes from the integration list like the TUI: credential
@@ -288,7 +304,10 @@ export const SettingsProviders: Component<{
 
   const canManageAccounts = (item: ProviderItem) => providerAccounts(integration(item)).length > 0
 
-  const note = (id: string) => PROVIDER_NOTES.find((item) => item.match(id))?.key
+  const note = (id: string) =>
+    id === "opencode-go" && goOnboarding()
+      ? "dialog.provider.opencodeGo.taglinePrice"
+      : PROVIDER_NOTES.find((item) => item.match(id))?.key
 
   const disconnect = (item: ProviderItem, name: string) => {
     // Signing out of the Console removes every provider its sign-in brought.
@@ -538,9 +557,11 @@ export const SettingsProviders: Component<{
                           <Show
                             when={canDisconnect(item)}
                             fallback={
-                              <span class="settings-provider-env-hint">
-                                {language.t("settings.providers.connected.environmentDescription")}
-                              </span>
+                              <Show when={source(item) === "env"}>
+                                <span class="settings-provider-env-hint">
+                                  {language.t("settings.providers.connected.environmentDescription")}
+                                </span>
+                              </Show>
                             }
                           >
                             <Button size="normal" variant="ghost-muted" onClick={() => disconnect(item, item.name)}>
@@ -593,7 +614,7 @@ export const SettingsProviders: Component<{
                       </Show>
                     </div>
                   </div>
-                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connect(item.id)}>
+                  <Button size="normal" variant="neutral" icon="plus" onClick={() => connectPopular(item.id)}>
                     {language.t("common.connect")}
                   </Button>
                 </div>

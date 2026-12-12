@@ -211,6 +211,8 @@ pub mod prepare;
     feature = "zai-coding-plan"
 ))]
 pub(crate) mod regional_shared;
+#[cfg(any(proto_open_responses, feature = "openai-responses"))]
+mod responses_reasoning;
 #[cfg(feature = "video")]
 pub mod seedance_video;
 pub mod shared;

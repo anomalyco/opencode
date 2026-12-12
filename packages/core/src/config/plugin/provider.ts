@@ -107,13 +107,19 @@ export const Plugin = define({
     yield* ctx.model.transform((models) => {
       const configuredDefault = sources.defaultModel
       if (configuredDefault !== undefined) models.default.set(configuredDefault.providerID, configuredDefault.model)
+      // The provider transform already seeded each alias from its base, so only start again from the base when an
+      // earlier transform removed the model, or when a later document resets a model an earlier one configured.
+      // Otherwise edits from external model transforms would be lost.
+      const configured = new Set<string>()
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const source = definition.models.get(id)
           const existing = models.get(providerID, id)
           const hadVariants = (existing?.variants.length ?? 0) > 0
-          const inherit = source?.inherit || !existing
+          const key = JSON.stringify([providerID, id])
+          const inherit = !existing || (source?.inherit === true && configured.has(key))
+          configured.add(key)
           overlay(
             models,
             models.provider.get(providerID)?.provider.package,

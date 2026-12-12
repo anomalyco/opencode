@@ -32,6 +32,7 @@ import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 // A Code Mode command's timeout stops it: there it never moves to the background.
 export const CODEMODE_TIMEOUT_MS = 10 * 60 * 1_000
 export const CODEMODE_MAX_TIMEOUT_MS = 2 * 60 * 60 * 1_000
@@ -40,6 +41,18 @@ const INTERRUPT_WAIT = "500 millis"
 
 const BACKGROUND_INSTRUCTION =
   "You will be notified automatically when the command finishes. The notification will include the command's output. Unless the user explicitly asks otherwise, DO NOT poll for completion, even if you need the final result to continue. Repeatedly sleeping and reading or searching the output file is polling, not useful work. You may read the current output if it lets you do useful work now, but do not repeatedly check it while waiting for the command to finish. Keep working on anything that does not depend on the result. If you have nothing else to do, end your response; you will be resumed automatically when the command finishes."
+
+/** What a backgrounded command's result tells the model, once `wait` can block on it. */
+export const backgroundInstruction = (wait: boolean) =>
+  wait
+    ? "You will be notified when the command finishes, with its output. Keep working on anything that doesn't depend on it, and call `wait` when you have nothing else to do. Don't poll, sleep, or re-read its output while waiting."
+    : BACKGROUND_INSTRUCTION
+
+/** The `background` input's description, which points at `wait` once it is offered. */
+export const backgroundParameter = (wait: boolean) =>
+  wait
+    ? "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes; call `wait` if you need the result before continuing. Don't poll for completion."
+    : "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion."
 const OS =
   process.platform === "darwin"
     ? "macOS"
@@ -70,20 +83,20 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false) 
     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
   ].join(" ")
 
-export const Input = Schema.Struct({
-  command: Schema.String.annotate({ description: "Shell command string to execute" }),
-  workdir: Schema.optionalKey(Schema.String).annotate({
-    description:
-      "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
-  }),
-  timeout: Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}). When it expires, a foreground command moves to the background and a background command is stopped.`,
-  }),
-  background: Schema.optionalKey(Schema.Boolean).annotate({
-    description:
-      "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
-  }),
-})
+const input = (wait: boolean) =>
+  Schema.Struct({
+    command: Schema.String.annotate({ description: "Shell command string to execute" }),
+    workdir: Schema.optionalKey(Schema.String).annotate({
+      description:
+        "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
+    }),
+    timeout: Schema.optionalKey(NonNegativeInt).annotate({
+      description: `Optional timeout in milliseconds. The foreground wait defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). After that, the command moves to the background and you will be notified when it finishes. With background: true, an explicit timeout stops the command.`,
+    }),
+    background: Schema.optionalKey(Schema.Boolean).annotate({ description: backgroundParameter(wait) }),
+  })
+
+export const Input = input(false)
 
 const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
 
@@ -152,18 +165,18 @@ type Output = ReturnType<typeof ShellResult.output> & {
   pid?: number
 }
 
-const resultMessages = (output: Output, timeout?: number) => {
-  const notice = output.status === "running" ? BACKGROUND_INSTRUCTION : ShellResult.notice(output, timeout)
+const resultMessages = (output: Output, wait: boolean, timeout?: number) => {
+  const notice = output.status === "running" ? backgroundInstruction(wait) : ShellResult.notice(output, timeout)
   return [output.output || ShellResult.noOutput(output.exit), ...(notice ? [notice] : [])]
 }
 
-const toolResult = (output: Output, timeout?: number) => {
+const toolResult = (output: Output, wait: boolean, timeout?: number) => {
   return {
     output: {
       ...Struct.omit(output, ["exit", "status", "timeout"]),
       exitCode: output.exit ?? null,
     },
-    content: resultMessages(output, timeout).map((text) => ({
+    content: resultMessages(output, wait, timeout).map((text) => ({
       type: "text" as const,
       text,
     })),
@@ -236,10 +249,12 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
+  // Teardown or `wait` already returning this result inline skips the notice.
   if (
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
-    (input.isClosed !== undefined && (yield* input.isClosed()))
+    (input.isClosed !== undefined && (yield* input.isClosed())) ||
+    !(yield* jobs.deliver(input.id))
   ) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
@@ -313,7 +328,7 @@ const startJob = Effect.fnUntraced(function* (
     background: input.background,
     run: finished(shell, info).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
-      Effect.map((output) => resultMessages(output, input.timeout?.()).join("\n\n")),
+      Effect.map((output) => resultMessages(output, false, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
       // command over: then it keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
@@ -329,7 +344,7 @@ const startJob = Effect.fnUntraced(function* (
 })
 
 /** The tool result of a call whose command moved to the background. */
-export const backgroundToolResult = (info: ShellSchema.Info) => {
+export const backgroundToolResult = (info: ShellSchema.Info, wait: boolean) => {
   // Narrowed to what a backgrounded command reports, so it can be published as is.
   const metadata = {
     shellID: info.id,
@@ -338,7 +353,7 @@ export const backgroundToolResult = (info: ShellSchema.Info) => {
     ...(info.pid === undefined ? {} : { pid: info.pid }),
   }
   return {
-    content: [backgroundText(info), BACKGROUND_INSTRUCTION].map((text) => ({
+    content: [backgroundText(info), backgroundInstruction(wait)].map((text) => ({
       type: "text" as const,
       text,
     })),
@@ -542,7 +557,7 @@ export const Plugin = {
         ? Math.min(requested || CODEMODE_TIMEOUT_MS, CODEMODE_MAX_TIMEOUT_MS)
         : stops
           ? (requested ?? 0)
-          : requested || DEFAULT_TIMEOUT_MS
+          : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
       const finalTimeout = { value: timeout }
       // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
       // and fails the call, and the command gets no job the session could move to the background or be told about.
@@ -704,7 +719,7 @@ export const Plugin = {
               context.codemode === true && flags.current().codemode_shell_timeout.enabled,
             ),
           })
-        return toolResult(output, timeout.value)
+        return toolResult(output, flags.current().full_codemode.enabled, timeout.value)
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -865,7 +880,7 @@ export const Plugin = {
               }
             : { codemode: false },
           description: description(shellName),
-          input: Input,
+          input: input(flags.current().full_codemode.enabled),
           output: StructuredOutput,
           execute,
         })

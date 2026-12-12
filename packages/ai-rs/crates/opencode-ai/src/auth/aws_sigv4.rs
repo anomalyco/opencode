@@ -176,7 +176,8 @@ pub fn bedrock_auth(
 ) -> AuthSource {
     AuthSource::custom(move |request, override_key| {
         if let Some(token) = resolve_bearer_token(api_key.as_ref(), override_key, mode) {
-            request.set_header("authorization", format!("Bearer {}", token.expose()));
+            let raw = crate::provider::validate_explicit_key("amazon-bedrock", &token)?;
+            request.set_header("authorization", format!("Bearer {raw}"));
             return Ok(());
         }
         if mode == AwsAuthMode::Bearer {

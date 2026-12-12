@@ -285,6 +285,13 @@ describe("ai.video.status / result / cancel / OpenRouter", () => {
     )
   }
 
+  it.effect("keeps the job ID when start returns an unknown status", () =>
+    Effect.gen(function* () {
+      const job = yield* ai.video.start({ model, prompt: "p" })
+      expect(job).toEqual({ id: "job-1" })
+    }).pipe(Effect.provide(layer((input) => Effect.succeed(json(input, { id: "job-1", status: "queued" }))))),
+  )
+
   it.effect("fails cancel as unsupported without a request, since OpenRouter has no cancel endpoint", () =>
     Effect.gen(function* () {
       const error = yield* ai.video.cancel(model, id).pipe(Effect.flip)

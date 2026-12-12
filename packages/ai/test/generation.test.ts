@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Fiber, Ref, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Ref, Stream } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { AIError } from "../src/effect.js"
 import { polling, resultEvents, wait, type Route, type Status } from "../src/generation.js"
@@ -159,6 +159,133 @@ describe("generation polling", () => {
         { type: "generation-progress", id: "gen_1", progress: 2 / 3 },
         "done",
       ])
+    }),
+  )
+
+  it.effect("cancels the upstream job when wait is interrupted during polling", () =>
+    Effect.gen(function* () {
+      const polled = yield* Deferred.make<void>()
+      const cancelled = yield* Ref.make(0)
+      const route: Route<string> = {
+        status: Deferred.succeed(polled, undefined).pipe(Effect.as({ status: "running" as const })),
+        result: Effect.succeed("unused"),
+        cancel: Ref.update(cancelled, (n) => n + 1),
+      }
+      const fiber = yield* Effect.forkChild(
+        wait({ id: "gen_1", status: running, route }, yield* polling({ poll: { interval: "10 seconds" } })),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(polled)
+      yield* Fiber.interrupt(fiber)
+
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true)
+      expect(yield* Ref.get(cancelled)).toBe(1)
+    }),
+  )
+
+  it.effect("does not mask interruption when cancel fails and bounds a hung cancel", () =>
+    Effect.gen(function* () {
+      const polledFail = yield* Deferred.make<void>()
+      const failRoute: Route<string> = {
+        status: Deferred.succeed(polledFail, undefined).pipe(Effect.as({ status: "running" as const })),
+        result: Effect.succeed("unused"),
+        cancel: Effect.fail(new AIError({ reason: new AIError.Provider({ problem: "internal", message: "boom" }) })),
+      }
+      const failing = yield* Effect.forkChild(
+        wait({ id: "gen_fail", status: running, route: failRoute }, yield* polling({ poll: { interval: "10 seconds" } })),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(polledFail)
+      yield* Fiber.interrupt(failing)
+      expect(Exit.hasInterrupts(yield* Fiber.await(failing))).toBe(true)
+
+      const polledHang = yield* Deferred.make<void>()
+      const cancelStarted = yield* Deferred.make<void>()
+      const hangRoute: Route<string> = {
+        status: Deferred.succeed(polledHang, undefined).pipe(Effect.as({ status: "running" as const })),
+        result: Effect.succeed("unused"),
+        cancel: Deferred.succeed(cancelStarted, undefined).pipe(Effect.andThen(Effect.never)),
+      }
+      const hanging = yield* Effect.forkChild(
+        wait({ id: "gen_hang", status: running, route: hangRoute }, yield* polling({ poll: { interval: "10 seconds" } })),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(polledHang)
+      const interrupting = yield* Effect.forkChild(Fiber.interrupt(hanging), { startImmediately: true })
+      yield* Deferred.await(cancelStarted)
+      yield* TestClock.adjust("5 seconds")
+      yield* Fiber.join(interrupting)
+      expect(Exit.hasInterrupts(yield* Fiber.await(hanging))).toBe(true)
+    }),
+  )
+
+  it.effect("does not cancel when wait completes normally or is interrupted after reaching a terminal status", () =>
+    Effect.gen(function* () {
+      const cancelled = yield* Ref.make(0)
+      const resultStarted = yield* Deferred.make<void>()
+      const route: Route<string> = {
+        status: Effect.succeed({ status: "completed" as const }),
+        result: Deferred.succeed(resultStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        cancel: Ref.update(cancelled, (n) => n + 1),
+      }
+      const fiber = yield* Effect.forkChild(
+        wait({ id: "gen_done", status: running, route }, yield* polling({ poll: { interval: "1 second" } })),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(resultStarted)
+      yield* Fiber.interrupt(fiber)
+      expect(yield* Ref.get(cancelled)).toBe(0)
+    }),
+  )
+
+  it.effect("cancels the upstream job when resultEvents is interrupted or closed early while running", () =>
+    Effect.gen(function* () {
+      const cancelled = yield* Ref.make(0)
+      const route: Route<string> = {
+        status: Effect.succeed({ status: "running" as const, progress: 0.25 }),
+        result: Effect.succeed("unused"),
+        cancel: Ref.update(cancelled, (n) => n + 1),
+      }
+      const collected = yield* resultEvents(
+        { id: "gen_stream", status: running, route },
+        (result) => [result],
+        yield* polling({ poll: { interval: "10 seconds" } }),
+      ).pipe(Stream.take(1), Stream.runCollect)
+      expect(Array.from(collected)).toEqual([{ type: "generation-progress", id: "gen_stream", progress: 0.25 }])
+      expect(yield* Ref.get(cancelled)).toBe(1)
+
+      // Fiber interruption mid-poll cancels too.
+      const polled = yield* Deferred.make<void>()
+      const interruptRoute: Route<string> = {
+        status: Deferred.succeed(polled, undefined).pipe(Effect.as({ status: "running" as const })),
+        result: Effect.succeed("unused"),
+        cancel: Ref.update(cancelled, (n) => n + 1),
+      }
+      const fiber = yield* Effect.forkChild(
+        resultEvents(
+          { id: "gen_stream_int", status: running, route: interruptRoute },
+          (result) => [result],
+          yield* polling({ poll: { interval: "10 seconds" } }),
+        ).pipe(Stream.runCollect),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(polled)
+      yield* Fiber.interrupt(fiber)
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true)
+      expect(yield* Ref.get(cancelled)).toBe(2)
+
+      // A poll timeout fails without sending a spurious cancel.
+      const timeoutFiber = yield* Effect.forkChild(
+        resultEvents(
+          { id: "gen_stream_to", status: running, route },
+          (result) => [result],
+          yield* polling({ poll: { interval: "10 seconds", timeout: "5 seconds" } }),
+        ).pipe(Stream.runCollect, Effect.flip),
+        { startImmediately: true },
+      )
+      yield* TestClock.adjust("5 seconds")
+      expect((yield* Fiber.join(timeoutFiber)).reason._tag).toBe("Timeout")
+      expect(yield* Ref.get(cancelled)).toBe(2)
     }),
   )
 })

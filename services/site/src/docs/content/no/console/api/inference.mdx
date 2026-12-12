@@ -3,8 +3,10 @@ title: "Inferens-API"
 description: "Kall OpenAI-, Anthropic- og Gemini-kompatible modeller gjennom Console-inferens med én autentiseringsheader."
 ---
 
-Console tilbyr API-er som er kompatible med OpenAI, Anthropic og Gemini, på `https://opencode.ai/inference`. Send en
-JSON-`POST`-forespørsel til endepunktet som samsvarer med modellens API-familie.
+Console-inferens tilbyr API-er som er kompatible med OpenAI, Anthropic og Gemini, på `https://opencode.ai/inference`.
+For tekstmodeller sender du en JSON-`POST`-forespørsel til endepunktet som samsvarer med modellens API-familie, eller
+bruker [AI SDK](/console/api/ai-sdk)-leverandøren. Bruk [Responses WebSocket](/console/api/responses-websocket) for en
+vedvarende tilkobling, samt [Bilder](/console/api/images) og [Videoer](/console/api/videos) for medier.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -28,18 +30,21 @@ Authorization: Bearer <token>
 
 ## Endepunkter
 
-| API                     | Sti                                                       |
-| ----------------------- | --------------------------------------------------------- |
-| OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
-| OpenAI Responses        | `/inference/openai/v1/responses`                          |
-| Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
-| Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
-| System One (beslutninger) | `/inference/systemone/v1/systemone`                     |
-| OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
-| OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| API                            | Endepunkter                                                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI Chat Completions        | `/inference/openai/v1/chat/completions`                                                                                        |
+| OpenAI Responses               | `/inference/openai/v1/responses`                                                                                               |
+| Responses WebSocket            | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| Anthropic Messages             | `/inference/anthropic/v1/messages`                                                                                             |
+| Gemini                         | `/inference/google/v1beta/models/<model>:generateContent`                                                                      |
+| System One (beslutninger)      | `/inference/systemone/v1/systemone`                                                                                            |
+| OpenAI Decisions               | `/inference/openai/v1/decisions`                                                                                               |
+| OpenAI Embeddings              | `/inference/openai/v1/embeddings`                                                                                              |
+| [Bilder](/console/api/images)  | Leverandørspesifikke native API-er                                                                                             |
+| [Videoer](/console/api/videos) | Leverandørspesifikke native API-er                                                                                             |
 
-Hver modell er tilgjengelig via én API-familie. Se tabellen over [modellendepunkter](/console/models#endpoints), eller hent den oppdaterte
-listen:
+Hver tekstmodell tilbys gjennom én API-familie. Bilder og videoer bruker leverandørenes native API-er. Se tabellen over
+[modellendepunkter](/console/models#endpoints), eller hent den oppdaterte listen:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -75,6 +80,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Bruk [Responses WebSocket](/console/api/responses-websocket) for å holde én tilkobling åpen på tvers av turer.
 
 ### Anthropic Messages
 
@@ -141,6 +148,9 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 Decision- og embedding-modellene som inngår i [Go](/console/go#endpoints), er tilgjengelige på de samme stiene under
 `/inference/go`.
 
+Skal du sende mange Messages-, Chat Completions-, Responses-, Embeddings- eller bildegenereringsforespørsler med rabatt
+og lese resultatene senere, bruker du [Batch-API](/console/api/batches).
+
 ## Kostnad
 
 Hvert svar oppgir hva forespørselen kostet deg, sammen med brukstallene API-et allerede returnerer: i `usage` for OpenAI og
@@ -161,15 +171,15 @@ delen med brukstall for Chat Completions med `stream_options.include_usage`, `re
 }
 ```
 
-| Felt                      | Betydning                                                                                                                    |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Felt                      | Betydning                                                                                                                                                                                                                                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cost`                    | Amerikanske dollar belastet saldoen din. `0` for gratis modeller og for [Go](/console/go)-bruk innenfor grensene. Med din egen leverandørnøkkel, et anslag på det leverandøren din belaster, med mindre den rapporterer sitt eget; utelatt når modellen ikke har noen pris. |
-| `opencode.billing_source` | `free`, `balance`, `go`, `go-plus` eller `byok` (din egen leverandørnøkkel).                                                 |
-| `opencode.list_cost`      | Amerikanske dollar til modellens pris, inkludert rushtid og lang kontekst-prising.                                           |
-| `opencode.estimated`      | `true` når `cost` er et anslag til modellens pris i stedet for et beløp OpenCode belastet. Sett bare med din egen leverandørnøkkel. |
-| `opencode.allowance`      | Bare Go: hvor mye forespørselen talte mot [bruksgrensene](/console/go#usage-limits) dine, i dollar av planens månedlige grense. |
-| `opencode.tokens`         | Tokens du ble belastet for. `input` utelater bufferlesinger og -skrivinger; `output` inkluderer `reasoning`.                |
+| `opencode.billing_source` | `free`, `balance`, `go`, `go-plus` eller `byok` (din egen leverandørnøkkel).                                                                                                                                                                                                |
+| `opencode.list_cost`      | Amerikanske dollar til modellens pris, inkludert rushtid og lang kontekst-prising.                                                                                                                                                                                          |
+| `opencode.estimated`      | `true` når `cost` er et anslag til modellens pris i stedet for et beløp OpenCode belastet. Sett bare med din egen leverandørnøkkel.                                                                                                                                         |
+| `opencode.allowance`      | Bare Go: hvor mye forespørselen talte mot [bruksgrensene](/console/go#usage-limits) dine, i dollar av planens månedlige grense.                                                                                                                                             |
+| `opencode.tokens`         | Tokens du ble belastet for. `input` utelater bufferlesinger og -skrivinger; `output` inkluderer `reasoning`.                                                                                                                                                                |
 
-Bildegenerering returnerer de samme feltene i svaret. Ved strømming følger feltene med hvert ferdige bilde og viser kostnaden så langt.
+[Bilde-API](/console/api/images) returnerer de samme feltene i svaret. Ved strømming følger feltene med hvert ferdige bilde og viser kostnaden så langt.
 Kostnaden er kjent når hele svaret er sendt, før saldoen eller Go-bruken oppdateres. Hvis saldoen blir tom eller du når en Go-grense
 under en forespørsel, kan du belastes mindre enn rapportert, aldri mer.

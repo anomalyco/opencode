@@ -228,7 +228,7 @@ const lowerUser = Effect.fnUntraced(function* (message: UserMessage) {
 const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string): MistralAssistantToolCall => ({
   id: normalizeID(part.id),
   type: "function",
-  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input) },
+  function: { name: part.name, arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input) },
 })
 
 const lowerAssistant = Effect.fnUntraced(function* (

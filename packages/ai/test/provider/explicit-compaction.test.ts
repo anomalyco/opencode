@@ -25,6 +25,100 @@ const retained = {
 const output = [retained, checkpoint]
 
 testEffect(
+  dynamicResponse(({ text, respond }) =>
+    Effect.sync(() => {
+      const sent = JSON.parse(text)
+      if (sent.reasoning?.experimental?.persistent) {
+        expect(sent.reasoning).toEqual({
+          summary: "auto",
+          experimental: { persistent: { deadline: "24h" } },
+        })
+        expect(sent.tools).toEqual([{ type: "clock" }])
+        expect(sent.input.map((item: { type?: string }) => item.type)).toEqual([
+          "message",
+          "reasoning_deadline",
+          "current_time_reminder",
+          "message",
+        ])
+      } else {
+        expect(sent.reasoning).toEqual({ effort: "high", summary: "auto" })
+        expect(sent.tools).toBeUndefined()
+        expect(sent.input.map((item: { type?: string }) => item.type)).toEqual(["message", "message"])
+      }
+      return respond(JSON.stringify({ object: "response.compaction", output }))
+    }),
+  ),
+).effect("forwards persistent reasoning and clock to /responses/compact and drops timing items when off", () =>
+  Effect.gen(function* () {
+    const model = OpenAI.openai({ apiKey: "test" }).model("gpt-4.1-mini")
+    const timing = [
+      { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+      { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-11T23:46:18.10Z" },
+    ]
+    const history = [
+      Message.user("Plan the season."),
+      Message.assistant([
+        {
+          type: "tool-call",
+          id: "rd_1",
+          name: "reasoning_deadline",
+          input: { deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        },
+        {
+          type: "tool-result",
+          id: "rd_1",
+          name: "reasoning_deadline",
+          result: { type: "json", value: timing[0] },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        },
+        {
+          type: "tool-call",
+          id: "ctr_1",
+          name: "current_time_reminder",
+          input: { current_time: "2026-12-11T23:46:18.10Z" },
+          providerExecuted: true,
+          native: { openai: { itemId: "ctr_1" } },
+        },
+        {
+          type: "tool-result",
+          id: "ctr_1",
+          name: "current_time_reminder",
+          result: { type: "json", value: timing[1] },
+          providerExecuted: true,
+          native: { openai: { itemId: "ctr_1" } },
+        },
+        { type: "text", text: "Working on it." },
+      ]),
+    ]
+
+    const on = yield* ai.compact(
+      ai.request({
+        model,
+        messages: history,
+        native: {
+          reasoningEffort: "high",
+          reasoningSummary: "auto",
+          experimental: { persistentReasoning: { deadline: "24h" } },
+        },
+      }),
+    )
+    expect(on.replacement).toHaveLength(2)
+
+    const off = yield* ai.compact(
+      ai.request({
+        model,
+        messages: history,
+        native: { reasoningEffort: "high", reasoningSummary: "auto" },
+      }),
+    )
+    expect(off.replacement).toHaveLength(2)
+  }),
+)
+
+testEffect(
   dynamicResponse(({ request, text, respond }) =>
     Effect.sync(() => {
       expect(request.headers["x-deployment"]).toBe("fixture")

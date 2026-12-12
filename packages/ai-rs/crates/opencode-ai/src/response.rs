@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use crate::schema::events::{StreamEvent, TextResponse, ToolInputErrorEvent, Usage};
 use crate::schema::finish::{FinishDetails, PartialResponse};
-use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, MediaPart, ReasoningPart, TextPart, ToolCallPart,
     ToolResultPart,
@@ -89,7 +88,6 @@ impl ResponseFold {
                     }));
             }
             StreamEvent::Media(ev) => {
-                let MediaAsset { .. } = &ev.media;
                 self.content.push(AssistantContentPart::Media(MediaPart {
                     media: ev.media,
                     filename: None,
@@ -176,7 +174,6 @@ impl ResponseFold {
                     }));
             }
             StreamEvent::Media(ev) => {
-                let MediaAsset { .. } = &ev.media;
                 self.content.push(AssistantContentPart::Media(MediaPart {
                     media: ev.media.clone(),
                     filename: None,
@@ -225,12 +222,6 @@ impl ResponseFold {
             finish,
         });
         (response, invalid)
-    }
-
-    /// Borrow accumulated malformed tool-input events from this step.
-    #[allow(dead_code)]
-    pub fn invalid_inputs(&self) -> &[ToolInputErrorEvent] {
-        &self.invalid_inputs
     }
 
     /// Snapshot the assistant message accumulated so far.

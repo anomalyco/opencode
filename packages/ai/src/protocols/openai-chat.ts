@@ -706,11 +706,9 @@ const hasToolHistory = (messages: ReadonlyArray<LLMRequest["messages"][number]>)
   return false
 }
 
-// Derive `max_tokens` vs `max_completion_tokens` from provider/baseURL when
-// explicit `compatibility.maxTokensField` is not set. Aligned with
-// models.dev provider naming: DeepSeek, Moonshot AI, Together AI, ZAI
-// (Zhipu + Coding Plan variants), Nvidia, Cerebras, Chutes, etc. still
-// require `max_tokens`.
+// Fallback `max_tokens` vs `max_completion_tokens` from provider/baseURL when
+// explicit `compatibility.maxTokensField` is not set (for custom or compatible
+// routes; built-in providers set `compatibility.maxTokensField` directly).
 const detectMaxTokensField = (
   provider: string,
   baseURL: string | undefined,
@@ -1321,8 +1319,8 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
 /**
  * The OpenAI Chat protocol — request body construction and the
  * streaming-event state machine. Reused by every route that speaks OpenAI Chat
- * over HTTP+SSE: native OpenAI, DeepSeek, TogetherAI, Cerebras, Baseten,
- * Fireworks, DeepInfra, and (once added) Azure OpenAI Chat.
+ * over HTTP+SSE: OpenAI, Azure, DeepSeek, TogetherAI, Cerebras, Baseten,
+ * Fireworks, DeepInfra, and compatible hosts.
  */
 export const protocol = Protocol.make({
   id: ADAPTER,

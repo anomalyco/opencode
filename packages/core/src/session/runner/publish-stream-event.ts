@@ -18,6 +18,7 @@ import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
+import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
@@ -90,6 +91,7 @@ type NonEmptyContent = readonly [Tool.Content, ...Tool.Content[]]
 
 const hostedContent = (result: ToolResultValue): NonEmptyContent => {
   if (result.type === "content" && isReadonlyArrayNonEmpty(result.value)) return result.value
+  if (result.type === "json") return [{ type: "text", text: JSON.stringify(result.value) ?? "null" }]
   return [{ type: "text", text: stringify(result.value) }]
 }
 
@@ -556,13 +558,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           })
           return
         }
+        const providerNative = native(event.native)
         yield* bus.publish(SessionEvent.Tool.Success, {
           sessionID: input.sessionID,
           assistantMessageID,
           id: event.id,
           content: hostedContent(event.result),
           executed,
-          native: native(event.native),
+          native:
+            executed && event.result.type === "json"
+              ? { ...providerNative, [HOSTED_JSON_RESULT_KEY]: true }
+              : providerNative,
         })
         return
       }

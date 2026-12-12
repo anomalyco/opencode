@@ -22,26 +22,6 @@ use crate::transport::ExecutedResponse;
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.moonshot.ai/v1";
 pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.moonshot.ai/anthropic/v1";
 
-const CHAT_NATIVE_KEYS: &[&str] = &[
-    // Inherited OpenAI Chat keys
-    "store",
-    "reasoningEffort",
-    "reasoningSummary",
-    "textVerbosity",
-    "serviceTier",
-    "parallelToolCalls",
-    "metadata",
-    "safetyIdentifier",
-    "include",
-    "previousResponseId",
-    "promptCacheRetention",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Moonshot Chat keys
-    "thinking",
-];
-
 enum KeepOption<'a> {
     Unset,
     Null,
@@ -91,10 +71,6 @@ impl LanguageProtocol for MoonshotChatProtocol {
 
     fn path(&self) -> &'static str {
         "/chat/completions"
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        CHAT_NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

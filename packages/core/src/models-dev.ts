@@ -10,6 +10,7 @@ import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "./bus.js"
+import { ModelsDevKill } from "./models-dev/kill.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
@@ -415,14 +416,15 @@ function route(
     if (!protocol || !api) return undefined
     return { protocol, ...(api.base_url ? { baseURL: api.base_url } : {}) }
   }
-  // A transcription model names the transcription protocol of its `transcriptions` API
-  // (`protocols/openai-transcription`), which isn't a provider package: it's kept for the model's caller to load.
+  // A transcription model runs through its `transcriptions` API's entrypoint (`providers/<P>/transcriptions`), and is
+  // skipped when this build can't load one.
   if (model.type === "transcription") {
-    const api = apis.find(([protocol, entry]) => protocol === "transcriptions" && entry.sdk?.opencodeai)?.[1]
-    if (!api?.sdk?.opencodeai) return undefined
+    const [, api, opencodeai] =
+      apis.find(([protocol, , opencodeai]) => protocol === "transcriptions" && opencodeai) ?? []
+    if (!api || !opencodeai) return undefined
     return {
       protocol: "transcriptions",
-      package: api.sdk.opencodeai,
+      package: opencodeai,
       ...(api.base_url ? { baseURL: api.base_url } : {}),
     }
   }
@@ -648,7 +650,11 @@ function withPromotions(cases: readonly DateCase[]): DateCase[] {
   })
 }
 
-const nextDay = (day: string) => new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+// models.dev dates are unvalidated strings: one that isn't a day, or whose next day is past the last Date, has none.
+const nextDay = (day: string) => {
+  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 86_400_000)
+  return Number.isNaN(next.getTime()) ? undefined : next.toISOString().slice(0, 10)
+}
 
 // A model's own price for a while ("half price until December"). Its price here stays the base price, as it always
 // has; the promotion says what models.dev charges against it, and until when.
@@ -832,6 +838,8 @@ export interface Interface {
    */
   readonly get: (speeds?: boolean, promotions?: boolean) => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
+  /** The keys models.dev has killed, from the last successful response; empty when nothing is killed. */
+  readonly killed: () => Effect.Effect<ReadonlySet<string>>
 }
 
 export const Options = Schema.Struct({
@@ -993,6 +1001,22 @@ const cacheKey = (source: string) =>
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
 
+/** A successful catalog response: its kill switch, and the body and ETag when it wasn't a 304. */
+interface Fetched {
+  readonly killed: ReadonlySet<string>
+  readonly etag: string | undefined
+  readonly text: string | undefined
+}
+
+/** A response's `x-opencode-killed`: comma-separated keys, absent or empty when nothing is killed. */
+const parseKilled = (value: string | undefined) =>
+  new Set(
+    (value ?? "")
+      .split(",")
+      .map((key) => key.trim())
+      .filter(Boolean),
+  )
+
 const metaEntry = (updatedAt: number, version: string, digest?: string, etag?: string): typeof CacheMeta.Type => ({
   updatedAt,
   version,
@@ -1018,10 +1042,13 @@ export const layer = (options?: Options) =>
 
       const source = options?.url || defaultSource
       const fetch = options?.fetch ?? true
+      const background = fetch && !process.argv.includes("--get-yargs-completions")
+      const scope = yield* Effect.scope
       const useKV = !options?.file
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
       const metaKey = `${key}:meta`
+      const kill = yield* ModelsDevKill.Service
       const ttl = Duration.minutes(5)
       const lock = Semaphore.makeUnsafe(1)
 
@@ -1055,10 +1082,18 @@ export const layer = (options?: Options) =>
 
       const loadFromCache = Effect.fnUntraced(function* () {
         if (!useKV) return
-        const value = yield* kv.get(key)
-        if (value === undefined) return
+        const value = yield* kv.get(key, { onInvalid: null })
         const cached = Schema.decodeUnknownOption(Cache)(value)
-        if (Option.isNone(cached) || cached.value.version !== app.version) {
+        if (Option.isNone(cached)) {
+          const meta = yield* kv.get(metaKey)
+          if (value === undefined && meta === undefined) return
+          yield* evictCache()
+          // Startup refresh may already have trusted this metadata. Repair while serving the bundled snapshot.
+          if (meta !== undefined && background && options?.snapshot !== false)
+            yield* refresh(true).pipe(Effect.forkIn(scope))
+          return
+        }
+        if (cached.value.version !== app.version) {
           yield* evictCache()
           return
         }
@@ -1078,13 +1113,16 @@ export const layer = (options?: Options) =>
             HttpClientRequest.setHeader("User-Agent", userAgent),
             HttpClientRequest.setHeaders(etag ? { "If-None-Match": etag } : {}),
             http.execute,
-            Effect.flatMap((res) =>
-              etag && res.status === 304
-                ? Effect.undefined
-                : HttpClientResponse.filterStatusOk(res).pipe(
-                    Effect.flatMap((ok) => Effect.map(ok.text, (text) => ({ text, etag: ok.headers.etag }))),
-                  ),
-            ),
+            Effect.flatMap((res): Effect.Effect<Fetched, HttpClientError.HttpClientError> => {
+              const killed = parseKilled(res.headers["x-opencode-killed"])
+              // A 304 still carries the header, so a kill reaches clients that are only revalidating.
+              if (etag && res.status === 304) return Effect.succeed({ killed, etag: undefined, text: undefined })
+              return HttpClientResponse.filterStatusOk(res).pipe(
+                Effect.flatMap((ok): Effect.Effect<Fetched, HttpClientError.HttpClientError> =>
+                  Effect.map(ok.text, (text) => ({ killed, etag: ok.headers.etag, text })),
+                ),
+              )
+            }),
             Effect.timeout("10 seconds"),
           )
         return yield* request(catalogPath).pipe(
@@ -1148,7 +1186,8 @@ export const layer = (options?: Options) =>
             const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
-            if (!response) return []
+            yield* kill.set(response.killed)
+            if (response.text === undefined) return []
             const catalog = yield* decodeCatalog(response.text)
             if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
@@ -1163,7 +1202,7 @@ export const layer = (options?: Options) =>
       const get = (speeds = false, promotions = false) =>
         cached.pipe(Effect.map((snapshots) => view(snapshots, speeds, promotions)))
 
-      const refresh = Effect.fn("ModelsDev.refresh")(function* (force = false) {
+      const refresh: Interface["refresh"] = Effect.fn("ModelsDev.refresh")(function* (force = false) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
@@ -1177,15 +1216,16 @@ export const layer = (options?: Options) =>
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
-              const digest = response ? bodyDigest(response.text) : undefined
+              yield* kill.set(response.killed)
+              const digest = response.text === undefined ? undefined : bodyDigest(response.text)
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
-              if (!force && stored && (!response || stored.digest === digest)) {
+              if (!force && stored && (response.text === undefined || stored.digest === digest)) {
                 memory.pending = undefined
                 const entry = metaEntry(
                   yield* Clock.currentTimeMillis,
                   app.version,
                   stored.digest,
-                  response?.etag ?? stored.etag,
+                  response.etag ?? stored.etag,
                 )
                 if (memory.meta) {
                   memory.meta = entry
@@ -1194,7 +1234,7 @@ export const layer = (options?: Options) =>
                 yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
                 return
               }
-              if (!response || !digest) return
+              if (response.text === undefined || !digest) return
               const catalog = yield* decodeCatalog(response.text)
               if (Object.keys(catalog).length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
@@ -1214,10 +1254,9 @@ export const layer = (options?: Options) =>
           )
       })
 
-      if (fetch && !process.argv.includes("--get-yargs-completions"))
-        yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
+      if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
-      return Service.of({ get, refresh })
+      return Service.of({ get, refresh, killed: () => kill.killed() })
     }),
   )
 
@@ -1225,7 +1264,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: layer(options),
-    deps: [FSUtil.node, Bus.node, App.node, KV.node, httpClient],
+    deps: [FSUtil.node, Bus.node, App.node, KV.node, ModelsDevKill.node, httpClient],
   })
 }
 

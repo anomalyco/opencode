@@ -1,7 +1,7 @@
+import { configurationError } from "../provider-error.js"
 import { Effect } from "effect"
 import type { Api } from "../api.js"
 import { Endpoint } from "../route/endpoint.js"
-import { ProviderID, AIError } from "../schema/index.js"
 
 type AccountURL = { readonly accountId?: string; readonly baseURL?: string }
 
@@ -15,10 +15,7 @@ export const workersAIAuthEnvVars = [
   "CLOUDFLARE_API_TOKEN",
 ] as const
 
-const invalid = (provider: string, message: string) =>
-  Effect.fail(
-    new AIError({ reason: new AIError.ProviderConfiguration({ provider: ProviderID.make(provider), message }) }),
-  )
+const invalid = (provider: string, message: string) => Effect.fail(configurationError(provider, message))
 
 /** The account ID, or the error a request gets without one. */
 export const accountId = (input: AccountURL, provider: string, name: string) =>

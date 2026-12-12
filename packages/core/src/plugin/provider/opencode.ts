@@ -116,15 +116,23 @@ function oauth(http: HttpClient.HttpClient) {
           hidden: true,
           default: ConsoleAccess.defaultServer,
         },
+        {
+          // Desktop sends the Go onboarding A/B arm here, and Console records it on the account it creates.
+          key: "arm",
+          type: "string",
+          pattern: "^(on|off)$",
+          hidden: true,
+        },
       ],
     },
     authorize: (answer) =>
       Effect.gen(function* () {
         const server = yield* normalizeServer(answer.server ?? ConsoleAccess.defaultServer)
+        const arm = answer.arm === "on" || answer.arm === "off" ? answer.arm : undefined
         const device = yield* post(
           http,
           `${server}/auth/device/code`,
-          { client_id: clientID, supports_org_scope: true },
+          { client_id: clientID, supports_org_scope: true, ...(arm ? { arm } : {}) },
           Device,
         )
         const verification = yield* Effect.try({
@@ -186,6 +194,7 @@ export const OpencodePlugin = define<
   | Config.Service
   | Flag.Service
   | InstructionDiscovery.Service
+  | ProviderRefresh.Service
   | SharedCache.Service
   | Skill.Service
   | Scope.Scope
@@ -556,6 +565,18 @@ export const OpencodePlugin = define<
             ),
           ),
         )
+
+    // Usage limits ask for a reload when Console starts reporting Go for the workspace, since the config fetched before
+    // the subscription still lacks its provider. A config that already lists Go needs nothing.
+    const refreshRequests = yield* ProviderRefresh.Service
+    yield* refreshRequests.register(
+      "opencode",
+      Effect.suspend(() =>
+        snapshot.remote?.providers?.["opencode-go"] === undefined
+          ? refreshGoActive().pipe(Effect.asVoid)
+          : Effect.void,
+      ),
+    )
 
     // Console inference rejects a missing SSO sign-in with a generic 401/403. Re-check the Console config, which
     // reports the reason, and replace the response with instructions when the connection needs the user.

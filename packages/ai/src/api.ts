@@ -10,6 +10,7 @@ import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
 import { flattenRequest, wrapSystemUpdate } from "./protocols/shared.js"
 import { RequestExecutor } from "./route/executor.js"
+import { Send } from "./route/send.js"
 import { httpError, responseHttp } from "./route/executor-service.js"
 import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -501,10 +502,7 @@ export const make = <const Name extends string>(input: {
   kind: input.kind,
   compact: undefined,
   run: (request, runtime, options) => {
-    const execute = RequestExecutor.withTimeout(
-      RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
-      request.http?.timeout,
-    )
+    const execute = Send.execute(runtime.http.execute, request.http)
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
     return Stream.unwrap(
       resolveApiKey(request.model.auth, request.apiKey).pipe(

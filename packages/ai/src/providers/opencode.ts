@@ -6,7 +6,7 @@ import { GoogleInteractionsImages } from "../protocols/google-interactions-image
 import { GoogleInteractionsVideo } from "../protocols/google-interactions-video.js"
 import { MiniMaxVideo } from "../protocols/minimax-video.js"
 import { MistralChat } from "../protocols/mistral-chat.js"
-import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
+import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIDecisions, type OptionsInput as OpenAIDecisionOptions } from "../protocols/openai-decisions.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
@@ -48,7 +48,7 @@ export const opencode = Provider.make({
   catalog,
   apis: {
     language: [
-      OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
+      OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
       AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
       OpenAIResponses.api.with<OpenAINativeOptionsInput>({
         metadataKey: "openai",

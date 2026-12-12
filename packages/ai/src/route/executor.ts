@@ -41,9 +41,6 @@ export {
 } from "./executor-service.js"
 export type { HttpHandler, HttpMiddleware, Interface, RequestExecutorService } from "./executor-service.js"
 
-const normalizedHeaders = (headers: Headers.Headers) =>
-  Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]))
-
 const clampRetryAfterMs = (millis: number) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.ceil(millis)))
 
 const retryAfterMs = (headers: Record<string, string>) => {
@@ -150,7 +147,7 @@ export const httpFailure = (input: {
   readonly responseBody?: string | undefined
   readonly cause?: unknown
 }) => {
-  const headers = normalizedHeaders(Headers.fromInput(input.responseHeaders))
+  const headers = Headers.fromInput(input.responseHeaders)
   return new AIError({
     reason: classifyProviderFailure({
       message: input.message,

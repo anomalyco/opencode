@@ -1,7 +1,7 @@
 export * as KV from "./kv.js"
 
-import { and, asc, eq, gt, gte, lt } from "drizzle-orm"
-import { Context, Effect, Layer, Schema } from "effect"
+import { and, asc, eq, gt, gte, lt, sql } from "drizzle-orm"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Database } from "./database/database.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { KVTable } from "./kv/sql.js"
@@ -25,7 +25,7 @@ export interface ScanResult {
 }
 
 export interface Interface {
-  readonly get: (key: string) => Effect.Effect<Value | undefined>
+  readonly get: (key: string, options?: { onInvalid: Value }) => Effect.Effect<Value | undefined>
   readonly set: (key: string, value: Value) => Effect.Effect<void>
   readonly remove: (key: string) => Effect.Effect<void>
   readonly scan: (options: ScanOptions) => Effect.Effect<ScanResult>
@@ -45,18 +45,25 @@ export const scanAll = Effect.fn("KV.scanAll")(function* (kv: Interface, prefix:
   }
 })
 
+// Keep Drizzle's single JSON.parse, but isolate parse failures to the row being decoded.
+const decoded = sql<string>`${KVTable.value}`.mapWith(Option.liftThrowable(KVTable.value.mapFromDriverValue))
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     return Service.of({
-      get: Effect.fn("KV.get")(function* (key) {
-        return (yield* db
-          .select({ value: KVTable.value })
+      get: Effect.fn("KV.get")(function* (key, options) {
+        const row = yield* db
+          .select({ value: decoded })
           .from(KVTable)
           .where(eq(KVTable.key, key))
           .get()
-          .pipe(Effect.orDie))?.value
+          .pipe(Effect.orDie)
+        if (!row) return
+        if (Option.isSome(row.value)) return row.value.value
+        yield* Effect.logWarning("Invalid JSON in KV entry", { key })
+        return options?.onInvalid
       }),
       set: Effect.fn("KV.set")(function* (key, value) {
         yield* db
@@ -73,7 +80,7 @@ const layer = Layer.effect(
         const limit = Number.isNaN(options.limit) ? 100 : Math.min(Math.max(Math.floor(options.limit ?? 100), 1), 1000)
         const end = prefixEnd(options.prefix)
         const rows = yield* db
-          .select({ key: KVTable.key, value: KVTable.value })
+          .select({ key: KVTable.key, value: decoded })
           .from(KVTable)
           .where(
             and(
@@ -86,9 +93,16 @@ const layer = Layer.effect(
           .limit(limit + 1)
           .all()
           .pipe(Effect.orDie)
-        const entries = rows.slice(0, limit)
+        const entries: Entry[] = []
+        for (const row of rows.slice(0, limit)) {
+          if (Option.isNone(row.value)) {
+            yield* Effect.logWarning("Invalid JSON in KV entry", { key: row.key })
+            continue
+          }
+          entries.push({ key: row.key, value: row.value.value })
+        }
         if (rows.length <= limit) return { entries }
-        return { entries, next: entries[entries.length - 1].key }
+        return { entries, next: rows[limit - 1].key }
       }),
     })
   }),

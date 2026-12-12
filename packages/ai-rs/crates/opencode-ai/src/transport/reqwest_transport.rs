@@ -86,12 +86,25 @@ impl Transport for ReqwestTransport {
                 RedirectMode::Follow => &self.client,
                 RedirectMode::Manual => &self.manual_redirect_client,
             };
+            let is_post = method == reqwest::Method::POST;
             let mut builder = client.request(method, &request.url);
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);
             }
-            if let Some(body) = request.body {
-                builder = builder.body(body);
+            match request.body {
+                Some(body) => {
+                    builder = builder.body(body);
+                }
+                None if is_post
+                    && !request
+                        .headers
+                        .keys()
+                        .any(|name| name.eq_ignore_ascii_case("content-length")) =>
+                {
+                    // Match Fetch / RFC 9110 §8.6: servers such as Google reject bodiless POSTs with HTTP 411 without it.
+                    builder = builder.header(reqwest::header::CONTENT_LENGTH, "0");
+                }
+                None => {}
             }
             let response = builder
                 .send()
@@ -214,5 +227,97 @@ impl ServerCertVerifier for PlatformVerifier {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::ReqwestTransport;
+    use crate::transport::{HttpRequest, Transport};
+
+    async fn capture_request(listener: &TcpListener) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    #[tokio::test]
+    async fn bodiless_post_sends_content_length_zero() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!(
+            "http://{}/v1beta/interactions/int_1/cancel",
+            listener.local_addr().unwrap()
+        );
+        let server = tokio::spawn(async move { capture_request(&listener).await });
+
+        let transport = ReqwestTransport::default();
+        let resp = transport.send(HttpRequest::new("POST", url)).await.unwrap();
+        assert_eq!(resp.status, 200);
+
+        let raw = server.await.unwrap();
+        assert!(raw.starts_with("post /v1beta/interactions/int_1/cancel "));
+        assert!(
+            raw.contains("\r\ncontent-length: 0\r\n"),
+            "expected Content-Length: 0 header on bodiless POST, got:\n{raw}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bodiless_get_omits_content_length_and_post_with_body_keeps_its_length() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let get_raw = capture_request(&listener).await;
+            let post_body_raw = capture_request(&listener).await;
+            let explicit_cl_raw = capture_request(&listener).await;
+            (get_raw, post_body_raw, explicit_cl_raw)
+        });
+
+        let transport = ReqwestTransport::default();
+
+        let get_resp = transport
+            .send(HttpRequest::new("GET", format!("{base}/status")))
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status, 200);
+
+        let mut post_with_body = HttpRequest::new("POST", format!("{base}/submit"));
+        post_with_body.body = Some(Bytes::from_static(b"hello"));
+        let post_resp = transport.send(post_with_body).await.unwrap();
+        assert_eq!(post_resp.status, 200);
+
+        let mut explicit_cl = HttpRequest::new("POST", format!("{base}/cancel"));
+        explicit_cl.set_header("content-length", "0");
+        let explicit_resp = transport.send(explicit_cl).await.unwrap();
+        assert_eq!(explicit_resp.status, 200);
+
+        let (get_raw, post_body_raw, explicit_cl_raw) = server.await.unwrap();
+        assert!(
+            !get_raw.contains("content-length:"),
+            "unexpected Content-Length on GET:\n{get_raw}"
+        );
+        assert!(
+            post_body_raw.contains("\r\ncontent-length: 5\r\n"),
+            "expected Content-Length: 5 on POST with body, got:\n{post_body_raw}"
+        );
+        assert_eq!(
+            explicit_cl_raw.matches("\r\ncontent-length:").count(),
+            1,
+            "expected single Content-Length header when caller already set it, got:\n{explicit_cl_raw}"
+        );
     }
 }

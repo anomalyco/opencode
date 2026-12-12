@@ -1545,7 +1545,12 @@ async fn xai_speech_speaks_through_tts_with_voice_language_and_codec() {
     assert_eq!(info.format.as_deref(), Some("wav"));
     assert_eq!(info.sample_rate, Some(24000));
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         &[82, 73, 70, 70]
     );
     let (url, authorization, body) = seen.lock().unwrap().clone().unwrap();
@@ -1641,7 +1646,12 @@ async fn xai_speech_reads_character_timestamps_from_its_json_document() {
         .unwrap();
 
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         &[1, 2, 3]
     );
     let timestamps = response.timestamps.expect("timestamps");

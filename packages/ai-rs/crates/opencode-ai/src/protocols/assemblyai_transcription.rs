@@ -271,7 +271,12 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                 )
                 .with_http_context(http.clone())
             })?;
-            let status = parse_status(&route_id, &transcript, &raw, &http)?;
+            let status = match transcript.status.as_str() {
+                "queued" | "processing" | "completed" | "error" => {
+                    parse_status(&route_id, &transcript, &raw, &http)?
+                }
+                _ => JobStatus::Running { progress: None },
+            };
             Ok(StartedJob {
                 id: transcript.id,
                 status,

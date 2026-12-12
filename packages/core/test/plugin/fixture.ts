@@ -33,6 +33,7 @@ import { ModelsDev } from "@opencode/core/models-dev"
 import { Npm } from "@opencode/util/npm"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { Provider } from "@opencode/core/provider"
 import { PushList } from "@opencode/core/push/list"
 import { PushSender } from "@opencode/core/push/sender"
@@ -134,6 +135,7 @@ export const makePluginTestLayer = (
       Generate.node,
       LayerNodePlatform.httpClient,
       Plugin.node,
+      ProviderRefresh.node,
       Agent.node,
       Artifact.node,
       AISDK.node,

@@ -16,6 +16,7 @@ import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
+import { fingerprint, gatewayURL } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("kong")
@@ -26,6 +27,8 @@ const baseURLEnv = "KONG_BASE_URL"
 // Kong's key-auth plugin reads the key from an `apikey` header unless the route's `key_names` name another, which goes
 // in the provider's `headers` instead.
 const keyHeader = "apikey"
+// Kong routes match by path prefix and the package appends `/chat/completions`, so the route's URL is used as entered.
+const chatPath = "/chat/completions"
 // The catalogs of the providers Kong's AI Proxy plugins route to, in the order a bare model ID is looked up.
 const catalogs = [
   "openai",
@@ -123,7 +126,7 @@ export const KongPlugin = define({
 
     // Registered before the first discovery, so it already sees a key from KONG_API_KEY.
     yield* ctx.integration.transform((editor) => {
-      const preset = resolveBaseURL(configured.settings?.baseURL ?? process.env[baseURLEnv])
+      const preset = gatewayURL(configured.settings?.baseURL ?? process.env[baseURLEnv], chatPath)
       editor.update(integrationID, (integration) => {
         integration.name = "Kong AI Gateway"
       })
@@ -161,10 +164,11 @@ export const KongPlugin = define({
             : Result.succeed(undefined)
         const stored = Result.isSuccess(resolved) && !named ? resolved.success : undefined
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const baseURL = resolveBaseURL(
+        const baseURL = gatewayURL(
           configured.settings?.baseURL ??
             Option.getOrUndefined(decodeMetadata(stored?.metadata))?.baseURL ??
             process.env[baseURLEnv],
+          chatPath,
         )
         if (!baseURL) return { connection, value: undefined, poll: false }
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
@@ -207,7 +211,7 @@ export const KongPlugin = define({
       const request = yield* requestAuth()
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
-        resolveBaseURL(configured.settings?.baseURL),
+        gatewayURL(configured.settings?.baseURL, chatPath),
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
@@ -253,7 +257,7 @@ export const KongPlugin = define({
       const state = discovered.current
       // Configured models need Kong's package before the first discovery ends, which takes a while for a route that
       // can't be reached, so the URL from config or the environment stands in until then.
-      const baseURL = state?.baseURL ?? resolveBaseURL(configured.settings?.baseURL ?? process.env[baseURLEnv])
+      const baseURL = state?.baseURL ?? gatewayURL(configured.settings?.baseURL ?? process.env[baseURLEnv], chatPath)
       const ids = new Map([...(state?.discovered ?? []).map((id) => [id, id] as const), ...configured.models])
       if (!baseURL || ids.size === 0) return
       editor.update(providerID, (provider) => {
@@ -376,16 +380,4 @@ function lookup(editor: ProviderEditor, id: string) {
   return [id, bare]
     .flatMap((candidate) => order.map((catalog) => editor.get(catalog)?.models.get(candidate)))
     .find((model) => model !== undefined && model.enabled)
-}
-
-// Kong routes match by path prefix and the package appends `/chat/completions`, so the route's URL is used as entered.
-function resolveBaseURL(input: unknown) {
-  if (typeof input !== "string") return undefined
-  const url = URL.parse(input.trim())
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "").replace(/\/chat\/completions$/, "")
-}
-
-function fingerprint(secret: string | undefined) {
-  return secret ? SharedCache.fingerprint(secret) : ""
 }

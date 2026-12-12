@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use opencode_ai::providers::{openai, opencode};
+use opencode_ai::providers::{anthropic, openai, opencode};
 use opencode_ai::{ModelDefinition, ModelLimits, ToolUpdateKind};
 
 #[test]
@@ -58,6 +58,14 @@ fn bundled_providers_expose_expected_catalog_metadata() {
         ds.compatibility().reasoning_field.as_deref(),
         Some("reasoning_content")
     );
+
+    let anth = anthropic::Anthropic::from_env().api_key("test");
+    assert!(!anth.models().is_empty());
+    let first_id = anth.models()[0];
+    let claude = anth.model(first_id);
+    assert_eq!(claude.api().name(), "messages");
+    assert!(claude.limits().and_then(|l| l.context).is_some());
+    assert!(claude.cost().is_some());
 }
 
 #[test]

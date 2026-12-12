@@ -74,7 +74,7 @@ impl Google {
     /// Build the Google provider reading `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY`,
     /// or `GOOGLE_API_KEY` lazily on each request (`x-goog-api-key` header).
     pub fn from_env() -> Self {
-        let mut builder = Provider::builder("google")
+        let builder = Provider::builder("google")
             .base_url(DEFAULT_BASE_URL)
             .auth(AuthSource::header_env(
                 "x-goog-api-key",
@@ -83,31 +83,19 @@ impl Google {
             .api(gemini::api())
             .api(google_interactions::api());
         #[cfg(feature = "image")]
-        {
-            builder = builder
-                .api(crate::protocols::google_images::api())
-                .api(crate::protocols::google_interactions_images::api());
-        }
+        let builder = builder
+            .api(crate::protocols::google_images::api())
+            .api(crate::protocols::google_interactions_images::api());
         #[cfg(feature = "video")]
-        {
-            builder = builder.api(crate::protocols::google_interactions_video::api());
-        }
+        let builder = builder.api(crate::protocols::google_interactions_video::api());
         #[cfg(feature = "embedding")]
-        {
-            builder = builder.api(crate::protocols::google_embed_content::api());
-        }
+        let builder = builder.api(crate::protocols::google_embed_content::api());
         #[cfg(feature = "decision")]
-        {
-            builder = builder.api(crate::protocols::google_decisions::api());
-        }
+        let builder = builder.api(crate::protocols::google_decisions::api());
         #[cfg(feature = "speech")]
-        {
-            builder = builder.api(crate::protocols::google_speech::api());
-        }
+        let builder = builder.api(crate::protocols::google_speech::api());
         #[cfg(feature = "transcription")]
-        {
-            builder = builder.api(crate::protocols::google_transcription::api());
-        }
+        let builder = builder.api(crate::protocols::google_transcription::api());
         Self::from_provider(builder.build_builtin())
     }
 }
