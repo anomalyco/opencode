@@ -206,3 +206,21 @@ function leaf<R extends SidebarRow>(
     children: undefined,
   }
 }
+
+/** The servers whose session list failed to load, limited to the server filter when one is set. */
+export function failedSidebarServers(
+  servers: readonly { server: string; failed: boolean }[],
+  filters: SidebarFilters,
+): string[] {
+  return servers
+    .filter((entry) => entry.failed)
+    .filter((entry) => filters.server.length === 0 || filters.server.includes(entry.server))
+    .map((entry) => entry.server)
+}
+
+/** "No other sessions match" blames the filters, so it stays hidden while a shown server failed to load. */
+export function sidebarNoMatch(input: { filters: SidebarFilters; anyRow: boolean; failed: readonly string[] }) {
+  const { status, server, project } = input.filters
+  if (status.length + server.length + project.length === 0) return false
+  return !input.anyRow && input.failed.length === 0
+}

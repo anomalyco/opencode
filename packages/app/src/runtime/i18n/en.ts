@@ -1186,6 +1186,7 @@ export const dict = {
   "sidebar.view.resetFilters": "Reset filters",
   "sidebar.view.markAllRead": "Mark all as read",
   "sidebar.view.noMatch": "No other sessions match",
+  "sidebar.view.loadFailed": "Couldn't load sessions from {{server}}.",
   "tabs.groups.menu": "Group tabs",
   "tabs.groups.groupBy": "Automatic grouping",
   "tabs.groups.mode.none": "None",

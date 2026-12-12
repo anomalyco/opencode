@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { sidebarView, type SidebarRow, type SidebarViewState } from "./sidebar-view"
+import {
+  failedSidebarServers,
+  sidebarNoMatch,
+  sidebarView,
+  type SidebarRow,
+  type SidebarViewState,
+} from "./sidebar-view"
 
 function row(overrides: Partial<SidebarRow> & { key: string }): SidebarRow {
   return {
@@ -181,5 +187,34 @@ describe("sidebarView", () => {
       ["project:p1", true],
       ["project:p2", true],
     ])
+  })
+})
+
+describe("failed servers", () => {
+  const filters = (server: string[] = []) => ({ status: [], server, project: [] })
+  const servers = [
+    { server: "local", failed: false },
+    { server: "remote", failed: true },
+  ]
+
+  test("lists servers whose session list failed", () => {
+    expect(failedSidebarServers(servers, filters())).toEqual(["remote"])
+  })
+
+  test("respects the server filter", () => {
+    expect(failedSidebarServers(servers, filters(["local"]))).toEqual([])
+    expect(failedSidebarServers(servers, filters(["remote"]))).toEqual(["remote"])
+  })
+
+  test("a failed selected server does not read as a filter mismatch", () => {
+    const failed = failedSidebarServers(servers, filters(["remote"]))
+    expect(sidebarNoMatch({ filters: filters(["remote"]), anyRow: false, failed })).toBe(false)
+  })
+
+  test("an empty filtered list still says nothing matches", () => {
+    const failed = failedSidebarServers(servers, filters(["local"]))
+    expect(sidebarNoMatch({ filters: filters(["local"]), anyRow: false, failed })).toBe(true)
+    expect(sidebarNoMatch({ filters: filters(["local"]), anyRow: true, failed })).toBe(false)
+    expect(sidebarNoMatch({ filters: filters(), anyRow: false, failed: [] })).toBe(false)
   })
 })
