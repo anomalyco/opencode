@@ -1,17 +1,17 @@
-//! The Inbox's right-click menus: the list's own (where Working sessions go) and a card's
+//! The Inbox's right-click menus: the Working section's placement menu and a card's
 //! (`inbox.tsx:930-945`).
 
 use super::*;
 use crate::popup::{self, Item, Menu};
 
-/// The list's menu: where Working sessions go (`sidebar.inbox.working.placement`).
-pub(super) fn open_list_menu(s: &mut App, at: rune::PointerPress, tx: &mut Tx) {
+/// The Working section's menu: where Working sessions go (`sidebar.inbox.working.placement`).
+pub(super) fn open_working_menu(s: &mut App, at: rune::PointerPress, tx: &mut Tx) {
     let placed = s.kernel.slots.get(&crate::restore::RESTORE).inbox.working_placement;
     let option = |at: WorkingPlacement, label: &str| Item::new(at.name(), label).radio(placed == at);
     let places = Menu::new(t!("sidebar.inbox.working.placement"))
         .item(option(WorkingPlacement::Shelf, t!("sidebar.inbox.working.shelf")))
         .item(option(WorkingPlacement::Inline, t!("sidebar.inbox.working.inline")));
-    let menu = Menu::new(t!("settings.general.row.interfaceMode.inbox")).submenu("working", t!("sidebar.inbox.working.placement"), places);
+    let menu = Menu::new(t!("sidebar.inbox.section.working")).submenu("working", t!("sidebar.inbox.working.placement"), places);
     tx.instant();
     popup::open(s, menu, at, tx, |s: &mut App, picked, tx| {
         let at = match picked {

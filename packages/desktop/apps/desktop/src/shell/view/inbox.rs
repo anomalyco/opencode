@@ -15,7 +15,7 @@ mod menu;
 pub(crate) use self::drafts::draft_ids;
 pub(super) use self::drafts::restore_stamp;
 use self::drafts::draft_card;
-use self::menu::{open_list_menu, open_menu};
+use self::menu::{open_menu, open_working_menu};
 
 // ---------------------------------------------------------------------------------------------
 // Inbox: Desktop's Inbox layout in the sidebar (`shell/titlebar/inbox.tsx`): Drafts, Needs
@@ -102,8 +102,6 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
             if (s.sidebar_inbox.height - r[3]).abs() > 0.5 { s.sidebar_inbox.height = r[3]; } else { tx.live_only(); }
         })
-        // The list's own menu, opened anywhere outside a card (`InboxSessionList`'s `menu`).
-        .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_list_menu(s, press, tx))
         .child(
             session_view::scroller::scroller("inbox-scroll")
                 .build::<App>(
@@ -408,6 +406,7 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
     let mut shelf = col()
         .key("inbox-working").role("group").label_static(t!("sidebar.inbox.section.working"))
         .w_full().gap(8.0).pt(7.0)
+        .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_working_menu(s, press, tx))
         // From 1pt into the sidebar to 1pt short of the panel, past the 8pt gutter (`--sidebar-divider-bleed`).
         .child(el().key("inbox-working-rule").pin(Some(1.0 - inset.0), Some(0.0), Some(1.0 - inset.1 - 8.0), None).h(1.0).fill(p.border_muted))
         .child(working_header(s, p, open));
@@ -429,6 +428,7 @@ fn header(p: &Pal, id: &str, label: &str) -> El {
 /// The Working header, on the shelf or in the list: its label shimmers while it's shut.
 fn working_header(s: &App, p: &Pal, open: bool) -> El {
     toggle_header(s, p, Group::Working, open, !open, App::toggle_inbox_working)
+        .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_working_menu(s, press, tx))
 }
 
 /// The header of a group that folds (`SectionHeader` with `onToggle`): a toggle whose chevron
