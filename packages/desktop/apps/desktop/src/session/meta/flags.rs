@@ -182,9 +182,9 @@ impl LocationFlags {
             Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
                 self.entries.contains_key(&self.resolve_key(server, Some(raw))) || self.any(server, pending)
             }
-            Event::ConfigUpdated { server, raw_dir: None } | Event::ConnectionReplaced(server) => {
-                self.any(server, active)
-            }
+            Event::ConfigUpdated { server, raw_dir: None }
+            | Event::ModelsDevKilled(server)
+            | Event::ConnectionReplaced(server) => self.any(server, active),
             Event::ServerReconnected(server) => {
                 self.shown.contains_key(server) || self.any(server, active)
             }
@@ -210,6 +210,7 @@ enum Event {
     Hidden(ServerKey),
     Answered { server: ServerKey, req: u64, raw_dir: Option<String>, outcome: FlagsOutcome },
     ConfigUpdated { server: ServerKey, raw_dir: Option<String> },
+    ModelsDevKilled(ServerKey),
     LocationShutdown { server: ServerKey, raw_dir: String },
     ServerReconnected(ServerKey),
     /// The server's connection was replaced: replies to its in-flight fetches went to the old inbox.
@@ -327,7 +328,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             }
             keys.into_iter().map(|key| state.refresh(key)).collect()
         }
-        Event::ConfigUpdated { server, raw_dir: None } => {
+        Event::ConfigUpdated { server, raw_dir: None } | Event::ModelsDevKilled(server) => {
             // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
             // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
             let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
@@ -528,14 +529,15 @@ pub(crate) fn answered(s: &mut App, req: u64, directory: Option<String>, outcome
     apply(s, Event::Answered { server, req, raw_dir: directory, outcome }, Some(tx));
 }
 
-/// Handles `config.updated` and `location.shutdown` SSE events (`packages/client/src/solid/data.ts:147-173`).
+/// Handles `config.updated`, `location.shutdown`, and `experimental.models-dev.killed` SSE events (`solid/data.ts`).
 pub(crate) fn on_sse_event(s: &mut App, ty: &str, data: &serde_json::Value) -> bool {
-    if !matches!(ty, "config.updated" | "location.shutdown") {
+    if !matches!(ty, "config.updated" | "location.shutdown" | "experimental.models-dev.killed") {
         return false;
     }
     let loc = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
     let server = crate::servers::runtime::active(s).clone();
     let event = match (ty, loc) {
+        ("experimental.models-dev.killed", _) => Event::ModelsDevKilled(server),
         ("config.updated", raw_dir) => Event::ConfigUpdated { server, raw_dir },
         (_, Some(raw_dir)) => Event::LocationShutdown { server, raw_dir },
         (_, None) => return false,

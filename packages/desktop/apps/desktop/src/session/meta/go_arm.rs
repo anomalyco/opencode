@@ -1,5 +1,5 @@
 //! Desktop Go onboarding A/B install bucketing (`packages/app/src/onboarding/arm.ts`,
-//! `anomalyco/opencode#70459`).
+//! `anomalyco/opencode#70459`, `#70468`).
 //!
 //! Desktop installs mint one persistent anonymous install id in `opencode.global.dat` under
 //! `install.id` (`{ "id": "<uuid>" }`) once `go_onboarding` is enabled and cache it process-wide
@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use crate::App;
 use crate::connect::go_onboarding::GoArm;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::connect::go_onboarding::{GO_INSTALL_ID_KEY, go_onboarding_arm_for};
+use crate::connect::go_onboarding::{GO_INSTALL_ID_KEY, go_onboarding_arm_for, go_onboarding_enabled};
 
 #[cfg(not(target_arch = "wasm32"))]
 const GLOBAL: &str = "opencode.global.dat";
@@ -62,10 +62,25 @@ pub(crate) fn arm_for_dir(s: &App, dir: Option<&str>) -> Option<GoArm> {
     }
 }
 
-/// Whether the new Go onboarding surfaces show at `dir`: Desktop, `go_onboarding` flag on, and
-/// this install in the treatment arm (`useGoOnboardingEnabled`).
+/// Whether the new Go onboarding surfaces show at `dir`: Desktop, `go_onboarding` flag on, the
+/// remote `desktop_go_onboarding_kill` switch off, and this install in the treatment arm
+/// (`useGoOnboardingEnabled`, `packages/app/src/onboarding/arm.ts`, `anomalyco/opencode#70468`).
+/// The remote kill switch forces the control arm's UI while `arm_for_dir` stays unchanged.
 pub(crate) fn enabled_for_dir(s: &App, dir: Option<&str>) -> bool {
-    arm_for_dir(s, dir) == Some(GoArm::On)
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, dir);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !super::flags::flag_for_dir(s, dir, "go_onboarding") {
+            return false;
+        }
+        let killed = super::flags::flag_for_dir(s, dir, "desktop_go_onboarding_kill");
+        let id = install_id(s);
+        go_onboarding_enabled(true, true, killed, Some(&id))
+    }
 }
 
 /// Seeds the install id to a deterministic value that buckets to `arm`, mirroring `seedInstallID`

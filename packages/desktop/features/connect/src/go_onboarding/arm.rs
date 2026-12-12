@@ -1,5 +1,5 @@
 //! Go onboarding A/B experiment bucketing and form answer helpers
-//! (`packages/app/src/onboarding/arm.ts`, `anomalyco/opencode#70459`).
+//! (`packages/app/src/onboarding/arm.ts`, `anomalyco/opencode#70459`, `#70468`).
 
 use opencode_kit::integration::Field;
 use serde_json::{Map, Value};
@@ -63,10 +63,10 @@ pub fn go_onboarding_arm_for(desktop: bool, flag: bool, install_id: Option<&str>
     install_id.filter(|id| !id.is_empty()).map(go_onboarding_arm)
 }
 
-/// Whether the new Go onboarding surfaces appear: Desktop, the flag is on, and this install is in
-/// the treatment arm.
-pub fn go_onboarding_enabled(desktop: bool, flag: bool, install_id: Option<&str>) -> bool {
-    go_onboarding_arm_for(desktop, flag, install_id) == Some(GoArm::On)
+/// Whether the new Go onboarding surfaces appear: Desktop, `go_onboarding` is on, the remote
+/// `desktop_go_onboarding_kill` switch is off, and this install is in the treatment arm.
+pub fn go_onboarding_enabled(desktop: bool, flag: bool, killed: bool, install_id: Option<&str>) -> bool {
+    !killed && go_onboarding_arm_for(desktop, flag, install_id) == Some(GoArm::On)
 }
 
 /// Whether `form` declares the hidden Go onboarding experiment `arm` field.

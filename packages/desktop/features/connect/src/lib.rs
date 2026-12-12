@@ -432,7 +432,8 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
         None
     }
     /// Whether the new Go onboarding surfaces are enabled at `dir`: Desktop, `go_onboarding` on,
-    /// and this install in the treatment arm (`useGoOnboardingEnabled`, `opencode#70459`).
+    /// the remote `desktop_go_onboarding_kill` switch off, and this install in the treatment arm
+    /// (`useGoOnboardingEnabled`, `opencode#70459`, `#70468`).
     fn go_onboarding_enabled(&self, dir: Option<&str>) -> bool {
         self.go_onboarding_arm(dir) == Some(go_onboarding::GoArm::On)
     }
