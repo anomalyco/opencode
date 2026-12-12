@@ -1,13 +1,14 @@
 //! macOS: team builds update from their channel on Anomaly's release feed. A download is
-//! verified (size, SHA-256, code signature, signing team, Gatekeeper) and unpacked into a private
-//! folder under `~/Library/Caches/<bundle id>/Updates`; Restart to update or quitting
-//! with a ready update checks the staged bundle again and swaps it in atomically (the old bundle
-//! comes back when the move fails), and Restart to update hands off to a detached non-GUI helper
-//! that waits for this process to exit before reopening the swapped bundle via Launch Services
-//! without `-n`, so macOS reuses any pinned ("Keep in Dock") Dock tile instead of spawning a
-//! second icon. Local dev bundles (`anomaly.opencode-rune.dev`) and bare `cargo` binaries never
-//! update. A bundle this user can't replace (translocated, read-only) keeps checking and links to
-//! the DMG; `DisableUpdates` in the app's defaults domain turns updates off.
+//! verified (size, SHA-256, code signature, signing team, Gatekeeper) and staged into a private
+//! folder under `~/Library/Caches/<bundle id>/Updates` (using APFS copy-on-write cloning and
+//! persistent `ready-*` reuse across restarts); Restart to update or quitting with a ready update
+//! checks the staged bundle again and swaps it in atomically (the old bundle comes back when the
+//! move fails), and Restart to update hands off to a detached non-GUI helper that waits for this
+//! process to exit before reopening the swapped bundle via Launch Services without `-n`, so macOS
+//! reuses any pinned ("Keep in Dock") Dock tile instead of spawning a second icon. Local dev
+//! bundles (`anomaly.opencode-rune.dev`) and bare `cargo` binaries never update. A bundle this
+//! user can't replace (translocated, read-only) keeps checking and links to the DMG;
+//! `DisableUpdates` in the app's defaults domain turns updates off.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
@@ -17,14 +18,18 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod bundle;
+mod clone;
 mod receipt;
 
-use super::engine::{self, Engine, Facts};
+use super::engine::{self, DeltaBase, Engine, Facts};
 use super::feed;
 use super::platform::{Platform, Report, StagePhase};
 use super::protocol::Target;
 use self::bundle::{check_replaceable, find_app_bundle, first_run, swap, unpack_zip};
-use self::receipt::{file_id, read_installed_receipt, sweep_old_stages, sweep_swap_leftovers, sync_installed_receipt, write_installed_receipt};
+use self::receipt::{
+    clear_staged_receipt, file_id, read_installed_receipt, read_staged_receipt, sweep_old_stages,
+    sweep_swap_leftovers, sync_installed_receipt, write_installed_receipt, write_staged_receipt,
+};
 
 pub use self::bundle::{BundleInfo, bundle_info, bundle_root_from_exe, verify_bundle};
 
@@ -122,10 +127,12 @@ impl Mac {
         // (`sync_installed_receipt` promotes `installed-bundle.json` on next boot).
         let check_gatekeeper = if on_quit { false } else { self.check_gatekeeper };
         if let Err(e) = verify_bundle(&staged.app, &self.bundle.id, self.check_team.as_deref(), check_gatekeeper) {
+            clear_staged_receipt(&self.engine.facts.updates);
             std::fs::remove_dir_all(&staged.dir).ok();
             return Err(e);
         }
         swap(&staged.app, &self.bundle.path)?;
+        clear_staged_receipt(&self.engine.facts.updates);
         write_installed_receipt(&self.engine.facts.updates, &self.bundle.path.join(&self.exe_rel), &staged.version, &staged.sha256);
         if !on_quit {
             engine::record_installed(&staged.version, &staged.sha256);
@@ -160,27 +167,78 @@ impl Platform for Mac {
 
     fn stage(&self, report: Report<'_>) -> Result<(), String> {
         let found = self.engine.found().ok_or_else(|| "No update to download".to_owned())?;
-        let staged_app = self.staged.lock().ok().and_then(|staged| {
-            let st = staged.as_ref()?;
-            found.matches_sha256(&st.sha256).then(|| st.app.clone())
+        let in_mem = self.staged.lock().ok().and_then(|slot| {
+            let st = slot.as_ref()?;
+            Some((st.version.clone(), st.sha256.clone(), st.dir.clone(), st.app.clone()))
         });
-        if staged_app.is_some_and(|app| app.exists()) {
+        if let Some((version, sha256, _, app)) = &in_mem
+            && version == &found.version
+            && found.matches_sha256(sha256)
+            && app.exists()
+        {
             return Ok(());
         }
+        let mut persisted_base: Option<(String, String, PathBuf)> = None;
+        if let Some(r) = read_staged_receipt(&self.engine.facts.updates) {
+            let ready_dir = self.engine.facts.updates.join(&r.dir);
+            let owned_by_active = in_mem.as_ref().is_some_and(|(_, _, dir, _)| *dir == ready_dir);
+            if !owned_by_active {
+                let verified_app = find_app_bundle(&ready_dir.join("unpacked")).ok().filter(|app| {
+                    file_id(&app.join(&self.exe_rel)) == Some((r.exe_dev, r.exe_ino))
+                        && verify_bundle(app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper).is_ok()
+                        && bundle_info(app).is_ok_and(|info| info.version == r.version)
+                });
+                match verified_app {
+                    Some(app) if found.matches_sha256(&r.sha256) && r.version == found.version => {
+                        let adopted = Staged { version: found.version.clone(), dir: ready_dir.clone(), app, sha256: r.sha256 };
+                        let prev = self.staged.lock().ok().and_then(|mut slot| slot.replace(adopted));
+                        if let Some(prev) = prev && prev.dir != ready_dir {
+                            std::fs::remove_dir_all(prev.dir).ok();
+                        }
+                        eprintln!("updater: reused persisted staged bundle {}", found.version);
+                        return Ok(());
+                    }
+                    Some(app) if !found.matches_sha256(&r.sha256) => {
+                        persisted_base = Some((r.sha256, r.version, app));
+                    }
+                    _ => {
+                        clear_staged_receipt(&self.engine.facts.updates);
+                        std::fs::remove_dir_all(&ready_dir).ok();
+                    }
+                }
+            }
+        }
+        let preferred_base = in_mem
+            .filter(|(_, _, _, app)| app.exists())
+            .map(|(version, sha256, _, app)| (sha256, version, app))
+            .or(persisted_base);
+        let delta_base = preferred_base
+            .as_ref()
+            .map(|(sha256, version, root)| DeltaBase { sha256, version, root });
         check_replaceable(&self.bundle.path)?;
-        let staged = self.engine.stage_found(&found, |target, patch| {
+        let clone_hook: update_delta::CloneFileFn<'_> = &clone::try_clone_regular_file;
+        let staged = self.engine.stage_found(&found, delta_base, &self.bundle.path, |target, delta| {
             self.stage_in_dir(&found.version, target, |dir, unpacked| {
-                if let Some(patch) = patch {
+                if let Some((patch, source_dir)) = delta {
                     let name = self.bundle.path.file_name().ok_or_else(|| "app bundle has no name".to_owned())?;
                     let app = unpacked.join(name);
-                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.bundle.path, (dir, app.as_path()), report, |app| {
-                        verify_bundle(app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
-                        let info = bundle_info(app)?;
-                        if info.version != found.version {
-                            return Err(format!("reconstructed bundle version {} did not match expected {}", info.version, found.version));
-                        }
-                        Ok(())
-                    })?;
+                    self.engine.download_and_apply_delta(
+                        &found.version,
+                        patch,
+                        target,
+                        source_dir,
+                        app.as_path(),
+                        Some(clone_hook),
+                        report,
+                        |app| {
+                            verify_bundle(app, &self.bundle.id, self.check_team.as_deref(), self.check_gatekeeper)?;
+                            let info = bundle_info(app)?;
+                            if info.version != found.version {
+                                return Err(format!("reconstructed bundle version {} did not match expected {}", info.version, found.version));
+                            }
+                            Ok(())
+                        },
+                    )?;
                     Ok(app)
                 } else {
                     self.engine.download_and_unpack_archive(&found.version, target, (dir, unpacked), true, report, unpack_zip)?;
@@ -191,10 +249,12 @@ impl Platform for Mac {
                 }
             })
         })?;
+        let keep_dir = staged.dir.clone();
         let prev = self.staged.lock().ok().and_then(|mut slot| slot.replace(staged));
-        if let Some(prev) = prev {
+        if let Some(prev) = prev && prev.dir != keep_dir {
             std::fs::remove_dir_all(prev.dir).ok();
         }
+        sweep_old_stages(&self.engine.facts.updates);
         Ok(())
     }
 
@@ -306,8 +366,8 @@ done
 
 impl Mac {
     /// Creates a fresh `updates/stage-<pid>-<seq>` workspace, runs `build(dir, unpacked)` to
-    /// produce the verified `.app` bundle, warms its executable via `first_run`, and cleans up
-    /// on error.
+    /// produce the verified `.app` bundle, warms its executable via `first_run`, promotes it to
+    /// `updates/ready-<sha256>-<pid>-<seq>`, records `staged-bundle.json`, and cleans up on error.
     fn stage_in_dir(
         &self,
         version: &str,
@@ -316,18 +376,38 @@ impl Mac {
     ) -> Result<Staged, String> {
         let root = &self.engine.facts.updates;
         std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
-        let dir = root.join(format!("stage-{}-{}", std::process::id(), STAGE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let pid = std::process::id();
+        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = root.join(format!("stage-{pid}-{seq}"));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|e| format!("could not create stage dir: {e}"))?;
+        let ready_name = format!("ready-{}-{pid}-{seq}", target.sha256);
+        let ready_dir = root.join(&ready_name);
+        let mut promoted = false;
         let result = (|| {
             let unpacked = dir.join("unpacked");
             std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
             let app = build(&dir, &unpacked)?;
             first_run(&app.join(&self.exe_rel));
-            Ok(Staged { version: version.to_owned(), dir: dir.clone(), app, sha256: target.sha256.clone() })
+            let app_rel = app
+                .strip_prefix(&dir)
+                .map_err(|_| "staged app bundle escaped stage directory".to_owned())?
+                .to_path_buf();
+            if std::fs::symlink_metadata(&ready_dir).is_ok() {
+                return Err(format!("could not promote staged bundle: {} already exists", ready_dir.display()));
+            }
+            std::fs::rename(&dir, &ready_dir).map_err(|e| format!("could not promote staged bundle: {e}"))?;
+            promoted = true;
+            let ready_app = ready_dir.join(app_rel);
+            write_staged_receipt(root, &ready_name, &ready_app.join(&self.exe_rel), version, &target.sha256)?;
+            Ok(Staged { version: version.to_owned(), dir: ready_dir.clone(), app: ready_app, sha256: target.sha256.clone() })
         })();
         if result.is_err() {
-            std::fs::remove_dir_all(&dir).ok();
+            if promoted {
+                std::fs::remove_dir_all(&ready_dir).ok();
+            } else {
+                std::fs::remove_dir_all(&dir).ok();
+            }
         }
         result
     }

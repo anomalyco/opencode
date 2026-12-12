@@ -3669,6 +3669,7 @@ dependencies = [
  "authenticode",
  "browser-policy",
  "harness-log",
+ "libc",
  "net-trust",
  "opencode-i18n",
  "opencode-kernel",

@@ -12,7 +12,7 @@ pub mod apply;
 pub mod diff;
 pub mod format;
 
-pub use apply::{ApplyStats, apply_patch, inspect_patch};
+pub use apply::{ApplyHooks, ApplyStats, CloneFileFn, apply_patch, apply_patch_reader_with, inspect_patch};
 #[cfg(feature = "diff")]
 pub use diff::{DiffOptions, DiffStats, ReheaderStats, create_patch, reheader_patch};
 pub use format::{Entry, FORMAT_NAME, MAGIC, PatchManifest};

@@ -620,6 +620,10 @@ impl UpdaterHost for App {
     fn updater_mut(&mut self) -> &mut Updater {
         self.kernel.slots.get_mut(&UPDATER)
     }
+
+    fn app_focused(&self) -> bool {
+        crate::windows::app_focused(self)
+    }
 }
 
 /// Kernel feature registration for the self-updater.

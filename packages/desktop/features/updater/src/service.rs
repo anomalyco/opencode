@@ -38,6 +38,7 @@ use rune::time::Instant;
 use super::feed;
 use super::machine::{self, Attempt, Effect, Event, Plan, State, View};
 use super::platform::{Platform, StagePhase};
+use super::schedule::{AutoCheckEffect, AutoCheckEvent, AutoCheckState, BuildChannel, StageBackoff};
 
 /// A caller's check or install, answered by [`UpdaterService::take_answer`].
 pub type Ticket = u64;
@@ -101,50 +102,8 @@ enum Message {
     Event(Event),
 }
 
-/// Backoff for repeated automatic staging failures of the same release version so a broken
-/// download, verification failure, or full disk does not re-download and unpack the full bundle
-/// on every 10-minute scheduled check. A newer feed version or a manual user check/install resets it.
-#[derive(Clone, Debug, Default)]
-enum StageBackoff {
-    #[default]
-    Ready,
-    Backoff {
-        version: String,
-        error: String,
-        failures: u32,
-        /// Next earliest automatic retry; `None` once retries are exhausted for this version.
-        retry_at: Option<Instant>,
-    },
-}
-
-impl StageBackoff {
-    fn reset(&mut self) {
-        *self = Self::Ready;
-    }
-
-    fn record_failure(&mut self, version: String, error: String, now: Instant) {
-        let failures = match self {
-            Self::Backoff { version: prev, failures, .. } if *prev == version => failures.saturating_add(1),
-            _ => 1,
-        };
-        let retry_at = match failures {
-            1 => Some(now + Duration::from_secs(60 * 60)),
-            2 => Some(now + Duration::from_secs(4 * 60 * 60)),
-            _ => None,
-        };
-        *self = Self::Backoff { version, error, failures, retry_at };
-    }
-
-    fn blocks(&self, version: &str, now: Instant) -> Option<&str> {
-        match self {
-            Self::Backoff { version: failed, error, retry_at, .. }
-                if failed == version && retry_at.is_none_or(|at| now < at) =>
-            {
-                Some(error.as_str())
-            }
-            _ => None,
-        }
-    }
+fn is_ready_view(view: &View) -> bool {
+    matches!(view, View::Ready(_) | View::DownloadRequired(_))
 }
 
 pub struct UpdaterService {
@@ -170,6 +129,8 @@ pub struct UpdaterService {
     /// The service's own requests (the schedule's checks, auto-install): nobody takes their answers.
     own: HashSet<Ticket>,
     answers: HashMap<Ticket, Answer>,
+    build_channel: BuildChannel,
+    auto_check: AutoCheckState,
     stage_backoff: StageBackoff,
     quit: bool,
 }
@@ -191,7 +152,7 @@ impl Drop for UpdaterService {
 impl UpdaterService {
     /// The service, starting: its serial queue makes the platform updater with `make` off the UI
     /// thread, and `waker` hears when it's up. `version` is this build's until then.
-    pub fn start(make: MakePlatform, version: &str, channel: String, waker: Option<Waker>) -> Self {
+    pub fn start(make: MakePlatform, version: &str, channel: String, build_channel: &str, waker: Option<Waker>) -> Self {
         let state = machine::init();
         let (msg_tx, messages) = std::sync::mpsc::channel();
         let progress = Arc::new(Mutex::new(Published::default()));
@@ -211,7 +172,7 @@ impl UpdaterService {
         });
         let init_ok = jobs.send(Job::Init(make)).is_ok();
         let snapshot = Snapshot { state: machine::view(&state), progress: None, staging: None, version: version.to_owned(), channel };
-        let mut service = UpdaterService { state, snapshot, revision: 0, progress_revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, observed, wakers, stopped, next: 0, own: HashSet::new(), answers: HashMap::new(), stage_backoff: StageBackoff::Ready, quit: false };
+        let mut service = UpdaterService { state, snapshot, revision: 0, progress_revision: 0, apply_error: None, platform: OnceCell::new(), jobs, messages, progress, observed, wakers, stopped, next: 0, own: HashSet::new(), answers: HashMap::new(), build_channel: BuildChannel::parse(build_channel), auto_check: AutoCheckState::default(), stage_backoff: StageBackoff::Ready, quit: false };
         if !init_ok {
             eprintln!("updater: failed to enqueue initialization on task queue");
             service.dispatch(Event::Unavailable);
@@ -310,6 +271,25 @@ impl UpdaterService {
         self.platform.get().is_some_and(|p| p.supports_install_on_quit())
     }
 
+    /// Updates whether any window of the host app currently holds OS focus. When focus returns
+    /// after an unfocused check was deferred, starts the scheduled check immediately.
+    pub fn set_app_focused(&mut self, focused: bool) {
+        if !self.auto_check.needs_focus_update(focused) {
+            return;
+        }
+        if self.auto_check.step(AutoCheckEvent::FocusChanged { focused, now: Instant::now() }) == AutoCheckEffect::CheckNow
+            && super::auto_check_enabled()
+        {
+            self.start_scheduled_check();
+        }
+    }
+
+    fn start_scheduled_check(&mut self) {
+        let t = self.ticket();
+        self.own.insert(t);
+        self.dispatch(Event::CheckRequested(t));
+    }
+
     /// Feeds the worker's results to the machine; true when the snapshot changed. At rest: one
     /// empty channel read and two atomic loads, no allocation.
     pub fn poll(&mut self) -> bool {
@@ -324,9 +304,10 @@ impl UpdaterService {
                 }
                 Ok(Message::Tick) => {
                     if super::auto_check_enabled() {
-                        let t = self.ticket();
-                        self.own.insert(t);
-                        self.dispatch(Event::CheckRequested(t));
+                        let ready_refresh = self.build_channel.ready_refresh_interval();
+                        if self.auto_check.step(AutoCheckEvent::Tick { now: Instant::now(), ready_refresh }) == AutoCheckEffect::CheckNow {
+                            self.start_scheduled_check();
+                        }
                     }
                 }
                 Ok(Message::Event(event)) => self.dispatch(event),
@@ -397,6 +378,9 @@ impl UpdaterService {
     }
 
     fn dispatch(&mut self, mut event: Event) {
+        let was_ready = is_ready_view(&self.snapshot.state);
+        let stage_succeeded = matches!(&event, Event::StageSucceeded(_));
+        let check_settled = matches!(&event, Event::CheckSucceeded(_, _) | Event::CheckFailed(_, _));
         match &event {
             Event::ApplyFailed(why) => self.apply_error = Some(why.clone()),
             Event::StageSucceeded(_) => self.stage_backoff.reset(),
@@ -417,6 +401,17 @@ impl UpdaterService {
         let (next, effects) = machine::transition(&self.state, event);
         self.state = next;
         let view = machine::view(&self.state);
+        let is_ready = is_ready_view(&view);
+        if !matches!(self.state, State::Disposed(_)) {
+            if (stage_succeeded && is_ready)
+                || (!was_ready && is_ready)
+                || (is_ready && check_settled && !matches!(self.auto_check, AutoCheckState::ReadyCooldown { .. }))
+            {
+                self.auto_check.step(AutoCheckEvent::EnteredReady { now: Instant::now() });
+            } else if was_ready && !is_ready {
+                self.auto_check.step(AutoCheckEvent::LeftReady);
+            }
+        }
         if view != self.snapshot.state && !matches!(self.state, State::Disposed(_)) {
             eprintln!("updater: {:?} -> {view:?}", self.snapshot.state);
             self.snapshot.state = view;

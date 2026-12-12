@@ -1,9 +1,10 @@
-//! Housekeeping beside the update flow: sweeping dead stages and swap leftovers, and the
+//! Housekeeping beside the update flow: sweeping dead stages and swap leftovers, the
+//! `staged-bundle.json` receipt for cross-restart `ready-*` reuse and delta chaining, and the
 //! `installed-bundle.json` receipt that survives a post-close `apply`.
 
 use std::os::unix::fs::MetadataExt as _;
-use std::process::Command;
 use std::path::Path;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -28,15 +29,40 @@ fn parse_pid_prefix(rest: &str) -> Option<u32> {
     rest.split_once('-')?.0.parse().ok()
 }
 
+fn parse_ready_pid(rest: &str) -> Option<u32> {
+    let (_, tail) = rest.split_once('-')?;
+    parse_pid_prefix(tail)
+}
+
+fn is_valid_ready_dir_name(name: &str, sha256: &str) -> bool {
+    let Some(rest) = name.strip_prefix("ready-") else { return false };
+    let Some(tail) = rest.strip_prefix(sha256).and_then(|s| s.strip_prefix('-')) else { return false };
+    parse_pid_prefix(tail).is_some() && !name.contains(['/', '\\', '\0', ':']) && !name.contains("..")
+}
+
+/// Sweeps dead-PID `stage-*` directories and orphaned `ready-*` directories while preserving the
+/// single active `ready-*` directory referenced by `staged-bundle.json` (plus any live-PID
+/// workspace).
 pub(super) fn sweep_old_stages(root: &Path) {
-    if !is_real_dir(root) { return; }
+    if !is_real_dir(root) {
+        return;
+    }
+    let active_ready = read_staged_receipt(root).map(|r| r.dir);
     let Ok(entries) = std::fs::read_dir(root) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("stage-")) else { continue };
-        if entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink())
-            && !parse_pid_prefix(rest).is_some_and(pid_alive)
-        {
+        let Some(name_str) = name.to_str() else { continue };
+        if !entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink()) {
+            continue;
+        }
+        let sweep = if let Some(rest) = name_str.strip_prefix("stage-") {
+            !parse_pid_prefix(rest).is_some_and(pid_alive)
+        } else if let Some(rest) = name_str.strip_prefix("ready-") {
+            active_ready.as_deref() != Some(name_str) && !parse_ready_pid(rest).is_some_and(pid_alive)
+        } else {
+            false
+        };
+        if sweep {
             std::fs::remove_dir_all(entry.path()).ok();
         }
     }
@@ -66,6 +92,7 @@ pub(super) fn sweep_swap_leftovers(app: &Path) {
 }
 
 const INSTALLED_RECEIPT: &str = "installed-bundle.json";
+const STAGED_RECEIPT: &str = "staged-bundle.json";
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct InstalledBundle {
@@ -75,9 +102,55 @@ pub(super) struct InstalledBundle {
     pub(super) ino: u64,
 }
 
+#[derive(Deserialize, Serialize)]
+pub(super) struct StagedBundle {
+    pub(super) version: String,
+    pub(super) sha256: String,
+    pub(super) dir: String,
+    pub(super) exe_dev: u64,
+    pub(super) exe_ino: u64,
+}
+
 pub(super) fn file_id(path: &Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.dev(), meta.ino()))
+}
+
+fn write_json_atomic(updates: &Path, filename: &str, tmp_prefix: &str, bytes: &[u8]) -> Result<(), String> {
+    std::fs::create_dir_all(updates).map_err(|e| format!("could not create update dir: {e}"))?;
+    let tmp = updates.join(format!("{tmp_prefix}-{}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        std::fs::remove_file(&tmp).ok();
+        return Err(format!("could not write {filename}: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, updates.join(filename)) {
+        std::fs::remove_file(&tmp).ok();
+        return Err(format!("could not persist {filename}: {e}"));
+    }
+    Ok(())
+}
+
+pub(super) fn read_staged_receipt(updates: &Path) -> Option<StagedBundle> {
+    let text = std::fs::read_to_string(updates.join(STAGED_RECEIPT)).ok()?;
+    let r: StagedBundle = serde_json::from_str(&text).ok()?;
+    (r.sha256.len() == 64 && is_valid_ready_dir_name(&r.dir, &r.sha256)).then_some(r)
+}
+
+pub(super) fn write_staged_receipt(updates: &Path, dir_name: &str, exe: &Path, version: &str, sha256: &str) -> Result<(), String> {
+    let (exe_dev, exe_ino) = file_id(exe).ok_or_else(|| format!("could not inspect staged executable {}", exe.display()))?;
+    let json = serde_json::to_vec(&StagedBundle {
+        version: version.to_owned(),
+        sha256: sha256.to_owned(),
+        dir: dir_name.to_owned(),
+        exe_dev,
+        exe_ino,
+    })
+    .map_err(|e| format!("could not encode {STAGED_RECEIPT}: {e}"))?;
+    write_json_atomic(updates, STAGED_RECEIPT, "staged-bundle.tmp", &json)
+}
+
+pub(super) fn clear_staged_receipt(updates: &Path) {
+    std::fs::remove_file(updates.join(STAGED_RECEIPT)).ok();
 }
 
 pub(super) fn read_installed_receipt(updates: &Path) -> Option<InstalledBundle> {
@@ -104,14 +177,10 @@ pub(super) fn sync_installed_receipt(updates: &Path, running_exe: &Path, install
 
 pub(super) fn write_installed_receipt(updates: &Path, placed_exe: &Path, version: &str, sha256: &str) {
     let Some((dev, ino)) = file_id(placed_exe) else { return };
-    if std::fs::create_dir_all(updates).is_err() {
+    let Ok(json) = serde_json::to_vec(&InstalledBundle { version: version.to_owned(), sha256: sha256.to_owned(), dev, ino }) else {
         return;
-    }
-    let tmp = updates.join(format!("installed-bundle.tmp-{}", std::process::id()));
-    let Ok(json) = serde_json::to_vec(&InstalledBundle { version: version.to_owned(), sha256: sha256.to_owned(), dev, ino }) else { return };
-    if std::fs::write(&tmp, json).is_ok() {
-        std::fs::rename(&tmp, updates.join(INSTALLED_RECEIPT)).ok();
-    } else {
-        std::fs::remove_file(&tmp).ok();
+    };
+    if let Err(e) = write_json_atomic(updates, INSTALLED_RECEIPT, "installed-bundle.tmp", &json) {
+        eprintln!("updater: {e}");
     }
 }

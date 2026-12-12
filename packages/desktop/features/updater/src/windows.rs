@@ -45,7 +45,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::engine::{self, Engine, Facts};
+use super::engine::{self, DeltaBase, Engine, Facts};
 use super::feed;
 use super::platform::{Platform, Report, StagePhase};
 use super::protocol::Target;
@@ -223,19 +223,46 @@ impl Platform for Windows {
             sweep::sweep(&self.root, &self.engine.facts.updates, &self.version, Some((&keep, &keep_ver)));
             return Ok(());
         }
-        // Only the path is read under the guard; the disk `stat` runs once the mutex is free.
-        let staged_exe = self.staged.lock().ok().and_then(|staged| staged.as_ref().filter(|st| found.matches_sha256(&st.sha256)).map(|st| st.dir.join(EXE)));
-        if staged_exe.is_some_and(|exe| exe.is_file()) {
+        // Only metadata is read under the guard; disk checks run once the mutex is free.
+        let in_mem = self.staged.lock().ok().and_then(|slot| {
+            let st = slot.as_ref()?;
+            Some((st.version.clone(), st.sha256.clone(), st.dir.clone()))
+        });
+        if let Some((_, sha256, dir)) = &in_mem
+            && found.matches_sha256(sha256)
+            && dir.join(EXE).is_file()
+        {
             return Ok(());
         }
+        let persisted_base = receipt::staged().and_then(|r| {
+            let path = r.staged_path(&self.root);
+            (bundle::matches_id(&path, &r.bundle) && self.verify_quick(&path).is_ok())
+                .then_some((r.sha256, r.version, path))
+        });
+        let preferred_base = in_mem
+            .filter(|(_, _, dir)| dir.join(EXE).is_file())
+            .map(|(version, sha256, dir)| (sha256, version, dir))
+            .or(persisted_base);
+        let delta_base = preferred_base
+            .as_ref()
+            .map(|(sha256, version, root)| DeltaBase { sha256, version, root });
         check_replaceable(&self.root)?;
-        let staged = self.engine.stage_found(&found, |target, patch| {
+        let staged = self.engine.stage_found(&found, delta_base, &self.root, |target, delta| {
             self.stage_in_dir(&found.version, target, |download, unpack| {
-                if let Some(patch) = patch {
-                    self.engine.download_and_apply_delta(&found.version, patch, target, &self.root, (download, unpack), report, |app| {
-                        self.verify(app)?;
-                        self.verify_reconstructed_version(app, &found.version)
-                    })?;
+                if let Some((patch, source_dir)) = delta {
+                    self.engine.download_and_apply_delta(
+                        &found.version,
+                        patch,
+                        target,
+                        source_dir,
+                        unpack,
+                        None,
+                        report,
+                        |app| {
+                            self.verify(app)?;
+                            self.verify_reconstructed_version(app, &found.version)
+                        },
+                    )?;
                     Ok(unpack.to_path_buf())
                 } else {
                     self.engine.download_and_unpack_archive(&found.version, target, (download, unpack), false, report, unpack_zip)?;
