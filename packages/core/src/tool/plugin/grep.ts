@@ -4,12 +4,13 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import path from "path"
-import { Environment } from "../../environment/index.js"
+import { Config } from "../../config.js"
 import { FileSystem } from "../../filesystem.js"
 import { Location } from "../../location.js"
 import { FileAccess } from "../../file-access.js"
 import { Permission } from "../../permission.js"
 import { Ripgrep } from "../../ripgrep.js"
+import { ToolOutput } from "../../tool-output.js"
 import { RelativePath } from "../../schema.js"
 import { ToolSearch } from "../search.js"
 
@@ -41,35 +42,50 @@ export const Input = Schema.Struct({
 export const Output = Schema.Array(FileSystem.Match)
 type EncodedOutput = typeof Output.Encoded
 
-/** Format raw search matches into concise model content. */
-export const toModelContent = (matches: EncodedOutput, truncated = false) => {
-  const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
-  let current = ""
-  for (const match of matches) {
-    if (current !== match.entry.path) {
-      if (current) lines.push("")
-      current = match.entry.path
-      lines.push(`${match.entry.path}:`)
-    }
-    lines.push(`  Line ${match.line}: ${match.text}`)
-  }
-  if (truncated)
-    lines.push(
-      "",
-      `(Results are truncated: showing first ${matches.length} results. Consider using a more specific path or pattern.)`,
-    )
-  return lines.join("\n")
+// A line longer than the limit is previewed as a window around its first match, which can hide the others.
+const note = (match: EncodedOutput[number]) => {
+  const count = match.submatches.length
+  if (count < 2 || match.text.length <= Ripgrep.MAX_LINE_CHARS) return ""
+  return ` (${count < Ripgrep.MAX_SUBMATCHES ? count : `${count}+`} matches, showing the first)`
 }
+
+const notice = (shown: number) =>
+  `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`
+
+// Shows whole matches up to the tool output byte limit, leaving room for the truncation notice.
+const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutput.MAX_BYTES) => {
+  const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
+  const budget = maxBytes - Buffer.byteLength(`\n\n${notice(matches.length)}`)
+  let bytes = Buffer.byteLength(lines[0]!)
+  let current = ""
+  let shown = 0
+  for (const match of matches) {
+    const next = current === match.entry.path ? [] : [...(current ? [""] : []), `${match.entry.path}:`]
+    next.push(`  Line ${match.line}${note(match)}: ${match.text}`)
+    const size = next.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0)
+    if (bytes + size > budget) break
+    bytes += size
+    lines.push(...next)
+    current = match.entry.path
+    shown++
+  }
+  const cut = truncated || shown < matches.length
+  if (cut) lines.push("", notice(shown))
+  return { content: lines.join("\n"), truncated: cut }
+}
+
+/** Format raw search matches into concise model content. */
+export const toModelContent = (matches: EncodedOutput, truncated = false) => render(matches, truncated).content
 
 /** Grep leaf that defaults its filesystem root to the active Location. */
 export const Plugin = {
   id: "opencode.tool.grep",
   effect: Effect.fn("GrepTool.Plugin")(function* (ctx: Context) {
-    const environment = yield* Environment.Service
     const ripgrep = yield* Ripgrep.Service
     const location = yield* Location.Service
     const access = yield* FileAccess.Service
     const permission = yield* Permission.Service
+    const config = yield* Config.Service
 
     yield* ctx.tool
       .transform((editor) =>
@@ -83,6 +99,7 @@ export const Plugin = {
           execute: (input, context) =>
             Effect.gen(function* () {
               const target = yield* access.resolve({ path: input.path ?? "." })
+              yield* ToolSearch.available(target.environment)
               yield* access.authorizeExternal([target], context)
               yield* permission.assert({
                 action: name,
@@ -99,10 +116,11 @@ export const Plugin = {
                 ...Permission.invocation(context),
               })
               const root = target.absolute
-              const type = yield* ToolSearch.pathType(environment.files, root, input.path ?? ".")
+              const type = yield* ToolSearch.pathType(target.environment.files, root, input.path ?? ".")
               const cwd = type === "directory" ? root : path.dirname(root)
               const result = yield* ToolSearch.bounded(input.limit ?? FileSystem.DEFAULT_SEARCH_LIMIT, (limit) =>
                 ripgrep.grep({
+                  environment: target.environment,
                   cwd,
                   pattern: input.pattern,
                   file: type === "file" ? path.basename(root) : undefined,
@@ -123,26 +141,32 @@ export const Plugin = {
                   }),
                 ),
                 truncated: result.truncated,
+                maxBytes: Config.latest(yield* config.entries(), "tool_output")?.max_bytes,
               }
             }).pipe(
-              Effect.map((result) => ({
-                output: result.matches,
-                content: toModelContent(
+              Effect.map((result) => {
+                const rendered = render(
                   result.matches.map((match) => ({
                     ...match,
                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
                   })),
                   result.truncated,
-                ),
-                metadata: { matches: result.matches.length, truncated: result.truncated },
-              })),
-              Effect.mapError((error) =>
-                error instanceof ToolFailure
-                  ? error
-                  : error instanceof Ripgrep.InvalidPatternError
-                    ? new ToolFailure({ message: `Invalid regex pattern: ${error.message}` })
-                    : new ToolFailure({ message: `Unable to grep for ${input.pattern}`, error }),
-              ),
+                  result.maxBytes,
+                )
+                return {
+                  output: result.matches,
+                  content: rendered.content,
+                  metadata: { matches: result.matches.length, truncated: rendered.truncated },
+                }
+              }),
+              Effect.mapError((error) => {
+                if (error instanceof ToolFailure) return error
+                if (error instanceof Ripgrep.InvalidGlobError)
+                  return new ToolFailure({ message: `Invalid glob in include ${error.message}` })
+                if (error instanceof Ripgrep.InvalidPatternError)
+                  return new ToolFailure({ message: `Invalid regex pattern: ${error.message}` })
+                return new ToolFailure({ message: `Unable to grep for ${input.pattern}`, error })
+              }),
             ),
         }),
       )

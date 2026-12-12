@@ -2,7 +2,7 @@ import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
-import { ShellNotFoundError } from "@opencode/protocol/errors"
+import { ServiceUnavailableError, ShellNotFoundError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { response } from "../location"
 
@@ -22,7 +22,11 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
           const shell = yield* Shell.Service
           const location = yield* Location.Service
           return yield* response(
-            shell.create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory }).pipe(Effect.orDie),
+            shell
+              .create({ ...ctx.payload, cwd: ctx.payload.cwd || location.directory })
+              .pipe(
+                Effect.mapError((error) => new ServiceUnavailableError({ message: error.message, service: "shell" })),
+              ),
           )
         }),
       )

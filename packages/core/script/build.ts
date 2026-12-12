@@ -27,6 +27,8 @@ const result = await Bun.build({
     "#persistent-pty-binary",
     "#fff",
     "#photon-wasm",
+    "#websocket-constructor",
+    "#x25519",
     "#v1-migration",
   ],
   splitting: true,
