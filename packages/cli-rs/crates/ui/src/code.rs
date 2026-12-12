@@ -26,7 +26,37 @@ pub fn syntax_theme(theme: &Theme) -> Arc<SyntaxTheme> {
     })
 }
 
+/// The permission command row's variant: calls (`function.call`, `function.method.call`) read in the function
+/// color so the command name stands apart from its arguments. Fresh per theme; the shared table in `styles`
+/// stays untouched. Keep equal to TS `generateCommandRowSyntax` (packages/theme/src/tui/syntax.ts).
+fn command_row_styles(theme: &Theme) -> SyntaxTheme {
+    let mut styles = styles(theme);
+    for name in ["function.call", "function.method.call"] {
+        if let Some(mut style) = styles.get(name) {
+            style.fg = Some(theme.syntax.function);
+            styles.set(name, style);
+        }
+    }
+    styles
+}
+
+/// Cached like `syntax_theme`, but in its own slot so overriding calls never repaints shared views.
+pub fn command_row_syntax_theme(theme: &Theme) -> Arc<SyntaxTheme> {
+    COMMAND_ROW.with_borrow_mut(|shared| {
+        if let Some((_, syntax)) = shared.iter().find(|(kept, _)| kept == theme) {
+            return syntax.clone();
+        }
+        let syntax = Arc::new(command_row_styles(theme));
+        if shared.len() == 4 {
+            shared.remove(0);
+        }
+        shared.push((theme.clone(), syntax.clone()));
+        syntax
+    })
+}
+
 thread_local! {
+    static COMMAND_ROW: RefCell<Vec<(Theme, Arc<SyntaxTheme>)>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Vec<(Theme, Arc<SyntaxTheme>)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -162,6 +192,22 @@ pub fn view(app: &App, theme: &Theme, syntax: &Arc<SyntaxTheme>, filetype: Optio
         .finish()
         .wrap(WrapMode::Word)
         .focusable(false)
+}
+
+/// The shell command line: a muted `$` prompt and the command, highlighted as bash. The colors are parameters so
+/// the mini (whose theme is not the ui `Theme`) passes its own; the `Code` is built exactly as `view` builds it.
+pub fn command(app: &App, syntax: &Arc<SyntaxTheme>, muted: Color, base: Color, command: &str) -> View {
+    crate::grammars::register();
+    let code = Code::new(app)
+        .fg(base)
+        .syntax_theme(syntax.clone())
+        .filetype(Some("bash"))
+        .set_code(command)
+        .finish()
+        .wrap(WrapMode::Word)
+        .focusable(false)
+        .min_width(0);
+    View::new(app).row().gap(1).child(&Text::new(app, "$").fg(muted)).child(&code.grow(1.0).basis(Length::Auto))
 }
 
 /// [`view`], restyled in place by `paints`: the code keeps its highlight.

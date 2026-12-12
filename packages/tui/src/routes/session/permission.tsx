@@ -16,6 +16,7 @@ import { useInteractivity } from "../../context/interactivity"
 import { usePathFormatter } from "../../context/path-format"
 import { SimulationSemantics } from "../../simulation/semantics"
 import { PatchDiff } from "../../component/patch-diff"
+import { ShellCommand } from "../../component/shell-command"
 import { useToast } from "../../ui/toast"
 
 type PermissionStage = "permission" | "reject"
@@ -166,6 +167,7 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
             },
             pathFormatter.format,
           )
+          const { commandRowSyntax: syntax } = useThemes()
           const presentationBody = () =>
             props.request.action === "edit" ? (
               <EditBody file={current.file} diff={current.diff} patch={current.patch} />
@@ -178,6 +180,15 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
                   </box>
                 </box>
               </Show>
+            ) : props.request.action === "shell" && current.command ? (
+              <box paddingLeft={1}>
+                <ShellCommand
+                  command={current.command}
+                  muted={theme.text.muted}
+                  base={theme.text.base}
+                  syntaxStyle={syntax()}
+                />
+              </box>
             ) : (
               <box paddingLeft={1}>
                 <For each={current.lines}>
