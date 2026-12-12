@@ -1099,11 +1099,14 @@ const resolveItem = (
 })
 
 // Registered output slots are authoritative for `item_id` routing, and items
-// are resolved here so everything downstream can rely on `item.id`.
+// are resolved here so everything downstream can rely on `item.id`. An
+// `output_item.added` with its own id opens a new item, so it keeps that id
+// even when a gateway reuses the output slot of an earlier item.
 export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => {
   const item_id = input.item_id === undefined ? undefined : outputItemID(state, input)
   if (!input.item && item_id === input.item_id) return input as NormalizedEvent
-  return { ...input, item_id, item: input.item ? resolveItem(state, input.item, input.output_index) : input.item }
+  const index = input.type === "response.output_item.added" && input.item?.id ? undefined : input.output_index
+  return { ...input, item_id, item: input.item ? resolveItem(state, input.item, index) : input.item }
 }
 
 const startReasoningSummaryPart = (state: ParserState, itemID: string, index: number): StepResult => {

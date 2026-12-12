@@ -43,6 +43,25 @@ pub const PATH: &str = "/responses";
 
 static ITEM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// The output slot an event's `item` resolves its id through. An
+/// `output_item.added` with its own id opens a new item, so it keeps that id
+/// even when a gateway reuses an earlier item's slot.
+fn item_resolution_index(
+    event_type: &str,
+    item: &Map<String, Value>,
+    output_index: Option<usize>,
+) -> Option<usize> {
+    let has_own_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if event_type == "response.output_item.added" && has_own_id {
+        None
+    } else {
+        output_index
+    }
+}
+
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
 pub fn stateless_responses() -> NativeOptions {
     let mut map = NativeOptions::new();
@@ -1174,8 +1193,14 @@ impl ParserState {
         {
             event.insert("item_id".into(), Value::String(mapped.clone()));
         }
+        let event_type = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         if let Some(Value::Object(item)) = event.get_mut("item") {
-            let resolved_id = self.resolve_item_id(item, output_index);
+            let resolved_id =
+                self.resolve_item_id(item, item_resolution_index(&event_type, item, output_index));
             item.insert("id".into(), Value::String(resolved_id));
         }
     }
@@ -1366,7 +1391,8 @@ impl ParserState {
                         .get("output_index")
                         .and_then(Value::as_u64)
                         .map(|n| n as usize);
-                    let item_id = self.resolve_item_id(item, output_index);
+                    let item_id = self
+                        .resolve_item_id(item, item_resolution_index(ev_type, item, output_index));
                     if let Some(idx) = output_index {
                         self.output_items.insert(idx, item_id.clone());
                     }
@@ -2679,6 +2705,40 @@ mod tests {
             }
         }
         (deltas, fold.assistant_message())
+    }
+
+    #[test]
+    fn keeps_a_new_items_own_id_when_its_output_slot_is_reused() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        let mut fold = ResponseFold::new();
+        let call = json!({"type":"function_call","id":"fc_test","call_id":"call_test","name":"lookup","arguments":"{}"});
+        let reasoning = json!({"type":"reasoning","id":"rs_test","summary":[{"type":"summary_text","text":"Thinking"}],"encrypted_content":"opaque"});
+        let frames = [
+            json!({"type":"response.output_item.added","output_index":0,"item":call}),
+            json!({"type":"response.output_item.done","output_index":0,"item":call}),
+            json!({"type":"response.output_item.added","output_index":0,"item":reasoning}),
+            json!({"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"rs_test","summary_index":0,"delta":"Thinking"}),
+            json!({"type":"response.output_item.done","output_index":0,"item":reasoning}),
+        ];
+        for frame in &frames {
+            for event in parser.step(frame, &frame.to_string()).unwrap() {
+                fold.push(event);
+            }
+        }
+        let replay = Request::messages(
+            provider.try_model("model").unwrap(),
+            [Message::Assistant(fold.assistant_message())],
+        );
+        let body = encode_request_inner(&replay, &BaseAdapter, &|_| None).unwrap();
+        let input = body["input"].as_array().unwrap();
+        let replayed = input
+            .iter()
+            .find(|item| item["type"] == "reasoning")
+            .expect("reasoning item replayed");
+        assert_eq!(replayed["id"], "rs_test");
+        assert_eq!(replayed["encrypted_content"], "opaque");
     }
 
     #[test]
