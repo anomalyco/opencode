@@ -5,6 +5,7 @@
 
 mod background;
 mod browser;
+mod cert;
 mod inputs;
 #[cfg(feature = "perf-monitor")]
 mod perf;
@@ -17,6 +18,9 @@ pub(crate) use skip_flags::{QUIET_DYNAMIC_CLEAR_MASK, SKIP_SLASH_IDLE, should_sk
 use skip_flags::*;
 
 pub(crate) use background::*;
+pub(crate) use cert::{DockFaceSnap, PreambleCache, ensure_wrapped_inbox_wake, run_preamble};
+use browser::{BrowserDormancy, BrowserDormancyEvent, step_browser_dormancy};
+use cert::{CadenceCertEvent, CadenceCertState, step_cadence_cert};
 use timeline::{TimelineQuiet, capture_timeline_quiet_input, step_timeline_quiet};
 use inputs::files_has_pending_work;
 pub(crate) use inputs::{
@@ -219,6 +223,11 @@ pub(crate) struct CadencePreSnap {
     pub(crate) tracked_epoch: (u64, u64),
     pub(crate) plugin_epoch: u64,
     pub(crate) contrib_epoch: u64,
+    pub(crate) wake_seq: u64,
+    pub(crate) media_wake_seq: u64,
+    pub(crate) host_inbox_mail_seq: u64,
+    pub(crate) parked_wake_seq: u64,
+    pub(crate) certified_hit: bool,
 }
 
 /// Bundled untracked cadence state cells stored in `tick::TickFrame`.
@@ -228,6 +237,8 @@ pub(crate) struct CadenceCells {
     pub(crate) timeline_quiet: std::cell::Cell<TimelineQuiet>,
     pub(crate) slash_stamp: std::cell::Cell<Option<SlashPollStamp>>,
     pub(crate) line_reveal_quiet: std::cell::Cell<rpc::LineRevealQuiet>,
+    pub(crate) browser_dormancy: std::cell::Cell<BrowserDormancy>,
+    cert: std::cell::Cell<CadenceCertState>,
 }
 
 impl CadenceCells {
@@ -251,18 +262,50 @@ impl CadenceCells {
         self.line_reveal_quiet.set(lr);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin(
-        &self, s: &crate::App, now: f64, throttle: bool, dragging: bool, tx: &mut Tx,
+        &self,
+        s: &crate::App,
+        now: f64,
+        throttle: bool,
+        dragging: bool,
+        bg_cadence: BgServerCadence,
+        host_inbox_mail_seq: u64,
+        parked_wake_seq: u64,
+        tx: &mut Tx,
     ) -> (PollCadenceDecision, CadencePreSnap) {
         let immediate_input = tx.is_app_dragging() || tx.pressing();
         let input_waiting = tx.input_waiting();
-        let needs_stamp = self.cadence.get().needs_pre_stamp(now, throttle, dragging, immediate_input, input_waiting);
+        let mut cert_state = self.cert.get();
+        let mut cad_state = self.cadence.get();
+        if let Some((decision, pre)) = cert::try_certified_hit(
+            &mut cert_state,
+            &mut cad_state,
+            s,
+            now,
+            throttle,
+            dragging,
+            immediate_input,
+            input_waiting,
+            host_inbox_mail_seq,
+            parked_wake_seq,
+            self.browser_dormancy.get(),
+            tx,
+        ) {
+            self.cadence.set(cad_state);
+            return (decision, CadencePreSnap { certified_hit: true, ..pre });
+        }
+        self.cert.set(cert_state);
+        let needs_stamp = cad_state.needs_pre_stamp(now, throttle, dragging, immediate_input, input_waiting);
         let stamp = if needs_stamp { capture_quiet_stamp(s, tx) } else { QuietStamp::default() };
         let (slash, slash_pending) = capture_slash_stamp(s);
+        let mut dormancy = self.browser_dormancy.get();
+        let (browser_active, browser_dormant) = browser::probe(s, now, host_inbox_mail_seq, &mut dormancy);
+        self.browser_dormancy.set(dormancy);
         let input = PollCadenceInput {
             now, throttle, dragging, immediate_input, input_waiting,
             activity: capture_idle_activity(s),
-            browser_active: browser::is_active(s, now),
+            browser_active,
             stamp,
         };
         let mut decision = self.step(PollCadenceEvent::Begin(input), tx);
@@ -284,6 +327,9 @@ impl CadenceCells {
         {
             decision.skip_mask |= SKIP_SERVERS_RUNTIME_QUIET;
         }
+        if bg_cadence.can_skip_in_plan(s, now, throttle, dragging, parked_wake_seq) {
+            decision.skip_mask |= SKIP_BG_SERVERS_QUIESCENT;
+        }
         if throttle {
             if !slash_pending && self.slash_stamp.get() == Some(slash) {
                 decision.skip_mask |= SKIP_SLASH_IDLE;
@@ -300,43 +346,84 @@ impl CadenceCells {
                 self.line_reveal_quiet.set(lr);
             }
             if matches!(decision.mode, PollMode::Full | PollMode::Quiet | PollMode::SameFrame)
-                && rpc::is_browser_rpc_quiet_settled(s)
+                && rpc::is_browser_rpc_quiet_settled(s, browser_dormant)
             {
                 decision.skip_mask |= SKIP_BROWSER_RPC_QUIET;
             }
-            if rpc::is_rune_mcp_quiet_settled(s, decision.mode == PollMode::Full) {
+            if rpc::is_rune_mcp_quiet_settled(s, now, decision.mode == PollMode::Full, input_waiting) {
                 decision.skip_mask |= SKIP_RUNE_MCP_QUIET;
             }
         }
+        let plugins = rune::Tracked::untracked(&s.plugins);
         let pre = CadencePreSnap {
             stamp,
             slash,
             tracked_epoch: rune::tracked::current_mutation_epoch(),
             plugin_epoch: crate::plugin_host::epoch(),
             contrib_epoch: crate::plugin_host::contrib::epoch(),
+            wake_seq: plugins.wake_seq.load(std::sync::atomic::Ordering::Acquire),
+            media_wake_seq: plugins.media_wake_seq.load(std::sync::atomic::Ordering::Acquire),
+            host_inbox_mail_seq,
+            parked_wake_seq,
+            certified_hit: false,
         };
         (decision, pre)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish(
-        &self, s: &crate::App, now: f64, throttle: bool, mode: PollMode,
-        skipped_mask: u64, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
+        &self,
+        s: &crate::App,
+        now: f64,
+        throttle: bool,
+        decision: PollCadenceDecision,
+        pre: CadencePreSnap,
+        app_changed: bool,
+        bg_cadence: BgServerCadence,
+        host_inbox_mail_seq: u64,
+        parked_wake_seq: u64,
+        tx: &mut Tx,
     ) {
+        let mode = decision.mode;
+        let skipped_mask = decision.skip_mask;
         let mutated = app_changed
             || rune::tracked::current_mutation_epoch() != pre.tracked_epoch
             || crate::plugin_host::epoch() != pre.plugin_epoch
             || crate::plugin_host::contrib::epoch() != pre.contrib_epoch;
         // Reuse `pre` on unchanged `Quiet` / `SameFrame` ticks when zero `Tracked` cells, slots,
         // or plugin epochs moved, avoiding redundant second `QuietStamp` / `SlashPollStamp` /
-        // `IdleActivity` capture passes.
+        // `IdleActivity` capture passes and certifying subsequent identical frames in O(1).
         if matches!(mode, PollMode::Quiet | PollMode::SameFrame) && !mutated {
+            if !pre.certified_hit && throttle {
+                let mut cert_state = self.cert.get();
+                cert::try_certify(
+                    &mut cert_state,
+                    self.cadence.get(),
+                    self.timeline_quiet.get(),
+                    bg_cadence,
+                    self.browser_dormancy.get(),
+                    s,
+                    now,
+                    decision,
+                    pre,
+                    host_inbox_mail_seq,
+                    parked_wake_seq,
+                    tx,
+                );
+                self.cert.set(cert_state);
+            }
             return;
         }
+        let mut cert_state = self.cert.get();
+        step_cadence_cert(&mut cert_state, CadenceCertEvent::Invalidate);
+        self.cert.set(cert_state);
         let post_stamp = if mode == PollMode::Drag { pre.stamp } else { capture_quiet_stamp(s, tx) };
         let mut post_active_mask = if skipped_mask != 0 {
             let mut m = capture_idle_activity(s).active_gate_mask();
             if mutated && (skipped_mask & SKIP_BROWSER_IDLE) != 0 && browser::is_active(s, now) {
+                let mut dormancy = self.browser_dormancy.get();
+                step_browser_dormancy(&mut dormancy, BrowserDormancyEvent::MarkActive);
+                self.browser_dormancy.set(dormancy);
                 m |= SKIP_BROWSER_IDLE;
             }
             if mutated && (skipped_mask & SKIP_NAV_IDLE) != 0 && !crate::tabs::navigation::is_idle(s) {
@@ -345,14 +432,14 @@ impl CadenceCells {
             if mutated
                 && !app_changed
                 && (skipped_mask & SKIP_BROWSER_RPC_QUIET) != 0
-                && !rpc::is_browser_rpc_quiet_settled(s)
+                && !rpc::is_browser_rpc_quiet_settled(s, false)
             {
                 m |= SKIP_BROWSER_RPC_QUIET;
             }
             if mutated
                 && !app_changed
                 && (skipped_mask & SKIP_RUNE_MCP_QUIET) != 0
-                && !rpc::is_rune_mcp_quiet_settled(s, mode == PollMode::Full)
+                && !rpc::is_rune_mcp_quiet_settled(s, now, mode == PollMode::Full, tx.input_waiting())
             {
                 m |= SKIP_RUNE_MCP_QUIET;
             }

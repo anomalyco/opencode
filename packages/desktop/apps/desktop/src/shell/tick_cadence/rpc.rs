@@ -9,20 +9,20 @@ use crate::App;
 /// O(1) quiet-settled predicate for `"browser_rpc.poll"` (`SKIP_BROWSER_RPC_QUIET`).
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
-pub(super) fn is_browser_rpc_quiet_settled(s: &App) -> bool {
-    s.is_browser_rpc_quiet_settled(rune::time::Instant::now())
+pub(super) fn is_browser_rpc_quiet_settled(s: &App, browser_dormant: bool) -> bool {
+    s.is_browser_rpc_quiet_settled(browser_dormant)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[inline]
-pub(super) fn is_browser_rpc_quiet_settled(_: &App) -> bool {
+pub(super) fn is_browser_rpc_quiet_settled(_: &App, _: bool) -> bool {
     false
 }
 
 /// O(1) quiet-settled predicate for `"workspace_tools.rune_mcp"` (`SKIP_RUNE_MCP_QUIET`).
 #[inline]
-pub(super) fn is_rune_mcp_quiet_settled(s: &App, full_mode: bool) -> bool {
-    crate::rune_mcp::is_quiet_settled(s, full_mode)
+pub(super) fn is_rune_mcp_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
+    crate::rune_mcp::is_quiet_settled(s, now, full_mode, input_waiting)
 }
 
 #[inline]

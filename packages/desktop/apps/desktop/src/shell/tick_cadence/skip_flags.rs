@@ -37,12 +37,13 @@ pub(super) const SKIP_LINE_REVEAL_QUIET: u64 = 1 << 29;
 pub(super) const SKIP_NAV_IDLE: u64 = 1 << 30;
 pub(super) const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 31;
 const SKIP_DRAFT_QUIET: u64 = 1 << 32;
+pub(super) const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 
 /// Reactive UI-coupled quiet skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive`
 /// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll),
 /// ensuring timeline, panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`,
-/// `rune_mcp`, `line_reveal`, and `tabs.navigation` react in the exact same tick (`0 ms`) while
-/// background housekeeping `SKIP_QUIET` systems stay throttled.
+/// `rune_mcp`, `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same
+/// tick (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
 pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
     | SKIP_PANELS_QUIET
     | SKIP_LAYOUT_QUIET
@@ -52,7 +53,8 @@ pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
     | SKIP_BROWSER_RPC_QUIET
     | SKIP_RUNE_MCP_QUIET
     | SKIP_LINE_REVEAL_QUIET
-    | SKIP_NAV_IDLE;
+    | SKIP_NAV_IDLE
+    | SKIP_BG_SERVERS_QUIESCENT;
 
 /// True when a system with `flags` should be skipped under `mask`, re-checking same-tick browser
 /// CDP/epoch arrivals so `browser.poll` returning `false` never defers `browser_rpc.poll`.
@@ -93,14 +95,15 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
-        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll" => {
+        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll"
+        | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
         "settings.search" | "settings.servers_unavailable" | "settings.worktrees"
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
-        "restore.persist" | "session_menu.unread" | "session_menu.preferences"
+        "restore.persist"
         | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
@@ -143,6 +146,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         "composer_input.commands" => SKIP_SLASH_IDLE,
         "browser.poll" => SKIP_BROWSER_IDLE,
         "servers.runtime" => SKIP_SERVERS_RUNTIME_QUIET,
+        "servers.background" => SKIP_BG_SERVERS_QUIESCENT,
         "browser_rpc.poll" => SKIP_BROWSER_RPC_QUIET | SKIP_DRAG,
         "workspace_tools.rune_mcp" => SKIP_RUNE_MCP_QUIET,
         "tabs.navigation" => SKIP_NAV_IDLE,

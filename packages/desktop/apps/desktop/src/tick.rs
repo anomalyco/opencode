@@ -6,6 +6,8 @@
 //! `after` edges independently of feature registration order.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opencode_kernel::{LifecycleScheduler, Phase, Stage};
@@ -16,7 +18,7 @@ use crate::shell::perf::spans::{HostSpanHandle, HostSpanId, HostSpanToken};
 
 use crate::{
     App, Route, demo, headless, incoming, launch, plugin_host, stop, storage, submit, telemetry,
-    wall_ms, windows,
+    windows,
 };
 
 /// Declared execution stages within each scheduler phase, in execution order.
@@ -75,8 +77,9 @@ const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
 pub(crate) use crate::shell::tick_cadence::{NOW_MINUTE, NOW_SECOND, ParkedReadiness};
 use crate::shell::tick_cadence::{
-    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap,
-    PollCadenceDecision, PollMode, QUIET_DYNAMIC_CLEAR_MASK, advance_clocks, apply_wake,
+    BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap, DockFaceSnap,
+    PollCadenceDecision, PollMode, PreambleCache, QUIET_DYNAMIC_CLEAR_MASK, apply_wake,
+    capture_bg_ui_stamp, ensure_wrapped_inbox_wake as wrap_inbox_wake, run_preamble,
     step_bg_server_cadence, system_skip_flags,
 };
 
@@ -156,49 +159,18 @@ struct SpanPlan {
     entries: Box<[SystemSpanPlan]>,
 }
 
-/// Explicit pre-stream dock face state paired with a reusable buffer so active docks avoid
-/// allocating `Option<String>` twice per streaming frame.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum DockFacePresence {
-    #[default]
-    Empty,
-    Shown,
-}
 
-#[derive(Default)]
-struct DockFaceSnap {
-    state: DockFacePresence,
-    buf: String,
-}
-
-impl DockFaceSnap {
-    fn capture(&mut self, current: Option<&str>) {
-        match current {
-            Some(id) => {
-                self.state = DockFacePresence::Shown;
-                if self.buf != id { self.buf.clear(); self.buf.push_str(id); }
-            }
-            None => {
-                self.state = DockFacePresence::Empty;
-                if self.buf.capacity() > 0 { self.buf = String::new(); }
-            }
-        }
-    }
-
-    fn take_changed(&mut self, current: Option<&str>) -> bool {
-        let asked = (self.state == DockFacePresence::Shown).then_some(self.buf.as_str());
-        self.state = DockFacePresence::Empty;
-        current != asked
-    }
-}
 
 /// Per-frame tick handoff slot carrying `asked_dock_face`, explicit cadence state machines, and
 /// cached scheduler plans in untracked cells (zero `Tracked` bumps per poll).
 #[derive(Default)]
 struct TickFrame {
     asked_dock_face: RefCell<DockFaceSnap>,
+    preamble: Cell<PreambleCache>,
     cadence: CadenceCells,
     bg_srv_cadence: Cell<BgServerCadence>,
+    parked_wake_seq: Arc<AtomicU64>,
+    host_inbox_mail_seq: Arc<AtomicU64>,
     last_hide_save_at: Cell<Option<f64>>,
     skip_plan: Cell<Option<SkipPlan>>,
     span_plan: Cell<Option<SpanPlan>>,
@@ -206,20 +178,29 @@ struct TickFrame {
 
 static TICK_FRAME: opencode_kernel::Slot<TickFrame> = opencode_kernel::Slot::new();
 
-/// True while any side/split/bottom pane divider or the left sidebar resize handle is actively dragging.
 #[inline]
 pub(crate) fn is_resize_dragging(s: &App) -> bool {
     s.kernel.slots.untracked(&crate::panels::SIDE).is_resizing()
-        || matches!(
-            Tracked::untracked(&s.gestures.sidebar_drag),
-            crate::view::sidebar::Resize::Dragging(_)
-        )
+        || matches!(Tracked::untracked(&s.gestures.sidebar_drag), crate::view::sidebar::Resize::Dragging(_))
 }
 
 #[inline]
 pub(crate) fn can_throttle(s: &App) -> bool { s.live() && !headless() && s.fixture_run.stage.is_none() }
 #[inline]
 fn ensure_tick_frame(s: &mut App) -> &TickFrame { s.kernel.slots.get_or_default_untracked(&TICK_FRAME) }
+
+#[inline]
+pub(crate) fn parked_wake_seq(s: &App) -> u64 {
+    s.kernel.slots.try_untracked(&TICK_FRAME).map_or(0, |tf| tf.parked_wake_seq.load(Ordering::Acquire))
+}
+
+pub(crate) fn ensure_wrapped_inbox_wake(s: &mut App) {
+    let tf = ensure_tick_frame(s);
+    let mut pre = tf.preamble.get();
+    let seq = Arc::clone(&tf.parked_wake_seq);
+    wrap_inbox_wake(&mut pre, s, &seq);
+    s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
+}
 
 fn step_bg_cadence(tf: &TickFrame, event: BgServerEvent, tx: &mut Tx) -> bool {
     let mut state = tf.bg_srv_cadence.get();
@@ -229,90 +210,66 @@ fn step_bg_cadence(tf: &TickFrame, event: BgServerEvent, tx: &mut Tx) -> bool {
     should_poll
 }
 
-/// Cadence-first precheck: returns `true` when [`BgServerCadence`] is already inside an active
-/// `Throttled` (100 ms) or `Dragging` window so `servers::runtime::poll` skips O(n) parked probes.
+/// Cadence-first precheck: skips O(n) parked probes inside `Throttled`, `Dragging`, or clean `Quiescent`.
 pub(crate) fn bg_servers_in_throttle_window(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let (throttle, dragging, ui_stamp) = (can_throttle(s), is_resize_dragging(s), capture_bg_ui_stamp(s));
+    let tf = ensure_tick_frame(s);
     let event = BgServerEvent::Precheck {
-        now,
-        throttle: can_throttle(s),
-        dragging: is_resize_dragging(s),
+        now, throttle, dragging, wake_seq: tf.parked_wake_seq.load(Ordering::Acquire), ui_stamp,
     };
-    step_bg_cadence(ensure_tick_frame(s), event, tx)
+    step_bg_cadence(tf, event, tx)
 }
 
-/// Event-driven cadence for parked background server halves (`poll.bg_servers`) via
-/// [`BgServerCadence`]: enters `Quiescent` and cancels `BG_SRV_WAKE_KEY` on `Idle`, arms once at
-/// the earliest `DueAt`, enforces `100 ms` (10 Hz) during active stream bursts, and flushes
-/// immediately on drag release or after an idle gap.
 pub(crate) fn should_poll_bg_servers(
-    s: &mut App,
-    now: f64,
-    now_inst: Instant,
-    readiness: ParkedReadiness,
-    tx: &mut Tx,
+    s: &mut App, now: f64, now_inst: Instant, readiness: ParkedReadiness, wake_seq: u64, tx: &mut Tx,
 ) -> bool {
-    let event = BgServerEvent::Poll {
-        now,
-        now_inst,
-        throttle: can_throttle(s),
-        dragging: is_resize_dragging(s),
-        readiness,
-    };
+    let (throttle, dragging, ui_stamp) = (can_throttle(s), is_resize_dragging(s), capture_bg_ui_stamp(s));
+    let event = BgServerEvent::Poll { now, now_inst, throttle, dragging, readiness, wake_seq, ui_stamp };
     step_bg_cadence(ensure_tick_frame(s), event, tx)
 }
 
-/// Resets [`BgServerCadence`] and cancels any pending `BG_SRV_WAKE_KEY` when zero parked servers remain.
 pub(crate) fn cancel_bg_servers_wake(s: &mut App, tx: &mut Tx) {
     if let Some(tf) = s.kernel.slots.try_untracked(&TICK_FRAME) {
         step_bg_cadence(tf, BgServerEvent::Empty, tx);
     }
 }
 
-/// Arms `BG_SRV_WAKE_KEY` via [`BgServerCadence`] (or wakes the next frame when unthrottled)
-/// when a parked background server yields to the shared frame stream-slice budget or retains
-/// stream backlog.
 pub(crate) fn note_bg_server_stream_backlog(s: &mut App, tx: &mut Tx) {
-    if !can_throttle(s) {
-        tx.wake_after(Duration::ZERO);
-        return;
-    }
-    let event = BgServerEvent::Deferred {
-        now: *s.clock,
-        throttle: true,
-        dragging: is_resize_dragging(s),
-    };
+    if !can_throttle(s) { tx.wake_after(Duration::ZERO); return; }
+    let event = BgServerEvent::Deferred { now: *s.clock, throttle: true, dragging: is_resize_dragging(s) };
     step_bg_cadence(ensure_tick_frame(s), event, tx);
 }
 
 fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, CadencePreSnap) {
     let (throttle, dragging) = (can_throttle(s), is_resize_dragging(s));
     ensure_tick_frame(s);
-    s.kernel.slots.untracked(&TICK_FRAME).cadence.begin(s, now, throttle, dragging, tx)
+    let tf = s.kernel.slots.untracked(&TICK_FRAME);
+    let bg = tf.bg_srv_cadence.get();
+    let bseq = tf.host_inbox_mail_seq.load(Ordering::Acquire);
+    let pseq = tf.parked_wake_seq.load(Ordering::Acquire);
+    tf.cadence.begin(s, now, throttle, dragging, bg, bseq, pseq, tx)
 }
 
-/// Records the untracked slash-command input stamp immediately after `composer_input.commands`
-/// executes so later systems in the same tick (e.g. `plugin_host.poll` opening a draft) cannot
-/// falsely stamp their mutated directory as already processed.
 pub(crate) fn record_slash_poll_stamp(s: &mut App) {
     ensure_tick_frame(s);
     s.kernel.slots.untracked(&TICK_FRAME).cadence.record_slash(s);
 }
 
-/// Records the untracked `line_reveal.poll` input stamp immediately after `line_reveal.poll`
-/// executes so later systems in the same tick (e.g. `restore.persist`) cannot falsely certify
-/// their mutated route or transcript as already processed.
 pub(crate) fn record_line_reveal_poll_stamp(s: &mut App, tx: &Tx) {
     ensure_tick_frame(s);
     s.kernel.slots.untracked(&TICK_FRAME).cadence.record_line_reveal(s, tx);
 }
 
 fn finish_poll_cadence(
-    s: &mut App, now: f64, mode: PollMode, skipped_mask: u64,
-    pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
+    s: &mut App, now: f64, decision: PollCadenceDecision, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
 ) {
     let throttle = can_throttle(s);
     ensure_tick_frame(s);
-    s.kernel.slots.untracked(&TICK_FRAME).cadence.finish(s, now, throttle, mode, skipped_mask, pre, app_changed, tx);
+    let tf = s.kernel.slots.untracked(&TICK_FRAME);
+    let bg = tf.bg_srv_cadence.get();
+    let bseq = tf.host_inbox_mail_seq.load(Ordering::Acquire);
+    let pseq = tf.parked_wake_seq.load(Ordering::Acquire);
+    tf.cadence.finish(s, now, throttle, decision, pre, app_changed, bg, bseq, pseq, tx);
 }
 
 fn take_skip_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SkipPlan {
@@ -630,18 +587,13 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if let Some(b) = batch.as_mut() {
         b.begin_poll(crate::shell::perf::spans::POLL_INGEST_OTHER);
     }
-    session_view::scroller::set_device_scale(windows::view_scale(s));
-    // Raw snapshots: a timer/worker wake alone must not invalidate every clock reader.
-    *s.clock = now;
-    s.sync_history();
-    let now_ms = if s.live() { wall_ms() } else { *s.fixture_run.base_ms + (now * 1000.0) as i64 };
-    *s.now_ms = now_ms;
-    // Advance minute clock independently; only bump `NOW_SECOND` when a visible region has
-    // subscribed to 1 Hz updates. Visible-run subscribers own their 1 Hz wake.
-    let second_ticked = advance_clocks(s, now_ms);
-    demo::poll(s);
-    // The morph loop is for watching: the composer it lands on doesn't take the keys.
-    if s.fixture_run.stage.is_some_and(|st| st.watch()) { s.composer.focused = false; }
+    let second_ticked = {
+        let tf = ensure_tick_frame(s);
+        let (mut pre, pseq, bseq) = (tf.preamble.get(), Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
+        let ticked = run_preamble(&mut pre, s, now, &pseq, &bseq);
+        s.kernel.slots.untracked(&TICK_FRAME).preamble.set(pre);
+        ticked
+    };
     let (decision, pre) = select_poll_cadence(s, now, tx);
     let poll_mode_guard =
         PollModeGuard::enter(decision.mode, decision.interactive_frame, decision.scroll_or_drag);
@@ -704,10 +656,10 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let tail_span = crate::shell::perf::spans::POLL_PERSIST_TAIL;
     if let Some(b) = batch.as_mut() {
         b.run_regular(tail_span, "poll.cadence_finish", || {
-            finish_poll_cadence(s, now, decision.mode, skip_mask, pre, app_changed, tx);
+            finish_poll_cadence(s, now, decision, pre, app_changed, tx);
         });
     } else {
-        finish_poll_cadence(s, now, decision.mode, skip_mask, pre, app_changed, tx);
+        finish_poll_cadence(s, now, decision, pre, app_changed, tx);
     }
     if app_changed || second_ticked {
         if let Some(b) = batch.as_mut() { b.finish(); }
@@ -724,9 +676,15 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn setup(s: &mut App, waker: Waker) {
+    let tf = ensure_tick_frame(s);
+    let (pseq, bseq) = (Arc::clone(&tf.parked_wake_seq), Arc::clone(&tf.host_inbox_mail_seq));
+    let waker: Waker = Arc::new(move || {
+        pseq.fetch_add(1, Ordering::Release);
+        bseq.fetch_add(1, Ordering::Release);
+        waker();
+    });
     *s.waker = Some(waker.clone());
     storage::on_ready(waker.clone());
-    // The outbox was opened before the window had a waker: its stored prompts wake it when they're in.
     s.listen_outbox();
     windows::peer::set_waker(s, waker.clone());
     s.appearance_state.icons.set_waker(waker.clone());
@@ -735,10 +693,7 @@ pub(crate) fn setup(s: &mut App, waker: Waker) {
     s.appearance_state.icons.set_sync(headless());
     s.setup_browser(waker.clone());
     rune::marks::mark("browser.setup");
-    // Start launch reads before plugins and feature setup so `opencode-first` claims the first
-    // JSPI fiber on `wasm32` instead of queueing behind plugin/background work.
     launch::setup(s);
-    // Only the plugins this launch's first screen shows start before its first frame (`first_screen`).
     telemetry::startup("launch.plugins", || plugin_host::setup(s, waker.clone()));
     rune::marks::mark("plugins.started");
     let scheduler = s.kernel.scheduler.clone();

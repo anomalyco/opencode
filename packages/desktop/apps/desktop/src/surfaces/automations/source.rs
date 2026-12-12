@@ -361,7 +361,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
 
     let landed: Vec<BgResult> = {
         let st = s.kernel.slots.untracked(&AUTOMATIONS);
-        if st.has_results.swap(false, Ordering::AcqRel) {
+        if st.has_results.load(Ordering::Relaxed) && st.has_results.swap(false, Ordering::AcqRel) {
             let locked = st.results.lock();
             locked
                 .map(|mut q| std::mem::take(&mut *q))

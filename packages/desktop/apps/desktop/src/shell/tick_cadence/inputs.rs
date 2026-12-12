@@ -50,8 +50,8 @@ pub(crate) fn files_has_pending_work(s: &App) -> bool {
         || crate::surfaces::files::pdf::has_pending_work(s)
         || s.kernel
             .slots
-            .try_untracked(&crate::files::FILES)
-            .is_some_and(crate::files::FilesPane::has_pending_work)
+            .try_tracked(&crate::files::FILES)
+            .is_some_and(|t| Tracked::untracked(t).has_pending_work_versioned(Tracked::version(t)))
 }
 
 /// O(1) untracked structural stamp that escalates `PollMode::Quiet` immediately to `Full` on any
@@ -74,7 +74,7 @@ fn slot_ver<T: 'static>(
 }
 
 #[inline]
-fn str_hash(s: Option<&str>) -> u64 {
+pub(super) fn str_hash(s: Option<&str>) -> u64 {
     let Some(s) = s else { return 0 };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.as_bytes() {

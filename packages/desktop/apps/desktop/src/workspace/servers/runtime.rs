@@ -640,6 +640,7 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     };
     let phase = if listed.is_some() { crate::launch::Phase::Waiting { beta_tabs: false, fallback_fixture: false } } else { crate::launch::Phase::Unlisted };
     s.launch.set_phase(key.as_str(), phase);
+    crate::tick::ensure_wrapped_inbox_wake(s);
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let store = Tracked::new(Box::new(peer(key).filter(|_| adopt).map(|p| peer::member(p, wake)).unwrap_or_default()));
     (meta, Half {
@@ -651,14 +652,19 @@ fn new_half(s: &mut App, key: &ServerKey, adopt: bool) -> (Meta, Half) {
     })
 }
 
+#[inline]
+pub(crate) fn parked_count(s: &App) -> usize { s.checkout.slot.parked.len() }
+#[inline]
+pub(crate) fn has_waiting_server(s: &App) -> bool {
+    s.checkout.state_untracked().boot == Boot::Ready && Tracked::untracked(&s.launch).has_waiting()
+}
 fn is_server_waiting(s: &App, key: &ServerKey) -> bool {
     s.checkout.state_untracked().boot == Boot::Ready
-        && Tracked::untracked(&s.launch)
-            .phase(key.as_str())
-            .is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
+        && Tracked::untracked(&s.launch).phase(key.as_str()).is_some_and(|p| matches!(p, crate::launch::Phase::Waiting { .. }))
 }
 
 fn start_waiting(s: &mut App, tx: &mut Tx) {
+    crate::tick::ensure_wrapped_inbox_wake(s);
     s.open_outbox();
     crate::launch::start(s, tx);
 }
@@ -707,11 +713,13 @@ pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
         let throttled = crate::tick::can_throttle(s);
         let any_waiting = s.checkout.state_untracked().boot == Boot::Ready
             && Tracked::untracked(&s.launch).has_waiting();
-        // Cadence-first skip: inside an active 100 ms Throttled/Dragging window with no newly
-        // waiting server, skip probing parked halves completely (zero per-frame O(n) scans).
+        // Cadence-first skip: inside an active 100 ms Throttled/Dragging window or clean
+        // Quiescent state with unchanged `parked_wake_seq` & `BgUiStamp`, skip probing parked
+        // halves completely (zero per-frame O(n) scans).
         if !any_waiting && crate::tick::bg_servers_in_throttle_window(s, now, tx) {
             return s.sidebar_inbox.state_untracked().redraw;
         }
+        let entry_wake_seq = crate::tick::parked_wake_seq(s);
         let now_ms = *s.now_ms;
         let now_inst = rune::time::Instant::now();
         let mut ready_mask = 0u64;
@@ -727,7 +735,8 @@ pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
                 merged = merged.merge(r);
             }
         }
-        let poll_bg = crate::tick::should_poll_bg_servers(s, now, now_inst, merged, tx);
+        let cert_wake_seq = if crate::tick::parked_wake_seq(s) == entry_wake_seq { entry_wake_seq } else { entry_wake_seq.wrapping_sub(1) };
+        let poll_bg = crate::tick::should_poll_bg_servers(s, now, now_inst, merged, cert_wake_seq, tx);
         if poll_bg || any_waiting {
             let start = s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).get() % parked_len;
             let mut next_cursor = start;
@@ -762,14 +771,13 @@ fn background(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
     let before_tab = snap::tab_stamp(s);
     let before_inbox = (snap::cell(s.sidebar_inbox.state_tracked()), snap::cell(&s.sidebar_inbox.branches));
     let scheduler = s.kernel.scheduler.clone();
+    // `servers.background` already runs under the `POLL_BG_SERVERS` umbrella span in `tick::poll`.
     let redraw = match crate::shell::perf::active_span_handle(s) {
-        Some(spans) => crate::shell::perf::spans::record_with_sample(&spans, crate::shell::perf::spans::POLL_BG_SERVERS, None, || {
-            scheduler.run_per_server_timed(s, *s.clock, tx, &mut |_, name, s, now, tx, run| {
-                let t0 = rune::time::now();
-                let r = run(s, now, tx);
-                spans.record_system_sample(name, t0.elapsed());
-                r
-            })
+        Some(spans) => scheduler.run_per_server_timed(s, *s.clock, tx, &mut |_, name, s, now, tx, run| {
+            let t0 = rune::time::now();
+            let r = run(s, now, tx);
+            spans.record_system_sample(name, t0.elapsed());
+            r
         }),
         None => scheduler.run_per_server(s, *s.clock, tx),
     };

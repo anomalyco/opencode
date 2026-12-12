@@ -337,12 +337,12 @@ impl ReconcileStamp {
     }
 }
 
-/// Shared O(1) quiet-settled verification (excluding `worker_rx.try_recv()`) that succeeds even
-/// when `!st.sessions.is_empty()` whenever every stamp matches, zero CDP/engine/renderer work
-/// is queued, `session_summary` has `!has_immediate_work()`, holds are settled, every armed
-/// deadline (`earliest_deadline`, `idle_prune`, `tunnels`) is strictly `> now`, and `st.wake`
-/// already covers the earliest combined deadline.
-fn is_settled_core(app: &App, now: Instant) -> bool {
+/// Shared O(1) quiet-settled verification (excluding `worker_rx.try_recv()`). When
+/// `browser_dormant` is `true` (certified by `tick_cadence::browser::BrowserDormancy`:
+/// `!connected && host.tabs().is_empty()` with clean `status_seq` and `host_inbox_mail_seq`),
+/// skips duplicate `host.quiet_snapshot()` / `try_recv()` calls and computes `Instant::now()`
+/// lazily only when a live deadline exists.
+fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -> bool {
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
     if has_peeked_worker_msg(cell_id)
@@ -376,9 +376,12 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
     {
         return false;
     }
-    let (host_quiet, _, _) = host.quiet_snapshot(now);
-    if !host_quiet {
-        return false;
+    let mut clock = || *now.get_or_insert_with(Instant::now);
+    if !browser_dormant {
+        let (host_quiet, _, _) = host.quiet_snapshot(clock());
+        if !host_quiet {
+            return false;
+        }
     }
     let Some(prev_rec) = st.reconcile_stamp.get() else {
         return false;
@@ -391,7 +394,7 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
         return false;
     }
     let tunnel_wake = st.tunnels.next_wake();
-    if tunnel_wake.is_some_and(|d| now >= d) {
+    if tunnel_wake.is_some_and(|d| clock() >= d) {
         return false;
     }
     let idle_wake = match st.idle_sweep.get() {
@@ -399,12 +402,28 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
         IdleSweepState::Idle => return false,
         IdleSweepState::Armed { .. } if st.sessions.is_empty() => return false,
         IdleSweepState::Armed { next_at, wake_at } => {
-            if now >= next_at || wake_at.is_some_and(|w| now >= w) {
+            let t = clock();
+            if t >= next_at || wake_at.is_some_and(|w| t >= w) {
                 return false;
             }
             wake_at
         }
     };
+    // Fast path when zero sessions and zero holds exist (zero `Instant::now()` calls on dormant ticks).
+    if st.sessions.is_empty() && st.holds.is_empty() {
+        let summary = session_summary(st, cur_rec.rpc_ver);
+        if summary.has_immediate_work() || summary.captures_over_cap() {
+            return false;
+        }
+        return match (st.wake.get(), tunnel_wake) {
+            (RpcWake::Idle, None) => true,
+            (RpcWake::Armed(prev), Some(at)) => {
+                let t = clock();
+                prev > t && prev <= at
+            }
+            _ => false,
+        };
+    }
     for att in st.sessions.values() {
         if matches!(
             att.attach.state,
@@ -415,22 +434,23 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
             return false;
         }
     }
+    let t = clock();
     let tabs_stamp = tabs_sync_stamp(app, cur_rec.rpc_ver);
-    let Some(earliest_wake) = step4_quiet(app, st, now, cur_rec.rpc_ver, tabs_stamp) else {
+    let Some(earliest_wake) = step4_quiet(app, st, t, cur_rec.rpc_ver, tabs_stamp) else {
         return false;
     };
     let combined = [earliest_wake, idle_wake, tunnel_wake].into_iter().flatten().min();
     match (st.wake.get(), combined) {
         (RpcWake::Idle, None) => true,
-        (RpcWake::Armed(prev), Some(at)) if prev > now && prev <= at => true,
+        (RpcWake::Armed(prev), Some(at)) if prev > t && prev <= at => true,
         _ => false,
     }
 }
 
 /// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`): succeeds even when
 /// `!st.sessions.is_empty()` if every stamp, queue, hold, and armed deadline is settled.
-pub(in super::super) fn is_quiet_settled_poll(app: &App, now: Instant) -> bool {
-    if !is_settled_core(app, now) {
+pub(in super::super) fn is_quiet_settled_poll(app: &App, now: Option<Instant>, browser_dormant: bool) -> bool {
+    if !is_settled_core(app, now, browser_dormant) {
         return false;
     }
     let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
@@ -454,8 +474,7 @@ pub(in super::super) fn is_dormant_poll(app: &mut App) -> bool {
         }
         return false;
     }
-    let now = Instant::now();
-    if !is_settled_core(app, now) {
+    if !is_settled_core(app, None, false) {
         return false;
     }
     if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
@@ -469,8 +488,44 @@ impl App {
     /// Crate-visible bridge for `tick_cadence` to query [`is_quiet_settled_poll`] without
     /// widening `surfaces::browser::rpc::stamp`'s module visibility.
     #[inline]
-    pub(crate) fn is_browser_rpc_quiet_settled(&self, now: Instant) -> bool {
-        is_quiet_settled_poll(self, now)
+    pub(crate) fn is_browser_rpc_quiet_settled(&self, browser_dormant: bool) -> bool {
+        is_quiet_settled_poll(self, None, browser_dormant)
+    }
+
+    /// Lock-free non-tracked `BROWSER_RPC` epochs (`connected_bases_ver`, `outbound_results_ver`)
+    /// read by `CadenceCleanCert`.
+    #[inline]
+    pub(crate) fn browser_rpc_cert_epochs(&self) -> (u64, u64) {
+        (
+            super::super::workers::connected_bases_version(),
+            super::super::session::outbound_results_version(),
+        )
+    }
+
+    /// Earliest window-clock deadline (`f64`, or `f64::INFINITY` when zero timers are armed) for
+    /// `BROWSER_RPC`, or `None` if an armed deadline is imminent (`<= 1 ms`).
+    pub(crate) fn browser_rpc_next_due_clock(&self, now_clock: f64) -> Option<f64> {
+        let Some(st) = self.kernel.slots.try_untracked(&BROWSER_RPC) else {
+            return Some(f64::INFINITY);
+        };
+        let wake_due = match st.wake.get() {
+            RpcWake::Idle => None,
+            RpcWake::Armed(at) => Some(at),
+        };
+        let idle_due = match st.idle_sweep.get() {
+            IdleSweepState::Idle => None,
+            IdleSweepState::Armed { next_at, wake_at } => {
+                Some(wake_at.map_or(next_at, |w| next_at.min(w)))
+            }
+        };
+        let earliest = [wake_due, idle_due, st.tunnels.next_wake()].into_iter().flatten().min();
+        match earliest {
+            None => Some(f64::INFINITY),
+            Some(due) => {
+                let rem = due.saturating_duration_since(Instant::now()).as_secs_f64();
+                (rem > 1e-3).then_some(now_clock + rem)
+            }
+        }
     }
 
     /// Drops any worker message buffered by cadence probing when this window disposes `BROWSER_RPC`.

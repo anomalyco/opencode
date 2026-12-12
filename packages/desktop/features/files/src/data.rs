@@ -13,34 +13,137 @@ pub use opencode_search::file_rank::{
     parse_path_and_line,
 };
 
+std::thread_local! {
+    /// Per-`FilesPane` (`Weak<Cell<[f32; 2]>>` of `pane.stage_size`) tracked version at which
+    /// `any_paths_building()` is false, zero sessions own videos or `Decode::Decoding` images,
+    /// and zero sessions have active `tree_load` / `tree_refresh` work. Keying on `Weak` prevents
+    /// pointer-reuse ABA across windows, and caching strictly the zero-video / zero-decoding /
+    /// zero-tree-work case guarantees zero stale skips on interior-mutable video/image updates.
+    static CLEAN_SESSION_WORK: std::cell::RefCell<Vec<(std::rc::Weak<std::cell::Cell<[f32; 2]>>, u64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn clean_session_work_hit(pane_key: &std::rc::Rc<std::cell::Cell<[f32; 2]>>, files_ver: u64) -> bool {
+    if files_ver == 0 {
+        return false;
+    }
+    let ptr = std::rc::Rc::as_ptr(pane_key);
+    CLEAN_SESSION_WORK.with_borrow(|entries| {
+        entries.iter().any(|(w, v)| *v == files_ver && std::ptr::eq(w.as_ptr(), ptr))
+    })
+}
+
+fn mark_clean_session_work(pane_key: &std::rc::Rc<std::cell::Cell<[f32; 2]>>, files_ver: u64) {
+    if files_ver == 0 {
+        return;
+    }
+    let ptr = std::rc::Rc::as_ptr(pane_key);
+    CLEAN_SESSION_WORK.with_borrow_mut(|entries| {
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, v)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+            *v = files_ver;
+        } else {
+            entries.push((std::rc::Rc::downgrade(pane_key), files_ver));
+        }
+        if entries.capacity() > 16 && entries.len() <= 4 {
+            entries.shrink_to(4);
+        }
+    });
+}
+
 impl crate::FilesPane {
-    /// True when any file-pane worker, decode, tree load/refresh, watch transition, or video
-    /// surface has pending work that must poll on `PollMode::Quiet` ticks instead of deferring.
-    pub fn has_pending_work(&self) -> bool {
+    /// O(1) check of non-session fields that can become active without bumping `Tracked<FilesPane>`.
+    #[inline]
+    fn has_direct_pending_work(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let loading_auth_video = self.auth_videos.has_loading();
         #[cfg(target_arch = "wasm32")]
         let loading_auth_video = false;
         loading_auth_video
             || self.pending_dir_batches.get() > 0
-            || self.any_paths_building()
             || self.reads.has_active()
             || self.find_fetch.is_pending()
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || !self.pending_script_reads.borrow().is_empty()
             || crate::markdown::has_pending_fence_syntax()
-            || self.sessions.values().any(|ws| {
-                ws.videos.values().any(crate::video::FileVideo::has_pending_work)
-                    || ws.images.values().any(crate::image::FileImage::lands)
-                    || matches!(ws.tree_load, crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. })
-                    || matches!(
-                        ws.tree_refresh,
-                        crate::TreeRefresh::Scheduled { .. }
-                            | crate::TreeRefresh::Running { .. }
-                            | crate::TreeRefresh::RunningStale { .. }
-                    )
-            })
+    }
+
+    /// True when any file-pane worker, decode, tree load/refresh, watch transition, or video
+    /// surface has pending work that must poll on `PollMode::Quiet` ticks instead of deferring.
+    pub fn has_pending_work(&self) -> bool {
+        self.has_pending_work_versioned(0)
+    }
+
+    /// Versioned O(1) variant of [`Self::has_pending_work`]: skips scanning `shared_dirs` and
+    /// `sessions` once `files_ver` is certified clean (zero videos, zero decoding images, zero
+    /// building path indexes, and zero active tree loads/refreshes).
+    pub fn has_pending_work_versioned(&self, files_ver: u64) -> bool {
+        if self.has_direct_pending_work() {
+            return true;
+        }
+        if self.sessions.is_empty() && self.shared_dirs.is_empty() {
+            return false;
+        }
+        if clean_session_work_hit(&self.stage_size, files_ver) {
+            return false;
+        }
+        if self.any_paths_building() {
+            return true;
+        }
+        let mut any_work = false;
+        let mut certifiable_clean = true;
+        for ws in self.sessions.values() {
+            if !ws.videos.is_empty() {
+                certifiable_clean = false;
+                if ws.videos.values().any(crate::video::FileVideo::has_pending_work) {
+                    any_work = true;
+                    break;
+                }
+            }
+            // Check `is_pending()` before `lands()` (matching `poll.rs`) so an image finishing
+            // decode between the two checks cannot make both return `false` and certify clean.
+            for img in ws.images.values() {
+                if img.is_pending() {
+                    certifiable_clean = false;
+                } else if img.lands() {
+                    any_work = true;
+                    certifiable_clean = false;
+                    break;
+                }
+            }
+            if any_work {
+                break;
+            }
+            if matches!(ws.tree_load, crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. })
+                || matches!(
+                    ws.tree_refresh,
+                    crate::TreeRefresh::Scheduled { .. }
+                        | crate::TreeRefresh::Running { .. }
+                        | crate::TreeRefresh::RunningStale { .. }
+                )
+            {
+                any_work = true;
+                certifiable_clean = false;
+                break;
+            }
+        }
+        if !any_work && certifiable_clean {
+            mark_clean_session_work(&self.stage_size, files_ver);
+        }
+        any_work
+    }
+
+    /// True when `files.poll` has zero pending work and zero live videos or in-flight image
+    /// decodes that could wake asynchronously without bumping `files_ver` (O(1) on certified frames).
+    pub fn is_certifiable_quiet(&self, files_ver: u64) -> bool {
+        if self.has_direct_pending_work() {
+            return false;
+        }
+        if self.sessions.is_empty() && self.shared_dirs.is_empty() {
+            return true;
+        }
+        clean_session_work_hit(&self.stage_size, files_ver)
     }
 }
 
