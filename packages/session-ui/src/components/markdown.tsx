@@ -108,7 +108,7 @@ const renderedMarkdown = new WeakMap<
   { renderer: ReturnType<typeof createMarkdownRenderer>; raw: string }
 >()
 
-type InlineCodeCheck = { pending?: Promise<void> }
+type InlineCodeCheck = { pending?: Promise<void>; observer?: IntersectionObserver }
 
 const inlineCodeChecks = new WeakMap<HTMLDivElement, InlineCodeCheck>()
 
@@ -404,6 +404,7 @@ function disposeRenderedMarkdown(root: Element) {
   blocks.forEach((block) => {
     renderedMarkdown.get(block)?.renderer.dispose()
     renderedMarkdown.delete(block)
+    inlineCodeChecks.get(block)?.observer?.disconnect()
     inlineCodeChecks.delete(block)
   })
 }
@@ -623,13 +624,67 @@ function markCodeLinks(root: HTMLDivElement) {
 }
 
 // Tables scroll inside a rounded frame.
-function wrapTables(root: HTMLDivElement) {
+function wrapTables(root: HTMLDivElement, artifact?: boolean) {
   root.querySelectorAll("table").forEach((table) => {
     const wrapper = document.createElement("div")
     wrapper.dataset.component = "markdown-table"
+
+    // Laying out hundreds of paragraphs in one table blocks the first paint. Keep the complete
+    // searchable DOM and reserve an estimated line count for long cells until they approach the view.
+    if (artifact && table.rows.length > 100) {
+      for (const cell of table.querySelectorAll<HTMLTableCellElement>(":scope > tbody > tr > td")) {
+        const length = cell.textContent.length
+
+        if (length < 128) continue
+        const body = document.createElement("div")
+        body.dataset.markdownCell = ""
+        body.style.containIntrinsicBlockSize = `auto ${Math.ceil(length / 64)}lh`
+
+        while (cell.firstChild) body.appendChild(cell.firstChild)
+
+        cell.append(body)
+      }
+    }
+
     table.replaceWith(wrapper)
     wrapper.appendChild(table)
   })
+}
+
+// Only document previews have nested vertical scrollports. Keep chat gestures on the timeline.
+function setupDocumentTables(root: HTMLDivElement) {
+  const frames = root.querySelectorAll<HTMLDivElement>('[data-component="markdown-table"]')
+
+  if (!frames.length) return
+
+  const observer = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const frame = target.closest<HTMLElement>('[data-component="markdown-table"]')
+
+      if (!frame) continue
+
+      if (frame.scrollWidth > frame.clientWidth || frame.scrollHeight > frame.clientHeight) frame.tabIndex = 0
+      else frame.removeAttribute("tabindex")
+
+      if (target instanceof HTMLTableSectionElement) {
+        const inset = parseFloat(getComputedStyle(frame).paddingBlockStart)
+        frame.style.scrollPaddingBlockStart = `${target.offsetHeight + inset}px`
+      }
+    }
+  })
+
+  onCleanup(() => observer.disconnect())
+
+  for (const frame of frames) {
+    const table = frame.querySelector("table")
+
+    if (!table) continue
+    frame.dataset.scrollable = ""
+    observer.observe(frame)
+    observer.observe(table)
+
+    if (table.tHead) observer.observe(table.tHead)
+  }
 }
 
 const publicFaviconHost = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/
@@ -700,13 +755,67 @@ function markInlineCode(
   live: boolean,
   signal: AbortSignal,
   localFileExists?: MarkdownLocalFileExists,
+  artifact?: boolean,
 ) {
   const check: InlineCodeCheck = {}
+  inlineCodeChecks.get(target)?.observer?.disconnect()
   inlineCodeChecks.set(target, check)
   const checked = new Map<string, boolean | Promise<boolean>>()
   const pending: Promise<void>[] = []
+  const nodes = source.querySelectorAll<HTMLElement>(":not(pre) > code")
 
-  for (const code of source.querySelectorAll<HTMLElement>(":not(pre) > code")) {
+  const checkFile = (code: HTMLElement, text: string) => {
+    if (!localFileExists) return
+    const previous = checked.get(text)
+    const exists = previous ?? localFileExists(text)
+    checked.set(text, exists)
+
+    // Decorate the source before it is inserted or copied into a live Markdown renderer.
+    if (exists === true || exists === false) {
+      if (exists) code.dataset.inlineCodeKind = "path"
+
+      return
+    }
+
+    const copied = source !== target
+
+    if (copied && previous) return
+
+    return exists
+      .then((found) => {
+        if (!found || signal.aborted || inlineCodeChecks.get(target) !== check) return
+
+        // Static blocks insert these exact nodes. Only a live renderer copies them into another tree.
+        if (!copied) {
+          code.dataset.inlineCodeKind = "path"
+
+          return
+        }
+
+        target.querySelectorAll<HTMLElement>(":not(pre) > code").forEach((node) => {
+          if (!node.closest("a") && (node.textContent ?? "").trim() === text) node.dataset.inlineCodeKind = "path"
+        })
+      })
+      .catch(() => undefined)
+  }
+
+  // Long documents can name hundreds of files. Check them as they enter the scrollport, without
+  // holding document readiness open for offscreen rows. Timeline blocks still settle before reveal.
+  if (artifact && localFileExists && !live && source === target && nodes.length > 64) {
+    check.observer = new IntersectionObserver((entries, observer) => {
+      if (signal.aborted || inlineCodeChecks.get(target) !== check) return
+
+      for (const entry of entries) {
+        const code = entry.target
+
+        if (!entry.isIntersecting || !(code instanceof HTMLElement)) continue
+        observer.unobserve(code)
+        void checkFile(code, code.textContent.trim())
+      }
+    })
+  }
+
+  for (const code of nodes) {
     delete code.dataset.inlineCodeKind
     delete code.dataset.localMedia
     const text = (code.textContent ?? "").trim()
@@ -722,34 +831,15 @@ function markInlineCode(
     // Code inside a link already goes where the link does.
     if (kind !== "path" || live || !localFileExists || code.closest("a")) continue
 
-    const previous = checked.get(text)
-
-    if (previous !== undefined) {
-      if (previous === true) code.dataset.inlineCodeKind = "path"
+    if (check.observer) {
+      check.observer.observe(code)
 
       continue
     }
 
-    const exists = localFileExists(text)
-    checked.set(text, exists)
+    const result = checkFile(code, text)
 
-    // Decorate the source before it is inserted or copied into a live Markdown renderer.
-    if (exists === true || exists === false) {
-      if (exists) code.dataset.inlineCodeKind = "path"
-
-      continue
-    }
-
-    pending.push(
-      exists
-        .then((exists) => {
-          if (!exists || signal.aborted || inlineCodeChecks.get(target) !== check) return
-          target.querySelectorAll<HTMLElement>(":not(pre) > code").forEach((node) => {
-            if (!node.closest("a") && (node.textContent ?? "").trim() === text) node.dataset.inlineCodeKind = "path"
-          })
-        })
-        .catch(() => undefined),
-    )
+    if (result) pending.push(result)
   }
 
   if (pending.length === 0) return
@@ -900,6 +990,8 @@ export function Markdown(
     cacheKey?: string
     streaming?: boolean
     deferUntilReady?: boolean
+    /** A file preview: enable scrollable tables and defer offscreen file checks in large documents. */
+    artifact?: boolean
     /** Show the media the text names in inline code, as the media experiment places it. Only a reply does. */
     media?: boolean
     class?: string
@@ -911,6 +1003,7 @@ export function Markdown(
     "cacheKey",
     "streaming",
     "deferUntilReady",
+    "artifact",
     "media",
     "class",
     "classList",
@@ -1275,12 +1368,15 @@ export function Markdown(
             lifetime.signal,
             markdown?.appLinks,
             localFileExists,
+            local.artifact,
           )
 
       return check ? [check] : []
     })
 
     renderedBlocks = content
+
+    if (local.artifact) setupDocumentTables(container)
 
     // Blocks kept from earlier runs follow a plugin that starts or stops handling their language.
     if (redecorate)
@@ -1447,6 +1543,7 @@ function updateBlock(
   signal: AbortSignal,
   appLinks: boolean | undefined,
   localFileExists?: MarkdownLocalFileExists,
+  artifact?: boolean,
 ) {
   const current = container.children[index]
 
@@ -1486,9 +1583,9 @@ function updateBlock(
   source.innerHTML = block.html
 
   if (appLinks) enableMarkdownAppLinks(source)
-  const pending = markInlineCode(source, next, block.mode === "live", signal, localFileExists)
+  const pending = markInlineCode(source, next, block.mode === "live", signal, localFileExists, artifact)
   markCodeLinks(source)
-  wrapTables(source)
+  wrapTables(source, artifact)
 
   if (sessionLinks) markSessionLinks(source, sessionLinks)
   markExternalLinkFavicons(source)

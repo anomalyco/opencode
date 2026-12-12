@@ -45,6 +45,9 @@ export interface FileShared {
   readonly reveal: {
     register(session: string, path: string, run: () => void): () => void
     run(session: string, path: string): void
+    /** A line link requests source even if the tab has not mounted. Stored selections alone do not. */
+    source(session: string, id: string): boolean
+    dismiss(session: string, id: string): void
   }
   /** The tab is the session's selected side tab. */
   active(session: MountedSession, id: string): boolean

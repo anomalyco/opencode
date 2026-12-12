@@ -32,6 +32,18 @@ describe("artifact viewer", () => {
   const run = (state: ArtifactViewerState, content: FileContent, ...events: ArtifactViewerEvent[]) =>
     events.reduce((value, event) => transitionArtifactViewer(value, content, event), state)
 
+  test("a Markdown line reveal takes precedence over preview until the user switches back", () => {
+    const content: FileContent = { type: "text", content: "# Report" }
+    const state = createArtifactViewerState(content)
+
+    expect(fixedArtifactMode("report.md", content)).toBeUndefined()
+    expect(selectArtifactMode(state, content)).toBe("preview")
+    expect(selectArtifactMode(state, content, true)).toBe("source")
+    const preview = run(state, content, { type: "mode.changed", mode: "preview" })
+    expect(selectArtifactMode(preview, content)).toBe("preview")
+    expect(selectArtifactMode(run(preview, content, { type: "mode.changed", mode: "source" }), content)).toBe("source")
+  })
+
   test("a broken SVG keeps its source action and can still show its source", () => {
     // Before: a failed decode turned the kind into binary, which removed "View source" for a text file.
     const content = svg("<svg")

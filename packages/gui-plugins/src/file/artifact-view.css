@@ -267,14 +267,70 @@ img[data-slot="artifact-media"] {
 }
 
 [data-slot="artifact-markdown-page"] {
-  min-height: 100%;
-  padding: 64px clamp(24px, 12.5%, 134px);
+  min-block-size: 100%;
+  padding-block: 64px;
+  padding-inline: 24px;
 }
 
-[data-slot="artifact-markdown-content"] {
-  width: 100%;
-  max-width: 768px;
+/* Keep the reading column centered, but give top-level tables the width of the sheet. */
+[data-slot="artifact-markdown-content"] > [data-slot="artifact-properties"],
+[data-slot="artifact-markdown-content"] [data-markdown-block] > :not([data-component="markdown-table"]) {
+  max-inline-size: min(100%, 768px);
   margin-inline: auto;
+}
+
+[data-slot="artifact-markdown-page"] [data-component="markdown-table"] {
+  max-block-size: 70vh;
+  overflow: auto;
+
+  &:focus-visible {
+    outline: 2px solid var(--v2-border-border-focus);
+    outline-offset: -2px;
+  }
+
+  [data-markdown-cell] {
+    inline-size: 56ch;
+    content-visibility: auto;
+  }
+
+  table {
+    inline-size: max-content;
+    min-inline-size: 100%;
+    max-inline-size: none;
+    line-height: var(--line-height-base);
+  }
+
+  th,
+  td {
+    max-inline-size: 56ch;
+
+    &[align="right"] {
+      text-align: end;
+    }
+
+    &[align="center"] {
+      text-align: center;
+    }
+  }
+
+  thead {
+    position: sticky;
+    inset-block-start: 0;
+    z-index: 1;
+    background: var(--v2-background-bg-layer-01);
+  }
+
+  th {
+    color: var(--v2-text-text-base);
+    vertical-align: bottom;
+    border-block-end: 1px solid var(--v2-border-border-muted);
+  }
+
+  @media (hover: hover) {
+    tbody tr:hover td {
+      background: var(--v2-overlay-simple-overlay-hover);
+    }
+  }
 }
 
 [data-slot="artifact-properties"] {
@@ -341,7 +397,7 @@ img[data-slot="artifact-media"] {
   }
 
   [data-slot="artifact-markdown-page"] {
-    padding: 32px 24px;
+    padding-block: 32px;
   }
 
   [data-slot="artifact-diagram"] {

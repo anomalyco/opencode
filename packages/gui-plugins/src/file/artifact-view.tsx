@@ -59,6 +59,7 @@ import {
   transitionImageStageGesture,
   transitionVideoOverlay,
   type ArtifactInfo,
+  type ArtifactMode,
   type ArtifactViewerEvent,
   type ImageStageGestureEvent,
   type VideoOverlayEvent,
@@ -79,6 +80,8 @@ export default function ArtifactView(props: {
   path: string
   content: FileContent
   cacheKey?: string
+  revealSource: boolean
+  onDismissReveal: () => void
   source: JSX.Element
 }) {
   const ctx = usePlugin()
@@ -101,7 +104,12 @@ export default function ArtifactView(props: {
 
   const fixedMode = createMemo(() => (sourceOnly() ? "source" : fixedArtifactMode(props.path, props.content)))
 
-  const mode = () => fixedMode() ?? selectArtifactMode(viewerState(), props.content)
+  const mode = () => fixedMode() ?? selectArtifactMode(viewerState(), props.content, props.revealSource)
+
+  const changeMode = (mode: ArtifactMode) => {
+    dispatchViewer({ type: "mode.changed", mode })
+    props.onDismissReveal()
+  }
 
   const table = createMemo(() =>
     kind() === "table"
@@ -178,7 +186,7 @@ export default function ArtifactView(props: {
         path={props.path}
         text={fixedMode() === "preview" ? undefined : props.content.content}
         mode={mode()}
-        onModeChange={fixedMode() ? undefined : (mode) => dispatchViewer({ type: "mode.changed", mode })}
+        onModeChange={fixedMode() ? undefined : changeMode}
         meta={meta()}
         html={kind() === "html"}
       />
@@ -759,7 +767,7 @@ function ArtifactMarkdown(props: { session: MountedSession; path: string; text: 
       <div data-slot="artifact-markdown-page" data-component="document-surface">
         <div data-slot="artifact-markdown-content">
           <Show when={split().properties}>{(properties) => <ArtifactProperties properties={properties()} />}</Show>
-          <Markdown text={split().body} cacheKey={props.cacheKey} />
+          <Markdown text={split().body} cacheKey={props.cacheKey} deferUntilReady artifact />
         </div>
       </div>
     </MarkdownProvider>
