@@ -9,6 +9,16 @@ let frame = 0
 let active: string | undefined
 let marked: ((id: string | undefined) => void) | undefined
 
+/** Fragment identifiers can contain literal percent signs as well as percent-encoded heading text. */
+export function fragmentId(hash: string) {
+  const id = hash.slice(1)
+  try {
+    return decodeURIComponent(id)
+  } catch {
+    return id
+  }
+}
+
 /**
  * Runs "Contents" on a page that never hydrates: the aside's list and the phone Contents bar mark the
  * section being read, the rail keeps it in view and the phone bar draws its lines once pinned. The
@@ -25,7 +35,7 @@ export function startContents(onMark?: (id: string | undefined) => void) {
   document.addEventListener("click", (event) => {
     const link = (event.target as Element).closest?.<HTMLAnchorElement>(`:is(${lists}) a`)
     if (!link) return
-    mark(decodeURIComponent(link.hash.slice(1)))
+    mark(fragmentId(link.hash))
     const menu = link.closest("details")
     if (menu) menu.open = false
   })
@@ -63,14 +73,14 @@ function schedule() {
 
 function track() {
   markStuck(document.querySelector('[data-component="contents-menu"]'))
-  mark(activeSection([...new Set(links.map((link) => decodeURIComponent(link.hash.slice(1))))]))
+  mark(activeSection([...new Set(links.map((link) => fragmentId(link.hash)))]))
 }
 
 function mark(id: string | undefined) {
   if (id === active) return
   active = id
   links.forEach((link) =>
-    decodeURIComponent(link.hash.slice(1)) === id
+    fragmentId(link.hash) === id
       ? link.setAttribute("aria-current", "location")
       : link.removeAttribute("aria-current"),
   )
@@ -91,7 +101,8 @@ export function activeSection(ids: string[]) {
   const passed = headings.filter((heading) => heading.top <= innerHeight / 3)
   const bottom = scrollY + innerHeight >= document.documentElement.scrollHeight - 2
   const visible = headings.filter((heading) => heading.top >= 0 && heading.top < innerHeight)
-  const named = visible.find((heading) => `#${heading.id}` === decodeURIComponent(location.hash)) ?? visible.at(-1)
+  const target = fragmentId(location.hash)
+  const named = visible.find((heading) => heading.id === target) ?? visible.at(-1)
   return bottom && named ? named.id : (passed.at(-1)?.id ?? ids[0])
 }
 
