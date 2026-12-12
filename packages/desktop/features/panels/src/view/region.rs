@@ -8,6 +8,7 @@ use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
+use crate::state::flight::PaneFlight;
 use crate::state::{
     CloseTabGuardEvent, ResolvedRegion, SPLIT_DEFAULT_RATIO, peek_resolved_side_region,
     resolve_side_region, side_mounted, side_open,
@@ -50,12 +51,32 @@ const OPEN_FADE: Anim = Anim::new(Curve::tween(
 /// How far the open side card's elevation shows past the side region's start edge.
 const SIDE_BLEED: f32 = 4.0;
 
+/// A drag or a new width from navigation/resize lands directly. Rebuilding
+/// with the same target preserves a flight even after consuming `Owed`.
+fn slot_width(slot: &rune::Live<f32>, target: f32, flight: PaneFlight, dragging: bool) -> rune::live::Binding<f32> {
+    if dragging || (flight == PaneFlight::Idle && slot.get() != target) {
+        slot.snap(target);
+        return slot.into();
+    }
+    if flight == PaneFlight::Owed {
+        slot.set(target);
+    }
+    slot.smooth(SIDE_SPRING)
+}
+
+/// The chat header is built before the side region consumes the pending flight.
+/// Move SessionHeaderSpacer (packages/app/src/session/header/session-header.tsx)
+/// in layout too: otherwise its siblings lose the full 28 + 8 pt on frame one.
+pub fn header_slot_width(host: &dyn PanelsHost, reserve: bool) -> rune::live::Binding<f32> {
+    let side = host.side_untracked();
+    slot_width(&side.live_size.header_slot_w, if reserve { 36.0 } else { 0.0 }, side.pane_flight.get(), false)
+}
+
 /// Right-hand column of `Side` tabs, animated on `SIDE_SPRING`.
 ///
 /// The thin outer width frame (`side-region`, `side-region-clip`, `side-column`, `side-panel`)
-/// sits outside `region_with("side-body", ...)` and binds `El::live_width` while dragging so
-/// steady 1 px drags run via `Tx::live_only()` with 0 `view()` calls, commits, or `apply()`
-/// passes while Taffy reflows layout and text smoothly. Hold the body size until release unless
+/// sits outside `region_with("side-body", ...)`. The slot's live width drives both the
+/// open/close spring and divider drags. Hold the body size until release unless
 /// a visible consumer needs stepped dimensions. Native Files observes its own layout breakpoints.
 pub fn side_region<H: PanelsHost + 'static>(
     host: &H,
@@ -67,8 +88,7 @@ pub fn side_region<H: PanelsHost + 'static>(
 ) -> El {
     // A drag's drop zones are read from the last layout every build, region or not.
     note_zones(host);
-    // This commit is now building the pane tree; clear any owed flight before the next frame's poll.
-    crate::state::flight::note_committed(host);
+    let flight = crate::state::flight::note_committed(host);
     // Until the window is first measured, the last width it had.
     if zoomed_w > 0.0 {
         host.side().laid_w.set(zoomed_w);
@@ -89,24 +109,21 @@ pub fn side_region<H: PanelsHost + 'static>(
     let resizing_split = side.split_resize.dragging();
     let resizing_bottom = side.bottom_resize.dragging();
 
-    let mut outer = el()
+    // As in packages/app/src/session/screen.tsx, move the split by layout. One live
+    // width keeps the header, timeline, pills and composer on the same frame.
+    let width = slot_width(&side.live_size.side_slot_w, slot_w, flight, resizing_w);
+    let outer = el()
         .key("side-region")
         .role("complementary")
-        .w(slot_w)
+        .live_width(width)
         .h_full()
         .motion(SIDE_SPRING)
         // Desktop moves the side panel by layout (the chat's width springs, `session/screen.tsx`),
         // and Chromium paints a box layout moves on whole device pixels each frame, so the card's
         // ring and shadow keep their resting profile mid-flight instead of blending.
         .motion_snaps();
-    if col_open && resizing_w {
-        side.live_size.side_slot_w.snap(slot_w);
-        outer = outer.live_width(&side.live_size.side_slot_w);
-    }
-    // The slot clips what slides out of it, but lets the card's raised ring and shadow
-    // ("--v2-elevation-raised", outside its box) show past its start edge while it is open or
-    // still sliding shut, as Desktop's aside does; a slot at rest shut shows none.
-    let bleed = if shown { SIDE_BLEED } else { 0.0 };
+    // Keep the clip outset and the card's matching inset constant. Animating the
+    // inset separately from the live clip would halve the gutter on the first frame.
 
     // The column's opacity track exists before the first open. Its heavy body mounts only if
     // this session has shown it; another session's pane never pays for it here.
@@ -123,7 +140,7 @@ pub fn side_region<H: PanelsHost + 'static>(
     };
     let mut column = col()
         .key("side-column")
-        .pin(Some(bleed), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
+        .pin(Some(SIDE_BLEED), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
         .w(w)
         .paint_contained_self()
         .opacity(if col_open { 1.0 } else { 0.0 })
@@ -295,7 +312,7 @@ pub fn side_region<H: PanelsHost + 'static>(
     }
     let clip = col()
         .key("side-region-clip")
-        .pin(Some(-bleed), Some(0.0), Some(0.0), Some(0.0))
+        .pin(Some(-SIDE_BLEED), Some(0.0), Some(0.0), Some(0.0))
         .clip_soft(0.0)
         .child(col_area)
         .child(bottom_spacer);

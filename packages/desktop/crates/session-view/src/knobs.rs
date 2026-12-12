@@ -50,7 +50,7 @@ pub const JUMP_PLACE: Knob = Knob::choice("Jump to latest", &["Right", "Centre"]
     .hints(&["At the composer's trailing end", "Centred above the composer"]);
 /// How far above the composer, and above the pills over it, the timeline fades out into the
 /// composer's top edge (p248).
-pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 16.0).step(1.0).about("Timeline fade reach above composer and pills");
+pub const COMPOSER_FADE: Knob = Knob::new("Composer fade", 0.0, 48.0, 20.0).step(1.0).about("Timeline fade reach above composer and pills");
 
 /// A message from another client glows as it lands: a quick rise, then a fast decay with a
 /// slower tail (half-lives in seconds), faded to nothing between "Glow fades at" and its length.

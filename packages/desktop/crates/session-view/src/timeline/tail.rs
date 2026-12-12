@@ -720,6 +720,10 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
             // turn under a new key, so the line doesn't fly from the last turn across the rising
             // bubble; it waits there for the bubble instead (`landing`, below).
             .matched(format!("working-status/{session}/{}", fades.map_or(0, |f| f.launches())))
+            // Activity stays in the scroll mask (packages/app/src/session/timeline/message-timeline.tsx).
+            // An inbox handoff can put the destination below the viewport: never lift
+            // Working above the stationary fade, pills or composer on its way there.
+            .matched_in_place()
             .matched_crop()
             .matched_motion(opencode_ui::roll::SLIDE);
     }

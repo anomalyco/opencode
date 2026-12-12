@@ -133,12 +133,13 @@ impl SideState {
 }
 
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
-/// only while their corresponding resize drag is active, keeping resting `SIDE_SPRING`
-/// open/close animations completely untouched.
+/// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
     pub side_slot_w: rune::Live<f32>,
+    /// Space in the chat header for the review toggle and its gap.
+    pub header_slot_w: rune::Live<f32>,
     /// Inner `side-column` width (`w`).
     pub side_w: rune::Live<f32>,
     /// Lower split pane height (`split_h.round()`).
@@ -155,6 +156,7 @@ impl Default for PanelLiveSizes {
     fn default() -> Self {
         Self {
             side_slot_w: rune::Live::new(0.0),
+            header_slot_w: rune::Live::new(36.0),
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),

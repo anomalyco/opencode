@@ -307,9 +307,8 @@ fn header_in_with_toggle(
         .children(s.fixture_run.stage.is_none().then(|| {
             el().key("header-side-slot")
                 .ml(-8.0)
-                .w(if reserve_side { 36.0 } else { 0.0 })
+                .live_width(crate::panels::view::header_slot_width(s, reserve_side))
                 .h(28.0)
-                .motion(crate::panels::view::SIDE_SPRING)
         }));
     let bar = row()
         .key(header_key(scope))

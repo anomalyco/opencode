@@ -380,9 +380,12 @@ impl RowSpec {
             } else {
                 row.transition(rune::Transition::none())
             }
-        } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. } | RowContent::TurnFooter { .. }) {
-            // User/Pending prompts and sealed TurnFooters (growing their bottom `under` room when
-            // a new prompt lands below) glide on SLIDE with zero feather mask over Copy/meta.
+        } else if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) {
+            // A prompt rising in the timeline instead of above it needs a soft
+            // reveal at the growth edge. The feather disappears at rest.
+            row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(12.0)
+        } else if matches!(self.content, RowContent::TurnFooter { .. }) {
+            // Sealed footers grow their bottom room without feathering Copy/meta.
             row.fold_glide(opencode_ui::roll::SLIDE).fold_feather(0.0)
         } else if self.folds() {
             // Interactive open/close glides on the quick disclosure fold spring (`0.20 s`).

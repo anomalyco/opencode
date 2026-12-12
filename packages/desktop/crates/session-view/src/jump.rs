@@ -220,6 +220,12 @@ impl Ends {
     /// Whether session `id`'s timeline follows its end, where what lands shows.
     pub fn at_end(&self, id: &str) -> bool { self.follow.get(id).is_none_or(Follow::following) }
 
+    /// A window-level launch bypasses the timeline mask. Use it only when
+    /// the destination is pinned and the way out of the composer is clear.
+    pub fn can_launch_prompt(&self, id: &str) -> bool {
+        self.at_end(id) && !self.recall.marks(id).has_activity_lane()
+    }
+
     /// A timeline that mounts afresh starts on its end.
     pub fn forget(&mut self, id: &str) { self.reset_follow(id); self.recall.forget(id); }
 
@@ -570,7 +576,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
             .inert()
             .a11y_hidden()
     });
-    // `packages/app/src/index.css:99-106`: solid `bg_base` through `clear`, then 4-segment
+    // `packages/app/src/index.css` session-timeline-scroll: solid through the pills, then a 20 pt
     // smoothstep fade (0.16 / 0.50 / 0.84 / 1.0) into transparent.
     let bottom_fade = (edge > 0.0).then(|| {
         let t0 = (clear / edge).clamp(0.0, 1.0);

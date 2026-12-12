@@ -18,7 +18,7 @@ use crate::width::{SESSION_MIN_W, chat_width, chat_width_max, side_width, split_
 
 pub use crate::dock::{bottom_dock, bottom_reserve_height};
 pub use crate::menus::context_menus;
-pub use region::{side_region, story_card};
+pub use region::{header_slot_width, side_region, story_card};
 pub use strip::TAB_UI;
 
 pub(crate) use pane::{pane_box, pane_shows_new_tab_view};

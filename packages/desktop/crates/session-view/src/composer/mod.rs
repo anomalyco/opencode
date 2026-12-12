@@ -28,24 +28,13 @@ pub const PROMPT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 /// Shell mode's editor (`editor.tsx:322`): the prompt's 13/20 at 440 in the mono face, -0.04 tracking.
 pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).tracking(-0.04);
 
-/// Where sent prompt `local` shows up. Under Smooth Timeline (`!reduced_motion()`), a detached
-/// timeline glides smoothly to its end via `tx.scroll_to(..., 0.0, f32::MAX)` (matching
-/// `packages/app/src/session/timeline/virtualizer.tsx` `behavior: "smooth"`): when the tail sits
-/// inside the mounted `0.5`-viewport bottom overscan, the prompt also rises cleanly out of the
-/// composer on `SLIDE`; further up, Rune's two-viewport pre-jump remounts under `Commit::Instant`
-/// and glides down smoothly without re-fading settled history rows (`#2713`). Under Reduce Motion
-/// (or with Smooth Timeline off), `tx.scroll_to_y(..., f32::MAX)` snaps straight to the end.
+/// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).
+/// While catching up, let the new row rise with the scroll rather than launching
+/// toward a mounted but off-screen destination behind the composer.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
-    let has_attachments = !opencode_kit::mention::user_path_attachments(local).is_empty()
-        || !opencode_kit::model::user_files(local).is_empty()
-        || !opencode_kit::model::user_secrets(local).is_empty();
-    let reserve = if has_attachments { 80.0 } else { 0.0 };
-    let tail_mounted = at_end
-        || (!s.ends().far(session)
-            && s.ends().recall.marks(session).tail_in_overscan(crate::timeline::BOTTOM_OVERSCAN, reserve));
     if !at_end {
         let target = format!("scroll-{session}");
         if smooth_scroll {
@@ -55,49 +44,28 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
             tx.scroll_to_y(target, f32::MAX);
         }
     }
-    if !smooth && !at_end && smooth_scroll {
-        // Preserve the scroll-to-bottom glide requested above (`tx.instant()` would strip `glide`
-        // in `finish_scroll_requests`) without opting into decorative prompt flights.
+    if !smooth {
         s.working_state().fades.cut();
-        tx.animated();
-    } else {
-        launch_at_end(s, session, local, from, smooth, tail_mounted, tx);
+        // An instant commit would also cancel the independent scroll glide.
+        if !at_end && smooth_scroll { tx.animated(); } else { tx.instant(); }
+        return;
     }
-}
-
-fn launch_at_end<S: TimelineHost>(
-    s: &mut S,
-    session: &str,
-    local: &str,
-    from: &str,
-    smooth: bool,
-    launch: bool,
-    tx: &mut Tx,
-) {
-    if smooth {
-        // Clear any earlier `tx.instant()` (e.g. closing an open suggestion/history popover)
-        // and opt poll-driven sends (dictation, held-submit) into `SLIDE` motion.
-        tx.animated();
-        tx.motion(opencode_ui::roll::SLIDE);
-        tx.follow_edge();
-        if launch {
-            tx.unclipped_flights();
-            attachments::launch_prompt(s, session, local, from, tx);
-        } else {
-            s.working_state().fades.cut();
-        }
+    tx.animated();
+    tx.motion(opencode_ui::roll::SLIDE);
+    tx.follow_edge();
+    if at_end && s.ends().can_launch_prompt(session) {
+        tx.unclipped_flights();
+        attachments::launch_prompt(s, session, local, from, tx);
     } else {
         s.working_state().fades.cut();
-        tx.instant();
     }
 }
 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
-    let smooth = s.smooth_timeline() && !s.reduced_motion();
     if s.ends().at_end(session) {
-        launch_at_end(s, session, local, from, smooth, true, tx);
-    } else if smooth {
+        land(s, session, local, from, tx);
+    } else if s.smooth_timeline() && !s.reduced_motion() {
         s.working_state().fades.cut();
         tx.animated();
         tx.motion(opencode_ui::roll::SLIDE);

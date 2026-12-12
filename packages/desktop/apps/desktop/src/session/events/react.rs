@@ -62,13 +62,10 @@ impl App {
                 tx.unclipped_flights();
             }
             // A queued delivery launches out of the tray into its new bubble while the tray
-            // collapses smoothly in lockstep with the timeline (only when pinned at the tail so a
-            // scrolled-up timeline never flies a bubble downward over the composer).
+            // collapses. As for direct sends, never fly over pills or a detached timeline.
             let from = if smooth
                 && e.done.queued_delivery
-                && e.data["sessionID"]
-                    .as_str()
-                    .is_some_and(|sid| self.timeline_fx.ends.at_end(sid))
+                && self.timeline_fx.ends.can_launch_prompt(id)
             {
                 if let Some(qid) = e.data["inboxID"].as_str() {
                     tx.motion(opencode_ui::roll::SLIDE);

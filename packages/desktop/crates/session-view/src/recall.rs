@@ -159,6 +159,8 @@ impl ScrollFacts {
     pub const CERTIFIED_STICK_BOTTOM: u16 = 1 << 10;
     /// `ROWS_OBSERVER` (`on_visible_rows`) returns `false` and is certified quiet by `rune#6503`.
     pub const CERTIFIED_ROWS_OBSERVER: u16 = 1 << 11;
+    /// The timeline mask protects a floating pill lane above the composer.
+    pub const ACTIVITY_LANE: u16 = 1 << 12;
     /// Set on every build, so an unbuilt scrollport is never read as "no blockers".
     pub const BUILT: u16 = 1 << 15;
 
@@ -307,6 +309,11 @@ impl Marks {
     /// Records the timeline growth stack's presented rect on each drawn frame.
     pub fn stack(&self, el: El) -> El {
         el.drawn_rect_into(&self.stack)
+    }
+
+    /// Does a composer launch cross any floating pills on this scrollport?
+    pub(crate) fn has_activity_lane(&self) -> bool {
+        self.facts.get().has(ScrollFacts::ACTIVITY_LANE)
     }
 
     /// Records the scrollport's direct root facts from this build ([`ScrollFacts::timeline`]).

@@ -57,9 +57,8 @@ fn clamped_viewport_bits(r: [f32; 4]) -> u32 {
     r[2].clamp(0.0, default_viewport()).to_bits()
 }
 
-/// Reads `f` from the held `"timeline"` growth stack (`.hold_landing_width()`) so opening or
-/// closing a side panel resolves the landing wrap width on Frame 0 instead of an outer pane frame;
-/// falls back to `timeline_frame` or `scroll-{session}` before `"timeline"` first lays out.
+/// Read the same width the timeline wraps at as the split moves. Fall back to the
+/// outer frame or `scroll-{session}` before the growth stack first lays out.
 fn read_timeline_width<S: TimelineHost, T: PartialEq + 'static>(
     s: &S,
     session: &str,
@@ -72,8 +71,7 @@ fn read_timeline_width<S: TimelineHost, T: PartialEq + 'static>(
 }
 
 /// Timeline viewport width for prompt folding (clamped to the content column so wide window
-/// resizes don't invalidate row memos). Reads the persistent held `"timeline"` stack so tab
-/// switches and side-panel springs use the landing width without per-session cache misses.
+/// resizes don't invalidate row memos).
 pub fn viewport<S: TimelineHost>(s: &S, session: &str) -> f32 {
     let v = s
         .fold_user_messages()

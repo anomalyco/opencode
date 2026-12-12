@@ -72,11 +72,13 @@ pub fn cancel(host: &dyn PanelsHost) {
     step(host, PaneFlightEvent::Cancelled);
 }
 
-/// Clears any owed pane flight once the frame's view commits the updated pane state.
-pub fn note_committed(host: &dyn PanelsHost) {
-    if host.side().pane_flight.get() != PaneFlight::Idle {
+/// Takes the flight owed by the pane tree being built, before the next frame's poll.
+pub fn note_committed(host: &dyn PanelsHost) -> PaneFlight {
+    let flight = host.side().pane_flight.get();
+    if flight != PaneFlight::Idle {
         step(host, PaneFlightEvent::Committed);
     }
+    flight
 }
 
 /// Call after each poll pass runs its systems: a pane opened or closed in this frame flies.
