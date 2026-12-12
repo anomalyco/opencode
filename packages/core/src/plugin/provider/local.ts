@@ -1,6 +1,17 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import {
+  Duration,
+  Effect,
+  FiberHandle,
+  FiberSet,
+  Latch,
+  Option,
+  Schedule,
+  type Schema,
+  Semaphore,
+  Stream,
+} from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
@@ -24,6 +35,8 @@ export type LocalModel = {
 // Remote and tunnelled hosts can take several seconds to connect. Discovery runs in the background, so waiting
 // only delays when the models appear.
 const requestTimeout = "15 seconds"
+// Activation waits this long for the first discovery, so a session resumed at startup finds its model.
+const firstDiscoveryWait = "3 seconds"
 
 export type LocalDiscoveryClient = ReturnType<typeof createClient>
 
@@ -150,6 +163,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
             }),
           )
         })
+        const firstAttempt = yield* Latch.make()
         const polling = yield* FiberHandle.make<void, never>()
         const syncPolling = (immediate: boolean) =>
           Effect.suspend(() =>
@@ -157,7 +171,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
               ? FiberHandle.run(
                   polling,
                   immediate
-                    ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
+                    ? attempt.pipe(Effect.ensuring(firstAttempt.open), Effect.repeat(Schedule.spaced(interval)))
                     : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
                   { onlyIfMissing: true },
                 )
@@ -188,6 +202,8 @@ export function createLocalProviderPlugin<Discovered>(input: {
         yield* ctx.event
           .subscribe({ types: ["config.updated"] })
           .pipe(Stream.runForEach(reload), Effect.forkScoped({ startImmediately: true }))
+        // A slower endpoint keeps loading in the background after activation.
+        if (source.current.endpoint) yield* firstAttempt.await.pipe(Effect.timeoutOption(firstDiscoveryWait))
       }),
     } satisfies PluginInternal.InternalPlugin)
   }
