@@ -13,7 +13,7 @@ use std::cell::UnsafeCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-use super::super::imp::{TERMINAL_RECORDED, TENTATIVE_PANIC, record_fault_signal};
+use super::super::imp::record_fault_signal;
 use super::super::{
     FLAG_OS_EXCEPTION, RECORD_BYTES, SKIP_BYTES, SKIP_MAGIC, TAG_FATAL, TAG_OUT_OF_MEMORY,
     TAG_STACK_OVERFLOW, encode_record,
@@ -101,6 +101,10 @@ impl StaticRecordBuf {
 static RECORD_PATH: StaticPathBuf = StaticPathBuf::new();
 static SKIP_PATH: StaticPathBuf = StaticPathBuf::new();
 static LEASE_PATH: StaticPathBuf = StaticPathBuf::new();
+static FAULT_LOG_PATH: StaticPathBuf = StaticPathBuf::new();
+static LOGS_DIR_PATH: StaticPathBuf = StaticPathBuf::new();
+static LOGS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+static FAULT_LOG_WROTE: AtomicBool = AtomicBool::new(false);
 static FALLBACK_RECORD: StaticRecordBuf = StaticRecordBuf::new();
 static CACHED_PID: AtomicU32 = AtomicU32::new(0);
 
@@ -304,25 +308,131 @@ fn siginfo_fault_addr(info: *mut libc::siginfo_t) -> usize {
     }
 }
 
+pub(in super::super) fn arm_fault_log(logs: Option<PathBuf>) {
+    let Some(logs) = logs else { return };
+    FAULT_LOG_PATH.init(&logs.join("last-fault.txt"));
+    LOGS_DIR_PATH.init(&logs);
+    LOGS_DIR.set(logs).ok();
+}
+
+fn open_fault_log_raw(try_mkdir: bool) -> libc::c_int {
+    let Some(path) = FAULT_LOG_PATH.as_ptr() else { return -1 };
+    let fresh = !FAULT_LOG_WROTE.swap(true, Ordering::AcqRel);
+    let flags = libc::O_WRONLY
+        | libc::O_CREAT
+        | if fresh { libc::O_TRUNC } else { libc::O_APPEND }
+        | libc::O_NOFOLLOW
+        | libc::O_CLOEXEC;
+    // SAFETY: `path` and `LOGS_DIR_PATH` are frozen `'static` NUL-terminated paths published in
+    // `init_hooks()`; `open` and `mkdir` are POSIX async-signal-safe syscalls.
+    unsafe {
+        let mut fd = libc::open(path, flags, 0o600);
+        if fd < 0 && try_mkdir && let Some(dir) = LOGS_DIR_PATH.as_ptr() {
+            let _ = libc::mkdir(dir, 0o700);
+            fd = libc::open(path, flags, 0o600);
+        }
+        if fd < 0 && fresh {
+            FAULT_LOG_WROTE.store(false, Ordering::Release);
+        }
+        fd
+    }
+}
+
+/// Pre-creates `<logs>` once off the UI thread during `open_once()` so panic and signal
+/// handlers never call `create_dir_all` or touch `OnceLock`.
+pub(in super::super) fn prepare_fault_log_dir() {
+    if let Some(dir) = LOGS_DIR.get() {
+        std::fs::create_dir_all(dir).ok();
+    }
+}
+
+pub(in super::super) fn write_fault_log_file(text: &[u8]) {
+    let fd = open_fault_log_raw(true);
+    if fd >= 0 {
+        write_all_raw(fd, text);
+        // SAFETY: `fd` was just opened by `open_fault_log_raw` and is closed once here.
+        unsafe {
+            let _ = libc::close(fd);
+        }
+    }
+}
+
+fn signal_name(sig: libc::c_int) -> &'static [u8] {
+    match sig {
+        libc::SIGSEGV => b"SIGSEGV",
+        libc::SIGBUS => b"SIGBUS",
+        libc::SIGABRT => b"SIGABRT",
+        libc::SIGILL => b"SIGILL",
+        libc::SIGFPE => b"SIGFPE",
+        libc::SIGTRAP => b"SIGTRAP",
+        _ => b"SIG",
+    }
+}
+
+fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
+    let fd = open_fault_log_raw(true);
+    if fd < 0 {
+        return;
+    }
+    let mut buf = [0u8; 160];
+    let mut len = 0usize;
+    let mut push = |bytes: &[u8]| {
+        let take = bytes.len().min(buf.len() - len);
+        buf[len..len + take].copy_from_slice(&bytes[..take]);
+        len += take;
+    };
+    push(b"opencode-rune ");
+    push(crate::updater::build_version().as_bytes());
+    push(b": fatal signal ");
+    push(signal_name(sig));
+    push(b"(");
+    let mut dec = [0u8; 12];
+    let mut n = if sig < 0 { 0u32 } else { sig as u32 };
+    let mut at = dec.len();
+    loop {
+        at -= 1;
+        dec[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    push(&dec[at..]);
+    push(b")");
+    if addr != 0 {
+        push(b" at 0x");
+        let mut hex = [0u8; 16];
+        let v = addr as u64;
+        for (i, slot) in hex.iter_mut().enumerate() {
+            let nibble = ((v >> ((15 - i) * 4)) & 0xF) as usize;
+            *slot = b"0123456789ABCDEF"[nibble];
+        }
+        push(&hex);
+    }
+    push(b"\n");
+    write_all_raw(fd, &buf[..len]);
+    // SAFETY: `fd` was just opened by `open_fault_log_raw` and is closed once here.
+    unsafe {
+        let _ = libc::close(fd);
+    }
+}
+
 extern "C" fn on_fatal_signal(
     sig: libc::c_int,
     info: *mut libc::siginfo_t,
     _ucontext: *mut core::ffi::c_void,
 ) {
-    if sig == libc::SIGABRT && TENTATIVE_PANIC.load(Ordering::Acquire) {
-        TERMINAL_RECORDED.store(true, Ordering::Release);
+    let addr = siginfo_fault_addr(info);
+    let (short, avail) = commit_short_and_avail();
+    let tag = if (sig == libc::SIGSEGV || sig == libc::SIGBUS) && is_stack_overflow_addr(addr) {
+        if short { TAG_OUT_OF_MEMORY } else { TAG_STACK_OVERFLOW }
+    } else if sig == libc::SIGABRT && short {
+        TAG_OUT_OF_MEMORY
     } else {
-        let addr = siginfo_fault_addr(info);
-        let (short, avail) = commit_short_and_avail();
-        let tag = if (sig == libc::SIGSEGV || sig == libc::SIGBUS) && is_stack_overflow_addr(addr) {
-            if short { TAG_OUT_OF_MEMORY } else { TAG_STACK_OVERFLOW }
-        } else if sig == libc::SIGABRT && short {
-            TAG_OUT_OF_MEMORY
-        } else {
-            TAG_FATAL
-        };
-        record_fault_signal(tag, FLAG_OS_EXCEPTION, sig as u32, 0, avail);
-    }
+        TAG_FATAL
+    };
+    record_fault_signal(tag, FLAG_OS_EXCEPTION, sig as u32, 0, avail);
+    write_signal_fault_log(sig, addr);
     // Restore default disposition via async-signal-safe `sigaction(sig, SIG_DFL)` (belt-and-
     // suspenders on top of `SA_RESETHAND`). For kernel-generated synchronous faults (positive
     // `si_code`), returning re-executes the faulting instruction so macOS ReportCrash `.ips` and

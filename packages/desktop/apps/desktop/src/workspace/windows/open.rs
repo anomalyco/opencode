@@ -412,6 +412,14 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
         // Quitting (File > Quit, the Quit command) installs a ready update on the way out too, as
         // closing the last window does; the second call of the two does nothing.
         .on_quit(|s, _| {
+            if s.window.quit_closed {
+                // Closing the last window on Linux/Windows already ran quit teardown in `.on_close`
+                // and kept this window as `Life::Kept`; persist the final window list and complete
+                // `quit_saved` without repeating sidecar/plugin/scheduler teardown on a closed window.
+                s.save_quit_window_ids();
+                crate::windows::quit_saved(&s.window.id);
+                return;
+            }
             if !s.window.is_settings() {
                 crate::plugin_host::on_app_before_quit(Some(s));
                 crate::background_notice::on_quit(s);
@@ -439,6 +447,9 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             let is_quit = !s.window.is_settings() && (rune::quitting() || (!cfg!(target_os = "macos") && !s.other_windows()));
             if is_quit {
                 crate::plugin_host::on_app_before_quit(Some(s));
+                crate::background_notice::on_quit(s);
+                #[cfg(not(target_arch = "wasm32"))]
+                browser_pane::installer::quit();
             }
             #[cfg(not(target_arch = "wasm32"))]
             if !s.window.is_settings() && (is_quit || !s.other_windows()) {
@@ -460,7 +471,13 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             s.plugins.restarts.cancel_all();
             let scheduler = s.kernel.scheduler.clone();
             scheduler.run_close(s);
+            if is_quit {
+                crate::notifications::quitting(s);
+            }
             s.save_on_close();
+            if is_quit {
+                s.window.quit_closed = true;
+            }
         })
         .on_rest(crate::App::rest);
     let mut spec = WindowSpec::from_app(format!("window-{id}"), app)

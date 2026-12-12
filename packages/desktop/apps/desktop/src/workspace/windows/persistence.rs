@@ -319,6 +319,21 @@ mod native {
                 store::save_frame(&id, frame);
             }
         }
+
+        /// Saves the restored window list (including any pending reopen) when `.on_quit` runs
+        /// after `.on_close` already completed quit teardown for this window.
+        pub(crate) fn save_quit_window_ids(&self) {
+            if !self.persists_window() {
+                return;
+            }
+            let win = rune::Tracked::untracked(&self.window);
+            if win.is_settings() || is_torn(&win.id, win.life) {
+                return;
+            }
+            let mut ids = saved_ids();
+            super::super::reopen::include_pending_for_quit(&mut ids);
+            store::save_ids(&ids);
+        }
     }
 }
 

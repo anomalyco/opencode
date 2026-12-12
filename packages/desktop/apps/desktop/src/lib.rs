@@ -588,6 +588,7 @@ pub fn run_native() {
         telemetry::startup("launch.gpu", rune::prewarm_gpu);
     }
     launch::last_exit::init_hooks();
+    let _unwind_guard = launch::last_exit::MainUnwindGuard::arm();
     notifications::take_activation(rune::extra_args());
     // A jump list from before the swap from OpenCode Desktop's Electron app starts the app with a task flag.
     #[cfg(windows)]

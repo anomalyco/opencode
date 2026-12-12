@@ -329,9 +329,8 @@ unsafe fn describe(record: *const c_void, first_chance: bool) {
     emit(&text[..len]);
 }
 
-/// To `<logs>/last-fault.txt` (replacing an older process's; added to this process's own), then
-/// to stderr when the starter gave one.
-fn emit(text: &[u8]) {
+/// To `<logs>/last-fault.txt` (replacing an older process's; added to this process's own).
+pub(super) fn write_file(text: &[u8]) {
     let mut written = 0u32;
     if let Some((file, folders)) = PATHS.get() {
         let fresh = !WROTE.swap(true, Ordering::AcqRel);
@@ -368,6 +367,13 @@ fn emit(text: &[u8]) {
             }
         }
     }
+}
+
+/// To `<logs>/last-fault.txt` (replacing an older process's; added to this process's own), then
+/// to stderr when the starter gave one.
+fn emit(text: &[u8]) {
+    write_file(text);
+    let mut written = 0u32;
     // SAFETY: asks for this process's own handle; a missing one is null or invalid and is skipped.
     let stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     if !stderr.is_null() && stderr != INVALID_HANDLE_VALUE {

@@ -100,6 +100,11 @@ pub struct Window {
     pub scale: f32,
     /// It holds the keyboard (`on_focus`): only then does it report what's seen as viewed.
     pub focused: bool,
+    /// True once `.on_close` has finished quit teardown (`is_quit == true`) for this window,
+    /// preventing Rune's immediate post-close `.on_quit` pass from repeating quit teardown while
+    /// keeping direct `.on_quit` -> `.on_close` paths and cancelled OS shutdowns unlocked.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) quit_closed: bool,
 }
 
 impl Window {
