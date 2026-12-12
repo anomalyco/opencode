@@ -452,6 +452,29 @@ test("typing on the highlighted custom option opens it without losing burst inpu
   }
 })
 
+test("navigation keys on the highlighted custom option navigate instead of typing", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "targets",
+      type: "multiselect",
+      options: [{ value: "staging", label: "Staging" }],
+      custom: true,
+    },
+  ])
+  try {
+    prompt.app.mockInput.pressArrow("down")
+    prompt.app.mockInput.pressKey("k")
+    prompt.app.mockInput.pressEnter()
+    await prompt.app.waitForFrame((frame) => frame.includes("[✓] Staging"))
+    expect(prompt.app.renderer.currentFocusedEditor).toBeNull()
+    expect(prompt.app.captureCharFrame()).toContain("[ ] Type your own answer")
+    expect(prompt.replies).toEqual([])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
 test("enter on an empty custom multiselect option clearly enters editing", async () => {
   await using tmp = await tmpdir()
   const prompt = await mountForm(tmp.path, 80, [
