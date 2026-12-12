@@ -371,13 +371,7 @@ export function AutomationInspector(props: {
             </Match>
 
             <Match when={action().type === "shell"}>
-              <pre
-                data-scrollable
-                dir="ltr"
-                class="m-0 max-h-64 overflow-auto whitespace-pre-wrap break-words px-3.5 py-[10px] pe-10 font-mono text-[13px] leading-5 font-[440] tracking-[-0.04px] text-v2-text-text-base select-text"
-              >
-                {action().body}
-              </pre>
+              <HighlightedCode code={action().body} lang="bash" />
             </Match>
 
             <Match when={action().type === "code"}>
