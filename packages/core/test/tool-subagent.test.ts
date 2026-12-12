@@ -129,6 +129,7 @@ const subagentPluginSupervisor = makeLocationNode({
     Config.node,
     Model.node,
     Permission.node,
+    Bus.node,
     Session.node,
     Job.node,
     SubagentJob.node,
