@@ -495,12 +495,19 @@ export function createRegion(input: {
       const entry = key ? byKey().get(key) : undefined
 
       if (entry) entry.provider.enter?.(panelInput(input.view, input.screen, { tab: entry.tab }))
+      // A press during the motion, such as on the strip's +, whose menu may not hold focus yet, is the reader's choice too.
+      let pressed = false
+      const press = () => {
+        pressed = true
+      }
+      document.addEventListener("pointerdown", press, { capture: true, once: true })
       settled(() => {
+        document.removeEventListener("pointerdown", press, { capture: true })
         const root = document.getElementById("review-panel")
         const current = document.activeElement
 
         // Focus the reader moved during the motion, such as into a menu they opened, stays where they put it.
-        if (!root || root.contains(current) || (current !== focused && current !== document.body)) return
+        if (!root || pressed || root.contains(current) || (current !== focused && current !== document.body)) return
         root.focus({ preventScroll: true, focusVisible: false })
       })
     },
