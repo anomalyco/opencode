@@ -72,6 +72,37 @@ describe("Credential", () => {
     }),
   )
 
+  it.effect("decodes legacy api rows and skips undecodable rows without failing reads", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const db = (yield* Database.Service).db
+      const integrationID = Integration.ID.make("opencode")
+      const valid = yield* credentials.create({
+        integrationID,
+        label: "Valid",
+        value: Credential.Key.make({ type: "key", key: "valid-secret" }),
+      })
+      yield* db.run(
+        sql`INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated) VALUES ('cred_v1_api', ${integrationID}, 'Legacy API', ${JSON.stringify({ type: "api", key: "legacy-secret" })}, 0, 1, 1)`,
+      )
+      yield* db.run(
+        sql`INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated) VALUES ('cred_corrupt', ${integrationID}, 'Corrupt', ${JSON.stringify({ type: "unknown-future", value: 123 })}, 0, 2, 2)`,
+      )
+
+      expect((yield* credentials.get(Credential.ID.make("cred_v1_api")))?.value).toEqual({
+        type: "key",
+        key: "legacy-secret",
+      })
+      expect(yield* credentials.get(Credential.ID.make("cred_corrupt"))).toBeUndefined()
+
+      const listed = yield* credentials.list(integrationID)
+      expect(listed.map((item) => item.id)).toEqual([Credential.ID.make("cred_v1_api"), valid.id])
+
+      const all = yield* credentials.all()
+      expect(all.map((item) => item.id)).toEqual([Credential.ID.make("cred_v1_api"), valid.id])
+    }),
+  )
+
   it.effect("publishes global events only for observable credential mutations", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
