@@ -433,6 +433,7 @@ interface ReasoningStreamItem {
   // Only one summary fragment is open at a time. Raw content shares :0 on screen.
   readonly summary?: string
   readonly raw?: Readonly<Record<number, string>>
+  readonly final?: "raw" | "summary"
   readonly corrected?: boolean
 }
 
@@ -1119,7 +1120,7 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
           events,
           `${itemID}:${entry[0]}`,
           nativeMetadata(state, { itemId: itemID }),
-          item.raw ? (item.summary ?? "") : undefined,
+          item.raw || item.corrected ? (item.summary ?? "") : undefined,
         ),
       state.lifecycle,
     )
@@ -1138,6 +1139,7 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
           ...item,
           summary: undefined,
           raw: undefined,
+          final: undefined,
           corrected: undefined,
           summaryParts: {
             ...Object.fromEntries(
@@ -1168,28 +1170,32 @@ const onReasoningText = (state: ParserState, event: Event, itemID: string): Step
   const current = started.reasoningItems[itemID]
   const content = event.content_index ?? 0
   const previous = raw ? current.raw?.[content] : current.summary
-  // A done-only part needs a delta. A correction replaces its saved text at
-  // reasoning-end, never by appending the full final to the live stream.
-  const emit = !done || previous === undefined
-  if (!emit && (!raw || previous === text)) return [started, emitted]
+  if (!text && previous === undefined) return [started, emitted]
+  // Both channels feed one live block. A final for the other channel can
+  // correct the saved text, but shouldn't append a second copy to the stream.
+  const other = raw ? current.summary : current.raw
+  const emit = !done || (previous === undefined && other === undefined)
   const value = done ? text : (previous ?? "") + text
-  const next = raw
-    ? { ...current, raw: { ...current.raw, [content]: value }, corrected: current.corrected || !emit }
-    : { ...current, summary: value }
+  const next: ReasoningStreamItem = {
+    ...current,
+    ...(raw ? { raw: { ...current.raw, [content]: value } } : { summary: value }),
+    final: !done || current.final === "summary" ? current.final : raw ? "raw" : "summary",
+    corrected: current.corrected || (!emit && previous !== text),
+  }
   const events: StreamEvent[] = [...emitted]
   const lifecycle =
     emit && text ? Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, text) : started.lifecycle
   return [{ ...started, lifecycle, reasoningItems: { ...started.reasoningItems, [itemID]: next } }, events]
 }
 
-// Without an authoritative item summary, strip any raw text mixed into
-// the live summary. Otherwise prefer completed content over per-part text.
+// Completed item fields win. Between channels, a part final beats a draft;
+// prefer the summary when both are final or both are drafts.
 const reasoningText = (item: ReasoningStreamItem | undefined, content?: string) => {
-  if (!item?.raw) return content
-  if (item.summary) return item.summary
-  if (content !== undefined) return content
+  if (content !== undefined || !item) return content
+  if (!item.raw) return item.corrected ? item.summary : undefined
+  if (item.summary && item.final !== "raw") return item.summary
   const parts = Object.values(item.raw)
-  return item.corrected || parts.length > 1 ? parts.join("\n\n") : undefined
+  return item.summary || item.corrected || parts.length > 1 ? parts.join("\n\n") : undefined
 }
 
 const reasoningMetadata = (state: ParserState, item: OutputItem) =>
@@ -1471,7 +1477,7 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       for (const [index, status] of fragments) {
         if (status === "concluded") continue
         // Do not repeat earlier summaries that were already emitted as separate fragments.
-        const finalText = fragments.length === 1 ? itemText : summary[Number(index)] || undefined
+        const finalText = fragments.length === 1 ? itemText : summary[Number(index)] || reasoningText(reasoningItem)
         lifecycle = Lifecycle.reasoningEnd(lifecycle, events, `${item.id}:${index}`, metadata, finalText)
       }
       const reasoningItems = { ...state.reasoningItems }
@@ -1525,13 +1531,17 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
     }
     events.push(...pending.events)
   }
-  // Some streams omit output_item.done. Correct the raw block before finish closes it.
+  // Some streams omit output_item.done. Reconcile open fragments before finish closes them.
   for (const [id, item] of Object.entries(current.reasoningItems)) {
-    if (item.raw)
+    const text = reasoningText(item)
+    if (text === undefined) continue
+    for (const [index, status] of Object.entries(item.summaryParts)) {
+      if (status === "concluded") continue
       current = {
         ...current,
-        lifecycle: Lifecycle.reasoningEnd(current.lifecycle, events, `${id}:0`, undefined, reasoningText(item)),
+        lifecycle: Lifecycle.reasoningEnd(current.lifecycle, events, `${id}:${index}`, undefined, text),
       }
+    }
   }
   const reason = mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {

@@ -2151,6 +2151,7 @@ impl ParserState {
                                 .get(idx)
                                 .and_then(|opt| opt.map(str::to_owned))
                                 .filter(|s| !s.is_empty())
+                                .or_else(|| ritem.text.finish(None))
                         };
                         events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                             id: block_id,
@@ -2213,8 +2214,8 @@ impl ParserState {
             .collect();
         for id in open_reasonings {
             let text = id
-                .strip_suffix(":0")
-                .and_then(|key| self.reasoning_items.get(key))
+                .rsplit_once(':')
+                .and_then(|(key, _)| self.reasoning_items.get(key))
                 .and_then(|item| item.text.finish(None));
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id,
@@ -2653,7 +2654,7 @@ mod tests {
     use crate::schema::messages::AssistantMessage;
     use crate::schema::tools::ToolChoice;
 
-    fn reasoning(events: &[Value], summary: Value) -> (Vec<String>, AssistantMessage) {
+    fn reasoning(events: &[Value], mut item: Value) -> (Vec<String>, AssistantMessage) {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
         let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
@@ -2662,7 +2663,9 @@ mod tests {
         let mut fold = ResponseFold::new();
         let mut deltas = Vec::new();
         let added = json!({"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs_1"}});
-        let done = json!({"type": "response.output_item.done", "item": {"type": "reasoning", "id": "rs_1", "summary": summary}});
+        item["type"] = json!("reasoning");
+        item["id"] = json!("rs_1");
+        let done = json!({"type": "response.output_item.done", "item": item});
         for frame in std::iter::once(&added).chain(events).chain([&done]) {
             let raw = frame.to_string();
             let emitted = parser.step(frame, &raw).unwrap();
@@ -2686,7 +2689,7 @@ mod tests {
                 json!({"type":"response.reasoning_text.delta","item_id":"rs_1","delta":"ing"}),
                 json!({"type":"response.reasoning_text.done","item_id":"rs_1","text":"Thinking"}),
             ],
-            json!([]),
+            json!({}),
         );
         assert_eq!(deltas, ["Think", "ing"]);
         assert_eq!(message.reasoning(), "Thinking");
@@ -2699,11 +2702,11 @@ mod tests {
             json!({"type":"response.reasoning_text.done","item_id":"rs_1","content_index":0,"text":"Thinking"}),
             json!({"type":"response.reasoning_text.done","item_id":"rs_1","content_index":1,"text":"More"}),
         ];
-        let (deltas, message) = reasoning(&parts[..2], json!([]));
+        let (deltas, message) = reasoning(&parts[..2], json!({}));
         assert_eq!(deltas, ["Th"]);
         assert_eq!(message.reasoning(), "Thinking");
 
-        let (deltas, message) = reasoning(&parts, json!([]));
+        let (deltas, message) = reasoning(&parts, json!({}));
         assert_eq!(deltas, ["Th", "More"]);
         assert_eq!(message.reasoning(), "Thinking\n\nMore");
     }
@@ -2718,7 +2721,7 @@ mod tests {
                 json!({"type":"response.reasoning_text.delta","item_id":"rs_1","content_index":0,"delta":"Raw"}),
                 json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_1","summary_index":1,"delta":"Second"}),
             ],
-            summary.clone(),
+            json!({"summary": summary}),
         );
         assert_eq!(message.reasoning(), "FirstSecond");
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
@@ -2728,6 +2731,53 @@ mod tests {
         );
         let body = encode_request_inner(&replay, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body["input"][0]["summary"], summary);
+    }
+
+    #[test]
+    fn emits_done_only_text_once_across_channels() {
+        for (first, last) in [
+            (
+                json!({"item_id":"rs_1","type":"response.reasoning_text.delta","delta":"Thinking"}),
+                "response.reasoning_summary_text.done",
+            ),
+            (
+                json!({"item_id":"rs_1","type":"response.reasoning.delta","delta":"Thinking"}),
+                "response.reasoning_text.done",
+            ),
+            (
+                json!({"item_id":"rs_1","type":"response.reasoning_text.done","text":""}),
+                "response.reasoning_text.done",
+            ),
+        ] {
+            let (deltas, message) = reasoning(
+                &[
+                    first,
+                    json!({"type":last,"item_id":"rs_1","text":"Thinking"}),
+                ],
+                json!({}),
+            );
+            assert_eq!(deltas, ["Thinking"]);
+            assert_eq!(message.reasoning(), "Thinking");
+        }
+    }
+
+    #[test]
+    fn completed_content_beats_part_finals_which_beat_streamed_summaries() {
+        for (text, expected) in [
+            ("Completed", "Completed"),
+            ("Thinking", "Thinking"),
+            ("", "Thinking"),
+        ] {
+            let (_, message) = reasoning(
+                &[
+                    json!({"item_id":"rs_1","type":"response.reasoning_summary_text.delta","delta":"Draft"}),
+                    json!({"item_id":"rs_1","type":"response.reasoning_text.delta","delta":"Th"}),
+                    json!({"item_id":"rs_1","type":"response.reasoning_text.done","text":"Thinking"}),
+                ],
+                json!({"summary":[],"content":[{"type":"reasoning_text","text":text}]}),
+            );
+            assert_eq!(message.reasoning(), expected);
+        }
     }
 
     #[test]

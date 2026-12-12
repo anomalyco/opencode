@@ -2970,6 +2970,7 @@ impl ResponsesParser {
                                 .get(idx as usize)
                                 .and_then(Clone::clone)
                                 .filter(|s| !s.is_empty())
+                                .or_else(|| rs_item.text.finish(None))
                         };
                         self.reasoning_end(
                             events,
@@ -3043,8 +3044,8 @@ impl ResponsesParser {
         let open_rs = std::mem::take(&mut self.open_reasoning);
         for id in open_rs {
             let text = id
-                .strip_suffix(":0")
-                .and_then(|key| self.reasoning_items.get(key))
+                .rsplit_once(':')
+                .and_then(|(key, _)| self.reasoning_items.get(key))
                 .and_then(|item| item.text.finish(None));
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id,

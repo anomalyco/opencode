@@ -154,6 +154,50 @@ describe("Open Responses completed item reasoning", () => {
   )
   ;[
     {
+      first: { type: "response.reasoning_text.delta", delta: "Thinking" },
+      last: "response.reasoning_summary_text.done",
+    },
+    { first: { type: "response.reasoning.delta", delta: "Thinking" }, last: "response.reasoning_text.done" },
+    { first: { type: "response.reasoning_text.done", text: "" }, last: "response.reasoning_text.done" },
+  ].forEach(({ first, last }) => {
+    it.effect(`emits one delta for ${first.type} followed by ${last}`, () =>
+      Effect.gen(function* () {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { ...first, item_id: "rs_1" },
+          { type: last, item_id: "rs_1", text: "Thinking" },
+          { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+          completed,
+        )
+        const deltas = response.events.filter((event) => event.type === "reasoning-delta")
+        expect(deltas.map((event) => event.text)).toEqual(["Thinking"])
+        expect(response.reasoning).toBe("Thinking")
+      }),
+    )
+  })
+
+  it.effect("prefers completed content over part finals and part finals over streamed summaries", () =>
+    Effect.gen(function* () {
+      for (const text of ["Completed", "Thinking", ""]) {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { type: "response.reasoning_summary_text.delta", item_id: "rs_1", delta: "Draft" },
+          { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "Th" },
+          { type: "response.reasoning_text.done", item_id: "rs_1", text: "Thinking" },
+          {
+            type: "response.output_item.done",
+            item: { type: "reasoning", id: "rs_1", summary: [], content: [{ type: "reasoning_text", text }] },
+          },
+          completed,
+        )
+        expect(response.reasoning).toBe(text || "Thinking")
+        const replay = yield* compileRequest(ai.request({ model: request.model, messages: [response.message] }))
+        expect(replay.body.input).toMatchObject([{ summary: [{ text: text || "Thinking" }] }])
+      }
+    }),
+  )
+  ;[
+    {
       name: "summary",
       summary: [
         { type: "summary_text", text: "Final" },
@@ -172,7 +216,7 @@ describe("Open Responses completed item reasoning", () => {
       text: "Raw",
     },
     {
-      name: "streamed fallback",
+      name: "part final",
       summary: [
         { type: "summary_text", text: "" },
         { type: "summary_text", text: "" },
@@ -181,7 +225,7 @@ describe("Open Responses completed item reasoning", () => {
         { type: "reasoning_text", text: "" },
         { type: "reasoning_text", text: "" },
       ],
-      text: "Draft",
+      text: "Part final",
     },
   ].forEach((fixture) => {
     it.effect(`uses ${fixture.name} at item completion`, () =>
@@ -240,7 +284,7 @@ describe("Open Responses completed item reasoning", () => {
   )
 })
 ;["response.completed", "response.incomplete"].forEach((type) => {
-  it.effect(`keeps streamed text when part finals are followed by ${type} without item completion`, () =>
+  it.effect(`keeps streamed output and reconciles reasoning finals on ${type} without item completion`, () =>
     Effect.gen(function* () {
       const response = yield* generate(
         { type: "response.output_item.added", item: { type: "message", id: "msg_1" } },
@@ -271,12 +315,12 @@ describe("Open Responses completed item reasoning", () => {
         },
       )
       expect(response.text).toBe("Helworld")
-      expect(response.reasoning).toBe("Draft")
+      expect(response.reasoning).toBe("Part final")
       expect(response.events.filter((event) => event.type === "text-end").map((event) => event.text)).toEqual([
         undefined,
       ])
       expect(response.events.filter((event) => event.type === "reasoning-end").map((event) => event.text)).toEqual([
-        undefined,
+        "Part final",
       ])
     }),
   )
