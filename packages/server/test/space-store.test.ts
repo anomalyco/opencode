@@ -971,3 +971,47 @@ it.live("checks a space's tombstones on its first delete after a start, then on 
     expect(yield* tombstones).toBe(limit)
   }),
 )
+
+it.live("encodes each written row once across all streams subscribed to its space", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* setup
+    const { store, bus } = yield* boot()
+    const extension = yield* SpaceStore.extension.pipe(Effect.provideService(SpaceStore.Service, store))
+    let encodes = 0
+    const feed = yield* EventFeed.make(bus.listen, {
+      extensions: [extension],
+      encode: (event) => {
+        encodes += 1
+        return EventFeed.frame(event)
+      },
+    })
+    const cursor = `${store.epoch}.0`
+    const followers = yield* Effect.all(
+      range(5).map(() =>
+        Effect.gen(function* () {
+          const sub = yield* feed.subscribe()
+          expect(yield* store.subscribe(sub.id, [{ space: "shared", cursor }])).toBe(true)
+          return sub
+        }),
+      ),
+    )
+    const other = yield* feed.subscribe()
+    expect(yield* store.subscribe(other.id, [{ space: "other", cursor }])).toBe(true)
+
+    const reads = yield* Effect.all(followers.map((sub) => take(sub.events, 3).pipe(Effect.forkChild(now))))
+    yield* write(store, "shared", [
+      { key: "a", value: "1" },
+      { key: "b", value: "2" },
+      { key: "a", value: null },
+    ])
+    const delivered = yield* Effect.all(reads.map((fiber) => Fiber.join(fiber)))
+    expect(encodes).toBe(3)
+    for (const rows of delivered) {
+      expect(rows).toEqual([
+        { type: "experimental.space.updated", data: { space: "shared", key: "a", value: "1", revision: 1 } },
+        { type: "experimental.space.updated", data: { space: "shared", key: "b", value: "2", revision: 2 } },
+        { type: "experimental.space.deleted", data: { space: "shared", key: "a", revision: 3 } },
+      ])
+    }
+  }),
+)
