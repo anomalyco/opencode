@@ -260,7 +260,7 @@ describe("generate_image", () => {
       expect(result.metadata).toEqual({ jobID: id, path: stem, model: "test/painter" })
       expect(result.output).toBe(
         [
-          `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.`,
+          `Image job ${id} started in the background with test/painter. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp, .gif, .svg, .avif, .heic, .heif, .bmp or .tiff); the notice gives the exact path.`,
           "You will be notified automatically when it finishes or fails.",
           "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
           "Work on other tasks, or briefly tell the user what you started and end your response.",
