@@ -107,6 +107,7 @@ export type ComposerEditorProps = {
   class?: string
   modelControl?: JSX.Element
   modelControlsVisible?: boolean
+  dictationControl?: JSX.Element
   /** The model control sets the variant and speed itself, so their own selects stay out of the composer. */
   modelControlTunes?: boolean
   attachKeybind?: string[]
@@ -545,13 +546,13 @@ export function ComposerEditor(props: ComposerEditorProps) {
         </div>
 
         <div class="flex h-11 shrink-0 items-center px-2" classList={{ hidden: touch() && mode() === "shell" }}>
-          <Show when={!touch()}>
-            <div
-              class="flex shrink-0 items-center"
-              aria-hidden={mode() === "shell"}
-              inert={mode() === "shell" ? true : undefined}
-              style={buttons()}
-            >
+          <div
+            class="flex shrink-0 items-center"
+            aria-hidden={mode() === "shell"}
+            inert={mode() === "shell" ? true : undefined}
+            style={buttons()}
+          >
+            <Show when={!touch()}>
               <ComposerEditorAddMenu
                 disabled={view.draftOnly || mode() === "shell"}
                 title={i18n.t("ui.promptInput.add")}
@@ -568,8 +569,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 onContext={props.controller.openContext}
                 onShell={props.controller.openShell}
               />
-            </div>
-          </Show>
+            </Show>
+            {props.dictationControl}
+          </div>
           <div
             ref={controlsViewport}
             data-slot="composer-controls"
