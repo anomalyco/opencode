@@ -349,6 +349,7 @@ export function resolve(
 const ConfigContext = createContext<{
   data: Resolved
   path?: string
+  writable: boolean
   update: Interface["update"]
 }>()
 
@@ -382,7 +383,9 @@ export function ConfigProvider(props: {
     : []
   onCleanup(() => watchers.forEach((watcher) => watcher?.close()))
   return (
-    <ConfigContext.Provider value={{ data: config, path: host?.path, update }}>{props.children}</ConfigContext.Provider>
+    <ConfigContext.Provider value={{ data: config, path: host?.path, writable: Boolean(host), update }}>
+      {props.children}
+    </ConfigContext.Provider>
   )
 }
 
