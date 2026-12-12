@@ -1,7 +1,36 @@
-import { Marked } from "marked"
+import { Marked, Tokenizer } from "marked"
+
+// CommonMark closes `**` after punctuation only before whitespace or punctuation, which CJK text rarely has, so
+// `**这是重点。**后面` would stay literal. Accept the delimiter when a CJK character touches it.
+const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+
+const cjkEmStrong = /(\*{1,2})(?!\*)(?=\S)[^]*?(?<=[^\s*])\1(?!\*)/y
 
 export function createMarkdownBase() {
   return new Marked({
+    tokenizer: {
+      emStrong(src, maskedSrc, prevChar) {
+        const token = Tokenizer.prototype.emStrong.call(this, src, maskedSrc, prevChar)
+
+        if (token) return token
+
+        // maskedSrc spans the whole paragraph; its tail lines up with src.
+        cjkEmStrong.lastIndex = maskedSrc.length - src.length
+        const match = cjkEmStrong.exec(maskedSrc)
+
+        // Returning `false` would run the built-in tokenizer a second time.
+        if (!match || !(cjk.test(prevChar ?? "") || cjk.test(src[match[0].length] ?? ""))) return
+
+        const text = src.slice(match[1].length, match[0].length - match[1].length)
+
+        return {
+          type: match[1].length === 2 ? "strong" : "em",
+          raw: src.slice(0, match[0].length),
+          text,
+          tokens: this.lexer.inlineTokens(text),
+        }
+      },
+    },
     renderer: {
       link({ href, title, tokens }) {
         const titleAttr = title ? ` title="${title}"` : ""
