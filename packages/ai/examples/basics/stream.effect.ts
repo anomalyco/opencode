@@ -24,7 +24,7 @@ export const program = Effect.gen(function* () {
   return { text, collected: result.finish.reason }
 })
 
-export function docsExample() {
+export async function docsExample() {
   // #region docs
   const stream = ai
     .stream({
@@ -37,9 +37,10 @@ export function docsExample() {
       Stream.mkString,
     )
 
-  return Effect.runPromise(
+  const text = await Effect.runPromise(
     stream.pipe(Effect.provide(AI.layerFetch)),
   )
+  console.log(text)
   // #endregion
 }
 

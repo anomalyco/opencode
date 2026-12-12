@@ -10,7 +10,7 @@ const model = openai().model("gpt-4.1-mini")
 export const program = ai.text({ model, prompt: "Name the largest planet in one word." })
 // #endregion
 
-export function docsExample() {
+export async function docsExample() {
   // #region docs
   const model = openai().model("gpt-4.1-mini")
   const program = ai.text({
@@ -18,9 +18,10 @@ export function docsExample() {
     prompt: "Name the largest planet in one word.",
   })
 
-  return Effect.runPromise(
+  const answer = await Effect.runPromise(
     program.pipe(Effect.provide(AI.layerFetch)),
   )
+  console.log(answer)
   // #endregion
 }
 
