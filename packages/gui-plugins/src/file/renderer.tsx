@@ -158,6 +158,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
 
   const key = (files: Files, path: string) => `file:${fileTabId(files, path)}`
   const [unseen, setUnseen] = createStore<Record<string, boolean | undefined>>({})
+  const [revealed, setRevealed] = createStore<Record<string, boolean | undefined>>({})
 
   // Drops the marks of sessions whose shell tab closed.
   createKeyed(
@@ -165,9 +166,12 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
     () => {
       const keep = [...sessions.list().map((session) => session.key), sessions.current()?.key]
 
-      Object.keys(unseen)
+      Object.keys({ ...unseen, ...revealed })
         .filter((id) => !keep.some((session) => session !== undefined && id.startsWith(`${session}\n`)))
-        .forEach((id) => setUnseen(id, undefined))
+        .forEach((id) => {
+          setUnseen(id, undefined)
+          setRevealed(id, undefined)
+        })
     },
   )
 
@@ -260,6 +264,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
 
     if (!screen) return
 
+    shared.reveal.dismiss(session.key, fileTabId(screen.file, path))
     // Not batched: the mobile tab strip must register the new tab before it leaves the browser, or Kobalte falls back
     // to the first tab and reselects it.
     layout.open(key(screen.file, path), session, options)
@@ -319,7 +324,11 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
   }
 
   const applySelection = (session: MountedSession, files: Files, path: string, selection: LineRange | undefined) => {
-    if (!selection || artifactKind(path) !== "text") return
+    const kind = artifactKind(path)
+
+    if (kind === "markdown") setRevealed(`${session.key}\n${fileTabId(files, path)}`, selection ? true : undefined)
+
+    if (!selection || (kind !== "text" && kind !== "markdown")) return
 
     const tabKey = key(files, path)
     const existing = layout.scroll.get(session, tabKey)
@@ -395,6 +404,8 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
         }),
     },
     reveal: {
+      source: (session, id) => !!revealed[`${session}\n${id}`],
+      dismiss: (session, id) => setRevealed(`${session}\n${id}`, undefined),
       register(session, path, run) {
         const targetKey = `${session}\n${path}`
         const set = revealListeners.get(targetKey) ?? new Set()
@@ -530,6 +541,7 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
     },
     close(input) {
       setUnseen(`${input.session.key}\n${input.tab.id}`, undefined)
+      shared.reveal.dismiss(input.session.key, input.tab.id)
 
       if (selectArrivalGuard(arrival(), `${input.session.key}\n${input.tab.id}`) !== undefined) dispatchArrival({ type: "left" })
       tabs.get(input.screen)?.delete(input.tab.id)

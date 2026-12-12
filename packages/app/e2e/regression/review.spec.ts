@@ -1224,6 +1224,128 @@ test("artifact actions copy and download content, switch source, and follow the 
   await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText(["Download", "Copy path"])
 })
 
+test("Markdown line links reveal the selected source even after switching back to preview", async ({ page }) => {
+  const report = [
+    "# Regional report",
+    "",
+    "[Jump to line](report.md:42)",
+    "",
+    "| Item | Region | Tier | Latency | Status | Owner | Notes |",
+    "| --- | --- | --- | ---: | --- | --- | --- |",
+    // Long enough to virtualize source and wide enough that wrapped rows would displace line 42.
+    ...Array.from({ length: 637 }, (_, i) =>
+      `| Record ${i + 1} | North West | Standard tier | 10 ms | Ready | Team A | Synthetic regional activity report with details of latency and status |`,
+    ),
+  ].join("\n")
+
+  await openSession(page, {
+    name: "MarkdownLines",
+    fileList: () => ["report.md", "other.md"].map((path) => fileNode("C:/OpenCode/MarkdownLines", path)),
+    fileContent: (path) => ({ type: "text", content: path.endsWith("other.md") ? "# Other document" : report }),
+    pageMessages: () => ({
+      items: [
+        {
+          id: "msg_report",
+          type: "assistant",
+          agent: "build",
+          model: { id: "test", providerID: "opencode" },
+          content: [{ type: "text", text: "[Line](report.md#L42) [Report](report.md)" }],
+          time: { created: 1, completed: 2 },
+        },
+      ],
+    }),
+    seed: { storage: { "opencode.global.dat:review-panel-v2": { sidebarOpened: false } } },
+  })
+
+  const panel = page.locator("#review-panel")
+  const line = panel.locator('diffs-container [data-line="42"][data-selected-line]')
+  const preview = panel.getByRole("heading", { name: "Regional report", exact: true })
+  await page.getByRole("link", { name: "Line", exact: true }).click()
+  await expect(line).toBeInViewport()
+  await panel.getByRole("button", { name: "View preview", exact: true }).click()
+  await expect(preview).toBeVisible()
+  const frame = panel.locator('[data-component="markdown-table"]')
+  await expect.poll(() => frame.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+  await panel.getByRole("link", { name: "Jump to line", exact: true }).click()
+  await expect(line).toBeInViewport()
+  await page.getByRole("link", { name: "Report", exact: true }).click()
+  await expect(preview).toBeVisible()
+
+  await page.getByRole("link", { name: "Line", exact: true }).click()
+  await expect(line).toBeInViewport()
+  await panel.getByRole("button", { name: "Toggle file tree" }).click()
+  await panel.getByRole("treeitem", { name: "other.md" }).click()
+  await expect(panel.getByRole("heading", { name: "Other document" })).toBeVisible()
+  await panel.getByRole("treeitem", { name: "report.md" }).click()
+  await expect(preview).toBeVisible()
+})
+
+test("Find entered before a Markdown preview loads reveals the final table row", async ({ page }) => {
+  const worker = await holdRoute(page, /markdown\.worker(?:-[^/?]+\.js|\.ts)(?:\?.*)?$/)
+  const key = `local\u0000${base64Encode("C:/OpenCode/ColdReport")}/ses_coldreport`
+  const notes = "Details of regional activity, item status and latency. ".repeat(8)
+
+  const report = [
+    "[Jump to detail](#detail)",
+    "",
+    "| Item | Region | Tier | Status | Owner | Notes |",
+    "| --- | --- | --- | --- | --- | --- |",
+    ...Array.from({ length: 637 }, (_, i) => {
+      const label = i === 320 ? '<span id="detail">Detail</span>' : `Row ${i + 1}`
+
+      return `| Record ${i + 1} | North West | Standard tier | Ready | Team A | ${label} ${notes} |`
+    }),
+  ].join("\n")
+
+  await openSession(page, {
+    name: "ColdReport",
+    fileList: () => [],
+    fileContent: () => ({ type: "text", content: report }),
+    seed: {
+      panes: { ses_coldreport: { review: true } },
+      storage: {
+        "opencode.global.dat:layout": {
+          sessionTabs: { [key]: { all: ["file://report.md"], active: "file://report.md" } },
+        },
+      },
+    },
+  })
+
+  const panel = page.locator("#review-panel")
+  const preview = panel.locator('[data-slot="artifact-markdown-page"]')
+  const find = page.getByRole("textbox", { name: "Find" })
+  await worker.arrived
+  await preview.click()
+  await page.keyboard.press("ControlOrMeta+f")
+  await expect(find).toBeFocused()
+  await find.fill("Record 637")
+  await expect(preview.locator("table")).toHaveCount(0)
+  worker.release()
+  await expect(page.getByText("1/1", { exact: true })).toBeVisible()
+  await expect(preview.getByText("Record 637", { exact: true })).toBeInViewport()
+  await find.press("Escape")
+
+  const frame = preview.locator('[data-component="markdown-table"]')
+  const jump = preview.getByRole("link", { name: "Jump to detail" })
+  await jump.click()
+  const target = preview.getByText("Detail", { exact: true })
+  await expect(target).toBeInViewport()
+  await expect
+    .poll(() =>
+      target.evaluate((el) => el.getBoundingClientRect().top >= el.closest("table")!.tHead!.getBoundingClientRect().bottom),
+    )
+    .toBe(true)
+
+  await jump.press("Tab")
+  await expect(frame).toBeFocused()
+  await expect(frame).toHaveAttribute("tabindex", "0")
+  await expect(frame).toHaveCSS("outline-style", "solid")
+  await expect(frame).toHaveCSS("outline-offset", "-2px")
+  const top = await frame.evaluate((el) => el.scrollTop)
+  await page.keyboard.press("PageDown")
+  await expect.poll(() => frame.evaluate((el) => el.scrollTop)).toBeGreaterThan(top)
+})
+
 test("Markdown and DOCX sheets stay aligned when switching at wide and narrow preview widths", async ({ page }) => {
   // Minimal DOCX containing one paragraph, "Document spacing", and a letter-sized page.
   const docx =

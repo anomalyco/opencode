@@ -84,7 +84,8 @@ export function fixedArtifactMode(path: string, content: FileContent): ArtifactM
   if (!previewableKinds.includes(kind)) return "preview"
 }
 
-export function selectArtifactMode(state: ArtifactViewerState, content: FileContent): ArtifactMode {
+export function selectArtifactMode(state: ArtifactViewerState, content: FileContent, revealSource = false): ArtifactMode {
+  if (revealSource) return "source"
   const value = current(state, content)
 
   return value.status === "undecodable" ? value.mode : value.status

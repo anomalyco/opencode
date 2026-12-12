@@ -42,6 +42,20 @@ export function setupFragmentLinks(root: HTMLElement) {
     const target = fragment ? fragmentTarget(root, fragment) : undefined
 
     if (!target) return
+    const frame = target.closest<HTMLElement>('[data-component="markdown-table"][data-scrollable]')
+
+    if (frame) {
+      const rect = target.getBoundingClientRect()
+      const box = frame.getBoundingClientRect()
+      const header = frame.querySelector("thead")?.offsetHeight ?? 0
+      const inset = frame.clientTop + parseFloat(getComputedStyle(frame).paddingBlockStart)
+
+      frame.scrollBy({
+        top: Math.floor(rect.top - box.top - header - inset),
+        left: rect.left + rect.width / 2 - box.left - frame.clientLeft - frame.clientWidth / 2,
+      })
+    }
+
     const scroller = scrollParent(root)
 
     // `scrollIntoView` would also scroll clipped ancestors and shift the surrounding layout.

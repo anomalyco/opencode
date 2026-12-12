@@ -35,6 +35,7 @@ export async function mountMarkdown(options: {
   cached?: boolean
   images?: boolean
   synchronousFiles?: boolean
+  artifact?: boolean
   localFileExists?: MarkdownLocalFileExists
   /** Turns the Media experiment on with this placement. Off, mentions show nothing. */
   media?: MediaPlacement
@@ -107,6 +108,7 @@ export async function mountMarkdown(options: {
               <Markdown
                 text={text()}
                 streaming={streaming()}
+                artifact={options.artifact}
                 cacheKey={options.cached ? "markdown-test" : undefined}
                 media={!!options.media}
                 deferUntilReady

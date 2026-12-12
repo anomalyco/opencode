@@ -168,8 +168,8 @@ export function createPreviewFind(input: { root: () => HTMLElement | undefined; 
           if (el instanceof HTMLIFrameElement) return
           const current = untrack(state)
 
-          // Text that renders again keeps the active match without scrolling to it.
-          if (current) search(current.query, current.index, false)
+          // Reveal the first hit when a pending query starts matching a cold preview.
+          if (current) search(current.query, current.index, current.count === 0)
         })
       })
 

@@ -56,6 +56,47 @@ test("renders small completed Markdown immediately without skipping sanitization
   await expect(harness.locator("pre.highlights")).toBeVisible()
 })
 
+test("large reports keep every sanitized row and check paths as they scroll into view", async ({ page }) => {
+  await page.evaluate(async (fixture) => {
+    const { mountMarkdown } = await import(fixture)
+    const notes = "A synthetic record with details of regional activity, item status and latency. ".repeat(5)
+
+    const rows = Array.from({ length: 637 }, (_, i) =>
+      `| Item ${i + 1} | North West | Standard tier | ${i} ms | Ready | Team ${i % 10} | \`src/report-${i}.ts\` ${notes} See also reference section ${i}. |`,
+    )
+
+    const text = [
+      "# Synthetic report",
+      "",
+      "Review the records below.",
+      "",
+      "```ts\nconst rows = 637\n```",
+      "",
+      "| Item | Region | Tier | Latency | Status | Owner | Notes |",
+      "| --- | --- | --- | ---: | --- | --- | --- |",
+      ...rows,
+      "",
+      '<script>alert(1)</script>\n\n<img src="missing" onerror="alert(2)">',
+      "",
+      "## Conclusion",
+    ].join("\n")
+
+    await mountMarkdown({ text, artifact: true, localFileExists: async () => true })
+  }, fixture)
+
+  const markdown = page.getByTestId("markdown-fixture").locator('[data-component="markdown"]')
+  await expect(markdown.getByRole("heading", { name: "Conclusion" })).toBeVisible()
+  await expect(markdown.locator("tbody tr")).toHaveCount(637)
+  await expect(markdown.locator("script, [onerror]")).toHaveCount(0)
+  const first = markdown.getByText("src/report-0.ts", { exact: true })
+  const last = markdown.getByText("src/report-636.ts", { exact: true })
+  await first.scrollIntoViewIfNeeded()
+  await expect(first).toHaveAttribute("data-inline-code-kind", "path")
+  await expect(last).not.toHaveAttribute("data-inline-code-kind", "path")
+  await last.scrollIntoViewIfNeeded()
+  await expect(last).toHaveAttribute("data-inline-code-kind", "path")
+})
+
 test("keeps Markdown text selectable inside a container that disables selection", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     document.body.style.userSelect = "none"
@@ -177,6 +218,7 @@ test("keeps the document markup models write", async ({ page }) => {
 
   for (const tag of ["kbd", "sub", "sup", "mark", "abbr[title]", "br", "hr", "center", "figure", "figcaption", "img[width]", "caption", "thead", "tbody", "tfoot", "div[align]"])
     await expect(md.locator(tag), tag).toHaveCount(1)
+  await expect(md.locator('[data-component="markdown-table"]')).not.toHaveAttribute("data-scrollable")
   await expect(md.getByText("Teal", { exact: true })).toHaveCSS("color", "rgb(0, 128, 128)")
 })
 

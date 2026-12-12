@@ -248,6 +248,7 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
   // The stored side tab key doubles as the scroll key, as it did before plugins.
   const key = () => `file:${props.id}`
   const active = () => shared.active(props.session, props.id)
+  const revealSource = () => shared.reveal.source(props.session.key, props.id)
 
   const state: FindState = { find: null }
 
@@ -496,11 +497,14 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
     { equals: (previous, next) => previous?.session === next?.session && previous?.path === next?.path },
   )
 
+  // Line links restore by row height, including in virtualized files. Keep a long Markdown table row
+  // on one source line so earlier wrapping cannot push the target out of the viewport.
   const renderFile = () => (
     <div class="relative overflow-hidden pb-40">
       <Dynamic
         component={fileComponent}
         mode="text"
+        overflow={revealSource() ? "scroll" : "wrap"}
         file={{
           name: path() ?? "",
           contents: contents(),
@@ -555,6 +559,8 @@ export function SessionFileView(props: { session: MountedSession; screen: Sessio
               path={path() ?? ""}
               content={value()}
               cacheKey={cacheKey()}
+              revealSource={revealSource()}
+              onDismissReveal={() => shared.reveal.dismiss(props.session.key, props.id)}
               source={codeView()}
             />
           )}
