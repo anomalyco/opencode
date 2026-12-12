@@ -32,7 +32,7 @@ function extractRegion(source: string, id: string) {
   return parts.join("\n\n")
 }
 
-const keywords = new Set(["const", "let", "var", "await", "async", "import", "from", "export", "return", "new", "for"])
+const keywords = new Set(["const", "let", "var", "await", "async", "import", "from", "export", "return", "new", "for", "of", "if"])
 const tokenPattern =
   /\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:_\d+)*(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*(?=\s*\()|\b[A-Za-z_$][\w$]*\b/g
 
@@ -108,7 +108,7 @@ function heroHtml(backdrop: string) {
     ${sharedCss}
     body { background: ${backdrop}; }
     .window {
-      width: 1400px;
+      width: 1480px;
       height: 760px;
       background: #0a0a0a;
       border: 1px solid rgba(255, 255, 255, 0.08);
@@ -172,7 +172,7 @@ function heroHtml(backdrop: string) {
 }
 
 // Card still (4:5 portrait, 1064x1330): tool definition + loop excerpt, huge and centered like card-loops/sdk.webp
-const cardLines = lines.slice(6)
+const cardLines = lines.slice(5)
 
 function cardHtml() {
   const rows = cardLines
@@ -182,9 +182,9 @@ function cardHtml() {
     ${sharedCss}
     body { background: #161616; }
     .code {
-      width: 940px;
-      font-size: 26px;
-      line-height: 1.62;
+      width: 960px;
+      font-size: 23px;
+      line-height: 1.6;
       white-space: pre;
     }
   </style></head><body><div class="code">${rows}</div></body></html>`
