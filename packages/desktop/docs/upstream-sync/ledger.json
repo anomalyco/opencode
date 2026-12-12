@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "0365e6845f",
-  "post_1114_commit_count": 1881,
-  "post_1114_in_ledger": 582,
+  "rune_desktop_head": "5719d22959",
+  "post_1114_commit_count": 1883,
+  "post_1114_in_ledger": 584,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 603,
+  "total_ledger_rows": 605,
   "status_counts": {
-    "have it": 424,
-    "not applicable": 172,
+    "have it": 425,
+    "not applicable": 173,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16753,6 +16753,64 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3973"
+    },
+    {
+      "id": "UP-583",
+      "window": "post-1120",
+      "pr": 70493,
+      "sha": "ad91cbe507",
+      "title": "feat(app): translate the balance model label",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/*.ts"
+      ],
+      "summary": "Translates the pay-as-you-go Balance model badge label and billing notice description across all 62 non-English desktop locale catalogs.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/*.json"
+      ],
+      "status_evidence": "Ported in #3974 (5719d22959): adds model.tag.balance and model.balance.description in sorted order across all 62 non-English crates/opencode-i18n/locales/official/*.json catalogs (en.json unchanged, already added in #3973) matching upstream translations.",
+      "depends_on": "UP-582",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3974"
+    },
+    {
+      "id": "UP-584",
+      "window": "post-1120",
+      "pr": 69771,
+      "sha": "946a7522f4",
+      "title": "feat(voice): support custom/Console realtime providers without OpenAI key shadowing",
+      "merged": "2026-12-12",
+      "packages": [
+        "ai",
+        "app",
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema",
+        "site"
+      ],
+      "main_files": [
+        "packages/app/src/voice/transport.ts",
+        "packages/client/src/promise/generated/types.ts",
+        "packages/core/src/voice.ts",
+        "packages/ai/src/experimental/realtime.ts",
+        "packages/schema/src/model.ts"
+      ],
+      "summary": "Adds custom and Console realtime provider configuration metadata (ModelRealtime and ModelRealtimeAuth) across server, AI, schema, protocol, and generated TS SDK types, and makes experimental WebRTC VoiceTransport outputVoice and delegatorModel configurable so non-OpenAI live servers pick their own defaults.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Not applicable to Rune desktop (same scope as UP-167, UP-303, and UP-327): experimental WebRTC voice calls (packages/app/src/voice/transport.ts) do not exist in opencode-rune, which only ships Hex dictation (apps/desktop/src/session/composer/dictation.rs) and OS TTS plugin APIs; server/AI/core/schema/protocol/cli-rs realtime provider config and generated TS client types are N/A on Rune desktop.",
+      "depends_on": "UP-167",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
