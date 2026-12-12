@@ -205,6 +205,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
     setFadeBottom(Math.min(16, Math.max(0, scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)))
   }
 
+  const suggestionText = () => (isComposerPopoverOpen(state) ? undefined : view.suggestion?.text())
+
   onMount(() => {
     const observer = new ResizeObserver(updateOverflow)
     observer.observe(controlsViewport)
@@ -383,36 +385,37 @@ export function ComposerEditor(props: ComposerEditorProps) {
             onScroll={updateScroll}
             ref={viewport}
           >
-            <div
-              ref={(element) => {
-                editor = element
-                props.controller.setEditor(element)
-              }}
-              data-component="composer-editor"
-              role="textbox"
-              aria-multiline="true"
-              aria-label={i18n.t("ui.promptInput.label")}
-              aria-controls={state.popover.type === "history" || suggestionsOpen() ? suggestionsID : undefined}
-              aria-autocomplete={suggestionsOpen() ? "list" : undefined}
-              aria-activedescendant={
-                suggestionsOpen()
-                  ? activeSuggestionOptionID(
-                      suggestionsID,
-                      props.controller.suggestions(),
-                      composerPopoverActiveID(state),
-                    )
-                  : undefined
-              }
-              dir={mode() === "normal" ? "auto" : "ltr"}
-              contenteditable={!props.disabled && !props.readOnly}
-              autocapitalize={mode() === "normal" ? "sentences" : "off"}
-              autocorrect={mode() === "normal" ? "on" : "off"}
-              enterkeyhint={touch() ? "enter" : undefined}
-              spellcheck={mode() === "normal"}
-              // @ts-expect-error
-              autocomplete="off"
-              class="relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=attachment]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
-              classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
+            <div class="grid">
+              <div
+                ref={(element) => {
+                  editor = element
+                  props.controller.setEditor(element)
+                }}
+                data-component="composer-editor"
+                role="textbox"
+                aria-multiline="true"
+                aria-label={i18n.t("ui.promptInput.label")}
+                aria-controls={state.popover.type === "history" || suggestionsOpen() ? suggestionsID : undefined}
+                aria-autocomplete={suggestionsOpen() ? "list" : undefined}
+                aria-activedescendant={
+                  suggestionsOpen()
+                    ? activeSuggestionOptionID(
+                        suggestionsID,
+                        props.controller.suggestions(),
+                        composerPopoverActiveID(state),
+                      )
+                    : undefined
+                }
+                dir={mode() === "normal" ? "auto" : "ltr"}
+                contenteditable={!props.disabled && !props.readOnly}
+                autocapitalize={mode() === "normal" ? "sentences" : "off"}
+                autocorrect={mode() === "normal" ? "on" : "off"}
+                enterkeyhint={touch() ? "enter" : undefined}
+                spellcheck={mode() === "normal"}
+                // @ts-expect-error
+                autocomplete="off"
+                class="[grid-area:1/1] relative z-10 block w-full whitespace-pre-wrap bg-transparent ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-base focus:outline-none [&_[data-mention=file]]:text-syntax-property [&_[data-mention=attachment]]:text-syntax-property [&_[data-mention=agent]]:text-syntax-type [&_[data-mention=reference]]:text-v2-text-text-muted"
+                classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell", "opacity-50": props.disabled }}
               style={{
                 "unicode-bidi": mode() === "normal" ? "plaintext" : undefined,
                 "text-align": "start",
@@ -528,19 +531,21 @@ export function ComposerEditor(props: ComposerEditorProps) {
                 props.controller.dispatch({ type: "focus.editor" })
               }}
             />
-            <Show when={!props.controller.value()}>
-              <div
-                dir={mode() === "normal" ? "auto" : "ltr"}
-                class="pointer-events-none absolute inset-x-0 top-0 ps-4 pe-[var(--composer-scroll-end)] pt-4 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
-                classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell" }}
-                style={{ "unicode-bidi": mode() === "normal" ? "plaintext" : undefined, "text-align": "start" }}
-              >
-                {view.placeholder?.() ??
-                  (mode() === "shell"
-                    ? i18n.t("ui.promptInput.placeholder.shell")
-                    : i18n.t("ui.promptInput.placeholder.normal", { slash: "/", at: "@" }))}
-              </div>
-            </Show>
+              <Show when={!props.controller.value()}>
+                <div
+                  dir={mode() === "normal" ? "auto" : "ltr"}
+                  class="[grid-area:1/1] pointer-events-none whitespace-pre-wrap ps-4 pe-[var(--composer-scroll-end)] pt-4 pb-2 text-[13px] font-[440] leading-5 text-v2-text-text-faint"
+                  classList={{ "font-mono! tracking-[-0.04px]": mode() === "shell" }}
+                  style={{ "unicode-bidi": mode() === "normal" ? "plaintext" : undefined, "text-align": "start" }}
+                >
+                  {suggestionText() ??
+                    view.placeholder?.() ??
+                    (mode() === "shell"
+                      ? i18n.t("ui.promptInput.placeholder.shell")
+                      : i18n.t("ui.promptInput.placeholder.normal", { slash: "/", at: "@" }))}
+                </div>
+              </Show>
+            </div>
           </div>
         </div>
 
@@ -629,6 +634,23 @@ export function ComposerEditor(props: ComposerEditorProps) {
           <Show when={!touch()}>
             <div data-slot="composer-actions" class="flex shrink-0 items-center">
               <Show when={mode() === "normal"}>
+                <Show when={!props.controller.value() && suggestionText() ? view.suggestion : undefined}>
+                  {(suggestion) => (
+                    <Button
+                      data-action="composer-accept-suggestion"
+                      type="button"
+                      variant="ghost-faint"
+                      size="small"
+                      class="me-1 gap-1.5 px-1.5 ![font-weight:530]"
+                      onClick={() => props.controller.acceptSuggestion()}
+                    >
+                      {suggestion().acceptLabel()}
+                      <span class="hidden sm:block">
+                        <Keybind keys={["Tab"]} variant="neutral" />
+                      </span>
+                    </Button>
+                  )}
+                </Show>
                 <ComposerEditorAlternateDelivery
                   controller={props.controller}
                   keybind={props.alternateKeybind ?? ["Mod", "Enter"]}
@@ -1959,6 +1981,25 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
           </Button>
         }
       >
+        <Show
+          when={
+            !props.controller.value() && !isComposerPopoverOpen(props.controller.state) && view.suggestion?.text()
+              ? view.suggestion
+              : undefined
+          }
+        >
+          {(suggestion) => (
+            <Button
+              data-action="composer-accept-suggestion"
+              variant="neutral"
+              class="h-11 rounded-xl px-4 text-[15px] leading-5"
+              onMouseDown={keep}
+              onClick={() => props.controller.acceptSuggestion()}
+            >
+              {suggestion().acceptLabel()}
+            </Button>
+          )}
+        </Show>
         <Show when={alternate()} keyed>
           {(delivery) => (
             <Button

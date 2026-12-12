@@ -502,6 +502,7 @@ export const dict = {
 
   "prompt.placeholder.shell": "Enter shell command… {{example}}",
   "prompt.placeholder.normal": 'Ask anything… "{{example}}"',
+  "prompt.suggestion.accept": "Accept",
   "prompt.mode.shell": "Shell",
   "prompt.mode.normal": "Prompt",
   "session.child.backToParent": "Main session",

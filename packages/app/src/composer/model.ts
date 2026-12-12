@@ -175,6 +175,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     return language.t("ui.promptInput.placeholder.normal", { slash: "/", at: "@" })
   }
 
+  const suggestion = createMemo(() => {
+    if (adapter.kind !== "active-session") return undefined
+
+    if (!available() || mode() !== "normal" || adapter.working()) return undefined
+
+    if ((options?.queue?.count() ?? 0) > 0 || options?.queue?.editing()) return undefined
+
+    if (!blank()) return undefined
+    const text = adapter.suggestion?.text()
+
+    return text?.trim() ? text : undefined
+  })
+
   const historyComments = () => {
     const byID = new Map(comments.all().map((item) => [`${item.file}\n${item.id}`, item] as const))
 
@@ -614,6 +627,14 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
     },
     view: {
       placeholder,
+      suggestion:
+        adapter.kind === "active-session"
+          ? {
+              text: suggestion,
+              acceptLabel: () => language.t("prompt.suggestion.accept"),
+              clear: () => adapter.suggestion?.clear(),
+            }
+          : undefined,
       get agent() {
         const agents = adapter.controls().agents
 
@@ -702,6 +723,15 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
             if (adapter.working() && submitView().canSubmit && prompt.context.items().length === 0) queue?.steerFirst()
 
             return
+          }
+
+          if (adapter.kind === "active-session") {
+            const suggested = !submitOptions?.alternate && !submitOptions?.first ? suggestion() : undefined
+            adapter.suggestion?.clear()
+
+            if (suggested) {
+              prompt.set([{ type: "text", content: suggested, start: 0, end: suggested.length }], suggested.length)
+            }
           }
 
           void submission.submit(new Event("submit"), submitOptions)
