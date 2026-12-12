@@ -1,6 +1,6 @@
 // Renders public/product-videos/heroes/ai-landscape-{light,dark}.webp (1920×1200) and
-// public/product-videos/card-loops/ai.webp (1064×1330) directly from the `#region docs` slice of
-// packages/ai/examples/basics/text.ts, matching sdk-landscape-*.webp and card-loops/sdk.webp's
+// public/product-videos/card-loops/ai.webp (1064×1330) directly from the `#region hero` slice of
+// packages/ai/examples/tools/bash-agent.ts, matching sdk-landscape-*.webp and card-loops/sdk.webp's
 // editor framing, studio backdrop (#161616 light, #1e1e1e dark), and OpenCode syntax palette.
 import { createHash } from "node:crypto"
 import path from "node:path"
@@ -9,7 +9,8 @@ import sharp from "sharp"
 
 const root = path.resolve(import.meta.dir, "..")
 const repo = path.resolve(root, "../..")
-const examplePath = path.join(repo, "packages/ai/examples/basics/text.ts")
+const sourceRel = "packages/ai/examples/tools/bash-agent.ts"
+const examplePath = process.env.AI_EXAMPLE_PATH ?? path.join(repo, sourceRel)
 
 function extractRegion(source: string, id: string) {
   const lines = source.split("\n")
@@ -66,7 +67,7 @@ function highlightLine(line: string, cursorAtEnd = false) {
   return out || "&nbsp;"
 }
 
-const code = extractRegion(await Bun.file(examplePath).text(), "docs")
+const code = extractRegion(await Bun.file(examplePath).text(), "hero")
 const lines = code.split("\n")
 
 const sharedCss = `
@@ -107,8 +108,8 @@ function heroHtml(backdrop: string) {
     ${sharedCss}
     body { background: ${backdrop}; }
     .window {
-      width: 1410px;
-      height: 770px;
+      width: 1400px;
+      height: 760px;
       background: #0a0a0a;
       border: 1px solid rgba(255, 255, 255, 0.08);
       box-shadow: 0 32px 80px rgba(0, 0, 0, 0.55);
@@ -119,17 +120,17 @@ function heroHtml(backdrop: string) {
     .tabbar {
       display: flex;
       align-items: center;
-      height: 66px;
-      padding: 0 28px 0 88px;
+      height: 48px;
+      padding: 0 24px 0 72px;
       background: #0d0d0d;
-      font-size: 32px;
+      font-size: 23px;
       font-weight: 600;
       letter-spacing: -0.01em;
     }
     .tab {
       background: #1a1a1a;
       color: #f4f4f4;
-      padding: 12px 28px;
+      padding: 8px 22px;
       height: 100%;
       display: flex;
       align-items: center;
@@ -137,17 +138,17 @@ function heroHtml(backdrop: string) {
     .dir {
       color: #6f6f6f;
       font-weight: 400;
-      margin-left: 24px;
+      margin-left: 18px;
     }
     .code {
       flex: 1;
-      padding: 28px 44px;
+      padding: 18px 36px;
       display: flex;
       flex-direction: column;
       justify-content: center;
-      gap: 4px;
-      font-size: 34px;
-      line-height: 1.48;
+      gap: 0;
+      font-size: 21.5px;
+      line-height: 1.38;
       white-space: pre;
     }
     .row {
@@ -155,8 +156,8 @@ function heroHtml(backdrop: string) {
       align-items: baseline;
     }
     .ln {
-      width: 56px;
-      margin-right: 32px;
+      width: 44px;
+      margin-right: 26px;
       text-align: right;
       color: #555555;
       user-select: none;
@@ -164,36 +165,26 @@ function heroHtml(backdrop: string) {
     }
   </style></head><body>
     <div class="window">
-      <div class="tabbar"><span class="tab">ask.ts</span><span class="dir">~/app</span></div>
+      <div class="tabbar"><span class="tab">agent.ts</span><span class="dir">~/app</span></div>
       <div class="code">${rows}</div>
     </div>
   </body></html>`
 }
 
-// Card still (4:5 portrait, 1064x1330): first 5 non-empty lines of the same synced example, huge and centered like card-loops/sdk.webp
-const cardLines = [
-  lines[0], // import { ai } from "@opencode/ai"
-  lines[1], // import { openai } from "@opencode/ai/providers"
-  "",
-  lines[3], // const model = openai().model("gpt-4.1-mini")
-  "",
-  ...lines.slice(5, 9), // const answer = await ai.text({ ... })
-]
+// Card still (4:5 portrait, 1064x1330): tool definition + loop excerpt, huge and centered like card-loops/sdk.webp
+const cardLines = lines.slice(6)
 
 function cardHtml() {
   const rows = cardLines
-    .map(
-      (line, idx) =>
-        `<div class="row">${highlightLine(line, idx === cardLines.length - 1)}</div>`,
-    )
+    .map((line, idx) => `<div class="row">${highlightLine(line, idx === cardLines.length - 1)}</div>`)
     .join("")
   return `<!doctype html><html><head><style>
     ${sharedCss}
     body { background: #161616; }
     .code {
-      width: 920px;
-      font-size: 29px;
-      line-height: 1.6;
+      width: 940px;
+      font-size: 26px;
+      line-height: 1.62;
       white-space: pre;
     }
   </style></head><body><div class="code">${rows}</div></body></html>`
@@ -233,8 +224,8 @@ try {
   await browser.close()
 }
 const stamp = {
-  source: "packages/ai/examples/basics/text.ts",
-  region: "docs",
+  source: sourceRel,
+  region: "hero",
   sha256: createHash("sha256").update(code).digest("hex").slice(0, 16),
 }
 await Bun.write(path.join(root, "src/component/site/ai-stills.json"), JSON.stringify(stamp, null, 2) + "\n")

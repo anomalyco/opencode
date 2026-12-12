@@ -40,7 +40,7 @@ describe("/ai hero stills", () => {
     }
   })
 
-  test("stills match the current basics/text.ts#docs region (run `bun script/ai-hero-stills.ts` if stale)", async () => {
+  test("stills match the current tools/bash-agent.ts#hero region (run `bun script/ai-hero-stills.ts` if stale)", async () => {
     const code = extractRegion(await Bun.file(path.join(repo, stamp.source)).text(), stamp.region)
     const current = createHash("sha256").update(code).digest("hex").slice(0, 16)
     expect(current).toBe(stamp.sha256)

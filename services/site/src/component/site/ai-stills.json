@@ -1,5 +1,5 @@
 {
-  "source": "packages/ai/examples/basics/text.ts",
-  "region": "docs",
-  "sha256": "a592b2f4c9055551"
+  "source": "packages/ai/examples/tools/bash-agent.ts",
+  "region": "hero",
+  "sha256": "a5018b84bca3d222"
 }

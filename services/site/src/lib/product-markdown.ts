@@ -1,4 +1,4 @@
-import aiTextExample from "../../../../packages/ai/examples/basics/text.ts?raw"
+import aiHeroExample from "../../../../packages/ai/examples/tools/bash-agent.ts?raw"
 import { anomalyApps, anomalyProducts } from "~/component/site/links"
 import { extensionPages, type ExtensionSlug } from "~/component/site/extension-data"
 import {
@@ -42,7 +42,7 @@ function extractRegion(source: string, id: string) {
   return parts.join("\n\n")
 }
 
-const aiSnippet = extractRegion(aiTextExample, "docs")
+const aiSnippet = extractRegion(aiHeroExample, "hero")
 
 /** A product page as Markdown: the intro, how to get it, its features and its latest releases. */
 export function productMarkdown(slug: PageSlug) {
