@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import type { ConfigEntry, OpenCodeEvent, SessionMessageInfo, WorktreeDirectory } from "@opencode/client/promise"
-import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, seed, session } from "../utils/app"
+import { NO_PROVIDER, REMOTE_SERVER, SERVER, holdRoute, project, provider, seed, session } from "../utils/app"
 import { mockMissingLocation, mockOpenCodeServer } from "../utils/mock-server"
 import { mockRemoteServer, mockWorkspace, openSession, openSettings, type WorkspaceInput } from "../utils/workspace"
 import { CONSOLE_URL, consoleGateway, consoleSignIn } from "../utils/console"
@@ -499,6 +499,20 @@ test("single-server settings expose scoped pages without a server picker", async
 
   await page.getByRole("option", { name: "bash", exact: true }).click()
   expect((await updated).postDataJSON()).toEqual({ shell: "bash" })
+})
+
+test("Manage models opens from the title generation model picker", async ({ page }) => {
+  const { settings } = await open(page, {
+    provider: provider({ id: "title-model", name: "Title model" }),
+  })
+
+  await settings.getByRole("tab", { name: "Models", exact: true }).click()
+  await settings.getByRole("button", { name: "Title generation model", exact: true }).click()
+
+  const picker = page.getByRole("dialog", { name: "Select model", exact: true })
+  await picker.getByRole("button", { name: "Manage models", exact: true }).click()
+
+  await expect(page.getByRole("dialog", { name: "Manage models", exact: true })).toBeVisible()
 })
 
 test("several servers share one selected server across per-server pages", async ({ page }) => {

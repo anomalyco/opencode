@@ -1,7 +1,7 @@
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, on, onMount } from "solid-js"
-import { DialogLabRuntime } from "@/lab/dialog-runtime"
+import { DialogLabRuntime, LAB_DIRECTORY } from "@/lab/dialog-runtime"
 import { DialogManageModels } from "./manage"
 
 function ManageModelsLab(props: { query: string }) {
@@ -27,7 +27,7 @@ function ManageModelsLab(props: { query: string }) {
 
       return (
         <div class="contents" ref={host}>
-          <DialogManageModels />
+          <DialogManageModels directory={LAB_DIRECTORY} />
         </div>
       )
     })
