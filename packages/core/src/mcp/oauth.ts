@@ -515,15 +515,22 @@ const exchange = (input: {
       if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
         throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
       const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
-      // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope.
+      // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope (#66175), and others
+      // refuse one that names any (#69605). The scope is optional on a refresh (RFC 6749 §6), so a refusal of it
+      // is retried once without.
       const scope = metadata.scope ?? oauth?.scope
-      const tokens = await refreshAuthorization(server.authorizationServerUrl, {
-        metadata: server.authorizationServerMetadata,
-        clientInformation: client,
-        refreshToken: input.current.refresh,
-        scope,
-        resource,
-        fetchFn,
+      const refresh = (scope: string | undefined) =>
+        refreshAuthorization(server.authorizationServerUrl, {
+          metadata: server.authorizationServerMetadata,
+          clientInformation: client,
+          refreshToken: input.current.refresh,
+          scope,
+          resource,
+          fetchFn,
+        })
+      const tokens = await refresh(scope).catch((error: unknown) => {
+        if (scope && error instanceof OAuthError && error.code === OAuthErrorCode.InvalidScope) return refresh(undefined)
+        throw error
       })
       return {
         methodID: input.current.methodID,

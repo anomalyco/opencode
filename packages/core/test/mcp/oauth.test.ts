@@ -42,6 +42,8 @@ type Token =
   | { readonly _tag: "Issue"; readonly body: Record<string, unknown> }
   | { readonly _tag: "Unavailable" }
   | { readonly _tag: "Reject"; readonly error: "invalid_grant" | "invalid_client" }
+  /** Issues tokens, but refuses a refresh that names a scope, as some servers do (#69605). */
+  | { readonly _tag: "RejectScope"; readonly body: Record<string, unknown> }
   | { readonly _tag: "Hang" }
   | { readonly _tag: "Html" }
 
@@ -82,6 +84,10 @@ const answerToken = (token: Token, request: Request, state: State): Response | P
       return new Response("<html>secret echo of the request</html>", { status: 400 })
     case "Reject":
       return Response.json({ error: token.error, error_description: "bad_client_secret" }, { status: 400 })
+    case "RejectScope":
+      return state.tokens.at(-1)?.has("scope")
+        ? Response.json({ error: "invalid_scope", error_description: "scope must be omitted" }, { status: 400 })
+        : Response.json(token.body)
     default:
       return absurd<Response>(token)
   }
@@ -629,6 +635,22 @@ const refreshes: ReadonlyArray<{
         [server.url, "api://app/.default offline_access"],
       ])
       expect(server.state.paths).not.toContain("/mcp")
+      expect((await saved.stored())?.access).toBe("a2")
+    },
+  },
+  {
+    name: "refreshes without the scope when the server refuses one on a refresh (#69605)",
+    saved: (server) => ({
+      expires: Date.now() + 10_000,
+      metadata: { scope: "mcp.read", discovery: { authorizationServer: server.origin, resource: server.url } },
+    }),
+    run: async (server, saved) => {
+      server.state.token = {
+        _tag: "RejectScope",
+        body: { access_token: "a2", token_type: "Bearer", refresh_token: "r2", expires_in: 3600 },
+      }
+      expect(await (await saved.provider()).token()).toBe("a2")
+      expect(server.state.tokens.map((body) => body.get("scope"))).toEqual(["mcp.read", null])
       expect((await saved.stored())?.access).toBe("a2")
     },
   },
