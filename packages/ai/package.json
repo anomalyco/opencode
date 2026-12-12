@@ -6,6 +6,7 @@
   "sideEffects": false,
   "license": "MIT",
   "scripts": {
+    "catalog": "bun run script/catalog.ts",
     "setup:recording-env": "bun run script/setup-recording-env.ts",
     "test": "bun test --timeout 30000 --only-failures",
     "typecheck": "bun check --no-script && bun check --no-script -p tsconfig.types.json && bun run script/promise-surface.ts",
