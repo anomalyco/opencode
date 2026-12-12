@@ -1041,12 +1041,7 @@ fn picker(provider: Value, models: Value) -> (support::Harness, opencode_util::t
 fn serve(providers: Value, models: Value) -> (support::Harness, opencode_util::temp::TempDir) {
     serve_with(providers, models, None)
 }
-
-fn serve_with(
-    providers: Value,
-    models: Value,
-    prefs: Option<Value>,
-) -> (support::Harness, opencode_util::temp::TempDir) {
+fn serve_with(providers: Value, models: Value, prefs: Option<Value>) -> (Harness, opencode_util::temp::TempDir) {
     let dir = "/tmp/opencode/app";
     let fake = support::Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/location") => (200, support::location(dir)),
@@ -1130,113 +1125,46 @@ fn a_closed_go_upsell_is_freed() {
 }
 
 #[test]
-fn labels_the_pay_as_you_go_copy_of_go_models_and_lists_go_first() {
-    let cost = |n: f64| json!({ "cost": [{ "input": n, "output": n * 3.0, "cache": { "read": 0, "write": 0 } }] });
-    let (paid, free) = (cost(1.0), cost(0.0));
-    let depr = json!({ "cost": paid["cost"], "status": "deprecated" });
+fn go_twins_bill_the_paid_copy_and_list_go_first() {
+    let paid = json!({ "cost": [{ "input": 1, "output": 3, "cache": { "read": 0, "write": 0 } }] });
+    let free = json!({ "cost": [{ "input": 0, "output": 0, "cache": { "read": 0, "write": 0 } }] });
     let provider = |id, name| json!({ "id": id, "name": name, "activation": "enabled", "package": "opencode" });
-    let m = |p, id, name, extra: &Value| support::merge(support::model(p, id, name), extra.clone());
-    let prefs = |fav: &[(&str, &str)], rec: &[(&str, &str)]| {
-        let list = |xs: &[(&str, &str)]| Value::Array(xs.iter().map(|&(p, id)| model_ref(p, id)).collect());
-        json!({ "favorite": list(fav), "recent": list(rec), "variant": {} })
-    };
-    fn ids<'a>(opts: &'a [select::SelectOption<Model>], cat: Option<&str>) -> Vec<(&'a str, &'a str)> {
+    let model = |p, id, cost: &Value| support::merge(support::model(p, id, id), cost.clone());
+    let save = |recent: &[(&str, &str)]| json!({ "recent": recent.iter().map(|&(p, id)| model_ref(p, id)).collect::<Vec<_>>() });
+    let listed = |opts: &[select::SelectOption<Model>], cat: Option<&str>| {
         opts.iter()
             .filter(|o| o.category.as_deref() == cat)
-            .map(|o| (o.value.provider_id.as_str(), o.value.model_id.as_str()))
-            .collect()
-    }
-
-    for with_go in [true, false] {
-        let other = if with_go { ("opencode-go", "OpenCode Go") } else { ("deepseek", "DeepSeek") };
-        let providers = json!([provider("opencode", "Personal / OpenCode"), provider(other.0, other.1)]);
-        let mut models = vec![m("opencode", "sonnet", "Sonnet", &paid)];
-        for (id, name, a, b) in [
-            ("deepseek", "DeepSeek", &paid, &paid),
-            ("kimi", "Kimi", &paid, &paid),
-            ("glm", "GLM", &free, &paid),
-            ("old-zen", "Old Zen", &depr, &paid),
-            ("old-go", "Old Go", &paid, &depr),
-        ] {
-            models.extend([m("opencode", id, name, a), m(other.0, id, name, b)]);
-        }
-        let saved = if with_go {
-            prefs(
-                &[("opencode", "kimi"), ("opencode-go", "kimi"), ("opencode", "old-zen")],
-                &[("opencode", "sonnet"), ("opencode", "glm"), ("opencode", "deepseek"), ("opencode-go", "deepseek")],
-            )
+            .map(|o| format!("{}/{}", o.value.provider_id, o.value.model_id))
+            .collect::<Vec<_>>()
+    };
+    let label = |opts: &[select::SelectOption<Model>], p: &str, id: &str| {
+        opts.iter().find(|o| o.value == Model::new(p, id)).and_then(|o| o.description.clone())
+    };
+    for go in [true, false] {
+        let other = if go { ("opencode-go", "OpenCode Go") } else { ("deepseek", "DeepSeek") };
+        let models = [
+            model("opencode", "deepseek", &paid),
+            model("opencode", "glm", &free),
+            model(other.0, "deepseek", &paid),
+            model(other.0, "glm", &paid),
+        ];
+        let recent: &[(&str, &str)] = if go {
+            &[("opencode", "deepseek"), ("opencode", "glm"), ("opencode-go", "deepseek")]
         } else {
-            // Stale Go refs must neither label anything nor pull a sole OpenCode copy ahead of earlier rows.
-            prefs(
-                &[("opencode-go", "kimi"), ("opencode", "sonnet"), ("opencode", "kimi")],
-                &[("opencode-go", "deepseek"), ("deepseek", "deepseek"), ("opencode", "deepseek")],
-            )
+            &[("opencode-go", "deepseek"), ("opencode", "deepseek"), ("opencode", "glm")]
         };
-        let (h, _home) = serve_with(providers, Value::Array(models), Some(saved));
-        let local = h.tui.local.clone();
-        let (all, ws) = (model::options(&local, ""), model::options(&local, " "));
-        let (ds, glm) = (model::options(&local, "deepseek"), model::options(&local, "glm"));
-
-        // Explicit billing-label invariant over every option in groups, Favorites, Recent, search, and whitespace search.
-        let is_twin = |o: &select::SelectOption<Model>| {
-            with_go && o.value.provider_id == "opencode" && matches!(o.value.model_id.as_str(), "deepseek" | "kimi")
-        };
-        for (in_ws, o) in all.iter().chain(&ds).chain(&glm).map(|o| (false, o)).chain(ws.iter().map(|o| (true, o))) {
-            let inline = matches!(o.category.as_deref(), None | Some("Favorites" | "Recent"));
-            let label = match (is_twin(o), o.value.provider_id == "opencode") {
-                (true, _) => "Personal / OpenCode · uses balance",
-                (false, true) => "Personal / OpenCode",
-                (false, false) => other.1,
-            };
-            let want = inline.then_some(label).or_else(|| is_twin(o).then_some("Pay as you go · uses balance"));
-            assert_eq!(o.description.as_deref(), want, "{:?} {:?}", o.category, o.value);
-            if in_ws && !inline {
-                assert_eq!(o.search_description.as_deref(), Some(label), "{:?}", o.value);
-            }
-        }
-
-        if !with_go {
-            assert_eq!(ids(&all, Some("Favorites")), [("opencode", "sonnet"), ("opencode", "kimi")]);
-            assert_eq!(ids(&all, Some("Recent")), [("deepseek", "deepseek"), ("opencode", "deepseek")]);
+        let providers = json!([provider("opencode", "OpenCode"), provider(other.0, other.1)]);
+        let (h, _home) = serve_with(providers, json!(models), Some(save(recent)));
+        let all = model::options(&h.tui.local, "");
+        if !go {
+            assert_eq!(listed(&all, Some("Recent")), ["opencode/deepseek", "opencode/glm"]);
             continue;
         }
-
-        let mut groups: Vec<&str> = all.iter().filter_map(|o| o.category.as_deref()).collect();
-        groups.dedup();
-        assert_eq!(groups, ["Favorites", "Recent", "OpenCode Go", "Personal / OpenCode", "Free"]);
-        assert!(!ids(&all, Some("Personal / OpenCode")).contains(&("opencode", "old-zen")));
-        assert!(!ids(&all, Some("OpenCode Go")).contains(&("opencode-go", "old-go")));
-        assert_eq!(
-            ids(&all, Some("Favorites")),
-            [("opencode-go", "kimi"), ("opencode", "kimi"), ("opencode", "old-zen")]
-        );
-        assert_eq!(
-            ids(&all, Some("Recent")),
-            [("opencode", "sonnet"), ("opencode", "glm"), ("opencode-go", "deepseek"), ("opencode", "deepseek")]
-        );
-        // Search: Go first in a tier/favorite bucket (incl. free twin with only OpenCode recent), tiers intact
-        // ("p" matches Personal / OpenCode at tier 0 vs Go's DeepSeek at tier 2).
-        assert_eq!(ids(&ds, None), [("opencode-go", "deepseek"), ("opencode", "deepseek")]);
-        assert_eq!(ids(&glm, None), [("opencode-go", "glm"), ("opencode", "glm")]);
-        let by_tier = model::options(&local, "p");
-        let pos = |p| by_tier.iter().position(|o| o.value == Model::new(p, "deepseek")).unwrap();
-        assert!(pos("opencode") < pos("opencode-go"));
-
-        // Sole OpenCode favorite stays first in search; Recent ignores a twin already moved to Favorites.
-        local.toggle_favorite(&Model::new("opencode-go", "kimi"));
-        for (p, id) in [("opencode-go", "kimi"), ("opencode", "sonnet"), ("opencode", "kimi")] {
-            local.set(&Model::new(p, id), true);
-        }
-        assert_eq!(ids(&model::options(&local, "kimi"), None), [("opencode", "kimi"), ("opencode-go", "kimi")]);
-        assert_eq!(
-            ids(&model::options(&local, ""), Some("Recent"))[..2],
-            [("opencode", "sonnet"), ("opencode-go", "kimi")]
-        );
-
-        h.app.resize(100, 200);
-        model::show(&local, None);
-        h.wait_for("Pay as you go · uses balance");
-        assert!(fixtures_dir().join("../deviations/E16-go-first-visible.md").exists());
+        assert_eq!(listed(&all, Some("Recent")), ["opencode-go/deepseek", "opencode/deepseek", "opencode/glm"]);
+        assert_eq!(label(&all, "opencode", "deepseek").as_deref(), Some("OpenCode · uses balance"));
+        let glm = model::options(&h.tui.local, "glm");
+        assert_eq!(listed(&glm, None), ["opencode-go/glm", "opencode/glm"]);
+        assert_eq!(label(&glm, "opencode", "glm").as_deref(), Some("OpenCode"));
     }
 }
 

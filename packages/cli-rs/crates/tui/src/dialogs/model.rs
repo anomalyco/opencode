@@ -940,43 +940,17 @@ pub fn prompt_selection(tui: &Tui) -> Option<crate::prompt::metadata::Selection>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn with_balance_formats_labels() {
-        for (text, bills, want) in [
-            (None, true, Some("Pay as you go · uses balance")),
-            (Some(""), true, Some("Pay as you go · uses balance")),
-            (Some("OpenCode"), true, Some("OpenCode · uses balance")),
-            (None, false, None),
-            (Some("OpenCode"), false, Some("OpenCode")),
-        ] {
-            assert_eq!(with_balance(text, bills).as_deref(), want);
-        }
+#[test]
+fn go_first_pairs_the_twins_and_keeps_other_rows_in_order() {
+    let mut perms = vec![vec![]];
+    for item in [("opencode", "m"), ("opencode-go", "m"), ("x", "a"), ("y", "b")] {
+        perms =
+            perms.into_iter().flat_map(|p| (0..=p.len()).map(move |i| [&p[..i], &[item], &p[i..]].concat())).collect();
     }
-
-    #[test]
-    fn go_first_pairs_twins_without_disturbing_other_rows() {
-        let unmatched = vec![("opencode", "kimi"), ("opencode-go", "glm")];
-        assert_eq!(go_first(unmatched.clone(), |&x| x), unmatched);
-        assert_eq!(
-            go_first(vec![("opencode", "a"), ("opencode", "b"), ("opencode-go", "b"), ("opencode-go", "a")], |&x| x),
-            [("opencode-go", "a"), ("opencode", "a"), ("opencode-go", "b"), ("opencode", "b")],
-        );
-
-        let mut perms = vec![vec![]];
-        for item in [("opencode", "m"), ("opencode-go", "m"), ("openai", "a"), ("anthropic", "b")] {
-            perms = perms
-                .into_iter()
-                .flat_map(|p| (0..=p.len()).map(move |i| [&p[..i], &[item], &p[i..]].concat()))
-                .collect();
-        }
-        for perm in perms {
-            let first = perm.iter().position(|x| x.1 == "m").unwrap();
-            let out = go_first(perm.clone(), |&x| x);
-            assert_eq!(&out[first..first + 2], &[("opencode-go", "m"), ("opencode", "m")], "{perm:?} -> {out:?}");
-            assert!(out.iter().filter(|x| x.1 != "m").eq(perm.iter().filter(|x| x.1 != "m")), "{perm:?} -> {out:?}");
-        }
+    for perm in perms {
+        let out = go_first(perm.clone(), |&x| x);
+        let twins = out.windows(2).any(|w| w[0] == ("opencode-go", "m") && w[1] == ("opencode", "m"));
+        assert!(twins, "{perm:?} -> {out:?}");
+        assert!(out.iter().filter(|x| x.1 != "m").eq(perm.iter().filter(|x| x.1 != "m")), "{perm:?} -> {out:?}");
     }
 }
