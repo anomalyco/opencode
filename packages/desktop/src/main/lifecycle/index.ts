@@ -1,6 +1,6 @@
 export * as ApplicationLifecycle from "./index"
 
-import { app, BrowserWindow } from "electron"
+import { app, BrowserWindow, powerMonitor } from "electron"
 import type { Event } from "electron"
 import { Context, Effect, Layer } from "effect"
 import { DeepLinks } from "../deep-links"
@@ -89,11 +89,12 @@ const runtime = Layer.effect(
     })
 
     const relaunch = () => driver.dispatch({ type: "exit.requested", mode: "relaunch" })
+    const sessionEnding = () => driver.dispatch({ type: "session.ending" })
 
     const windows = yield* mainWindows({
       appState: driver.state,
       relaunch,
-      sessionEnding: () => driver.dispatch({ type: "session.ending" }),
+      sessionEnding,
     })
 
     const createWindow = windows.create
@@ -164,7 +165,8 @@ const runtime = Layer.effect(
     })
 
     const beforeQuit = (event: Event) => {
-      // Only a quit the user starts gets the notice: relaunches, update handoffs and OS signals are already stopping.
+      // Only a quit the user starts gets the notice: relaunches, update handoffs, OS signals, and OS shutdown are
+      // already stopping.
       if (!isQuitting(driver.state()) && notice.holdsQuit()) {
         event.preventDefault()
 
@@ -218,6 +220,13 @@ const runtime = Layer.effect(
     app.on("render-process-gone", renderProcessGone)
     process.on("SIGINT", signal)
     process.on("SIGTERM", signal)
+
+    // macOS reports restart, shutdown, and logout via powerMonitor `shutdown` before `before-quit`; Linux reports
+    // poweroff and reboot via logind before SIGTERM (Windows uses `session-end` on each window).
+    if (process.platform === "darwin" || process.platform === "linux") {
+      powerMonitor.on("shutdown", sessionEnding)
+      yield* Effect.addFinalizer(() => Effect.sync(() => powerMonitor.off("shutdown", sessionEnding)))
+    }
 
     // The router waits for a window to be ready, so the links the app was started with open once one is.
     const launched = takeLaunchLinks()
