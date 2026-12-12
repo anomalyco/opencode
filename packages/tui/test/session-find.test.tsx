@@ -346,3 +346,185 @@ test("Find highlights prompts and markdown, moves between matches, and clears on
   await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
   await app.waitFor(() => currentOn("haystack")[0] === "The haystack was summarized.")
 })
+
+test("Find works while a question form is active, preserves its draft, and stays open when a form arrives", async () => {
+  const sessionID = "ses_find_form"
+  const location = { directory, project: { id: "project", directory, canonical: directory } }
+  const model = { providerID: "demo", id: "model" }
+  const messages = [
+    { id: "message-00", type: "user", text: "Say the secret word", time: { created: 1 } },
+    {
+      id: "message-01",
+      type: "assistant",
+      agent: "build",
+      model,
+      finish: "stop",
+      time: { created: 2, completed: 3 },
+      content: [{ type: "text", text: "The secret word is banana." }],
+    },
+  ]
+  const fruitForm = {
+    id: "frm_fruit",
+    sessionID,
+    title: "Fruit",
+    fields: [
+      {
+        key: "fruit",
+        type: "string" as const,
+        description: "Which fruit should I use?",
+        custom: true,
+        options: [
+          { value: "apple", label: "Apple" },
+          { value: "pear", label: "Pear" },
+        ],
+      },
+    ],
+  }
+  await using app = await createAppFixture({
+    width: 100,
+    height: 30,
+    args: { sessionID },
+    config: { animations: false, tabs: { mode: "off" }, experimental: { "session-find": true } },
+    fetch: async (url) => {
+      if (url.pathname === `/api/session/${sessionID}`)
+        return json({
+          data: {
+            id: sessionID,
+            projectID: "project",
+            title: "Find form fixture",
+            agent: "build",
+            model,
+            location: { directory },
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 0, updated: 0 },
+          },
+        })
+      if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: messages.toReversed(), cursor: {} })
+      if (url.pathname === `/api/session/${sessionID}/inbox`) return json({ data: [] })
+      if (url.pathname === `/api/session/${sessionID}/form`) return json({ data: [fruitForm] })
+      if (url.pathname === "/api/agent")
+        return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
+      if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
+      if (url.pathname === "/api/model")
+        return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
+      return undefined
+    },
+  })
+  await app.ready
+  await waitForHighlightedFrame(
+    app,
+    (frame) => frame.includes("The secret word is banana.") && frame.includes("Which fruit should I use?"),
+  )
+
+  // Move to the custom-answer row and press <leader>f: the form must not swallow "f" into custom input.
+  app.mockInput.pressArrow("down")
+  app.mockInput.pressArrow("down")
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("f")
+  await app.waitForFrame(
+    (frame) =>
+      frame.includes("Find in session...") &&
+      !frame.includes("Which fruit should I use?") &&
+      app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  await app.mockInput.typeText("banana")
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
+
+  app.mockInput.pressEscape()
+  await app.waitForFrame(
+    (frame) =>
+      frame.includes("Which fruit should I use?") &&
+      frame.includes("Type your own answer") &&
+      !frame.includes("Find in session..."),
+  )
+
+  // Start typing a custom answer, then open Find via <leader>f and ensure draft + focus return.
+  await app.mockInput.typeText("mango")
+  await app.waitForFrame((frame) => {
+    const focused = app.renderer.currentFocusedRenderable
+    return frame.includes("mango") && focused instanceof TextareaRenderable && !(focused instanceof InputRenderable)
+  })
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("f")
+  await app.waitForFrame(
+    (frame) =>
+      frame.includes("Find in session...") &&
+      !frame.includes("Which fruit should I use?") &&
+      app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  await app.mockInput.typeText("banana")
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
+
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => {
+    const focused = app.renderer.currentFocusedRenderable
+    return (
+      frame.includes("Which fruit should I use?") &&
+      frame.includes("mango") &&
+      focused instanceof TextareaRenderable &&
+      !(focused instanceof InputRenderable)
+    )
+  })
+
+  // Also verify dispatching the session.find command directly (as from the palette) works while a form is active.
+  app.events.emit({
+    id: "evt_find_command",
+    created: 9,
+    location: { directory },
+    type: "tui.command.execute",
+    data: { command: "session.find" },
+  })
+  await app.waitForFrame(
+    (frame) =>
+      frame.includes("Find in session...") &&
+      !frame.includes("Which fruit should I use?") &&
+      app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  app.mockInput.pressEscape()
+  await app.waitForFrame(
+    (frame) => frame.includes("Which fruit should I use?") && frame.includes("mango"),
+  )
+
+  // Cancel the form, open Find normally, and confirm an incoming form waits until Find closes.
+  app.events.emit({
+    id: "evt_fruit_cancelled",
+    created: 10,
+    location: { directory },
+    type: "form.cancelled",
+    data: { sessionID, id: fruitForm.id },
+  })
+  await app.waitForFrame(
+    (frame) => !frame.includes("Which fruit should I use?") && frame.includes("shift+tab agents"),
+  )
+
+  app.mockInput.pressKey("x", { ctrl: true })
+  app.mockInput.pressKey("f")
+  await app.waitForFrame(
+    (frame) => frame.includes("Find in session...") && app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  await app.mockInput.typeText("banana")
+  await app.waitForFrame((frame) => frame.includes("Find · 1 of 1"))
+
+  app.events.emit({
+    id: "evt_color_created",
+    created: 11,
+    location: { directory },
+    type: "form.created",
+    data: {
+      form: {
+        id: "frm_color",
+        sessionID,
+        title: "Color",
+        fields: [{ key: "color", type: "string", description: "Choose a color", options: [{ value: "red", label: "Red" }] }],
+      },
+    },
+  })
+  await app.renderOnce()
+  expect(app.captureCharFrame()).toContain("Find · 1 of 1")
+  expect(app.captureCharFrame()).not.toContain("Choose a color")
+  expect(app.renderer.currentFocusedRenderable).toBeInstanceOf(InputRenderable)
+
+  app.mockInput.pressEscape()
+  await app.waitForFrame((frame) => frame.includes("Choose a color") && !frame.includes("Find · 1 of 1"))
+})
