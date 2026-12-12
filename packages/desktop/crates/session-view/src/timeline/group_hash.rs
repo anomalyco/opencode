@@ -583,6 +583,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64
     for st in steps {
         if let Some(t) = st.tool_ref() {
             s.tool_row_action_version(t.id).hash(&mut h);
+            crate::tools::media::job_stamp(s, t.name, t.payload).hash(&mut h);
             has_images |= !t.files.is_empty();
             if t.name == "shell" || t.name == "bash" {
                 let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);

@@ -55,6 +55,43 @@ pub struct JobTime {
     pub completed: Option<i64>,
 }
 
+/// Generic live progress reported on any running background job (`Job.Progress` in
+/// `packages/schema/src/job.ts`). Compares float fields by bit pattern so [`JobInfo`] retains
+/// [`Eq`] and [`JobTracker::would_change`] detects every live update.
+#[derive(Clone, Debug, Default)]
+pub struct JobProgress {
+    pub progress: Option<f64>,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+    pub phase: Option<String>,
+    pub eta_seconds: Option<f64>,
+    pub previews: Vec<String>,
+}
+
+impl PartialEq for JobProgress {
+    fn eq(&self, other: &Self) -> bool {
+        self.progress.map(f64::to_bits) == other.progress.map(f64::to_bits)
+            && self.total.map(f64::to_bits) == other.total.map(f64::to_bits)
+            && self.message == other.message
+            && self.phase == other.phase
+            && self.eta_seconds.map(f64::to_bits) == other.eta_seconds.map(f64::to_bits)
+            && self.previews == other.previews
+    }
+}
+
+impl Eq for JobProgress {}
+
+impl JobProgress {
+    pub fn heap_bytes(&self) -> usize {
+        self.message
+            .as_ref()
+            .map_or(0, String::capacity)
+            .saturating_add(self.phase.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.previews.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(self.previews.iter().map(String::capacity).sum::<usize>())
+    }
+}
+
 /// Kind-specific fields of a background job (`Job.Info` tagged union in
 /// `packages/schema/src/job.ts`, including `codemode` from #64343 and `video` from #63666).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +169,7 @@ pub struct JobInfo {
     pub status: JobStatus,
     pub title: Option<String>,
     pub time: JobTime,
+    pub progress: Option<JobProgress>,
     pub kind: JobKind,
 }
 
@@ -173,9 +211,46 @@ impl JobInfo {
             .capacity()
             .saturating_add(self.session_id.capacity())
             .saturating_add(self.title.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.progress.as_ref().map_or(0, JobProgress::heap_bytes))
             .saturating_add(status)
             .saturating_add(kind)
     }
+}
+
+fn opt_f(v: &Value) -> Option<f64> {
+    v.as_f64().filter(|n| n.is_finite())
+}
+
+fn opt_str(v: &Value) -> Option<String> {
+    v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn parse_progress(v: &Value) -> Option<JobProgress> {
+    let obj = v.as_object()?;
+    let progress = obj.get("progress").and_then(opt_f);
+    let total = obj.get("total").and_then(opt_f);
+    let message = obj.get("message").and_then(opt_str);
+    let phase = obj.get("phase").and_then(opt_str);
+    let eta_seconds = obj.get("etaSeconds").or_else(|| obj.get("eta_seconds")).and_then(opt_f);
+    let previews = obj
+        .get("previews")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if progress.is_none()
+        && total.is_none()
+        && message.is_none()
+        && phase.is_none()
+        && eta_seconds.is_none()
+        && previews.is_empty()
+    {
+        return None;
+    }
+    Some(JobProgress { progress, total, message, phase, eta_seconds, previews })
 }
 
 /// Whether SSE event type `ty` is a background job update.
@@ -193,6 +268,7 @@ pub fn parse_job(v: &Value) -> Option<JobInfo> {
         started: i(&v["time"]["started"]),
         completed: opt_i(&v["time"]["completed"]),
     };
+    let progress = v.get("progress").and_then(parse_progress);
     let kind = match v["kind"].as_str().unwrap_or("") {
         "shell" => JobKind::Shell { shell_id: s(&v["shellID"]), command: s(&v["command"]) },
         "subagent" => JobKind::Subagent {
@@ -205,7 +281,7 @@ pub fn parse_job(v: &Value) -> Option<JobInfo> {
         "codemode" => JobKind::CodeMode,
         other => JobKind::Unknown { kind: other.to_owned() },
     };
-    Some(JobInfo { id, session_id, status, title, time, kind })
+    Some(JobInfo { id, session_id, status, title, time, progress, kind })
 }
 
 /// Parses the array returned by `GET /api/experimental/job` (`{ data: [...] }` or `[...]`).

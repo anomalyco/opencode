@@ -117,6 +117,7 @@ pub fn turn_tool_media(messages: &[Message], detail: Detail) -> Vec<String> {
                         out.push(f.name.clone());
                     }
                 }
+                out.extend(crate::tools::media::saved_tool_paths(t));
             }
         }
     }

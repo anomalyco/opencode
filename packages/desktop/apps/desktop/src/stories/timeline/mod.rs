@@ -7,6 +7,7 @@ pub(crate) mod gallery;
 pub(crate) mod fold;
 pub(crate) mod jump_to_latest;
 pub(crate) mod history_prepend;
+pub(crate) mod media_tools;
 pub(crate) mod motion_audit;
 pub(crate) mod odometer;
 pub(crate) mod question;
