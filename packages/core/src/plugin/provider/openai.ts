@@ -1,11 +1,13 @@
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
-import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
+import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
 import { Credential } from "../../credential.js"
+import { Flag } from "../../flag.js"
 import { Integration } from "../../integration.js"
+import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
 import { OauthCallbackPage } from "../../oauth/page.js"
 import { OauthRedirect } from "../../oauth/redirect.js"
@@ -246,17 +248,22 @@ export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
     const loading = Semaphore.makeUnsafe(1)
+    const flags = yield* Flag.Service
     let chatgpt: Credential.OAuth | undefined
+    let oauth = false
 
     const load = Effect.fn("OpenAIPlugin.load")(function* () {
       const { credential } = yield* storedCredential(ctx, "openai")
       const previous = chatgpt
+      const previousOAuth = oauth
+      oauth = credential?.type === "oauth"
       chatgpt =
         credential?.type === "oauth" &&
         (credential.methodID === browserMethodID || credential.methodID === headlessMethodID)
           ? credential
           : undefined
       return (
+        previousOAuth !== oauth ||
         (previous === undefined) !== (chatgpt === undefined) ||
         previous?.metadata?.accountID !== chatgpt?.metadata?.accountID
       )
@@ -267,6 +274,11 @@ export const OpenAIPlugin = define({
       editor.method.update(headless(ctx.app))
     })
     yield* load()
+    yield* flags.changes().pipe(
+      Stream.filter((keys) => keys.has("openai_persistent_reasoning")),
+      Stream.runForEach(() => ctx.provider.reload()),
+      Effect.forkScoped({ startImmediately: true }),
+    )
     // Temporary: the Codex list from models.dev, see openai-subscription-models.ts.
     const plan = yield* OpenAISubscriptionModels.track("openai-codex", ctx.provider.reload())
     // Config applies after provider plugins, so read it here: a custom baseURL may not decode zstd.
@@ -295,6 +307,26 @@ export const OpenAIPlugin = define({
         // ChatGPT-plan tokens only authorize codex-eligible models, and the
         // subscription covers usage, so hide the rest and zero the cost.
         models.update(model.providerID, model.id, (draft) => {
+          const apiID = draft.modelID ?? draft.id
+          if (
+            !oauth &&
+            flags.current().openai_persistent_reasoning.enabled &&
+            apiID === "gpt-6.3-astra" &&
+            !draft.variants.some((variant) => variant.id === "persistent")
+          ) {
+            draft.variants = [
+              ...draft.variants,
+              {
+                id: Model.VariantID.make("persistent"),
+                settings: {
+                  experimental: { persistentReasoning: { deadline: "24h" } },
+                  truncation: "disabled",
+                  reasoningSummary: "auto",
+                  include: ["reasoning.encrypted_content"],
+                },
+              },
+            ]
+          }
           if (!chatgpt) return
           if (plan.current) {
             if (plan.current.has(draft.id)) draft.cost = []
@@ -305,7 +337,6 @@ export const OpenAIPlugin = define({
             draft.enabled = false
             return
           }
-          const apiID = draft.modelID ?? draft.id
           if (draft.type === "image") {
             if (codexImageModels.has(apiID)) draft.cost = []
             else draft.enabled = false

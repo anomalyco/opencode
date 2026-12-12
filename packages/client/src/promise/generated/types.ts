@@ -3097,6 +3097,7 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           env_secrets?: boolean
           go_onboarding?: boolean
+          openai_persistent_reasoning?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }

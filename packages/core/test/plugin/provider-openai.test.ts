@@ -16,6 +16,9 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { Project } from "@opencode/core/project"
+import { Config } from "@opencode/core/config"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
+import { Document, Event as ConfigEvent, Info as ConfigInfo } from "@opencode/schema/config"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
@@ -452,6 +455,91 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("exposes the persistent variant only on direct OpenAI API gpt-6.3-astra when flagged", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      const config = yield* Config.Test
+      const bus = yield* Bus.Service
+      const astra = Model.Info.make({
+        ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-6.3-astra")),
+        variants: [{ id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } }],
+      })
+      const astra62 = Model.Info.make({
+        ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-6.2-astra")),
+        variants: [{ id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } }],
+      })
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.make({
+            id: Provider.ID.openai,
+            name: "OpenAI",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai",
+          }),
+          models: [astra, astra62],
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.Key.make({ type: "key", key: "sk-test" }),
+        activate: true,
+      })
+      yield* addPlugin()
+
+      // Flag off by default: no persistent variant.
+      expect(
+        required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra"))).variants.map((v) => v.id),
+      ).toEqual([Model.VariantID.make("high")])
+
+      // Turn on openai_persistent_reasoning with direct API key: exposed on gpt-6.3-astra only.
+      yield* config.setEntries([
+        new Document({
+          type: "document",
+          info: new ConfigInfo({ experimental: new ConfigExperimental.Info({ openai_persistent_reasoning: true }) }),
+        }),
+      ])
+      yield* bus.publish(ConfigEvent.Updated, {})
+      yield* drain
+
+      const astraEnabled = required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra")))
+      expect(astraEnabled.variants).toEqual([
+        { id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } },
+        {
+          id: Model.VariantID.make("persistent"),
+          settings: {
+            experimental: { persistentReasoning: { deadline: "24h" } },
+            truncation: "disabled",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
+        },
+      ])
+      expect(
+        required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
+      ).toEqual([Model.VariantID.make("high")])
+
+      // Switching to OAuth (Codex or ChatGPT token sharing) removes the persistent variant.
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "access",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+        }),
+        activate: true,
+      })
+      yield* drain
+
+      expect(
+        required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra"))).variants.map((v) => v.id),
+      ).toEqual([Model.VariantID.make("high")])
     }),
   )
 })

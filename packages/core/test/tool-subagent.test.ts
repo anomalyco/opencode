@@ -1050,4 +1050,77 @@ describe("SubagentJob cancellation", () => {
       expect(claimed.has(shutdownChild)).toBe(true)
     }),
   )
+
+  completionIt.live("strips the inherited persistent variant for OpenAI subagents while preserving ordinary variants", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const sessions = yield* Session.Service
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const persistentParent = yield* sessions.create({
+            location,
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("persistent"),
+            }),
+            title: "Persistent parent",
+          })
+          const highParent = yield* sessions.create({
+            location,
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("high"),
+            }),
+            title: "High parent",
+          })
+          yield* withSubagent(location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(location)))
+          const snapshot = yield* registry.snapshot()
+
+          const fromPersistent = yield* snapshot.execute({
+            sessionID: persistentParent.id,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            call: {
+              type: "tool-call",
+              id: "call-sub-persistent",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "sub from persistent", prompt: "review" },
+            },
+          })
+          const persistentChild = yield* sessions.get(outputSessionID(fromPersistent.metadata))
+          expect(persistentChild.model).toEqual(
+            Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("default"),
+            }),
+          )
+
+          const fromHigh = yield* snapshot.execute({
+            sessionID: highParent.id,
+            agent: Agent.defaultID,
+            messageID: SessionMessage.ID.create(),
+            call: {
+              type: "tool-call",
+              id: "call-sub-high",
+              name: SubagentTool.name,
+              input: { agent: "fallback", description: "sub from high", prompt: "review" },
+            },
+          })
+          const highChild = yield* sessions.get(outputSessionID(fromHigh.metadata))
+          expect(highChild.model).toEqual(
+            Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make("gpt-6.3-astra"),
+              variant: Model.VariantID.make("high"),
+            }),
+          )
+        }),
+      ),
+    ),
+  )
 })

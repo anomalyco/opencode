@@ -51,6 +51,8 @@ export const registry = {
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
   go_onboarding:
     'In the desktop and web app, offer OpenCode Go natively: a first-run choice between Go, free models and your own provider; Go listed in the provider picker before it\'s connected; sign-in and browser checkout with in-app activation, automatic Go model selection and a "You\'re on Go" confirmation.',
+  openai_persistent_reasoning:
+    "Expose the experimental persistent reasoning variant (24h deadline) on direct OpenAI API gpt-6.3-astra. Off by default in every build; opt in with OPENCODE_FLAGS=openai_persistent_reasoning or experimental.openai_persistent_reasoning: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
@@ -58,7 +60,12 @@ export type Key = keyof typeof registry
 export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "go_onboarding"]
 export type UiKey = (typeof ui)[number]
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "env_secrets", "model_speeds"])
+export const optInOnly: ReadonlySet<Key> = new Set([
+  "todo",
+  "env_secrets",
+  "model_speeds",
+  "openai_persistent_reasoning",
+])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])

@@ -1,6 +1,7 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
+import { isRecord } from "@opencode/util/record"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -50,6 +51,29 @@ const MAX_STEPS_PROMPT =
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+
+const PERSISTENT_MID_SESSION_ERROR =
+  "Persistent reasoning must be enabled before the first assistant response. Start a new session to use it."
+
+const isPersistentModel = (model: SessionContext.Loaded["model"]) => {
+  const experimental = model.model.options?.native?.experimental
+  return isRecord(experimental) && experimental.persistentReasoning !== undefined
+}
+
+const wasPersistentAssistant = (message: SessionMessage.Assistant, model: SessionContext.Loaded["model"]["ref"]) =>
+  message.model.providerID === model.providerID &&
+  message.model.id === model.id &&
+  (message.model.variant === "persistent" ||
+    message.content.some((part) => part.type === "tool" && part.executed === true && part.name === "reasoning_deadline"))
+
+// OpenAI rejects enabling persistent reasoning after any non-persistent assistant output.
+const hasNonPersistentAssistantOutput = (
+  messages: ReadonlyArray<SessionMessage.Info>,
+  model: SessionContext.Loaded["model"]["ref"],
+) =>
+  messages.some(
+    (message) => message.type === "assistant" && message.content.length > 0 && !wasPersistentAssistant(message, model),
+  )
 
 type DrainInput = Parameters<Interface["drain"]>[0]
 
@@ -297,6 +321,10 @@ const layer = Layer.effect(
             Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
           ))
         initial = undefined
+        if (isPersistentModel(loaded.model) && hasNonPersistentAssistantOutput(loaded.messages, loaded.model.ref))
+          return yield* new StepFailedError({
+            error: { type: "provider.invalid-request", message: PERSISTENT_MID_SESSION_ERROR },
+          })
         const estimate = SessionCompaction.estimatePrompt(loaded)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })

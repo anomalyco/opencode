@@ -1906,4 +1906,55 @@ Earlier work
       },
     ])
   })
+
+  test("drops provider-executed persistent timing tools when switching providers", () => {
+    const openaiRef = Model.Ref.make({
+      id: Model.ID.make("gpt-6.3-astra"),
+      providerID: Provider.ID.make("openai"),
+      variant: Model.VariantID.make("persistent"),
+    })
+    const anthropicRef = Model.Ref.make({
+      id: Model.ID.make("claude-sonnet-4-6"),
+      providerID: Provider.ID.make("anthropic"),
+    })
+    const timing = (id: string, name: string, item: Record<string, unknown>) =>
+      SessionMessage.AssistantTool.make({
+        type: "tool",
+        id,
+        name,
+        executed: true,
+        native: { itemId: id, [HOSTED_JSON_RESULT_KEY]: true },
+        state: SessionMessage.ToolStateCompleted.make({
+          status: "completed",
+          input: {},
+          content: [{ type: "text", text: JSON.stringify(item) }],
+        }),
+        time: { created, completed: created, ran: created },
+      })
+    const assistant = SessionMessage.Assistant.make({
+      id: id("assistant-persistent-cross-provider"),
+      type: "assistant",
+      agent: build,
+      model: openaiRef,
+      content: [
+        timing("rd_1", "reasoning_deadline", { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-12T00:00:00Z" }),
+        timing("ctr_1", "current_time_reminder", { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-11T00:00:00Z" }),
+        timing("cc_1", "clock", { type: "clock_call", id: "cc_1", call_id: "call_1" }),
+        SessionMessage.AssistantText.make({ type: "text", text: "Done." }),
+      ],
+      finish: "stop",
+      time: { created, completed: created },
+    })
+
+    const crossProvider = toLLMMessages([assistant], anthropicRef, "anthropic")
+    expect(crossProvider).toHaveLength(1)
+    expect(crossProvider[0]?.content).toEqual([{ type: "text", text: "Done." }])
+
+    const sameProvider = toLLMMessages([assistant], openaiRef, "openai")
+    expect(sameProvider[0]?.content.filter((part) => part.type === "tool-call").map((part) => part.name)).toEqual([
+      "reasoning_deadline",
+      "current_time_reminder",
+      "clock",
+    ])
+  })
 })

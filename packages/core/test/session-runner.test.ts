@@ -8653,4 +8653,87 @@ describe("SessionRunnerLLM", () => {
       ),
     ).toBe(false)
   })
+
+  scenario("rejects enabling persistent reasoning mid-session after ordinary assistant output", function* (s) {
+    const standard = openai({ apiKey: "test" }).model("gpt-6.3-astra")
+    const persistent = openai({
+      apiKey: "test",
+      experimental: { persistentReasoning: { deadline: "24h" } },
+    }).model("gpt-6.3-astra")
+
+    s.currentModel = standard
+    yield* s.llm.push(TestLLM.text("Ordinary answer.", "msg_1"))
+    yield* s.runPrompt("First question")
+
+    s.currentModel = persistent
+    yield* s.admit("Switch to persistent")
+    const error = yield* s.resume.pipe(Effect.flip)
+    expect(error._tag).toBe("Session.StepFailedError")
+    expect(error.message).toContain("Persistent reasoning must be enabled before the first assistant response")
+    expect(s.requests).toHaveLength(1)
+  })
+
+  scenario("allows persistent reasoning from turn 1, turning it off, and rejects reactivating after ordinary output", function* (s) {
+    const standard = openai({ apiKey: "test" }).model("gpt-6.3-astra")
+    const persistent = openai({
+      apiKey: "test",
+      experimental: { persistentReasoning: { deadline: "24h" } },
+    }).model("gpt-6.3-astra")
+    const deadline = {
+      type: "reasoning_deadline",
+      id: "rd_1",
+      deadline: "2026-12-12T23:53:20Z",
+      reason: "activated",
+    }
+
+    s.currentModel = persistent
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({
+          id: "rd_1",
+          name: "reasoning_deadline",
+          input: { deadline: deadline.deadline, reason: "activated" },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        }),
+        StreamEvent.toolResult({
+          id: "rd_1",
+          name: "reasoning_deadline",
+          result: { type: "json", value: deadline },
+          providerExecuted: true,
+          native: { openai: { itemId: "rd_1" } },
+        }),
+        StreamEvent.textStart({ id: "msg_1" }),
+        StreamEvent.textDelta({ id: "msg_1", text: "Persistent step 1." }),
+        StreamEvent.textEnd({ id: "msg_1", native: { openai: { itemId: "msg_1" } } }),
+      ),
+      TestLLM.text("Persistent step 2.", "msg_2"),
+    )
+
+    // Turn 1 (fresh) and turn 2 (continuing persistent) both succeed without extra loop steps.
+    yield* s.runPrompt("Start persistent")
+    expect(s.requests).toHaveLength(1)
+    yield* s.runPrompt("Continue persistent")
+    expect(s.requests).toHaveLength(2)
+
+    // Turning persistent off works; the standard request strips timing items.
+    s.currentModel = standard
+    yield* s.llm.push(TestLLM.text("Ordinary reply.", "msg_3"))
+    yield* s.runPrompt("Switch off persistent")
+    expect(s.requests).toHaveLength(3)
+    const standardCompiled = yield* compileRequest(s.requests[2]!)
+    expect(
+      (standardCompiled.body as { input: ReadonlyArray<Record<string, unknown>> }).input.some(
+        (item) => item.type === "reasoning_deadline",
+      ),
+    ).toBe(false)
+
+    // Trying to turn persistent back on after ordinary output is rejected before calling the provider.
+    s.currentModel = persistent
+    yield* s.admit("Re-enable persistent")
+    const error = yield* s.resume.pipe(Effect.flip)
+    expect(error._tag).toBe("Session.StepFailedError")
+    expect(error.message).toContain("Persistent reasoning must be enabled before the first assistant response")
+    expect(s.requests).toHaveLength(3)
+  })
 })

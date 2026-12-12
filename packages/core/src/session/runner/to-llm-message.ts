@@ -168,6 +168,9 @@ const userAttachmentContent = (files: readonly FileAttachment[], paths?: Attachm
 /** Internal native marker recording that a hosted tool's text content is encoded JSON for verbatim replay. */
 export const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult"
 
+/** OpenAI persistent reasoning timing items emitted as provider-executed tools; never replay across providers. */
+export const PERSISTENT_TIMING_TOOLS = new Set(["reasoning_deadline", "current_time_reminder", "clock"])
+
 const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeNativeWindow = Schema.decodeUnknownSync(SessionHistory.NativeWindow)
 
@@ -294,6 +297,7 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
+    if (item.executed === true && !sameProvider && PERSISTENT_TIMING_TOOLS.has(item.name)) return []
     const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
     const toolNative = stripHostedJsonMarker(item.native)
     // Call-side metadata is model-scoped proof of generation (Gemini thought

@@ -21681,6 +21681,9 @@
               "go_onboarding": {
                 "type": "boolean"
               },
+              "openai_persistent_reasoning": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
