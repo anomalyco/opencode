@@ -138,7 +138,9 @@ Delete a session and its child sessions.
 $ opencode session delete ses_9c1b08
 ```
 
-Export session data as JSON.
+Export session data as JSON. With or without `--sanitize`, the export omits unfinished assistant
+replies and prompts that are still queued. Before exporting for a handoff, wait for active work to
+finish and queued prompts to be processed.
 
 ```bash
 $ opencode session export ses_4f2a1c
