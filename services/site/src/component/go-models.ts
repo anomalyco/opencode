@@ -53,6 +53,7 @@ export const goModels: GoModel[] = [
     allowance: 100,
     featured: true,
   },
+  { id: "deepseek-v4.1-flash-fast", name: "DeepSeek V4.1 Flash Fast", requests: 8670, allowance: 20 },
   { id: "longcat-2.5", name: "LongCat 2.5", requests: 11400, allowance: 60, fresh: true },
   {
     id: "mimo-v2.6-flash",
@@ -136,6 +137,7 @@ const plusLimits: Record<string, [number, number]> = {
   "qwen3.8-flash": [16200, 90],
   "glm-5.3-flash": [18960, 180],
   "deepseek-v4.1-flash": [86670, 200],
+  "deepseek-v4.1-flash-fast": [34670, 80],
   "longcat-2.5": [45600, 240],
   "mimo-v2.6-flash": [60200, 120],
   "muse-spark-1.3-contributor": [90600, 120],
@@ -171,6 +173,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "qwen3.8-flash": [6300, 35],
   "glm-5.3-flash": [6847, 65],
   "deepseek-v4.1-flash": [45500, 105],
+  "deepseek-v4.1-flash-fast": [10830, 25],
   "longcat-2.5": [12350, 65],
   "mimo-v2.6-flash": [32608, 65],
   "muse-spark-1.3-contributor": [49075, 65],
