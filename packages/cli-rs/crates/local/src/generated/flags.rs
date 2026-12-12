@@ -25,6 +25,7 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "sidebar_multi_select",
     "env_secrets",
+    "openai_compatible_discovery",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
