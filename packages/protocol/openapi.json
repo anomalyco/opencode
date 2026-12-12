@@ -11337,6 +11337,7 @@
                     "session.tool.success",
                     "session.tool.failed",
                     "session.retry.scheduled",
+                    "session.prompt.suggested",
                     "session.compaction.started",
                     "session.compaction.delta",
                     "session.compaction.ended",
@@ -11452,6 +11453,7 @@
                           "session.tool.success",
                           "session.tool.failed",
                           "session.retry.scheduled",
+                          "session.prompt.suggested",
                           "session.compaction.started",
                           "session.compaction.delta",
                           "session.compaction.ended",
@@ -21676,6 +21678,9 @@
                 "type": "boolean"
               },
               "env_secrets": {
+                "type": "boolean"
+              },
+              "prompt_suggestions": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -31991,6 +31996,9 @@
             "$ref": "#/components/schemas/session.retry.scheduled"
           },
           {
+            "$ref": "#/components/schemas/session.prompt.suggested"
+          },
+          {
             "$ref": "#/components/schemas/session.compaction.started"
           },
           {
@@ -35363,6 +35371,42 @@
           }
         },
         "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.prompt.suggested": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.prompt.suggested"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": ["sessionID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "data"],
         "additionalProperties": false
       },
       "session.reasoning.delta": {

@@ -2157,6 +2157,15 @@ export type SessionToolProgress = {
   data: { sessionID: SessionID; assistantMessageID: SessionMessageID; id: string; metadata: { [x: string]: JsonValue } }
 }
 
+export type SessionPromptSuggested = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.prompt.suggested"
+  location?: LocationRef
+  data: { sessionID: SessionID; text?: string }
+}
+
 export type SessionCompactionDelta = {
   id: EventID
   created: number
@@ -3096,6 +3105,7 @@ export type ConfigEntry =
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
+          prompt_suggestions?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -3514,6 +3524,7 @@ export type V2Event =
   | SessionToolSuccess
   | SessionToolFailed
   | SessionRetryScheduled
+  | SessionPromptSuggested
   | SessionCompactionStarted
   | SessionCompactionDelta
   | SessionCompactionEnded
@@ -5144,6 +5155,7 @@ export type EventSubscribeInput = {
         | "session.tool.success"
         | "session.tool.failed"
         | "session.retry.scheduled"
+        | "session.prompt.suggested"
         | "session.compaction.started"
         | "session.compaction.delta"
         | "session.compaction.ended"

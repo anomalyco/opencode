@@ -138,6 +138,10 @@ type ComposerAdapterBase = {
 export type ActiveComposerAdapter = ComposerAdapterBase & {
   kind: "active-session"
   session: () => ComposerSession
+  suggestion?: {
+    text: Accessor<string | undefined>
+    clear: () => void
+  }
   interrupt: () => Promise<void>
   setEditor: (element: HTMLDivElement) => void
 }
