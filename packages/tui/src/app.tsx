@@ -107,7 +107,7 @@ import { CommandPaletteDialog } from "./component/command-palette"
 import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/keymap"
 
 import { DialogVariant } from "./component/dialog-variant"
-import { destroyRenderer, setTerminalTitle } from "./util/renderer"
+import { destroyRenderer, watchTerminalSize, setTerminalTitle } from "./util/renderer"
 import { cliErrorMessage, errorFormat } from "./util/error"
 import { AttentionProvider } from "./context/attention"
 import { StorageProvider, useStorage } from "./context/storage"
@@ -298,6 +298,12 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
         )
       })
       renderer.setMaxListeners(15)
+      if (process.platform === "linux" && !process.env.OPENCODE_DRIVE) {
+        yield* Effect.acquireRelease(
+          Effect.sync(() => watchTerminalSize(renderer, process.stdout)),
+          (stop) => Effect.sync(stop),
+        )
+      }
       const clipboard = yield* Effect.acquireRelease(
         Effect.sync(() => createTuiClipboard(renderer)),
         (clipboard) =>
