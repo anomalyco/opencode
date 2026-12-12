@@ -1,5 +1,5 @@
 import type { AsyncStorage, PersistenceSyncAPI, SyncStorage } from "@solid-primitives/storage"
-import { batch, createMemo, createSignal, getOwner, onCleanup, untrack } from "solid-js"
+import { batch, createEffect, createMemo, createSignal, getOwner, onCleanup, untrack } from "solid-js"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import {
   createPersistStoreState,
@@ -51,6 +51,9 @@ export function persistStore<T extends object>(input: {
   const init = input.storage.getItem(input.name)
   const initial = createPersistStoreState(init instanceof Promise ? { async: true } : { raw: init })
   const [persistState, setPersistState] = createSignal(initial.state)
+  // A write inside a transition reaches this signal only when the transition commits, so schedule the
+  // debounced save from that committed signal instead of from the edit that may still be suspended.
+  const [saveRequest, setSaveRequest] = createSignal(0)
   let timer: ReturnType<typeof setTimeout> | undefined
 
   const stopSave = () => {
@@ -75,12 +78,7 @@ export function persistStore<T extends object>(input: {
   const run = (effect: PersistStoreEffect) => {
     if (effect.type === "hydrate") return input.setStore(reconcile(input.deserialize(effect.raw)))
 
-    if (effect.type === "schedule-save") {
-      pending.add(flush)
-      timer ??= setTimeout(flush, delay)
-
-      return
-    }
+    if (effect.type === "schedule-save") return setSaveRequest((request) => request + 1)
 
     input.sync?.[1](input.name, effect.serialized)
     const failed = () => dispatch({ type: "write.failed", attempted: effect.serialized, fallback: effect.fallback })
@@ -106,6 +104,12 @@ export function persistStore<T extends object>(input: {
     if (!needsPersistFlush(untrack(persistState))) return
     dispatch({ type: "flushed", serialized: untrack(() => input.serialize(input.store)) })
   }
+
+  createEffect(() => {
+    if (saveRequest() === 0 || !needsPersistFlush(untrack(persistState))) return
+    pending.add(flush)
+    timer ??= setTimeout(flush, delay)
+  })
 
   // SAFETY: Solid's setter overloads are too deep to spread generically; the wrapper only forwards its arguments.
   // oxlint-disable-next-line anti-slop/no-chained-type-assertions -- see SAFETY above
