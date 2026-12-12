@@ -55,6 +55,8 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     setSmoothScrollingEnabled: (enabled) => api.setSmoothScrollingEnabled(enabled),
     getKeepServiceRunning: () => api.getKeepServiceRunning(),
     setKeepServiceRunning: (enabled) => api.setKeepServiceRunning(enabled),
+    getCloseAction: () => api.getCloseAction(),
+    setCloseAction: (choice) => api.setCloseAction(choice),
     onDeepLinks: createDeepLinks(api),
     onDragCancel: (callback) => {
       window.addEventListener(DragCancelEvent, callback)
