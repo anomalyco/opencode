@@ -353,6 +353,31 @@ pub(in crate::client) struct BorrowedToolProgress<'a> {
     pub raw_metadata: &'a str,
 }
 
+/// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::client) enum ToolEventKind {
+    Called,
+    Success,
+    Failed,
+}
+
+/// Zero-DOM borrowed representation of a standard `session.tool.called`, `session.tool.success`,
+/// or `session.tool.failed` SSE frame keeping `input`, `metadata`, `content`, and `error` as
+/// raw JSON slices for worker-side `wire_scan` + `ColdStr` compression.
+pub(in crate::client) struct BorrowedToolEvent<'a> {
+    pub kind: ToolEventKind,
+    pub location: Option<BorrowedLocation<'a>>,
+    pub session_id: Cow<'a, str>,
+    pub assistant_message_id: Cow<'a, str>,
+    pub id: Cow<'a, str>,
+    pub name: Option<Cow<'a, str>>,
+    pub raw_data: &'a str,
+    pub raw_input: Option<&'a str>,
+    pub raw_metadata: Option<&'a str>,
+    pub raw_content: Option<&'a str>,
+    pub raw_error: Option<&'a str>,
+}
+
 /// Outcome of the zero-DOM fast parser for hot SSE payloads.
 pub(super) enum BorrowedEvent<'a> {
     /// Ignored `server.heartbeat` frame (zero heap allocations).
@@ -360,6 +385,7 @@ pub(super) enum BorrowedEvent<'a> {
     Delta(BorrowedDelta<'a>),
     StepStreamed(BorrowedStepStreamed<'a>),
     ToolProgress(BorrowedToolProgress<'a>),
+    ToolEvent(BorrowedToolEvent<'a>),
 }
 
 /// Attempts to deserialize a hot SSE payload (`session.text.delta`, `session.reasoning.delta`,
@@ -380,6 +406,9 @@ fn has_fast_event_marker(s: &str) -> bool {
         || s.contains("\"session.reasoning.delta\"")
         || s.contains("\"session.step.streamed\"")
         || s.contains("\"session.tool.progress\"")
+        || s.contains("\"session.tool.called\"")
+        || s.contains("\"session.tool.success\"")
+        || s.contains("\"session.tool.failed\"")
         || s.contains("\"server.heartbeat\"")
 }
 

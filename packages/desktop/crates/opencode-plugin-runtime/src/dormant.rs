@@ -82,7 +82,7 @@ pub struct Asleep {
     /// In a cell: keeping an event for a sleeping plugin shows nothing, so it must not write the
     /// host's tracked state (every region showing a plugin surface would build again for each
     /// text piece of a streaming reply).
-    pub events: std::cell::RefCell<VecDeque<(String, String, serde_json::Value)>>,
+    pub events: std::cell::RefCell<VecDeque<(String, String, std::sync::Arc<serde_json::Value>)>>,
     pub wait: Wait,
 }
 
@@ -196,7 +196,7 @@ impl Asleep {
             total = total.saturating_add(
                 events
                     .capacity()
-                    .saturating_mul(std::mem::size_of::<(String, String, serde_json::Value)>()),
+                    .saturating_mul(std::mem::size_of::<(String, String, std::sync::Arc<serde_json::Value>)>()),
             );
             for (srv, ty, data) in events.iter() {
                 total = total

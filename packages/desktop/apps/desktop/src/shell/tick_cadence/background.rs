@@ -60,6 +60,7 @@ pub(crate) enum BgServerCadence {
 pub(crate) enum BgServerEvent {
     Precheck { now: f64, throttle: bool, dragging: bool },
     Poll { now: f64, now_inst: rune::time::Instant, throttle: bool, dragging: bool, readiness: ParkedReadiness },
+    Deferred { now: f64, throttle: bool, dragging: bool },
     Empty,
 }
 
@@ -84,6 +85,35 @@ pub(crate) fn step_bg_server_cadence(state: &mut BgServerCadence, event: BgServe
         BgServerEvent::Empty => {
             *state = BgServerCadence::Idle;
             (false, want_wake(&mut armed, WakeEffect::Cancel))
+        }
+        BgServerEvent::Deferred { now, throttle, dragging } => {
+            if !throttle {
+                return (false, WakeEffect::None);
+            }
+            match *state {
+                BgServerCadence::Throttled { last_polled_at, mut wake } => {
+                    let due = (last_polled_at + QUIET_BG_SRV_INTERVAL_SECS).max(now + 0.001);
+                    let fx = want_wake(&mut wake, WakeEffect::At(due));
+                    *state = BgServerCadence::Throttled { last_polled_at, wake };
+                    (false, fx)
+                }
+                BgServerCadence::Dragging { last_polled_at, mut wake } => {
+                    let due = (last_polled_at + DRAG_BG_INTERVAL_SECS).max(now + 0.001);
+                    let fx = want_wake(&mut wake, WakeEffect::At(due));
+                    *state = BgServerCadence::Dragging { last_polled_at, wake };
+                    (false, fx)
+                }
+                BgServerCadence::Idle | BgServerCadence::Quiescent { .. } => {
+                    let due = now + if dragging { DRAG_BG_INTERVAL_SECS } else { QUIET_BG_SRV_INTERVAL_SECS };
+                    let fx = want_wake(&mut armed, WakeEffect::At(due));
+                    *state = if dragging {
+                        BgServerCadence::Dragging { last_polled_at: now, wake: armed }
+                    } else {
+                        BgServerCadence::Throttled { last_polled_at: now, wake: armed }
+                    };
+                    (false, fx)
+                }
+            }
         }
         BgServerEvent::Precheck { now, throttle, dragging } => {
             if !throttle { return (false, WakeEffect::None); }

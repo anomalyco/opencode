@@ -4,6 +4,7 @@ mod append_proof;
 mod eq;
 mod retained;
 mod streaming;
+mod tool_events;
 pub(crate) use self::streaming::store_bytes as streaming_store_bytes;
 
 pub use self::append_proof::TextAppendProof;
@@ -21,8 +22,8 @@ use self::streaming::{
 
 use self::eq::message_eq;
 use super::{
-    Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolPayload, ToolStatus,
-    compaction, intern_agent, model_of, notice, parse_attachments, s, set_user_created, strings, tool,
+    Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolStatus,
+    compaction, intern_agent, model_of, notice, s, set_user_created, strings, tool,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught_from`): a step not known yet when
@@ -317,27 +318,6 @@ impl Transcript {
     /// Applies one `/api/event` payload for this session; returns whether anything changed.
     pub fn apply(&mut self, ty: &str, d: &Value, now: i64) -> bool { self.apply_from(ty, d, now).is_some() }
 
-    /// Zero-DOM fast path for `session.tool.progress` carrying a raw JSON object `meta_raw`
-    /// (matches [`Self::apply_from`]'s `"session.tool.progress"` arm, including cold-chunk unpack
-    /// and the running-only guard).
-    pub fn apply_tool_progress_raw(&mut self, sid: &str, mid: &str, id: &str, meta_raw: &str) -> Option<usize> {
-        if sid != self.session.as_str() || !meta_raw.trim_start().starts_with('{') {
-            return None;
-        }
-        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
-        let hit = self.assistant_at(mid).and_then(|(msg_at, a)| {
-            let updated = a.parts.update_each(|_, p| {
-                if let Part::Tool(tool) = p && &*tool.id == id && tool.status == ToolStatus::Running {
-                    tool.payload.replace_metadata_raw(&tool.name, meta_raw);
-                    return true;
-                }
-                false
-            });
-            updated.then_some(msg_at)
-        });
-        if unpacked { Some(0) } else { hit }
-    }
-
     /// Applies one `/api/event` payload for this session; returns the earliest modified message
     /// index when anything changed (including any prior open/retrying assistant settled by
     /// `session.step.started`).
@@ -629,67 +609,9 @@ impl Transcript {
                 }
                 Some(msg_at)
             }
-            "session.tool.input.started" | "session.tool.called" => self.with_assistant_mut(&mid, |a| {
-                let id = d["id"].as_str().unwrap_or("");
-                let called = ty == "session.tool.called";
-                match a.parts.iter().position(|p| matches!(p, Part::Tool(t) if &*t.id == id)) {
-                    Some(pi) if called => {
-                        a.parts.update(pi, |part| {
-                            if let Part::Tool(tool) = part {
-                                tool.status = ToolStatus::Running;
-                                // `packages/client/src/solid/data.ts:1254-1261`: record when the tool began running.
-                                tool.payload.set_called(&tool.name, &d["input"], now);
-                            }
-                        });
-                    }
-                    Some(_) => {}
-                    None => {
-                        let name = d["name"].as_str().unwrap_or("");
-                        let payload = ToolPayload::from_values(name, &d["input"], &Value::Null, None, None, called.then_some(now));
-                        a.push_part(Part::tool(
-                            id, name, if called { ToolStatus::Running } else { ToolStatus::Pending }, Vec::new(), payload,
-                        ));
-                    }
-                }
-            }),
-            "session.tool.progress" => {
-                let (msg_at, a) = self.assistant_at(&mid)?;
-                let id = d["id"].as_str().unwrap_or("");
-                let hit = a.parts.update_each(|_, p| {
-                    // Progress counts only while the call runs, as the official reducer takes it:
-                    // a late report never rewrites a finished call (a completed script reading
-                    // as backgrounded).
-                    if let Part::Tool(tool) = p
-                        && &*tool.id == id
-                        && tool.status == ToolStatus::Running
-                        && d["metadata"].is_object()
-                    {
-                        tool.payload.replace_metadata(&tool.name, &d["metadata"]);
-                        return true;
-                    }
-                    false
-                });
-                hit.then_some(msg_at)
-            }
-            "session.tool.success" | "session.tool.failed" => self.with_assistant_mut(&mid, |a| {
-                let id = d["id"].as_str().unwrap_or("");
-                let ok = ty == "session.tool.success";
-                a.parts.update_each(|_, p| {
-                    if let Part::Tool(tool) = p && &*tool.id == id {
-                        tool.status = if ok { ToolStatus::Completed } else { ToolStatus::Error };
-                        tool.payload.finish_call(
-                            &tool.name,
-                            d["metadata"].is_object().then_some(&d["metadata"]),
-                            (!ok).then_some(&d["error"]),
-                            &d["content"],
-                        );
-                        let got = parse_attachments(&d["content"]);
-                        if !got.is_empty() { tool.set_files(got); }
-                        return true;
-                    }
-                    false
-                });
-            }),
+            "session.tool.input.started" | "session.tool.called" => self.apply_tool_started_or_called(&mid, ty, d, now),
+            "session.tool.progress" => self.apply_tool_progress_value(&mid, d),
+            "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(&mid, ty, d),
             "session.step.ended" | "session.step.failed" => self.with_assistant_mut(&mid, |a| {
                 clear_streaming_message(&mid);
                 a.completed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));

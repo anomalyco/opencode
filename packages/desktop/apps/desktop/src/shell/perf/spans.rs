@@ -60,6 +60,7 @@ pub fn table() -> HostSpanTable {
 pub fn span_for_system(stage: &'static str, name: &'static str) -> HostSpanId {
     match name {
         "servers.runtime" => POLL_SERVERS_RUNTIME,
+        "servers.background" => POLL_BG_SERVERS,
         "plugin_host.poll" => POLL_PLUGINS_MEDIA_REQ,
         _ => match stage {
             "ingest.stream" => POLL_STREAM,
@@ -178,6 +179,6 @@ pub fn run_scheduled<R>(
     f: impl FnOnce() -> R,
 ) -> R {
     let id = span_for_system(stage, name);
-    let sample = (!matches!(name, "plugin_host.poll" | "servers.runtime")).then_some(name);
+    let sample = (!matches!(name, "plugin_host.poll" | "servers.runtime" | "servers.background")).then_some(name);
     record_with_sample(handle, id, sample, f)
 }

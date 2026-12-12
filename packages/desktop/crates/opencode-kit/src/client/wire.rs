@@ -23,6 +23,105 @@ impl EventLocation {
             .capacity()
             .saturating_add(self.workspace_id.as_ref().map_or(0, String::capacity))
     }
+
+    fn to_value(&self) -> Value {
+        let mut loc = serde_json::Map::with_capacity(1 + usize::from(self.workspace_id.is_some()));
+        loc.insert("directory".to_owned(), Value::String(self.directory.clone()));
+        if let Some(ws) = &self.workspace_id {
+            loc.insert("workspaceID".to_owned(), Value::String(ws.clone()));
+        }
+        Value::Object(loc)
+    }
+}
+
+/// Worker-prepared SSE `session.tool.called` / `session.tool.success` / `session.tool.failed`
+/// event carrying pre-scanned summaries, pre-compressed `ColdStr` fields, and parsed
+/// `Vec<Attachment>` so the UI thread installs `ToolPayload` in O(1) without `Value` DOMs or
+/// UI-thread compression.
+pub struct PreparedToolEvent {
+    pub session_id: String,
+    pub assistant_message_id: String,
+    pub id: String,
+    pub location: Option<EventLocation>,
+    /// Lossless original wire JSON `"data"` slice preserved for lazy materialization when a
+    /// running/dormant plugin or fixture recorder subscribes; dropped immediately when unused.
+    pub raw_data: Option<Arc<str>>,
+    pub payload: model::PreparedToolPayload,
+}
+
+impl PreparedToolEvent {
+    #[inline]
+    pub fn event_type(&self) -> &'static str {
+        self.payload.event_type()
+    }
+
+    /// Builds the minimal JSON `data` object needed by UI-thread event reactions (`agent_rows`,
+    /// `speech`, `files::watch`, `react_live`) without decompressing large `ColdStr` payloads.
+    pub fn lightweight_event_data(&self) -> Value {
+        let mut map = serde_json::Map::with_capacity(6);
+        map.insert("sessionID".to_owned(), Value::String(self.session_id.clone()));
+        map.insert(
+            "assistantMessageID".to_owned(),
+            Value::String(self.assistant_message_id.clone()),
+        );
+        map.insert("id".to_owned(), Value::String(self.id.clone()));
+        if let Some(name) = self.payload.wire_name() {
+            map.insert("name".to_owned(), Value::String(name.to_owned()));
+        }
+        if let Some(loc) = &self.location {
+            map.insert("eventLocation".to_owned(), loc.to_value());
+        }
+        match &self.payload {
+            model::PreparedToolPayload::Called(called) => {
+                let input = called.lightweight_input_value();
+                if !input.is_null() {
+                    map.insert("input".to_owned(), input);
+                }
+            }
+            model::PreparedToolPayload::Finished(finish) => {
+                if finish.ok && finish.mutates_files_meta {
+                    let mut meta = serde_json::Map::with_capacity(1);
+                    meta.insert("filediff".to_owned(), Value::Object(serde_json::Map::new()));
+                    map.insert("metadata".to_owned(), Value::Object(meta));
+                }
+            }
+        }
+        Value::Object(map)
+    }
+
+    /// Lazily materializes the exact lossless wire JSON `data` object (plus `eventLocation`)
+    /// from `raw_data` only when a subscribing plugin or fixture recorder listens.
+    pub fn materialize_full_data(&self) -> Option<Value> {
+        let raw = self.raw_data.as_deref()?;
+        let mut val = crate::json::from_str::<Value>(raw).ok()?;
+        if let Some(loc) = &self.location
+            && let Some(obj) = val.as_object_mut()
+        {
+            obj.insert("eventLocation".to_owned(), loc.to_value());
+        }
+        Some(val)
+    }
+
+    /// Deduplicated heap bytes owned by `arc` across queues and multi-window `Heard` buffers.
+    pub fn heap_bytes_dedup(arc: &Arc<Self>, seen: &mut HashSet<usize>) -> usize {
+        if !seen.insert(Arc::as_ptr(arc) as usize) {
+            return 0;
+        }
+        let raw_bytes = arc.raw_data.as_ref().map_or(0, |r| {
+            if seen.insert(Arc::as_ptr(r).cast::<()>() as usize) {
+                r.len()
+            } else {
+                0
+            }
+        });
+        std::mem::size_of::<Self>()
+            .saturating_add(arc.session_id.capacity())
+            .saturating_add(arc.assistant_message_id.capacity())
+            .saturating_add(arc.id.capacity())
+            .saturating_add(arc.location.as_ref().map_or(0, EventLocation::heap_bytes))
+            .saturating_add(raw_bytes)
+            .saturating_add(arc.payload.heap_bytes())
+    }
 }
 
 /// Outcome of `GET /api/experimental/flag` (`packages/client/src/solid/data.ts:244-252`).
@@ -64,6 +163,9 @@ pub enum Incoming {
         location: Option<EventLocation>,
         raw_metadata: Arc<str>,
     },
+    /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
+    /// SSE fast path with pre-scanned summaries and pre-compressed `ColdStr` payloads.
+    ToolEvent(Arc<PreparedToolEvent>),
     /// A line for the debug bar or a toast that isn't a failure (`Saved session to …`).
     Status(String),
     /// The event stream dropped, or failed to open, with what it failed with. Its reader tries
@@ -145,6 +247,7 @@ impl Incoming {
                     .saturating_add(location.as_ref().map_or(0, EventLocation::heap_bytes))
                     .saturating_add(meta)
             }
+            Self::ToolEvent(ev) => PreparedToolEvent::heap_bytes_dedup(ev, seen),
             Self::Event { ty, data } => {
                 ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
             }

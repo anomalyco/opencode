@@ -269,6 +269,7 @@ impl Sub {
         self.only.is_none_or(|ty| {
             matches!(m, Incoming::Event { ty: t, .. } if t == ty)
                 || (ty == "session.tool.progress" && matches!(m, Incoming::ToolProgress { .. }))
+                || matches!(m, Incoming::ToolEvent(ev) if ev.event_type() == ty)
         })
     }
 

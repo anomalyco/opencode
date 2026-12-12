@@ -18,7 +18,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -590,9 +590,9 @@ fn start_waiting(s: &mut App, tx: &mut Tx) {
     crate::launch::start(s, tx);
 }
 
-/// `poll`: the listing's changes reach the window's halves, the servers it hasn't started yet
-/// start, and each server it isn't checked out on takes what came in. True when what the window
-/// shows of them changed.
+static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::Slot::new();
+
+/// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.live() {
         return false;
@@ -616,6 +616,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if is_server_waiting(s, &s.checkout.slot.active) {
         start_waiting(s, tx);
     }
+    false
+}
+
+/// `poll_background`: runs after `tick.stream` (so the active server drains first) and polls
+/// parked servers in persistent round-robin order within the shared frame stream-slice budget.
+pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
+    if !s.live() {
+        return false;
+    }
     let mut changed = false;
     let parked_len = s.checkout.slot.parked.len();
     if parked_len == 0 {
@@ -628,7 +637,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         // Cadence-first skip: inside an active 100 ms Throttled/Dragging window with no newly
         // waiting server, skip probing parked halves completely (zero per-frame O(n) scans).
         if !any_waiting && crate::tick::bg_servers_in_throttle_window(s, now, tx) {
-            return changed || s.sidebar_inbox.state_untracked().redraw;
+            return s.sidebar_inbox.state_untracked().redraw;
         }
         let now_ms = *s.now_ms;
         let now_inst = rune::time::Instant::now();
@@ -641,37 +650,35 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 } else {
                     half.parked_readiness(s, k, now, now_ms, now_inst)
                 };
-                if r.is_ready() && i < 64 {
-                    ready_mask |= 1u64 << i;
-                }
+                if r.is_ready() && i < 64 { ready_mask |= 1u64 << i; }
                 merged = merged.merge(r);
             }
         }
         let poll_bg = crate::tick::should_poll_bg_servers(s, now, now_inst, merged, tx);
         if poll_bg || any_waiting {
-            for i in 0..parked_len {
+            let start = s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).get() % parked_len;
+            let mut next_cursor = start;
+            for offset in 0..parked_len {
+                let i = (start + offset) % parked_len;
                 let (waiting, needs_bg) = {
                     let Some((k, _, half)) = s.checkout.slot.parked.get(i) else { break };
                     let waiting = is_server_waiting(s, k);
-                    let ready = !throttled
-                        || waiting
-                        || if i < 64 {
-                            (ready_mask & (1u64 << i)) != 0
-                        } else {
-                            half.parked_readiness(s, k, now, now_ms, now_inst).is_ready()
-                        };
+                    let ready = !throttled || waiting
+                        || if i < 64 { (ready_mask & (1u64 << i)) != 0 } else { half.parked_readiness(s, k, now, now_ms, now_inst).is_ready() };
                     (waiting, ((poll_bg && ready) || waiting) && *k != s.checkout.slot.active)
                 };
                 if !waiting && !needs_bg { continue; }
                 let Some(key) = s.checkout.slot.parked.get(i).map(|(k, ..)| k.clone()) else { break };
                 if waiting { with_server(s, &key, |s| start_waiting(s, tx)); }
                 if needs_bg && key != s.checkout.slot.active {
+                    let had_budget = !crate::incoming::stream_slice_exhausted(s);
                     changed |= with_server_inner(s, &key, false, |s| background(s, &key, tx)).unwrap_or(false);
+                    if had_budget { next_cursor = (i + 1) % parked_len; }
                 }
             }
+            s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).set(next_cursor);
         }
     }
-    // Another server's inbox rows, as `snap` took them.
     changed || s.sidebar_inbox.state_untracked().redraw
 }
 

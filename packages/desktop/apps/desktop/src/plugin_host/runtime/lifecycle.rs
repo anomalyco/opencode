@@ -639,6 +639,9 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
                         }
                     }
                 }
+                for (_, _, data) in caught {
+                    crate::plugin_host::drop_arc_value_off_ui(data);
+                }
                 for (plugin_id, handle_id) in &video_changes {
                     if *plugin_id == *half.id { ran |= fire_named(app, i, "Video.Changed", Data::Integer(i64::from(*handle_id))); }
                 }
@@ -670,6 +673,9 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
         let Some(script) = p.script() else { continue };
         ran |= spans::record_opt(perf_spans.as_ref(), spans::POLL_PLUGINS_VM, label, || cx::enter(app, || script.poll(now, tx)));
         changed |= p.half.epoch.get() != before || (!p.half.owns_redraw && ran);
+    }
+    for (_, _, data) in events {
+        crate::plugin_host::drop_arc_value_off_ui(data);
     }
     if services::store::generation() != loop_entry_store_gen {
         tx.wake_after(std::time::Duration::ZERO);

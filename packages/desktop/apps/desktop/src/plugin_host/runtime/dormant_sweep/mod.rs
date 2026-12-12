@@ -48,7 +48,7 @@ impl super::dormant::Dormant {
         for evs in self.catch_up.values() {
             total = total.saturating_add(
                 evs.capacity()
-                    .saturating_mul(std::mem::size_of::<(String, String, serde_json::Value)>()),
+                    .saturating_mul(std::mem::size_of::<(String, String, std::sync::Arc<serde_json::Value>)>()),
             );
             for (srv, ty, data) in evs {
                 total = total

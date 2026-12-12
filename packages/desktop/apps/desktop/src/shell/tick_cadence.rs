@@ -6,8 +6,10 @@
 mod background;
 mod inputs;
 mod perf;
+mod second_clock;
 
 pub(crate) use background::*;
+pub(crate) use second_clock::{NOW_MINUTE, NOW_SECOND, advance_clocks};
 use inputs::files_has_pending_work;
 pub(crate) use inputs::{
     QuietStamp, SlashPollStamp, capture_idle_activity, capture_quiet_stamp, capture_slash_stamp,

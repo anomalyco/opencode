@@ -6,7 +6,10 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use super::{BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolProgress, DeltaKind};
+use super::{
+    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolEvent,
+    BorrowedToolProgress, DeltaKind, ToolEventKind,
+};
 
 /// JSON string deserialized as `Cow::Borrowed` when unescaped (zero allocation) and `Cow::Owned`
 /// when escape sequences are present; rejects `null` and non-string JSON values.
@@ -217,7 +220,12 @@ struct BorrowedData<'de> {
     part_id: Option<Cow<'de, str>>,
     delta: Option<Cow<'de, str>>,
     id: Option<Cow<'de, str>>,
+    name: Option<Cow<'de, str>>,
+    input: Option<&'de RawValue>,
     metadata: Option<&'de RawValue>,
+    content: Option<&'de RawValue>,
+    error: Option<&'de RawValue>,
+    executed: Option<bool>,
 }
 
 impl BorrowedData<'_> {
@@ -228,7 +236,20 @@ impl BorrowedData<'_> {
             && self.part_id.is_none()
             && self.delta.is_none()
             && self.id.is_none()
+            && self.name.is_none()
+            && self.input.is_none()
             && self.metadata.is_none()
+            && self.content.is_none()
+            && self.error.is_none()
+            && self.executed.is_none()
+    }
+
+    fn has_tool_lifecycle_fields(&self) -> bool {
+        self.name.is_some()
+            || self.input.is_some()
+            || self.content.is_some()
+            || self.error.is_some()
+            || self.executed.is_some()
     }
 }
 
@@ -239,7 +260,7 @@ impl<'de> Deserialize<'de> for BorrowedData<'de> {
             type Value = BorrowedData<'de>;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a standard delta, step-streamed, or tool-progress data object")
+                f.write_str("a standard delta, step-streamed, or tool data object")
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -249,7 +270,12 @@ impl<'de> Deserialize<'de> for BorrowedData<'de> {
                 let mut part_id = None;
                 let mut delta = None;
                 let mut id = None;
+                let mut name = None;
+                let mut input = None;
                 let mut metadata = None;
+                let mut content = None;
+                let mut error = None;
+                let mut executed = None;
                 while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
                     match key.as_ref() {
                         "sessionID" if session_id.is_none() => {
@@ -270,13 +296,41 @@ impl<'de> Deserialize<'de> for BorrowedData<'de> {
                         "id" if id.is_none() => {
                             id = Some(map.next_value::<BorrowedStr<'de>>()?.0);
                         }
+                        "name" if name.is_none() => {
+                            name = Some(map.next_value::<BorrowedStr<'de>>()?.0);
+                        }
+                        "input" if input.is_none() => {
+                            input = Some(map.next_value::<&'de RawValue>()?);
+                        }
                         "metadata" if metadata.is_none() => {
                             metadata = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "content" if content.is_none() => {
+                            content = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "error" if error.is_none() => {
+                            error = Some(map.next_value::<&'de RawValue>()?);
+                        }
+                        "executed" if executed.is_none() => {
+                            executed = Some(map.next_value::<bool>()?);
                         }
                         _ => return Err(de::Error::custom("non-standard data field")),
                     }
                 }
-                Ok(BorrowedData { session_id, assistant_message_id, ordinal, part_id, delta, id, metadata })
+                Ok(BorrowedData {
+                    session_id,
+                    assistant_message_id,
+                    ordinal,
+                    part_id,
+                    delta,
+                    id,
+                    name,
+                    input,
+                    metadata,
+                    content,
+                    error,
+                    executed,
+                })
             }
         }
         deserializer.deserialize_map(DataVisitor)
@@ -290,6 +344,9 @@ enum FastKind {
     ReasoningDelta,
     StepStreamed,
     ToolProgress,
+    ToolCalled,
+    ToolSuccess,
+    ToolFailed,
 }
 
 impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
@@ -304,7 +361,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut kind: Option<FastKind> = None;
-                let mut data: Option<BorrowedData<'de>> = None;
+                let mut raw_data: Option<&'de RawValue> = None;
                 let mut location: Option<BorrowedLocation<'de>> = None;
                 let mut seen_data = false;
                 let mut seen_location = false;
@@ -321,13 +378,16 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                                 "session.reasoning.delta" => FastKind::ReasoningDelta,
                                 "session.step.streamed" => FastKind::StepStreamed,
                                 "session.tool.progress" => FastKind::ToolProgress,
+                                "session.tool.called" => FastKind::ToolCalled,
+                                "session.tool.success" => FastKind::ToolSuccess,
+                                "session.tool.failed" => FastKind::ToolFailed,
                                 "server.heartbeat" => FastKind::Heartbeat,
                                 _ => return Err(de::Error::custom("non-fast event type")),
                             });
                         }
                         "data" if !seen_data => {
                             seen_data = true;
-                            data = Some(map.next_value::<BorrowedData<'de>>()?);
+                            raw_data = Some(map.next_value::<&'de RawValue>()?);
                         }
                         "location" if !seen_location => {
                             seen_location = true;
@@ -349,6 +409,15 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                     }
                 }
 
+                let raw_data_str = raw_data.map(RawValue::get);
+                let data = match (kind, raw_data_str) {
+                    (None, _) => return Err(de::Error::custom("missing type")),
+                    (_, Some(raw)) => Some(
+                        serde_json::from_str::<BorrowedData<'de>>(raw).map_err(de::Error::custom)?,
+                    ),
+                    (_, None) => None,
+                };
+
                 match kind {
                     Some(FastKind::Heartbeat) => {
                         if data.is_none_or(|d| d.is_empty()) {
@@ -361,7 +430,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                         let Some(d) = data else {
                             return Err(de::Error::custom("missing data"));
                         };
-                        if d.id.is_some() || d.metadata.is_some() {
+                        if d.id.is_some() || d.metadata.is_some() || d.has_tool_lifecycle_fields() {
                             return Err(de::Error::custom("unexpected field on delta"));
                         }
                         let (Some(session_id), Some(assistant_message_id), Some(delta)) =
@@ -384,7 +453,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                         let Some(d) = data else {
                             return Err(de::Error::custom("missing data"));
                         };
-                        if d.ordinal.is_some() || d.part_id.is_some() || d.delta.is_some() || d.id.is_some() || d.metadata.is_some() {
+                        if d.ordinal.is_some() || d.part_id.is_some() || d.delta.is_some() || d.id.is_some() || d.metadata.is_some() || d.has_tool_lifecycle_fields() {
                             return Err(de::Error::custom("unexpected field on step.streamed"));
                         }
                         let (Some(session_id), Some(assistant_message_id)) = (d.session_id, d.assistant_message_id) else {
@@ -400,7 +469,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                         let Some(d) = data else {
                             return Err(de::Error::custom("missing data"));
                         };
-                        if d.ordinal.is_some() || d.part_id.is_some() || d.delta.is_some() {
+                        if d.ordinal.is_some() || d.part_id.is_some() || d.delta.is_some() || d.has_tool_lifecycle_fields() {
                             return Err(de::Error::custom("unexpected field on tool.progress"));
                         }
                         let (Some(session_id), Some(assistant_message_id), Some(id), Some(metadata)) =
@@ -418,6 +487,57 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                             assistant_message_id,
                             id,
                             raw_metadata,
+                        }))
+                    }
+                    Some(k @ (FastKind::ToolCalled | FastKind::ToolSuccess | FastKind::ToolFailed)) => {
+                        let Some(d) = data else {
+                            return Err(de::Error::custom("missing data"));
+                        };
+                        if d.ordinal.is_some() || d.part_id.is_some() || d.delta.is_some() {
+                            return Err(de::Error::custom("unexpected field on tool event"));
+                        }
+                        if k == FastKind::ToolCalled
+                            && (d.metadata.is_some() || d.content.is_some() || d.error.is_some())
+                        {
+                            return Err(de::Error::custom("unexpected finish field on tool.called"));
+                        }
+                        let (Some(session_id), Some(assistant_message_id), Some(id)) =
+                            (d.session_id, d.assistant_message_id, d.id)
+                        else {
+                            return Err(de::Error::custom("missing required tool event field"));
+                        };
+                        let raw_input = d.input.map(RawValue::get);
+                        let raw_metadata = d.metadata.map(RawValue::get);
+                        let raw_content = d.content.map(RawValue::get);
+                        let raw_error = d.error.map(RawValue::get);
+                        if [raw_input, raw_metadata, raw_content, raw_error]
+                            .into_iter()
+                            .flatten()
+                            .any(has_out_of_range_number)
+                        {
+                            return Err(de::Error::custom("out-of-range number in tool event"));
+                        }
+                        let tool_kind = match k {
+                            FastKind::ToolCalled => ToolEventKind::Called,
+                            FastKind::ToolSuccess => ToolEventKind::Success,
+                            FastKind::ToolFailed => ToolEventKind::Failed,
+                            _ => unreachable!(),
+                        };
+                        let Some(raw_data) = raw_data_str else {
+                            return Err(de::Error::custom("missing data"));
+                        };
+                        Ok(BorrowedEvent::ToolEvent(BorrowedToolEvent {
+                            kind: tool_kind,
+                            location,
+                            session_id,
+                            assistant_message_id,
+                            id,
+                            name: d.name,
+                            raw_data,
+                            raw_input,
+                            raw_metadata,
+                            raw_content,
+                            raw_error,
                         }))
                     }
                     None => Err(de::Error::custom("missing type")),

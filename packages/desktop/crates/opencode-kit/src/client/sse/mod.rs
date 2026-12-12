@@ -6,11 +6,13 @@
 //! `server.connected` arrives (`packages/client/src/solid/connection.ts:32,81-109`).
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use super::{EventLocation, Incoming};
+use super::{EventLocation, Incoming, PreparedToolEvent};
+use crate::model::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload};
 use crate::wire_error::{WireError, WireKind};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,8 +22,8 @@ mod framing;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use dial::{ConnectedSse, dial_sse};
 use framing::{
-    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolProgress,
-    DeltaKind, try_parse_borrowed,
+    BorrowedDelta, BorrowedEvent, BorrowedLocation, BorrowedStepStreamed, BorrowedToolEvent,
+    BorrowedToolProgress, DeltaKind, ToolEventKind, try_parse_borrowed,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use framing::{ChunkState, ChunkStep, SseLineBuffer, down};
@@ -33,6 +35,66 @@ pub(super) const FRAME_LIMIT: usize = 32 << 20;
 pub(super) const LINE_SHRINK_TRIGGER: usize = 64 * 1024;
 /// Retained floor after shrinking an oversized line/frame buffer (`8 KiB` hysteresis).
 pub(super) const LINE_SHRINK_FLOOR: usize = 8 * 1024;
+
+/// Bounded per-stream `(session_id, assistant_message_id, call_id) -> tool_name` cache so
+/// `session.tool.called` / `success` / `failed` frames that omit `"name"` (named earlier by
+/// `session.tool.input.started`) know the exact tool name for `wire_scan` / `calls_scan` without
+/// cross-session `call_id` collisions on multiplexed server streams.
+const MAX_TOOL_NAME_CACHE: usize = 64;
+
+#[derive(Default)]
+struct ToolNameCache {
+    entries: VecDeque<(String, String, String, String)>,
+}
+
+impl ToolNameCache {
+    fn insert(&mut self, sid: &str, mid: &str, id: &str, name: &str) {
+        if sid.is_empty() || mid.is_empty() || id.is_empty() || name.is_empty() {
+            return;
+        }
+        if let Some((_, _, _, existing)) = self
+            .entries
+            .iter_mut()
+            .find(|(s, m, k, _)| s == sid && m == mid && k == id)
+        {
+            if existing != name {
+                existing.clear();
+                existing.push_str(name);
+            }
+            return;
+        }
+        if self.entries.len() >= MAX_TOOL_NAME_CACHE {
+            self.entries.pop_front();
+        }
+        self.entries
+            .push_back((sid.to_owned(), mid.to_owned(), id.to_owned(), name.to_owned()));
+    }
+
+    fn get(&self, sid: &str, mid: &str, id: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|(s, m, k, v)| (s == sid && m == mid && k == id).then_some(v.as_str()))
+    }
+
+    fn take(&mut self, sid: &str, mid: &str, id: &str) -> Option<String> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|(s, m, k, _)| s == sid && m == mid && k == id)?;
+        self.entries.remove(pos).map(|(_, _, _, v)| v)
+    }
+
+    fn remove(&mut self, sid: &str, mid: &str, id: &str) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .rposition(|(s, m, k, _)| s == sid && m == mid && k == id)
+        {
+            self.entries.remove(pos);
+        }
+    }
+}
 
 fn owned_location(loc: BorrowedLocation<'_>) -> EventLocation {
     EventLocation {
@@ -147,25 +209,34 @@ impl ParsedFrame<'_> {
     }
 }
 
-/// Explicit SSE event-block accumulator (`packages/client/src/promise/generated/client.ts:503-518`):
-/// collects `data:` lines until a blank line (`\n\n` boundary), joins them with `\n`, retains a
-/// bounded reusable buffer (`8 KiB` hysteresis), and fails the stream on malformed JSON or
-/// oversized payloads so reconnect/resync runs.
-pub(super) enum FrameAccumulator {
+enum AccumulatorState {
     /// No `data:` lines buffered in the current SSE event block.
     Idle { buf: String },
     /// One or more `data:` lines buffered, awaiting a blank-line terminator.
     Collecting { data: String },
 }
 
+/// Explicit SSE event-block accumulator (`packages/client/src/promise/generated/client.ts:503-518`):
+/// collects `data:` lines until a blank line (`\n\n` boundary), joins them with `\n`, retains a
+/// bounded reusable buffer (`8 KiB` hysteresis), tracks open tool call names for worker-side
+/// `PreparedToolEvent` construction, and fails the stream on malformed JSON or oversized payloads
+/// so reconnect/resync runs.
+pub(super) struct FrameAccumulator {
+    state: AccumulatorState,
+    tool_names: ToolNameCache,
+}
+
 impl FrameAccumulator {
     pub(super) fn new() -> Self {
-        Self::Idle { buf: String::new() }
+        Self {
+            state: AccumulatorState::Idle { buf: String::new() },
+            tool_names: ToolNameCache::default(),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn shrink_idle(&mut self) {
-        if let Self::Idle { buf } = self
+        if let AccumulatorState::Idle { buf } = &mut self.state
             && buf.capacity() > LINE_SHRINK_FLOOR
         {
             buf.clear();
@@ -182,12 +253,12 @@ impl FrameAccumulator {
         on_frame: impl FnOnce(ParsedFrame<'_>) -> Result<R, WireError>,
     ) -> Result<Option<R>, WireError> {
         if line.is_empty() {
-            let prev = std::mem::replace(self, Self::Idle { buf: String::new() });
-            let Self::Collecting { mut data } = prev else {
-                *self = prev;
+            let prev = std::mem::replace(&mut self.state, AccumulatorState::Idle { buf: String::new() });
+            let AccumulatorState::Collecting { mut data } = prev else {
+                self.state = prev;
                 return Ok(None);
             };
-            let outcome = match parse_payload_borrowed(&data) {
+            let outcome = match parse_payload_borrowed(&data, &mut self.tool_names) {
                 Ok(Some(frame)) => on_frame(frame).map(Some),
                 Ok(None) => Ok(None),
                 Err(err) => Err(err),
@@ -196,7 +267,7 @@ impl FrameAccumulator {
             if data.capacity() > LINE_SHRINK_TRIGGER {
                 data.shrink_to(LINE_SHRINK_FLOOR);
             }
-            *self = Self::Idle { buf: data };
+            self.state = AccumulatorState::Idle { buf: data };
             return outcome;
         }
         let Some(rest) = line.strip_prefix("data:") else {
@@ -204,26 +275,26 @@ impl FrameAccumulator {
         };
         // WHATWG EventSource: strip at most one leading ASCII space after `data:`.
         let value = rest.strip_prefix(' ').unwrap_or(rest);
-        match std::mem::replace(self, Self::Idle { buf: String::new() }) {
-            Self::Idle { mut buf } => {
+        match std::mem::replace(&mut self.state, AccumulatorState::Idle { buf: String::new() }) {
+            AccumulatorState::Idle { mut buf } => {
                 if value.len() > FRAME_LIMIT {
                     shrink_buf(&mut buf);
-                    *self = Self::Idle { buf };
+                    self.state = AccumulatorState::Idle { buf };
                     return Err(too_large());
                 }
                 buf.clear();
                 buf.push_str(value);
-                *self = Self::Collecting { data: buf };
+                self.state = AccumulatorState::Collecting { data: buf };
             }
-            Self::Collecting { mut data } => {
+            AccumulatorState::Collecting { mut data } => {
                 if data.len().saturating_add(1).saturating_add(value.len()) > FRAME_LIMIT {
                     shrink_buf(&mut data);
-                    *self = Self::Idle { buf: data };
+                    self.state = AccumulatorState::Idle { buf: data };
                     return Err(too_large());
                 }
                 data.push('\n');
                 data.push_str(value);
-                *self = Self::Collecting { data };
+                self.state = AccumulatorState::Collecting { data };
             }
         }
         Ok(None)
@@ -249,21 +320,93 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
     WireError::new("GET", "/api/event", WireKind::Dropped(format!("invalid JSON in event stream: {err}")))
 }
 
+fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache) -> Incoming {
+    let wire_name = te.name.as_deref().map(Box::<str>::from);
+    let payload = match te.kind {
+        ToolEventKind::Called => {
+            let known = if let Some(n) = te.name.as_deref().filter(|s| !s.is_empty()) {
+                tool_names.insert(&te.session_id, &te.assistant_message_id, &te.id, n);
+                Some(n)
+            } else {
+                tool_names.get(&te.session_id, &te.assistant_message_id, &te.id)
+            };
+            PreparedToolPayload::Called(PreparedToolCalled::build(wire_name, known, te.raw_input))
+        }
+        ToolEventKind::Success | ToolEventKind::Failed => {
+            let cached = tool_names.take(&te.session_id, &te.assistant_message_id, &te.id);
+            let known = te
+                .name
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or(cached.as_deref());
+            PreparedToolPayload::Finished(PreparedToolFinish::build(
+                te.kind == ToolEventKind::Success,
+                wire_name,
+                known,
+                te.raw_metadata,
+                te.raw_content,
+                te.raw_error,
+            ))
+        }
+    };
+    let clean_raw = crate::json::sanitize_str(te.raw_data);
+    Incoming::ToolEvent(Arc::new(PreparedToolEvent {
+        session_id: te.session_id.into_owned(),
+        assistant_message_id: te.assistant_message_id.into_owned(),
+        id: te.id.into_owned(),
+        location: te.location.map(owned_location),
+        raw_data: Some(Arc::from(clean_raw.as_ref())),
+        payload,
+    }))
+}
+
 /// Parses one complete SSE JSON payload (`packages/client/src/promise/generated/client.ts:503-518`),
 /// using the zero-DOM borrowed fast path for standard `session.text.delta`,
-/// `session.reasoning.delta`, `session.step.streamed`, `session.tool.progress`, and
+/// `session.reasoning.delta`, `session.step.streamed`, `session.tool.progress`,
+/// `session.tool.called`, `session.tool.success`, `session.tool.failed`, and
 /// `server.heartbeat` frames and falling back losslessly to `serde_json::Value` for every other
 /// event or non-standard shape.
-fn parse_payload_borrowed(payload: &str) -> Result<Option<ParsedFrame<'_>>, WireError> {
+fn parse_payload_borrowed<'a>(
+    payload: &'a str,
+    tool_names: &mut ToolNameCache,
+) -> Result<Option<ParsedFrame<'a>>, WireError> {
     if let Some(borrowed) = try_parse_borrowed(payload) {
         return Ok(match borrowed {
             BorrowedEvent::Ignore => None,
             BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
             BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
             BorrowedEvent::ToolProgress(tp) => Some(ParsedFrame::ToolProgress(tp)),
+            BorrowedEvent::ToolEvent(te) => {
+                Some(ParsedFrame::Other(prepare_tool_event(te, tool_names)))
+            }
         });
     }
-    parse_payload_value(payload).map(|ev| ev.map(ParsedFrame::Other))
+    let ev = parse_payload_value(payload)?;
+    if let Some(Incoming::Event { ty, data }) = &ev {
+        match ty.as_str() {
+            "session.tool.input.started" | "session.tool.called" => {
+                if let (Some(sid), Some(mid), Some(id), Some(name)) = (
+                    data["sessionID"].as_str(),
+                    data["assistantMessageID"].as_str(),
+                    data["id"].as_str(),
+                    data["name"].as_str(),
+                ) {
+                    tool_names.insert(sid, mid, id, name);
+                }
+            }
+            "session.tool.success" | "session.tool.failed" => {
+                if let (Some(sid), Some(mid), Some(id)) = (
+                    data["sessionID"].as_str(),
+                    data["assistantMessageID"].as_str(),
+                    data["id"].as_str(),
+                ) {
+                    tool_names.remove(sid, mid, id);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(ev.map(ParsedFrame::Other))
 }
 
 /// Full `serde_json::Value` fallback parser for general SSE events and any non-standard payloads.

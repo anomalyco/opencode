@@ -26,8 +26,50 @@ pub(super) fn splices_file_diff_meta(tool_name: &str) -> bool {
 
 /// Built-in Code Mode execution tools whose wire `metadata.toolCalls[*]` may carry unread
 /// `"output"` and non-flattened `"metadata"` blobs. Custom / MCP tools are excluded.
-fn splices_tool_calls_meta(tool_name: &str) -> bool {
+pub(super) fn splices_tool_calls_meta(tool_name: &str) -> bool {
     matches!(tool_name, "execute" | "codemode")
+}
+
+/// Two-step `metadata_hash` mixer so worker-prepared settled payloads (`wire_ran = None`) and
+/// history-loaded payloads (`wire_ran = Some(ran)`) compute identical hashes in O(1).
+#[inline]
+pub(super) fn mix_ran_hash(base_hash: u64, wire_ran: Option<i64>) -> u64 {
+    match wire_ran {
+        Some(r) => hash64((base_hash, r)),
+        None => base_hash,
+    }
+}
+
+/// Zero-DOM streaming check for a top-level JSON object `"filediff"` member in `raw_meta`
+/// (matches `files::watch::tool_may_mutate_files`'s `data["metadata"]["filediff"].is_object()`).
+pub(super) fn has_filediff_object(raw_meta: &str) -> bool {
+    if !raw_meta.contains("\"filediff\"") {
+        return false;
+    }
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        lenient_arms!(bool, false);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
+            drain_seq(seq)?;
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                if !found && &*k == "filediff" {
+                    let rv = map.next_value::<&'de RawValue>()?;
+                    if rv.get().trim_start().starts_with('{') {
+                        found = true;
+                    }
+                } else {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(raw_meta);
+    de.deserialize_any(V).unwrap_or(false)
 }
 
 struct FileItemSeed<'a> {
@@ -513,13 +555,13 @@ pub(crate) fn scan_metadata_with_input(
         Cow::Borrowed(metadata_raw)
     };
 
-    let metadata_hash = hash64((
+    let base_hash = hash64((
         &*cleaned_meta,
         content_out.as_deref(),
         meta_out.as_deref(),
         wire_error.as_deref(),
-        wire_ran,
     ));
+    let metadata_hash = mix_ran_hash(base_hash, wire_ran);
     let count_lines = input.has_code
         || meta.f.execute.is_some()
         || !matches!(meta.f.job_id, JobIdField::Absent)

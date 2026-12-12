@@ -538,7 +538,7 @@ pub(crate) fn buffer_deferred_event(
     id: &str,
     server_id: &str,
     ty: &str,
-    data: &serde_json::Value,
+    data: &std::sync::Arc<serde_json::Value>,
 ) {
     const MAX_DEFERRED_EVENTS: usize = 256;
     if rune::Tracked::untracked(&app.plugins).is_disabled(id) {
@@ -546,9 +546,10 @@ pub(crate) fn buffer_deferred_event(
     }
     let entry = app.plugins.dormant.catch_up.entry(id.to_owned()).or_default();
     if entry.len() >= MAX_DEFERRED_EVENTS {
-        entry.remove(0);
+        let (_, _, old) = entry.remove(0);
+        crate::plugin_host::drop_arc_value_off_ui(old);
     }
-    entry.push((server_id.to_owned(), ty.to_owned(), data.clone()));
+    entry.push((server_id.to_owned(), ty.to_owned(), std::sync::Arc::clone(data)));
 }
 
 /// Handles dormant wake and invalidation triggers for `rpc.opencode.goal.changed`,

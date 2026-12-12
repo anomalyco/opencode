@@ -255,17 +255,6 @@ impl ColdStr {
         false
     }
 
-    /// Restores a `Compressed` field back to `Plain` when transitioning into an unsettled/running
-    /// state so streaming mutations keep all fields uncompressed.
-    pub(crate) fn ensure_plain(&mut self) {
-        if let Self::Compressed { raw_len, data } = self {
-            let decoded = decompress_to_string(data, *raw_len as usize);
-            debug_assert!(decoded.is_some(), "ColdStr decompression failed");
-            let s = decoded.unwrap_or_default();
-            *self = if s.is_empty() { Self::Empty } else { Self::Plain(Arc::from(s)) };
-        }
-    }
-
     #[inline]
     pub(crate) fn as_plain_str(&self) -> Option<&str> {
         match self {

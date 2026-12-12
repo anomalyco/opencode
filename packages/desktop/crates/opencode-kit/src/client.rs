@@ -65,7 +65,7 @@ pub use streams::verify as verify_streams;
 #[cfg(target_arch = "wasm32")]
 pub fn verify_streams() {}
 pub use upload::UploadError;
-pub use wire::{EventLocation, FlagsOutcome, Incoming, Request, Ticket, TicketKind, Write};
+pub use wire::{EventLocation, FlagsOutcome, Incoming, PreparedToolEvent, Request, Ticket, TicketKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";

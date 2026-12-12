@@ -73,11 +73,11 @@ pub(crate) mod stage {
 /// `save_on_close` and `save_on_quit` always save unconditionally.
 const HIDE_SNAPSHOT_COOLDOWN_SECS: f64 = 180.0;
 
-pub(crate) use crate::shell::tick_cadence::ParkedReadiness;
+pub(crate) use crate::shell::tick_cadence::{NOW_MINUTE, NOW_SECOND, ParkedReadiness};
 use crate::shell::tick_cadence::{
     BG_SRV_WAKE_KEY, BgServerCadence, BgServerEvent, CadenceCells, CadencePreSnap,
-    PollCadenceDecision, PollMode, QUIET_DYNAMIC_CLEAR_MASK, apply_wake, step_bg_server_cadence,
-    system_skip_flags,
+    PollCadenceDecision, PollMode, QUIET_DYNAMIC_CLEAR_MASK, advance_clocks, apply_wake,
+    step_bg_server_cadence, system_skip_flags,
 };
 
 thread_local! {
@@ -259,6 +259,22 @@ pub(crate) fn cancel_bg_servers_wake(s: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Arms `BG_SRV_WAKE_KEY` via [`BgServerCadence`] (or wakes the next frame when unthrottled)
+/// when a parked background server yields to the shared frame stream-slice budget or retains
+/// stream backlog.
+pub(crate) fn note_bg_server_stream_backlog(s: &mut App, tx: &mut Tx) {
+    if !can_throttle(s) {
+        tx.wake_after(Duration::ZERO);
+        return;
+    }
+    let event = BgServerEvent::Deferred {
+        now: *s.clock,
+        throttle: true,
+        dragging: is_resize_dragging(s),
+    };
+    step_bg_cadence(ensure_tick_frame(s), event, tx);
+}
+
 fn select_poll_cadence(s: &mut App, now: f64, tx: &mut Tx) -> (PollCadenceDecision, CadencePreSnap) {
     let (throttle, dragging) = (can_throttle(s), is_resize_dragging(s));
     ensure_tick_frame(s);
@@ -312,7 +328,7 @@ fn take_span_plan(s: &mut App, scheduler: &LifecycleScheduler<App>) -> SpanPlan 
     let mut entries = Vec::with_capacity(count);
     for phase in Phase::ALL {
         for (stage, name) in scheduler.resolved_systems(phase) {
-            let entry = if matches!(name, "plugin_host.poll" | "servers.runtime") {
+            let entry = if matches!(name, "plugin_host.poll" | "servers.runtime" | "servers.background") {
                 SystemSpanPlan::Umbrella { stage, name }
             } else {
                 SystemSpanPlan::Regular {
@@ -584,67 +600,6 @@ pub(crate) fn poll_submit(s: &mut App, tx: &mut Tx) -> bool {
     changed | submit::poll(s, tx)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum SecondClockState {
-    /// No visible 1 Hz reader; `tick::poll` skips `NOW_SECOND` writes so idle frames and scroll
-    /// ticks never bump `Tracked` or `global_epoch` once per second.
-    #[default]
-    Idle,
-    /// Actively publishing whole seconds for visible 1 Hz readers.
-    Active { sec: i64 },
-}
-
-enum SecondClockTransition {
-    Noop,
-    Publish { sec: i64 },
-    SettleIdle,
-}
-
-#[inline]
-const fn step_second_clock(state: SecondClockState, observed_sec: Option<i64>, sec: i64) -> SecondClockTransition {
-    match (state, observed_sec) {
-        (SecondClockState::Idle, None) => SecondClockTransition::Noop,
-        (SecondClockState::Idle, Some(read_sec)) if read_sec == sec => SecondClockTransition::Noop,
-        (SecondClockState::Idle, Some(_)) => SecondClockTransition::Publish { sec },
-        (SecondClockState::Active { sec: prev }, _) if prev == sec => SecondClockTransition::Noop,
-        (SecondClockState::Active { .. }, Some(_)) => SecondClockTransition::Publish { sec },
-        (SecondClockState::Active { .. }, None) => SecondClockTransition::SettleIdle,
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct SecondClock {
-    state: SecondClockState,
-    observed_sec: std::cell::Cell<Option<i64>>,
-}
-
-pub(crate) static NOW_MINUTE: opencode_kernel::Slot<Option<i64>> = opencode_kernel::Slot::new();
-pub(crate) static NOW_SECOND: opencode_kernel::Slot<SecondClock> = opencode_kernel::Slot::new();
-
-impl App {
-    /// Wall clock floored to the current minute (epoch ms), tracked on `NOW_MINUTE` so relative-age
-    /// labels in `"sidebar-contents"` and `"timeline-fade"` rebuild once a minute instead of 60 Hz.
-    pub(crate) fn now_minute_ms(&self) -> i64 {
-        match *self.kernel.slots.get(&NOW_MINUTE) {
-            Some(min) => min * 60_000,
-            None => self.now_ms.div_euclid(60_000) * 60_000,
-        }
-    }
-
-    /// Wall clock floored to the current second (epoch ms), tracked on `NOW_SECOND` for 1 Hz
-    /// countdowns and elapsed labels. Reading arms 1 Hz updates until no rendered region reads it;
-    /// this read schedules no wakes.
-    pub(crate) fn now_second_ms(&self) -> i64 {
-        let clock = self.kernel.slots.get(&NOW_SECOND);
-        let sec = match clock.state {
-            SecondClockState::Active { sec } => sec,
-            SecondClockState::Idle => self.now_ms.div_euclid(1_000),
-        };
-        clock.observed_sec.set(Some(sec));
-        sec * 1_000
-    }
-}
-
 pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     #[cfg(feature = "frame-profile")]
     let _profile = crate::tab_profile::scope("poll");
@@ -656,27 +611,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     *s.now_ms = now_ms;
     // Advance minute clock independently; only bump `NOW_SECOND` when a visible region has
     // subscribed to 1 Hz updates. Visible-run subscribers own their 1 Hz wake.
-    let sec = now_ms.div_euclid(1_000);
-    let min = sec.div_euclid(60);
-    if *s.kernel.slots.untracked(&NOW_MINUTE) != Some(min) {
-        *s.kernel.slots.get_mut(&NOW_MINUTE) = Some(min);
-    }
-    let next_sec = match {
-        let clock = s.kernel.slots.untracked(&NOW_SECOND);
-        step_second_clock(clock.state, clock.observed_sec.get(), sec)
-    } {
-        SecondClockTransition::Noop => None,
-        SecondClockTransition::Publish { sec } => Some((SecondClockState::Active { sec }, true)),
-        SecondClockTransition::SettleIdle => Some((SecondClockState::Idle, false)),
-    };
-    let second_ticked = if let Some((state, published)) = next_sec {
-        let slot = s.kernel.slots.get_mut(&NOW_SECOND);
-        slot.state = state;
-        slot.observed_sec.set(None);
-        published
-    } else {
-        false
-    };
+    let second_ticked = advance_clocks(s, now_ms);
     demo::poll(s);
     // The morph loop is for watching: the composer it lands on doesn't take the keys.
     if s.fixture_run.stage.is_some_and(|st| st.watch()) { s.composer.focused = false; }
@@ -689,6 +624,7 @@ pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     fn is_skipped(plan: Option<&SkipPlan>, idx: usize, mask: u32) -> bool {
         plan.and_then(|sp| sp.flags.get(idx)).is_some_and(|&f| (f & mask) != 0)
     }
+    incoming::begin_frame_slice(s, now);
     let skip_plan = (skip_mask != 0).then(|| take_skip_plan(s, &scheduler));
     let (app_changed, perf_changed) = if let Some(ref spans) = crate::shell::perf::active_span_handle(s) {
         let span_plan = take_span_plan(s, &scheduler);

@@ -9,6 +9,7 @@ pub mod codemode;
 mod cold_str;
 mod input;
 mod output_scan;
+mod prepared;
 pub mod summary;
 mod tail;
 pub(crate) mod wire_scan;
@@ -20,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::ToolStatus;
 pub use bytes::ToolPayloadBytes;
+pub use prepared::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload};
 pub use codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
     ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
@@ -402,9 +404,6 @@ impl ToolPayload {
         let mut input = self.0.input.clone();
         if compress {
             input.compress_in_place();
-        } else {
-            // Preserve the unsettled/running plain invariant if a payload re-enters mutation.
-            input.ensure_plain();
         }
         let inner = wire_scan::scan_metadata_with_input(
             name,

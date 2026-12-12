@@ -1,0 +1,154 @@
+//! Bounded per-frame peer stream drain and shared-state application (`heard`).
+
+use std::rc::Rc;
+
+use opencode_kit::client::Incoming;
+
+use crate::App;
+use crate::events::Heard;
+
+/// `poll`: drains available stream events into `peer.stream.pending` with coalescing (so
+/// superseded `session.tool.progress` snapshots collapse immediately instead of backing up),
+/// applies popped items to the shared copy inside the frame `deadline` slice, and returns what
+/// this window hasn't reacted to yet in strict FIFO order alongside `has_more`.
+///
+/// Pre-checks `items_applied >= 1 && Instant::now() >= deadline` before draining or applying so
+/// an already-over-budget reply or earlier server never chains a `heard` pass on the same frame,
+/// while `items_applied == 0` guarantees `>= 1` item of forward progress per frame across the window.
+pub fn heard(
+    s: &mut App,
+    deadline: rune::time::Instant,
+    max_react: usize,
+    items_applied: usize,
+) -> (Vec<Rc<Heard>>, bool) {
+    const DRAIN_CHUNK: usize = 128;
+    const MAX_RAW_DRAIN: usize = 512;
+    const MAX_APPLY: usize = 64;
+    const PENDING_SHRINK_TRIGGER: usize = 128;
+    const PENDING_SHRINK_FLOOR: usize = 16;
+    const LARGE_DROP_BYTES: usize = 64 * 1024;
+    let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
+    let bounded = !crate::headless() || crate::harness_writes();
+    let token = s.store.token;
+    if bounded && items_applied >= 1 && rune::time::Instant::now() >= deadline {
+        let has_more = peer.stream.events.has_pending()
+            || !peer.stream.pending.borrow().is_empty()
+            || peer.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty());
+        return (Vec::new(), has_more);
+    }
+    let max_react = max_react.max(1);
+    let wants_meta = s.wants_tool_progress_meta();
+    let wants_tool_data = s.wants_tool_event_data();
+    let (already_queued, keep_meta, keep_tool_data) = {
+        let mut members = peer.members.borrow_mut();
+        let mut queued = 0usize;
+        let mut any_meta = wants_meta;
+        let mut any_tool_data = wants_tool_data;
+        for m in members.iter_mut() {
+            if m.token == token {
+                m.wants_tool_progress_meta = wants_meta;
+                m.wants_tool_event_data = wants_tool_data;
+                queued = m.heard.len();
+            } else {
+                any_meta |= m.wants_tool_progress_meta;
+                any_tool_data |= m.wants_tool_event_data;
+            }
+        }
+        (queued, any_meta, any_tool_data)
+    };
+    let mut more = false;
+
+    // Drain events in bounded chunks with coalescing so lock holds stay short while 10 Hz
+    // tool-progress snapshots collapse immediately instead of backing up.
+    let mut dropped = Vec::new();
+    {
+        let mut pending = peer.stream.pending.borrow_mut();
+        let mut drained_total = 0usize;
+        loop {
+            let chunk = if bounded {
+                DRAIN_CHUNK.min(MAX_RAW_DRAIN.saturating_sub(drained_total))
+            } else {
+                DRAIN_CHUNK
+            };
+            if chunk == 0 {
+                more |= peer.stream.events.has_pending();
+                break;
+            }
+            let (n, has_more) = peer.stream.events.drain_coalesced_into(&mut pending, chunk, &mut dropped);
+            drained_total += n;
+            if !has_more || n == 0 {
+                break;
+            }
+            if bounded && (drained_total >= MAX_RAW_DRAIN || rune::time::Instant::now() >= deadline) {
+                more = true;
+                break;
+            }
+        }
+    }
+    if dropped.iter().any(|m| {
+        matches!(m, Incoming::ToolProgress { raw_metadata, .. } if raw_metadata.len() >= LARGE_DROP_BYTES)
+            || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
+    }) {
+        opencode_ui::drop_off_ui(dropped);
+    }
+
+    let mut applied: Vec<Rc<Heard>> = Vec::new();
+    if !bounded || already_queued < max_react {
+        let max_apply = if bounded {
+            max_react.saturating_sub(already_queued).clamp(1, MAX_APPLY)
+        } else {
+            usize::MAX
+        };
+        loop {
+            if bounded
+                && (applied.len() >= max_apply
+                    || (items_applied.saturating_add(applied.len()) >= 1
+                        && rune::time::Instant::now() >= deadline))
+            {
+                if !peer.stream.pending.borrow().is_empty() {
+                    more = true;
+                }
+                break;
+            }
+            let next = {
+                let mut pending = peer.stream.pending.borrow_mut();
+                let item = pending.pop_front();
+                if pending.is_empty() && pending.capacity() > PENDING_SHRINK_TRIGGER {
+                    pending.shrink_to(PENDING_SHRINK_FLOOR);
+                }
+                item
+            };
+            let Some(m) = next else { break };
+            applied.push(Rc::new(s.apply_shared_for_peer(m, keep_meta, keep_tool_data)));
+        }
+    } else if !peer.stream.pending.borrow().is_empty() {
+        more = true;
+    }
+
+    if !applied.is_empty() {
+        let wake: Vec<_> = peer.members.borrow_mut().iter_mut().filter_map(|m| {
+            m.heard.extend(applied.iter().cloned());
+            m.wake.clone().filter(|_| m.token != token)
+        }).collect();
+        wake.iter().for_each(|w| w());
+    }
+    let out = if bounded
+        && items_applied >= 1
+        && applied.is_empty()
+        && rune::time::Instant::now() >= deadline
+    {
+        if peer.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty()) {
+            more = true;
+        }
+        Vec::new()
+    } else {
+        peer.members.borrow_mut().iter_mut().find(|m| m.token == token).map(|m| {
+            if bounded && m.heard.len() > max_react { more = true; m.heard.drain(..max_react).collect() }
+            else { m.heard.drain(..).collect() }
+        }).unwrap_or_default()
+    };
+    if !peer.stream.pending.borrow().is_empty() || peer.stream.events.has_pending() {
+        more = true;
+    }
+    (out, more)
+}

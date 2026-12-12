@@ -269,6 +269,37 @@ macro_rules! meta_accessors {
 }
 
 impl ToolSummary {
+    /// Rebinds a worker-prepared settled [`ToolSummary`] to the existing running tool call's
+    /// `input`, `ran` timestamp, and `metadata_hash` in O(1) without rescanning or decompressing.
+    pub(crate) fn rebind_from_running(
+        &mut self,
+        input: InputScanResult,
+        ran: Option<i64>,
+        metadata_hash: u64,
+        keep_clean_output_lines: bool,
+    ) {
+        self.input = input;
+        self.metadata_hash = metadata_hash;
+        if let Some(r) = ran {
+            self.ran_raw = r;
+            self.bits.0 |= BIT_HAS_RAN | BIT_WIRE_RAN;
+        }
+        if !keep_clean_output_lines {
+            match &mut self.meta {
+                MetaDetail::OutputFacts { clean_output_lines, sources_hash } => {
+                    *clean_output_lines = 0;
+                    if *sources_hash == 0 {
+                        self.meta = MetaDetail::None;
+                    }
+                }
+                MetaDetail::Execute { clean_output_lines, .. } => *clean_output_lines = 0,
+                MetaDetail::ExecuteFiles(ef) => ef.clean_output_lines = 0,
+                MetaDetail::Overflow(o) => o.clean_output_lines = 0,
+                _ => {}
+            }
+        }
+    }
+
     /// Derived single-line tool title from `(name, self.input)`.
     pub fn title(&self, name: &str) -> String { tool_title_from_scan(name, &self.input) }
     pub fn ran(&self) -> Option<i64> { (self.bits.0 & BIT_HAS_RAN != 0).then_some(self.ran_raw) }

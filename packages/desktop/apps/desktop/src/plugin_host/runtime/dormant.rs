@@ -57,7 +57,7 @@ pub struct Dormant {
     /// Every record read or made this launch; written back when one changed.
     pub(super) records: Records,
     /// Events kept for a plugin that started, handed to it at the next poll: `(server_id, ty, data)`.
-    pub catch_up: BTreeMap<String, Vec<(String, String, serde_json::Value)>>,
+    pub catch_up: BTreeMap<String, Vec<(String, String, std::sync::Arc<serde_json::Value>)>>,
     /// Wake requests queued by views of this window since the last poll.
     pub(super) asked: RefCell<Vec<(String, Wait)>>,
     /// Count of settings-open retries for bundled settings plugins killed by a startup watchdog.
@@ -313,7 +313,7 @@ pub fn wake(app: &mut App, id: &str, why: Why) -> bool {
         Vec::new()
     } else {
         let pending = app.plugins.events.borrow();
-        asleep_events.into_iter().filter(|e| !pending.contains(e)).collect()
+        asleep_events.into_iter().filter(|e| !pending.iter().any(|p| p.0 == e.0 && p.1 == e.1 && (std::sync::Arc::ptr_eq(&p.2, &e.2) || p.2 == e.2))).collect()
     };
     #[cfg(debug_assertions)]
     let caught = kept.len();
@@ -572,13 +572,13 @@ pub fn want_pills(app: &App) -> bool {
 }
 
 /// Keeps server event `ty` from `server_id` for each dormant plugin that listened for it.
-pub fn buffer_event(app: &App, server_id: &str, ty: &str, data: &serde_json::Value) {
+pub fn buffer_event(app: &App, server_id: &str, ty: &str, data: &std::sync::Arc<serde_json::Value>) {
     for a in app.plugins.dormant.asleep.values().filter(|a| a.record.events.iter().any(|p| ty.starts_with(p.as_str()))) {
         let mut events = a.events.borrow_mut();
-        if events.len() >= KEPT_EVENTS {
-            events.pop_front();
+        if events.len() >= KEPT_EVENTS && let Some((_, _, old)) = events.pop_front() {
+            crate::plugin_host::drop_arc_value_off_ui(old);
         }
-        events.push_back((server_id.to_owned(), ty.to_owned(), data.clone()));
+        events.push_back((server_id.to_owned(), ty.to_owned(), std::sync::Arc::clone(data)));
     }
 }
 
