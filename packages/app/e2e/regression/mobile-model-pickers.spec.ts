@@ -220,6 +220,73 @@ for (const direction of ["ltr", "rtl"] as const) {
   })
 }
 
+test("model dialog folds a provider group, keeps its header, and restores the fold after reload", async ({
+  page,
+}) => {
+  const { composer, model, dialog } = await openDesktopPicker(page, "ltr")
+  const search = dialog.getByRole("combobox", { name: "Search models", exact: true })
+  const header = dialog.locator('[data-slot="search-list-header"]')
+  const fold = dialog.getByRole("button", { name: "Collapse or expand OpenCode", exact: true })
+  const rowA = dialog.locator('[data-option-key="opencode:mobile-a"]')
+  const rowB = dialog.locator('[data-option-key="opencode:mobile-b"]')
+  const rowC = dialog.locator('[data-option-key="opencode:mobile-c"]')
+
+  await model.click()
+  await expect(search).toBeFocused()
+  await expect(header).toHaveText(["OpenCode"])
+  await expect(fold).toHaveAttribute("aria-expanded", "true")
+  await expect(rowA).toHaveCount(1)
+  await expect(rowB).toHaveCount(1)
+  await expect(rowC).toHaveCount(1)
+
+  await fold.click()
+  await expect(fold).toHaveAttribute("aria-expanded", "false")
+  // The first row stays so the sticky header and its fold control remain reachable.
+  await expect(header).toHaveText(["OpenCode"])
+  await expect(rowA).toHaveCount(1)
+  await expect(rowB).toHaveCount(0)
+  await expect(rowC).toHaveCount(0)
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem("opencode.global.dat:model-picker.collapsed-providers")
+
+        return raw ? JSON.parse(raw).collapsed?.opencode : undefined
+      }),
+    )
+    .toBe(true)
+
+  // Searching lists every match even while the group is folded.
+  await search.fill("Mobile Model B")
+  await expect(search).toHaveValue("Mobile Model B")
+  await expect(fold).toHaveAttribute("aria-expanded", "true")
+  await expect(fold).toBeDisabled()
+  await expect(rowB).toHaveCount(1)
+  await expect(rowB).toBeVisible()
+
+  await search.fill("")
+  await expect(search).toBeFocused()
+  await expect(fold).toHaveAttribute("aria-expanded", "false")
+  await expect(fold).toBeEnabled()
+  await expect(rowB).toHaveCount(0)
+
+  // The fold survives a reload.
+  await page.reload()
+  await expect(composer.getByRole("textbox", { name: "Prompt", exact: true })).toBeEditable()
+  await model.click()
+  await expect(search).toBeFocused()
+  await expect(header).toHaveText(["OpenCode"])
+  await expect(fold).toHaveAttribute("aria-expanded", "false")
+  await expect(rowA).toHaveCount(1)
+  await expect(rowB).toHaveCount(0)
+  await expect(rowC).toHaveCount(0)
+
+  await fold.click()
+  await expect(fold).toHaveAttribute("aria-expanded", "true")
+  await expect(rowB).toHaveCount(1)
+  await expect(rowC).toHaveCount(1)
+})
+
 test("desktop model button shows only the choose-model hint, not the model details", async ({ page }) => {
   const { model } = await openDesktopPicker(page, "ltr")
   await model.hover()

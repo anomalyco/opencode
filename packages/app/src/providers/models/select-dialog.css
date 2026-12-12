@@ -214,6 +214,38 @@
     min-height: 18px;
   }
 
+  /* Folds a provider's models; rotated like the other section chevrons. */
+  .model-dialog-fold-trigger {
+    display: flex;
+    width: 18px;
+    height: 18px;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--v2-icon-icon-muted);
+    cursor: default;
+
+    @media (hover: hover) {
+      &:hover:not(:disabled) {
+        background: var(--v2-overlay-simple-overlay-hover);
+      }
+    }
+
+    [data-slot="icon-svg"] {
+      transition: transform 150ms ease;
+    }
+
+    [data-slot="icon-svg"].collapsed {
+      transform: rotate(-90deg);
+    }
+  }
+
+  :dir(rtl) .model-dialog-fold-trigger [data-slot="icon-svg"].collapsed {
+    transform: rotate(90deg);
+  }
+
   [data-slot="model-dialog-account"] {
     display: inline-flex;
     min-width: 0;
@@ -248,6 +280,17 @@
       flex-shrink: 0;
       color: var(--v2-icon-icon-muted);
     }
+  }
+}
+
+/* The same page the app styles for reduced motion. */
+:root[data-motion="reduce"] .model-dialog .model-dialog-fold-trigger [data-slot="icon-svg"] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-dialog .model-dialog-fold-trigger [data-slot="icon-svg"] {
+    transition: none;
   }
 }
 
