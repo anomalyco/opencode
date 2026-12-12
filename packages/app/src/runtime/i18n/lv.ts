@@ -167,6 +167,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} modeļi vairs nav pieejami.",
   "model.tag.free": "Bezmaksas",
   "model.tag.latest": "Jaunākais",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Maksā par lietojumu, tiek norakstīts no atlikuma",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

@@ -184,6 +184,8 @@ export const dict = {
 
   "model.tag.free": "Besplatno",
   "model.tag.latest": "Najnovije",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Plaćanje po korištenju, naplaćuje se s vašeg stanja",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

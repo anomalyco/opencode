@@ -146,7 +146,12 @@ export const Plugin = {
                 )
               }
 
-              const model = override ?? agent.model ?? parent.model
+              // A subagent is an independent conversation; don't implicitly inherit persistent reasoning.
+              const inherited =
+                parent.model?.providerID === "openai" && parent.model.variant === "persistent"
+                  ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
+                  : parent.model
+              const model = override ?? agent.model ?? inherited
               const child =
                 existing ??
                 (yield* sessions

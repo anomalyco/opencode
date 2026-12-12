@@ -330,6 +330,7 @@ ID sent to the provider.
 | `type` | What the model produces: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` or `transcription`. Defaults to `chat`; only chat models are offered for sessions. Realtime models that answer in speech are offered for voice, and set to `disabled: true` they aren't. |
 | `releaseDate` | Release date as `YYYY-MM-DD` or `YYYY-MM`. |
 | `package` | Runtime override for this model. A transcription model names its transcription protocol, such as `@opencode/ai/protocols/openai-transcription`; a realtime model takes none, since voice sessions start through its API. |
+| `realtime` | Voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, or `gemini-live`), optional supported `transports` (`webrtc`, `websocket`), and optional WebSocket `auth` mode (`ephemeral`, `none`, or `direct`) for custom gateway or local realtime models. |
 | `settings` | Model-level OpenCode controls and package-specific JSON settings. |
 | `headers` | Additional string-valued request headers. |
 | `body` | Additional JSON request body fields. |

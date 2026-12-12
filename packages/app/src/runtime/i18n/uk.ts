@@ -203,6 +203,8 @@ export const dict = {
 
   "model.tag.free": "Безкоштовно",
   "model.tag.latest": "Остання",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Оплата за фактом використання, списується з балансу",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

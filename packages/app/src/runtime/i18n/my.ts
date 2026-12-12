@@ -172,6 +172,8 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "{{provider}} ကို ချိတ်ဆက်မှုဖြုတ်ရန် မအောင်မြင်ပါ။",
   "model.tag.free": "အခမဲ့",
   "model.tag.latest": "နောက်ဆုံးထွက်",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "သုံးသလောက် ပေးချေရန်၊ သင်၏ လက်ကျန်ငွေမှ နုတ်ယူမည်",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

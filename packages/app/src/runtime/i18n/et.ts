@@ -167,6 +167,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} mudelit pole enam saadaval.",
   "model.tag.free": "Tasuta",
   "model.tag.latest": "Viimased",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Maksa kasutuse järgi, arveldatakse saldost",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

@@ -168,6 +168,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} моделҳо дигар дастрас нестанд.",
   "model.tag.free": "Озод",
   "model.tag.latest": "Охирин",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Пардохт аз рӯи истифода, аз баланси шумо гирифта мешавад",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

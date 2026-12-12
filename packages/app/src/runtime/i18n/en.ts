@@ -439,6 +439,8 @@ export const dict = {
   "model.speed.fastest": "Fastest",
   "model.tag.free": "Free",
   "model.tag.latest": "Latest",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Pay as you go, billed to your balance",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

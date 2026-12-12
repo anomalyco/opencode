@@ -3,6 +3,7 @@ import fs from "fs/promises"
 import path from "path"
 import { CodeModeDiffs } from "@opencode/core/codemode/diffs"
 import { CodeModeApi } from "@opencode/core/codemode/api"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
 import { ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
@@ -173,6 +174,22 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
   expect(longest).toContain("Persistent REPL")
   expect(longest.length).toBeLessThanOrEqual(2048)
 })
+
+it.effect("binds sessionID alongside input blocks and on subsequent REPL calls", () =>
+  Effect.gen(function* () {
+    const repl = yield* CodeModeRepl.make
+    const tool = CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: { full: true, agents: false, repl: true },
+      executeTool: () => Effect.die("The program calls no tools."),
+      permission: allowAll,
+      repl,
+    })
+    const code = "// @input: note <<'END'\nhello\nEND\nconst note = inputs.note; sessionID"
+    expect((yield* tool.execute({ code }, context)).output.output).toBe(context.sessionID)
+    expect((yield* tool.execute({ code: "note + sessionID" }, context)).output.output).toBe(`hello${context.sessionID}`)
+  }).pipe(Effect.scoped),
+)
 
 test("canonical execution distinguishes declared, model-only, and raw schema outputs", async () => {
   const declared: Info = {
@@ -889,7 +906,7 @@ describe("Code Mode opencode:// fetch", () => {
       Context.add(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make("/workspace/demo") }))),
     )
 
-  test("sends the request to CodeModeApi in the session's directory, with current naming the calling session", async () => {
+  test("uses sessionID on stable and experimental routes in the session's directory", async () => {
     const received: Array<{ method: string; url: string; directory: string | null; body: string }> = []
     const result = await Effect.runPromise(
       createCodeMode(
@@ -909,20 +926,21 @@ describe("Code Mode opencode:// fetch", () => {
         ),
       ).execute(
         {
-          code: `const a = await (await fetch("opencode:///api/session/current/message?limit=1")).json()
+          code: `const a = await (await fetch(\`opencode:///api/session/\${sessionID}/message?limit=1\`)).json()
             const b = await (await fetch("opencode:///api/session", {
               method: "POST",
               headers: { "x-opencode-directory": encodeURIComponent("/custom/dir") },
               body: JSON.stringify({ title: "demo" }),
             })).json()
             const c = await (await fetch("opencode:///api/vcs/status?location[directory]=/query/dir")).json()
-            return [a.ok, b.ok, c.ok]`,
+            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/context/usage?includeText=true\`)).json()
+            return [a.ok, b.ok, c.ok, d.ok]`,
         },
         context,
       ),
     )
 
-    expect(JSON.parse(result.output.output)).toEqual([true, true, true])
+    expect(JSON.parse(result.output.output)).toEqual([true, true, true, true])
     expect(received).toEqual([
       {
         method: "GET",
@@ -942,6 +960,12 @@ describe("Code Mode opencode:// fetch", () => {
         directory: null,
         body: "",
       },
+      {
+        method: "GET",
+        url: `http://opencode.local/api/experimental/session/${context.sessionID}/context/usage?includeText=true`,
+        directory: encodeURIComponent("/workspace/demo"),
+        body: "",
+      },
     ])
   })
 
@@ -953,7 +977,7 @@ describe("Code Mode opencode:// fetch", () => {
       Effect.runPromise(
         createCodeMode(new Map(), permission, undefined, handle).execute(
           {
-            code: `try { await fetch("opencode:///api/session/current/prompt", { method: "POST", body: "{}" }); return "sent" } catch (e) { return e.message }`,
+            code: 'try { await fetch(`opencode:///api/session/${sessionID}/prompt`, { method: "POST", body: "{}" }); return "sent" } catch (e) { return e.message }',
           },
           context,
         ),
