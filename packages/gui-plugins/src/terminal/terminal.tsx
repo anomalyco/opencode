@@ -32,6 +32,47 @@ type TerminalColors = {
   selectionBackground: string
 }
 
+type AnsiPalette = Record<
+  | "black"
+  | "red"
+  | "green"
+  | "yellow"
+  | "blue"
+  | "magenta"
+  | "cyan"
+  | "white"
+  | "brightBlack"
+  | "brightRed"
+  | "brightGreen"
+  | "brightYellow"
+  | "brightBlue"
+  | "brightMagenta"
+  | "brightCyan"
+  | "brightWhite",
+  string
+>
+
+// ghostty-web's default ANSI palette is made for dark backgrounds: its white and bright white vanish on a light one.
+// Light mode uses VS Code's light terminal palette instead, where every color reads on a light background.
+const LIGHT_ANSI_PALETTE: AnsiPalette = {
+  black: "#000000",
+  red: "#cd3131",
+  green: "#00bc00",
+  yellow: "#949800",
+  blue: "#0451a5",
+  magenta: "#bc05bc",
+  cyan: "#0598bc",
+  white: "#555555",
+  brightBlack: "#666666",
+  brightRed: "#cd3131",
+  brightGreen: "#14ce14",
+  brightYellow: "#b5ba00",
+  brightBlue: "#0451a5",
+  brightMagenta: "#bc05bc",
+  brightCyan: "#0598bc",
+  brightWhite: "#a5a5a5",
+}
+
 const DEFAULT_TERMINAL_COLORS = {
   light: {
     background: "#fcfcfc",
@@ -219,15 +260,16 @@ export const Terminal = (props: TerminalProps) => {
     if (current === "outdated") return plugin.t("serverOutdated")
   }
 
-  const getTerminalColors = (): TerminalColors => {
+  const getTerminalColors = (): TerminalColors & Partial<AnsiPalette> => {
     const mode = theme.mode() === "dark" ? "dark" : "light"
+    const palette = mode === "light" ? LIGHT_ANSI_PALETTE : {}
     const fallback = DEFAULT_TERMINAL_COLORS[mode]
     const currentTheme = theme.themes()[theme.themeId()]
 
-    if (!currentTheme) return fallback
+    if (!currentTheme) return { ...fallback, ...palette }
     const variant = mode === "dark" ? currentTheme.dark : currentTheme.light
 
-    if (!variant?.seeds && !variant?.palette) return fallback
+    if (!variant?.seeds && !variant?.palette) return { ...fallback, ...palette }
     const resolved = resolveThemeVariant(variant, mode === "dark")
     const text = resolved["text-stronger"] ?? fallback.foreground
 
@@ -239,6 +281,7 @@ export const Terminal = (props: TerminalProps) => {
     const selectionBackground = withAlpha(base, alpha)
 
     return {
+      ...palette,
       background,
       foreground: text,
       cursor: text,
