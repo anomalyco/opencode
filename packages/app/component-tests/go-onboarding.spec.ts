@@ -89,6 +89,9 @@ for (const item of cases) {
 
     for (const text of item.text) await expect(dialog).toContainText(text)
 
+    // Failed can show mid-checkout after usage errors, when the user may already have paid.
+    if (item.id === "failed") await expect(dialog).not.toContainText("Nothing was charged")
+
     const actions = dialog.locator("[data-action]")
     await expect(actions).toHaveCount(Object.keys(item.buttons).length)
 

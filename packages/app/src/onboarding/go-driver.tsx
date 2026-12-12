@@ -27,6 +27,9 @@ import {
 
 type SignIn = { status: () => "pending" | "complete" | "failed"; dispose: () => void }
 
+// One focus recheck at a time, however many cancelled dialogs closed before the app regained focus.
+let recheck: AbortController | undefined
+
 /** Runs the Go machine's effects for one open dialog: sign-in, checkout, usage polling and activation. */
 export function createGoOnboarding(options: { directory?: string; selection?: ModelSelection }) {
   const platform = usePlatform()
@@ -67,19 +70,18 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
 
     try {
       while (queue.length > 0) {
-        try {
-          const previous = untrack(state)
-          const result = transitionGoMachine(previous, queue[0])
-          setState(result.state)
+        const previous = untrack(state)
+        const result = transitionGoMachine(previous, queue[0])
+        queue.shift()
+        setState(result.state)
 
-          result.effects.forEach((effect) => void Promise.try(() => run(effect)).catch(console.error))
+        result.effects.forEach((effect) => void Promise.try(() => run(effect)).catch(console.error))
 
-          if (result.state !== previous) arm()
-        } finally {
-          queue.shift()
-        }
+        if (result.state !== previous) arm()
       }
     } finally {
+      // A transition that throws drops the events queued behind it rather than replaying them on the next dispatch.
+      queue.length = 0
       draining = false
     }
   }
@@ -106,6 +108,10 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
 
     if (effect.type === "selectModel") return options.selection?.set(effect.model, { recent: true })
 
+    if (effect.type === "stopPolling") return stopPolling()
+  }
+
+  const stopPolling = () => {
     clearTimeout(statusTimer)
     clearTimeout(pollTimer)
     statusTimer = undefined
@@ -236,12 +242,17 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
     if (untrack(state).type !== "cancelled") return
 
     // A cancelled checkout checks once more on the next app focus, so a payment finished after closing still lands.
-    const recheck = () => {
-      data.location.usage.invalidate(usageRef())
-      void refresh()
-    }
+    recheck?.abort()
+    recheck = new AbortController()
 
-    window.addEventListener("focus", recheck, { once: true })
+    window.addEventListener(
+      "focus",
+      () => {
+        data.location.usage.invalidate(usageRef())
+        void refresh()
+      },
+      { once: true, signal: recheck.signal },
+    )
   })
 
   const chooseModel = () => {

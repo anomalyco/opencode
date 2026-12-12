@@ -1941,8 +1941,7 @@ export const dict = {
   "go.onboarding.notAdmin.keepFree": "Keep using free models",
   "go.onboarding.notAdmin.switch": "Switch workspace",
   "go.onboarding.failed.title": "We couldn't confirm Go",
-  "go.onboarding.failed.body":
-    "Nothing was charged here that we can see. If checkout finished, Go shows up on {{workspace}} within a few minutes.",
+  "go.onboarding.failed.body": "If checkout finished, Go shows up on {{workspace}} within a few minutes.",
   "go.onboarding.failed.retry": "Try again",
   "go.onboarding.active.title": "You're on Go",
   "go.onboarding.active.body": "OpenCode Go is active on {{workspace}}.",
