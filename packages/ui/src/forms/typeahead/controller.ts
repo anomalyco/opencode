@@ -37,7 +37,14 @@ export function createTypeahead<T>(props: {
       const items = props.items()
       // Modified arrows belong to the input: Shift selects text, Ctrl and the rest are the platform's.
       const plain = !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey
-      const delta = !plain ? 0 : event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0
+      // Ctrl+N and Ctrl+P step like the arrows, as in `List` and the composer's suggestions.
+      const ctrl = event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey
+      const delta =
+        (plain && event.key === "ArrowDown") || (ctrl && event.key === "n")
+          ? 1
+          : (plain && event.key === "ArrowUp") || (ctrl && event.key === "p")
+            ? -1
+            : 0
 
       if (delta !== 0 || event.key === "Enter" || (event.key === "Escape" && props.onClose)) {
         event.preventDefault()
