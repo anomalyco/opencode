@@ -112,6 +112,7 @@ export interface GrepInput {
   readonly include?: string
   readonly literal?: boolean
   readonly caseSensitive?: boolean
+  readonly offset?: number
   readonly limit: number
   readonly signal?: AbortSignal
 }
@@ -144,6 +145,7 @@ const layer = Layer.effect(
       readonly environment: Environment.Interface
       readonly cwd: string
       readonly args: string[]
+      readonly offset?: number
       readonly limit: number
       readonly signal?: AbortSignal
       readonly parse: (line: string) => Effect.Effect<A | undefined, Error>
@@ -172,6 +174,7 @@ const layer = Layer.effect(
             Stream.filter((line) => line.length > 0),
             Stream.mapEffect(input.parse),
             Stream.filter((row): row is A => row !== undefined),
+            Stream.drop(input.offset ?? 0),
             Stream.tap((row) => {
               if (!input.onItem || observed++ >= input.limit) return Effect.void
               return input.onItem(row)
@@ -273,6 +276,9 @@ const layer = Layer.effect(
             "--json",
             "--hidden",
             "--no-messages",
+            // Stable path order keeps offset cursors from skipping or repeating matches across pages.
+            "--sort",
+            "path",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
             ...(input.include ? [`--glob=${input.include}`] : []),
