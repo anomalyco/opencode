@@ -38,7 +38,7 @@ export default function Product() {
     ...productLandingPages().map((extension) => ({
       name: extensionCopy()[extension.slug].name,
       description: extensionCopy()[extension.slug].body,
-      href: language.route(`/product/${extension.slug}`),
+      href: language.route(`/${extension.slug}`),
       icon: <BrowseMark />,
     })),
     // Browse is listed above with its own page.
