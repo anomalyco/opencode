@@ -247,6 +247,25 @@ describe("composer persistence schemas", () => {
     expect(decode(encoded)).toEqual(value)
   })
 
+  test("keeps an attachment's size through a round trip, and decodes drafts saved without one", () => {
+    const path = { type: "path" as const, id: "path", filename: "notes.txt", mime: "text/plain", path: "/notes.txt" }
+
+    const value = decode({
+      prompt: [
+        { ...image, size: 2_048_000, blob: { id: "hash", url: "blob:hydrated" } },
+        { ...path, size: 512 },
+        { ...image, blob: { id: "hash", url: "blob:hydrated" } },
+      ],
+    })
+
+    expect(value.prompt).toEqual([
+      { ...image, size: 2_048_000, blob: { id: "hash", url: "blob:hydrated" } },
+      { ...path, size: 512 },
+      { ...image, blob: { id: "hash", url: "blob:hydrated" } },
+    ])
+    expect(decode(Schema.encodeSync(ComposerStore)(value))).toEqual(value)
+  })
+
   test("persists a restored media:<hash> image as a reference without a URL", () => {
     const ref = `media:${"a".repeat(64)}`
 
