@@ -5,6 +5,7 @@ import { ConfigIntegration } from "./config/integration.js"
 import { Wildcard } from "./util/wildcard.js"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { Credential } from "./credential.js"
+import { type EvaluateOptions, ignoresCase } from "./permission/policy.js"
 
 /** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
 export function statements(entries: readonly Entry[]) {
@@ -30,12 +31,72 @@ export function match<Policy extends ConfigPolicy.Info>(
   policies: readonly Policy[],
   action: ConfigPolicy.Action,
   resource: string,
+  options?: { readonly ignoreCase?: boolean },
 ) {
-  return policies.findLast((policy) => policy.action === action && Wildcard.match(resource, policy.resource))
+  return policies.findLast(
+    (policy) => policy.action === action && Wildcard.match(resource, policy.resource, options?.ignoreCase),
+  )
 }
 
 export function decision(policies: readonly ConfigPolicy.Info[], action: ConfigPolicy.Action, resource: string) {
   return match(policies, action, resource)?.effect ?? "allow"
+}
+
+export interface ToolRequest {
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly save?: readonly string[]
+  readonly metadata?: Readonly<Record<string, unknown>>
+}
+
+/** Deciding tool policy for a permission request (`tool.use` deny outranks `experimental.tool.auto` deny). */
+export function toolPolicy<Policy extends ConfigPolicy.Info>(
+  policies: readonly Policy[],
+  request: ToolRequest,
+  options?: EvaluateOptions,
+) {
+  const denied = request.resources
+    .map((resource) =>
+      match(policies, "tool.use", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      }),
+    )
+    .find((policy) => policy?.effect === "deny")
+  if (denied) return denied
+  const autoDenied = request.resources.some(
+    (resource) =>
+      match(policies, "experimental.tool.auto", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      })?.effect === "deny",
+  )
+  if (autoDenied) return { effect: "ask" as const, message: undefined }
+  // A shell command the scanner could not analyze requires approval unless a later broad allow lifts earlier shell denies.
+  if (request.action === "shell" && typeof request.metadata?.reason === "string") {
+    if (opaqueShellDenied(policies, "tool.use") || opaqueShellDenied(policies, "experimental.tool.auto"))
+      return { effect: "ask" as const, message: undefined }
+  }
+  return undefined
+}
+
+function opaqueShellDenied(policies: readonly ConfigPolicy.Info[], action: "tool.use" | "experimental.tool.auto") {
+  const matched = policies.findLast(
+    (policy) =>
+      policy.action === action &&
+      (policy.effect === "allow"
+        ? policy.resource === "*" || policy.resource === "shell:*"
+        : policy.resource === "*" || policy.resource.startsWith("shell:")),
+  )
+  return matched?.effect === "deny"
+}
+
+/** True when `experimental.permission.save` denies saving or replaying approvals for the request. */
+export function saveDenied(policies: readonly ConfigPolicy.Info[], request: ToolRequest, options?: EvaluateOptions) {
+  return [...request.resources, ...(request.save ?? [])].some(
+    (resource) =>
+      match(policies, "experimental.permission.save", `${request.action}:${resource}`, {
+        ignoreCase: ignoresCase(request.action, resource, options),
+      })?.effect === "deny",
+  )
 }
 
 /**

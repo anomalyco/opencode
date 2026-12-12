@@ -1,8 +1,7 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
-import { consoleCatalogLoaded, consoleProviderGroup } from "@/providers/catalog/console"
-import { createConsoleCatalogSettler } from "@/providers/catalog/console-settle"
 import { useIntegrations } from "@/providers/catalog/integrations"
+import { listedUnder } from "@/providers/catalog/order"
 import { useProviders } from "@/providers/catalog/providers"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -24,15 +23,20 @@ import {
   transitionProviderDialog,
   type ProviderAccounts,
   type ProviderBackTarget,
+  type ProviderCatalogSnapshot,
   type ProviderDialogEffect,
   type ProviderDialogEvent,
 } from "./dialog-machine"
 import { connectMethods, type ProviderConnectEffect, type ProviderConnectEvent } from "./machine"
 
+const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
+
 export function createProviderDialogController(options: {
   /** The Location a sign-in belongs to, fixed when the dialog opens. */
   directory: string | undefined
   standalone: boolean
+  /** The caller's selected provider opens at its accounts when it has any. */
+  accounts?: boolean
   /** The caller's selected provider; the dialog follows it and writes its own selection back. */
   selected: () => string | undefined
   onSelect: (provider: string | undefined) => void
@@ -73,8 +77,16 @@ export function createProviderDialogController(options: {
   const accountsOf = (id: string): ProviderAccounts => {
     const list = serverAccounts(id)
 
-    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status }
+    const identity = list.find((account) => account.experimental?.identity)?.experimental?.identity
+
+    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status, identity }
   }
+
+  // A provider with others listed under it shows them, beside its own sign-in, before it connects.
+  const grouped = (id: string) =>
+    !options.standalone && integrations.list().some((item) => listedUnder.get(item.id) === id)
+
+  const groupName = () => integrations.list().find((item) => item.id === view().group)?.name ?? ""
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -105,6 +117,22 @@ export function createProviderDialogController(options: {
     )
   })
 
+  // Google's recommended default right after sign-in, if the provider offers it.
+  const signInModel = (provider: string) => {
+    const preset = signInDefaults.get(provider)
+
+    const model =
+      preset && connectionModels().find((item) => item.providerID === provider && item.id === preset.modelID)
+
+    if (!model) return
+
+    return {
+      providerID: provider,
+      modelID: model.id,
+      variant: model.variants.some((variant) => variant.id === preset.variant) ? preset.variant : undefined,
+    }
+  }
+
   const connectionGroups = createMemo(() => {
     const models = connectionModels()
 
@@ -113,27 +141,7 @@ export function createProviderDialogController(options: {
       .filter((group) => group.models.length > 0)
   })
 
-  const managedProviders = createMemo(() =>
-    provider() === CONSOLE_INTEGRATION ? consoleProviderGroup(connectionProviders()) : undefined,
-  )
-
-  const firstModel = () => {
-    const model = connectionGroups()[0]?.models[0]
-
-    return model ? modelKey(model) : undefined
-  }
-
-  const settler = createConsoleCatalogSettler({
-    isLoaded: () => consoleCatalogLoaded(connectionProviders()),
-    sync: () => {
-      data.location.provider.invalidate(location)
-      data.location.model.invalidate(location)
-
-      return Promise.all([data.location.provider.sync(location), data.location.model.sync(location)]).then(
-        () => undefined,
-      )
-    },
-  })
+  const hasModels = () => connectionGroups().length > 0
 
   // Effects run in order and one that throws cannot stop the events queued after it.
   const dispatch = (event: ProviderDialogEvent) => {
@@ -228,14 +236,12 @@ export function createProviderDialogController(options: {
             session: effect.session,
             check: effect.check,
             hasProblem: accountsOf(CLAUDE_AGENT_INTEGRATION).problem,
-            firstModel: firstModel(),
+            hasModels: hasModels(),
           }),
         )
 
       return
     }
-
-    if (effect.type === "settle.cancel") return settler.cancel()
 
     if (effect.type === "models.reveal")
       return global.models.show(
@@ -261,7 +267,14 @@ export function createProviderDialogController(options: {
 
     if (effect.type === "dialog.close") return dialog.close()
 
-    if (options.selection) return options.selection.set(effect.selection)
+    if (options.selection) {
+      options.selection.set(effect.selection)
+
+      if (effect.selection.variant) options.selection.variant.set(effect.selection.variant)
+
+      return
+    }
+
     void tabs.newDraft(
       {
         server: ServerConnection.key(serverSDK.server),
@@ -277,7 +290,7 @@ export function createProviderDialogController(options: {
     const integrationID = input.provider
     const isConsole = integrationID === CONSOLE_INTEGRATION
 
-    const result = (event: ProviderConnectEvent, catalog?: { pending: boolean; firstModel: string | undefined }) =>
+    const result = (event: ProviderConnectEvent, catalog?: ProviderCatalogSnapshot) =>
       dispatch({ type: "connect.result", session: input.session, provider: integrationID, event, catalog })
 
     if (effect.type === "load") {
@@ -540,35 +553,25 @@ export function createProviderDialogController(options: {
       .catch(() => false)
   }
 
-  // The server loads the Console workspace's providers after the grant lands, so the first refresh
-  // can still show only the free catalog. Wait briefly for the workspace providers before moving on.
+  // Like the TUI, a sign-in reads the catalog once and moves on. The server loads a Console workspace's providers
+  // after the grant lands, and their `provider.updated` and `model.updated` events refresh the lists shown next.
   const refresh = async (
     effect: Extract<ProviderConnectEffect, { type: "refresh" }>,
     integrationID: string,
-    result: (event: ProviderConnectEvent, catalog?: { pending: boolean; firstModel: string | undefined }) => void,
+    result: (event: ProviderConnectEvent, catalog?: ProviderCatalogSnapshot) => void,
   ) => {
     const refreshed = await sync()
 
-    if (integrationID !== CONSOLE_INTEGRATION)
-      return result(
-        { type: "refresh.succeeded", attempt: effect.attempt },
-        { pending: false, firstModel: firstModel() },
-      )
-
-    if (!refreshed)
+    if (integrationID === CONSOLE_INTEGRATION && !refreshed)
       return result({
         type: "refresh.failed",
         attempt: effect.attempt,
         error: language.t("provider.connect.console.refreshFailed"),
       })
 
-    const outcome = effect.method.type === "key" ? "loaded" : await settler.settle()
-
-    // Back or closing the dialog already moved on and stopped the wait.
-    if (outcome === "cancelled") return
     result(
       { type: "refresh.succeeded", attempt: effect.attempt },
-      { pending: outcome === "timed-out", firstModel: firstModel() },
+      { hasModels: hasModels(), signInModel: signInModel(integrationID) },
     )
   }
 
@@ -583,8 +586,18 @@ export function createProviderDialogController(options: {
 
   const initial = untrack(options.selected)
 
+  // A provider that isn't connected yet opens at its group, as picking it from the provider list does.
   if (initial)
-    dispatch({ type: "provider.selected", provider: initial, fromPicker: false, accounts: accountsOf(initial) })
+    dispatch(
+      accountsOf(initial).count === 0 && grouped(initial)
+        ? { type: "group.selected", provider: initial }
+        : {
+            type: "provider.selected",
+            provider: initial,
+            fromPicker: !!options.accounts,
+            accounts: accountsOf(initial),
+          },
+    )
 
   createEffect(
     on(
@@ -608,12 +621,9 @@ export function createProviderDialogController(options: {
   })
 
   createEffect(
-    on(
-      [claudePhase, () => !!claudeProblem(), () => connectionGroups().length > 0],
-      ([phase, hasProblem, hasModels]) => {
-        if (phase) dispatch({ type: "claude.status.changed", hasProblem, hasModels })
-      },
-    ),
+    on([claudePhase, () => !!claudeProblem(), hasModels], ([phase, hasProblem, hasModels]) => {
+      if (phase) dispatch({ type: "claude.status.changed", hasProblem, hasModels })
+    }),
   )
 
   onCleanup(() => dispatch({ type: "disposed" }))
@@ -622,9 +632,9 @@ export function createProviderDialogController(options: {
     view,
     dispatch,
     providerName,
+    groupName,
     connectionModels,
     connectionGroups,
-    managedProviders,
     claudeProblem,
     // Sorted by name so rows stay put when the server moves the active account first.
     accounts: () => {
@@ -633,7 +643,11 @@ export function createProviderDialogController(options: {
       return id ? serverAccounts(id).toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)) : []
     },
     select: (id: string) =>
-      dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) }),
+      dispatch(
+        view().group !== id && grouped(id)
+          ? { type: "group.selected", provider: id }
+          : { type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) },
+      ),
     input: (event: ProviderConnectEvent) => dispatch({ type: "connect.input", event }),
     rename: accountActions.rename,
     navigate: (target: ProviderBackTarget) => dispatch({ type: "navigate", target }),

@@ -1,0 +1,471 @@
+//! Experimental structured text extraction request/response schema and execution.
+//!
+//! Port of `packages/ai/src/experimental/extraction.ts`. Guarded behind the `experimental` feature.
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::api::{ApiImpl, ApiKind};
+use crate::client::RunOptions;
+use crate::error::{AiError, AiErrorReason, Result};
+use crate::media::read_executed_body;
+use crate::protocols::shared::join_url;
+use crate::provider::Model;
+use crate::schema::events::Usage;
+use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::secret::Secret;
+use crate::transport::{HttpRequest, RequestExecutor};
+
+/// `[start, end)` character offsets into `ExtractionRequest::input`.
+pub type Span = [i64; 2];
+
+/// An ISO date string for date estimates/forecasts, or a numeric value otherwise.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NumberOrDate {
+    /// Number variant.
+    Number(f64),
+    /// Date variant.
+    Date(String),
+}
+
+/// One item in an extracted list value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ExtractionListItem {
+    /// String variant.
+    String(String),
+    /// Number variant.
+    Number(f64),
+}
+
+/// Extracted scalar value (`text`, `number`, `date`, `time`, `datetime`, or `duration`).
+///
+/// `value` is `None` (`null`) when the input does not determine it; `guess` is the most likely
+/// value either way. Decodes wire `p_null` into `null_probability`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionValueAnswer<T> {
+    /// Extracted or configured value.
+    pub value: Option<T>,
+    /// Best-effort guess even when null probability exceeds the threshold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guess: Option<T>,
+    #[serde(
+        rename = "nullProbability",
+        alias = "p_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Estimated probability that the field is absent from the input.
+    pub null_probability: Option<f64>,
+    /// Model confidence score, when reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    /// Character offset span `[start, end]` into the input text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub span: Option<Span>,
+}
+
+/// Extracted list answer (`list` field type).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionListAnswer {
+    /// Extracted or configured value.
+    pub value: Option<Vec<ExtractionListItem>>,
+    /// Spans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spans: Option<Vec<Span>>,
+    /// Model confidence score, when reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+}
+
+/// Extracted probabilistic estimate (`estimate` field type).
+///
+/// `value` is the most likely point; `p10`..`p90` is the 80% interval.
+/// Decodes wire `p_below`/`p_above` into `below_probability`/`above_probability`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionEstimateAnswer {
+    /// Extracted or configured value.
+    pub value: NumberOrDate,
+    /// Mean.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mean: Option<NumberOrDate>,
+    /// Median (p50) estimate or forecast.
+    pub median: NumberOrDate,
+    /// 10th-percentile lower bound.
+    pub p10: NumberOrDate,
+    /// 90th-percentile upper bound.
+    pub p90: NumberOrDate,
+    #[serde(
+        rename = "belowProbability",
+        alias = "p_below",
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Below probability.
+    pub below_probability: Option<f64>,
+    #[serde(
+        rename = "aboveProbability",
+        alias = "p_above",
+        skip_serializing_if = "Option::is_none"
+    )]
+    /// Above probability.
+    pub above_probability: Option<f64>,
+    /// Quantiles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quantiles: Option<Vec<NumberOrDate>>,
+}
+
+/// Extracted multi-step forecast (`forecast` field type).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionForecastAnswer {
+    /// Extracted or configured value.
+    pub value: Vec<NumberOrDate>,
+    /// Completed step responses in execution order.
+    pub steps: Vec<ExtractionEstimateAnswer>,
+}
+
+/// Typed extraction answer decoded according to the requested field's `type`.
+///
+/// Answers for unknown/future field types pass through unchanged as [`ExtractionAnswer::Custom`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum ExtractionAnswer {
+    /// Text variant.
+    Text(ExtractionValueAnswer<String>),
+    /// Number variant.
+    Number(ExtractionValueAnswer<f64>),
+    /// List variant.
+    List(ExtractionListAnswer),
+    /// Estimate variant.
+    Estimate(ExtractionEstimateAnswer),
+    /// Forecast variant.
+    Forecast(ExtractionForecastAnswer),
+    /// Custom variant.
+    Custom(Map<String, Value>),
+}
+
+impl ExtractionAnswer {
+    /// Return as text.
+    pub fn as_text(&self) -> Option<&ExtractionValueAnswer<String>> {
+        match self {
+            Self::Text(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Return as number.
+    pub fn as_number(&self) -> Option<&ExtractionValueAnswer<f64>> {
+        match self {
+            Self::Number(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Return as list.
+    pub fn as_list(&self) -> Option<&ExtractionListAnswer> {
+        match self {
+            Self::List(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Return as estimate.
+    pub fn as_estimate(&self) -> Option<&ExtractionEstimateAnswer> {
+        match self {
+            Self::Estimate(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Return as forecast.
+    pub fn as_forecast(&self) -> Option<&ExtractionForecastAnswer> {
+        match self {
+            Self::Forecast(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// Return as custom.
+    pub fn as_custom(&self) -> Option<&Map<String, Value>> {
+        match self {
+            Self::Custom(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+/// Specification of one field to extract. Extra properties (`unit`, `decimals`, `items`, `min`,
+/// `max`, `step`, `horizon`, `interval`, ...) pass through unchanged to the host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionField {
+    /// Field type.
+    #[serde(rename = "type")]
+    pub field_type: String,
+    /// Guidance or style instructions for the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// Probability of null above which `value` becomes `null` (host default is 0.5).
+    #[serde(rename = "nullThreshold", skip_serializing_if = "Option::is_none")]
+    pub null_threshold: Option<f64>,
+    /// Extra.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl ExtractionField {
+    /// Create a new `ExtractionField`.
+    pub fn new(field_type: impl Into<String>) -> Self {
+        Self {
+            field_type: field_type.into(),
+            instructions: None,
+            null_threshold: None,
+            extra: Map::new(),
+        }
+    }
+
+    /// Text.
+    pub fn text() -> Self {
+        Self::new("text")
+    }
+
+    /// Number.
+    pub fn number() -> Self {
+        Self::new("number")
+    }
+
+    /// Date.
+    pub fn date() -> Self {
+        Self::new("date")
+    }
+
+    /// Time.
+    pub fn time() -> Self {
+        Self::new("time")
+    }
+
+    /// Datetime.
+    pub fn datetime() -> Self {
+        Self::new("datetime")
+    }
+
+    /// Duration.
+    pub fn duration() -> Self {
+        Self::new("duration")
+    }
+
+    /// List.
+    pub fn list(items: impl Into<String>) -> Self {
+        Self::new("list").extra("items", Value::String(items.into()))
+    }
+
+    /// Estimate.
+    pub fn estimate() -> Self {
+        Self::new("estimate")
+    }
+
+    /// Set forecast.
+    pub fn forecast() -> Self {
+        Self::new("forecast")
+    }
+
+    /// Set instructions.
+    pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
+        self.instructions = Some(instructions.into());
+        self
+    }
+
+    /// Set null threshold.
+    pub fn null_threshold(mut self, threshold: f64) -> Self {
+        self.null_threshold = Some(threshold);
+        self
+    }
+
+    /// Set extra.
+    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.extra.insert(key.into(), value.into());
+        self
+    }
+}
+
+/// Canonical plain-data extraction request.
+#[derive(Debug, Clone)]
+pub struct ExtractionRequest {
+    /// Target model selected from a configured provider.
+    pub model: Model,
+    /// Source text to extract fields from; text answers carry character spans into it.
+    pub input: String,
+    /// Structured fields to extract.
+    pub fields: BTreeMap<String, ExtractionField>,
+    /// Optional ISO date anchoring dates written without a year.
+    pub reference_date: Option<String>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
+    pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
+    pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
+}
+
+impl ExtractionRequest {
+    /// Create a new `ExtractionRequest`.
+    pub fn new(
+        model: Model,
+        input: impl Into<String>,
+        fields: impl IntoIterator<Item = (impl Into<String>, ExtractionField)>,
+    ) -> Self {
+        Self {
+            model,
+            input: input.into(),
+            fields: fields.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+            reference_date: None,
+            http: HttpOptions::default(),
+            api_key: None,
+            native: NativeOptions::new(),
+        }
+    }
+
+    /// Set reference date.
+    pub fn reference_date(mut self, date: impl Into<String>) -> Self {
+        self.reference_date = Some(date.into());
+        self
+    }
+
+    /// Set HTTP.
+    pub fn http(mut self, http: HttpOptions) -> Self {
+        self.http = self.http.merge(&http);
+        self
+    }
+
+    /// Set API key.
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+}
+
+/// Extraction response mapping each requested field name to its decoded answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionResponse {
+    /// Answers returned in question/field order.
+    pub answers: BTreeMap<String, ExtractionAnswer>,
+    /// Token, modality, or billing usage reported by the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeMetadata>,
+}
+
+/// Validate and execute an [`ExtractionRequest`].
+pub(crate) async fn execute_extraction(
+    executor: &RequestExecutor,
+    request: ExtractionRequest,
+    options: RunOptions,
+) -> Result<ExtractionResponse> {
+    if request.model.kind() != ApiKind::Extraction {
+        return Err(AiError::invalid_request(format!(
+            "Expected an extraction model, got `{:?}` model `{}`",
+            request.model.kind(),
+            request.model.id()
+        )));
+    }
+    if request.fields.is_empty() {
+        return Err(AiError::invalid_request(
+            "Extraction fields must not be empty",
+        ));
+    }
+
+    let protocol = match &request.model.api().implementation {
+        ApiImpl::Extraction(protocol) => protocol.clone(),
+        _ => {
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "extraction.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
+                    "Model `{}` uses `{:?}` API `{}`, not an extraction API",
+                    request.model.id(),
+                    request.model.kind(),
+                    request.model.api().name()
+                ),
+            ));
+        }
+    };
+
+    let base_url = request.model.base_url().ok_or_else(|| {
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
+                "Provider `{}` needs a base_url for API `{}`",
+                request.model.provider(),
+                request.model.api().name()
+            ),
+        )
+    })?;
+
+    let default_path = protocol.path(request.model.id());
+    let path = request.model.resolve_path(&default_path);
+    let mut query = request.model.query().clone();
+    let merged_http = request.model.http().merge(&request.http);
+    query.extend(
+        merged_http
+            .query
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let url = join_url(base_url, &path, &query)?;
+
+    let mut resolved = request.clone();
+    if !request.model.native_defaults().is_empty() {
+        let mut effective = request.model.native_defaults().clone();
+        deep_merge_json(&mut effective, request.native.clone());
+        resolved.native = effective;
+    }
+    resolved.http = merged_http.clone();
+
+    let body = protocol.encode_request(&resolved)?;
+    let bytes = serde_json::to_vec(&body).map_err(|err| {
+        AiError::invalid_request(format!(
+            "Failed to serialize extraction request body: {err}"
+        ))
+    })?;
+
+    let mut http_request = HttpRequest::new("POST", url);
+    http_request.set_header("content-type", "application/json");
+    for (k, v) in protocol.fixed_headers() {
+        http_request.set_header(*k, *v);
+    }
+    for (k, v) in request.model.headers() {
+        http_request.set_header(k.clone(), v.clone());
+    }
+    for (auth_header, auth_value) in request
+        .model
+        .auth()
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
+    {
+        http_request.set_header(auth_header, auth_value);
+    }
+    for (k, v) in &merged_http.headers {
+        http_request.set_header(k.clone(), v.clone());
+    }
+    http_request.body = Some(Bytes::from(bytes));
+    request
+        .model
+        .auth()
+        .apply_custom(&mut http_request, request.api_key.as_ref())?;
+
+    let timeouts = merged_http.timeout.unwrap_or_default();
+    let executed = executor
+        .execute(http_request, timeouts, &options.middlewares)
+        .await?;
+    let body_bytes = read_executed_body(executed.body).await?;
+    let body_text = String::from_utf8_lossy(&body_bytes);
+    protocol.decode_response(&resolved, &body_text)
+}

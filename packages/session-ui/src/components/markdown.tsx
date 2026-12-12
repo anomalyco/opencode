@@ -68,7 +68,10 @@ import {
   type ReadMarkdownImage,
   type MarkdownLocalFileExists,
 } from "../context/markdown"
-import { createMarkdownImages } from "./markdown-image"
+import { createMarkdownImages, mediaMentionPath } from "./markdown-image"
+import { mediaExperiment } from "../media/experiment"
+import { useTurnShownMedia } from "../media/turn-shown"
+import { mediaLabels } from "../media/labels"
 import { createImagePreview } from "./image-preview"
 import { createDiagramPreview } from "./diagram-preview"
 import { setupFragmentLinks } from "./markdown-fragment-links"
@@ -292,8 +295,19 @@ function codeOverflow() {
   return overflowObserver
 }
 
+function isCodeWrapped(wrapper: HTMLElement) {
+  if (wrapper.dataset.wrap === "true") return true
+
+  if (wrapper.dataset.wrap === "false") return false
+
+  return !!wrapper.closest('[data-component="markdown"][data-code-wrap]')
+}
+
 function measureCodeOverflow(wrappers: HTMLElement[]) {
-  wrappers.forEach((wrapper) => wrapper.toggleAttribute("data-code-measure", true))
+  // Unwrapped blocks already lay out at their unwrapped width, so reading them directly in the observer
+  // avoids forcing a style recalculation and layout.
+  const wrapped = wrappers.filter(isCodeWrapped)
+  wrapped.forEach((wrapper) => wrapper.toggleAttribute("data-code-measure", true))
 
   const overflow = wrappers.map((wrapper) => {
     const pre = wrapper.querySelector(":scope > pre")
@@ -301,9 +315,10 @@ function measureCodeOverflow(wrappers: HTMLElement[]) {
     return !!pre && pre.scrollWidth > pre.clientWidth
   })
 
+  wrapped.forEach((wrapper) => wrapper.removeAttribute("data-code-measure"))
   wrappers.forEach((wrapper, index) => {
-    wrapper.removeAttribute("data-code-measure")
-    wrapper.toggleAttribute("data-code-overflow", overflow[index])
+    if (wrapper.hasAttribute("data-code-overflow") !== overflow[index])
+      wrapper.toggleAttribute("data-code-overflow", overflow[index])
   })
 }
 
@@ -693,10 +708,16 @@ function markInlineCode(
 
   for (const code of source.querySelectorAll<HTMLElement>(":not(pre) > code")) {
     delete code.dataset.inlineCodeKind
+    delete code.dataset.localMedia
     const text = (code.textContent ?? "").trim()
     const kind = inlineCodeKind(text)
 
     if (kind === "url") code.dataset.inlineCodeKind = kind
+
+    // The host looks for the file itself, so media shows whether or not the path as written passes the link check.
+    const media = live || code.closest("a") ? undefined : mediaMentionPath(text, kind)
+
+    if (media) code.dataset.localMedia = media
 
     // Code inside a link already goes where the link does.
     if (kind !== "path" || live || !localFileExists || code.closest("a")) continue
@@ -879,11 +900,22 @@ export function Markdown(
     cacheKey?: string
     streaming?: boolean
     deferUntilReady?: boolean
+    /** Show the media the text names in inline code, as the media experiment places it. Only a reply does. */
+    media?: boolean
     class?: string
     classList?: Record<string, boolean>
   },
 ) {
-  const [local, others] = splitProps(props, ["text", "cacheKey", "streaming", "deferUntilReady", "class", "classList"])
+  const [local, others] = splitProps(props, [
+    "text",
+    "cacheKey",
+    "streaming",
+    "deferUntilReady",
+    "media",
+    "class",
+    "classList",
+  ])
+
   const i18n = useI18n()
   const markdown = useMarkdown()
   const previewImages = createImagePreview()
@@ -1149,6 +1181,7 @@ export function Markdown(
   let fragmentLinkCleanup: (() => void) | undefined
   let readImage: ReadMarkdownImage | undefined
   let images: ReturnType<typeof createMarkdownImages> | undefined
+  const shownMedia = useTurnShownMedia()
 
   createEffect(() => {
     const container = root()
@@ -1163,8 +1196,21 @@ export function Markdown(
     if (readImage !== markdown?.readImage) {
       images?.dispose()
       readImage = markdown?.readImage
-      images = readImage ? createMarkdownImages(readImage) : undefined
+      images = readImage ? createMarkdownImages(readImage, previewImages) : undefined
     }
+
+    // The media experiment decides whether, and where, the files a reply names show. A turn's gallery is not here.
+    images?.configure({
+      placement:
+        !local.media || !mediaExperiment.enabled ? "none" : mediaExperiment.placement === "line" ? "line" : "end",
+      limit: mediaExperiment.limit,
+      gap: mediaExperiment.gap,
+      loneHeight: mediaExperiment.loneHeight,
+      skip: shownMedia?.tools(),
+      scope: local.cacheKey,
+      locale: i18n.locale(),
+      labels: mediaLabels(i18n),
+    })
 
     const codeBlocks = markdown?.codeBlocks
     const match = codeBlocks?.current()
@@ -1402,7 +1448,7 @@ function updateBlock(
   appLinks: boolean | undefined,
   localFileExists?: MarkdownLocalFileExists,
 ) {
-    const current = container.children[index]
+  const current = container.children[index]
 
   if (block.mode === "code") {
     updateCodeBlock(container, current, block, labels, wrapDefault, plugins)

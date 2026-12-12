@@ -204,12 +204,6 @@
   white-space: nowrap;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .mcp-status-dot[data-status="pending"] {
-    animation: none;
-  }
-}
-
 .mcp-error-heading {
   display: grid;
   min-width: 0;

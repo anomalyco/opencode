@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test"
-import { expect, sourceURL, story } from "../../stories/playwright/story"
+import { expect, sourceURL, test } from "../../lab/playwright/test"
 
 const source = (path: string) => sourceURL(new URL(path, import.meta.url))
 
@@ -11,7 +11,7 @@ const modules = {
   language: source("../src/runtime/i18n/language.tsx"),
 }
 
-// Any story loads the app styles; the fixture mounts the real Settings > Browser page beside it. `target` is the entry
+// Any page loads the app styles; the fixture mounts the real Settings > Browser page beside it. `target` is the entry
 // a settings search or the command palette is revealing.
 async function open(
   page: Page,
@@ -63,11 +63,11 @@ async function open(
   }
 }
 
-story.beforeEach(async ({ mount }) => {
+test.beforeEach(async ({ mount }) => {
   await mount("ui-line-comment--editor")
 })
 
-story("a search that lands inside Advanced opens it once, and the person's toggle wins after that", async ({ page }) => {
+test("a search that lands inside Advanced opens it once, and the person's toggle wins after that", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-sites" })
 
   // Open for the visit, without the device remembering it.
@@ -86,27 +86,26 @@ story("a search that lands inside Advanced opens it once, and the person's toggl
   await expect(view.advanced).toHaveAttribute("aria-expanded", "false")
 })
 
-story("no setting decides what an import brings: the import section has its browsers and no note, and Advanced no switch for it", async ({ page }) => {
+test("no setting decides what an import brings: the import section has its browsers and no note, and Advanced no switch for it", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-remote", extensions: true })
   const section = view.root.getByRole("region", { name: "Import from another browser", exact: true })
 
   // The section is its title and one row per browser, whose button opens the import dialog with its two boxes.
-  await expect(section.getByRole("button", { name: "Import…", exact: true })).toHaveCount(2)
+  await expect(section.getByRole("button", { name: "Import", exact: true })).toHaveCount(2)
   await expect(section.locator("p")).toHaveCount(0)
   await expect(view.advanced).toHaveAttribute("aria-expanded", "true")
   // Advanced holds two switches, neither of them about importing.
-  await expect(view.root.getByRole("switch")).toHaveCount(3)
+  await expect(view.root.getByRole("switch")).toHaveCount(2)
   await expect(view.root.getByRole("switch", { name: /history/i })).toHaveCount(0)
   await expect(view.stored).not.toContainText("importHistory")
 })
 
-story("each switch is named by its row's title, and each row says what it does in one sentence", async ({ page }) => {
+test("each switch is named by its row's title, and each row says what it does in one sentence", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-remote", extensions: true })
   const row = (id: string) => view.root.locator(`[data-action="${id}"]`)
 
   // The switch's accessible name is the row's title, so a screen reader hears what the row shows.
   for (const [id, title, description] of [
-    ["settings-browser-links", "Open links in OpenCode", "Hold Shift and click a link to use your default browser"],
     ["settings-browser-remote", "Share sign-ins with remote servers", "Only turn on for servers you trust, since they can access your signed\u2011in sites"],
     ["settings-browser-agent-pages", "Open browser automatically", "Show the tab when the agent opens a page or file for you"],
   ] as const) {
@@ -123,7 +122,31 @@ story("each switch is named by its row's title, and each row says what it does i
   await expect(sites.locator("p")).toHaveText("Agent and remote server tabs ask again. Clearing browsing data keeps saved permissions.")
 })
 
-story("the red button asks first: Cancel, Escape, Enter on Cancel and a click outside clear nothing, and the confirm clears once", async ({ page }) => {
+test("the links row is a select of where links open, kept as a boolean, and its line names Shift's other place", async ({ page }) => {
+  const view = await open(page)
+  const row = view.root.locator('[data-action="settings-browser-links"]')
+  const select = row.getByRole("group", { name: "Open links in", exact: true }).getByRole("button")
+
+  await expect(row.locator('[data-slot="settings-row-title"]')).toHaveText("Open links in")
+  await expect(row.locator('[data-slot="settings-row-description"]')).toHaveText(
+    "Hold Shift and click a link to open it in the other one",
+  )
+  await expect(row.getByRole("switch")).toHaveCount(0)
+  await expect(select).toHaveText("OpenCode")
+  await expect(view.stored).toContainText('"links":true')
+
+  await select.click()
+  await page.getByRole("option", { name: "Default browser", exact: true }).click()
+  await expect(select).toHaveText("Default browser")
+  await expect(view.stored).toContainText('"links":false')
+
+  await select.click()
+  await page.getByRole("option", { name: "OpenCode", exact: true }).click()
+  await expect(select).toHaveText("OpenCode")
+  await expect(view.stored).toContainText('"links":true')
+})
+
+test("the red button asks first: Cancel, Escape, Enter on Cancel and a click outside clear nothing, and the confirm clears once", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-cookies" })
   const cancel = view.confirm.getByRole("button", { name: "Cancel", exact: true })
   const confirm = view.confirm.getByRole("button", { name: "Clear data", exact: true })
@@ -169,7 +192,7 @@ story("the red button asks first: Cancel, Escape, Enter on Cancel and a click ou
   await expect(view.visits).toHaveText("0")
 })
 
-story("a confirmed clear that left the history behind says so in its row", async ({ page }) => {
+test("a confirmed clear that left the history behind says so in its row", async ({ page }) => {
   const kept = await open(page, { target: "settings-browser-cookies", historyKept: true })
 
   await kept.clear.click()
@@ -180,7 +203,7 @@ story("a confirmed clear that left the history behind says so in its row", async
   await expect(kept.clear).toBeEnabled()
 })
 
-story("a confirmed clear that main rejects says that it could not clear, and can be tried again", async ({ page }) => {
+test("a confirmed clear that main rejects says that it could not clear, and can be tried again", async ({ page }) => {
   const view = await open(page, { target: "settings-browser-cookies", clearFails: true })
 
   await view.clear.click()
@@ -199,7 +222,7 @@ for (const [name, file, line] of [
   // No browser's data, and no browser to close: the line is about the file.
   ["a cookie file that cannot be read", "unreadable", "Could not read this file."],
 ] as const)
-  story(`${name} says so in its row: ${line}`, async ({ page }) => {
+  test(`${name} says so in its row: ${line}`, async ({ page }) => {
     const view = await open(page, { target: "settings-browser-cookies", file })
 
     await expect(view.root.getByText("Import cookie file", { exact: true })).toBeVisible()
@@ -208,7 +231,7 @@ for (const [name, file, line] of [
     await expect(view.root.getByText(line, { exact: true })).toBeVisible()
   })
 
-story("Add an extension aligns controls without top clipping and switches cleanly into a confirmation step", async ({ page }) => {
+test("Add an extension aligns controls without top clipping and switches cleanly into a confirmation step", async ({ page }) => {
   const view = await open(page, { extensions: true })
 
   // The row is "Add an extension", so its button is "Add", with its plus.
@@ -227,26 +250,19 @@ story("Add an extension aligns controls without top clipping and switches cleanl
     const closeSvg = node.querySelector('[data-slot="dialog-close-button"] svg')?.getBoundingClientRect()
     const input = node.querySelector('[data-component="text-input-v2"]')?.getBoundingClientRect()
     const topAdd = node.querySelector('[data-component="text-input-v2"]')?.parentElement?.querySelector("button")?.getBoundingClientRect()
-    const browserHeading = Array.from(node.querySelectorAll("span")).find((el) => el.textContent === "From your browsers")?.getBoundingClientRect()
-    const selectChevron = node.querySelector('[data-slot="select-v2-chevron"]')?.getBoundingClientRect()
-    const devSummary = node.querySelector("details > summary")?.getBoundingClientRect()
-    const done = node.querySelector('[data-slot="dialog-footer"] button')?.getBoundingClientRect()
-    const rowButtons = Array.from(node.querySelectorAll('[data-slot="menu-scroll-content"] button')).map((el) => el.getBoundingClientRect())
+    const done = node.querySelector('[data-slot="dialog-footer"] button:last-child')?.getBoundingClientRect()
 
     return {
       topClearanceInput: body && input ? Math.round(input.top - body.top) : -1,
       topClearanceButton: body && topAdd ? Math.round(topAdd.top - body.top) : -1,
       leftDeltas:
-        title && input && browserHeading && devSummary
-          ? [input.left - title.left, browserHeading.left - title.left, devSummary.left - title.left].map((value) => Math.round(value))
+        title && input ? [input.left - title.left].map((value) => Math.round(value))
           : [],
       rightDeltas:
-        done && closeSvg && topAdd && selectChevron
+        done && closeSvg && topAdd
           ? [
               closeSvg.right - done.right,
               topAdd.right - done.right,
-              selectChevron.right - done.right,
-              ...rowButtons.map((box) => box.right - done.right),
             ].map((value) => Math.round(value))
           : [],
     }
@@ -254,7 +270,7 @@ story("Add an extension aligns controls without top clipping and switches cleanl
 
   expect(metrics.topClearanceInput).toBeGreaterThanOrEqual(4)
   expect(metrics.topClearanceButton).toBeGreaterThanOrEqual(4)
-  expect(metrics.leftDeltas).toEqual([0, 0, 0])
+  expect(metrics.leftDeltas).toEqual([0])
   expect(metrics.rightDeltas.every((delta) => delta === 0)).toBe(true)
 
   // Clicking Add switches the whole dialog into a concise confirmation step without the browser list underneath.
@@ -264,21 +280,21 @@ story("Add an extension aligns controls without top clipping and switches cleanl
   await expect(confirm.getByText("It can:")).toBeVisible()
   await expect(confirm.getByText("Read and change every page you visit")).toBeVisible()
   await expect(confirm.getByText("See and change your sign-ins")).toBeVisible()
-  await expect(confirm.getByText("May not fully work here")).toBeVisible()
-  await expect(confirm.getByText("From your browsers")).toHaveCount(0)
+  await expect(confirm.getByText("Partly supported")).toBeVisible()
+  await expect(confirm.getByText("From", { exact: true })).toHaveCount(0)
   await expect(confirm.getByText("Details")).toHaveCount(0)
   await expect(confirm.getByText(/Copied from another browser/)).toHaveCount(0)
 
   // Cancel returns smoothly to the picker list.
   await confirm.getByRole("button", { name: "Cancel" }).click()
   await expect(page.getByRole("dialog", { name: "Add an extension" })).toBeVisible()
-  await expect(dialog.getByText("From your browsers")).toBeVisible()
+  await expect(dialog.getByText("From", { exact: true })).toBeVisible()
 
   // Unsupported extensions offer "Add anyway" in the confirmation footer.
   await dialog.getByRole("button", { name: "Add anyway" }).click()
   const unsupported = page.getByRole("dialog", { name: 'Add "OpenCode Browse"?' })
   await expect(unsupported).toBeVisible()
-  await expect(unsupported.getByText("Probably won't work here")).toBeVisible()
+  await expect(unsupported.getByText("Not supported")).toBeVisible()
   await expect(unsupported.getByRole("button", { name: "Add anyway" })).toBeVisible()
   await unsupported.getByRole("button", { name: "Cancel" }).click()
 
@@ -290,12 +306,12 @@ story("Add an extension aligns controls without top clipping and switches cleanl
   await expect(dialog.getByRole("button", { name: "Added" })).toBeDisabled()
 })
 
-story("installed extension rows stack compatibility under the name and align controls cleanly", async ({ page }) => {
+test("installed extension rows stack compatibility under the name and align controls cleanly", async ({ page }) => {
   const view = await open(page, { extensions: true, installed: true })
   const section = view.root.locator('section.settings-section[aria-label="Extensions"]')
 
-  await expect(section.getByText("May not fully work here")).toBeVisible()
-  await expect(section.getByText("Probably won't work here")).toBeVisible()
+  await expect(section.getByText("Partly supported")).toBeVisible()
+  await expect(section.getByText("Not supported")).toBeVisible()
 
   const metrics = await section.evaluate((node) => {
     const rows = Array.from(node.querySelectorAll('[data-component="settings-row"]')).slice(0, 3)

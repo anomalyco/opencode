@@ -3,10 +3,11 @@ export * as AutomationTools from "./automation.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { optional } from "@opencode/schema/schema"
-import { DateTime, Effect, Option, Schema } from "effect"
+import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { Automation } from "../../automation.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
+import { Environment } from "../../environment/index.js"
 import { Permission } from "../../permission.js"
 import PROMPT_AUTOMATION from "../../plugin/command/automation.txt"
 import { Session } from "../../session.js"
@@ -18,13 +19,14 @@ export const View = Schema.Struct({
   name: Schema.String,
   trigger: Automation.Trigger,
   tz: Schema.String,
-  action: Automation.Action,
   status: Automation.Status,
   nextDueAt: Schema.String.pipe(optional),
   expires: Schema.String.pipe(optional),
+  timeout: Schema.String.pipe(optional),
   runCount: Schema.Number,
   lastRunAt: Schema.String.pipe(optional),
   lastOutcome: Automation.Outcome.pipe(optional),
+  action: Automation.Action,
   lastOutput: Schema.String.pipe(optional),
   state: Schema.Json.pipe(optional),
 })
@@ -39,11 +41,18 @@ export const IDInput = Schema.Struct({
   id: Automation.ID.annotate({ description: "Automation id from automation.list." }),
 })
 
+const UpdateInput = Schema.Struct({ ...IDInput.fields, ...Automation.Update.fields })
+
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
 
 export const Plugin = {
   id: "opencode.tool.automation",
   effect: Effect.fn("AutomationTools.Plugin")(function* (ctx: Context) {
+    const environment = yield* Environment.Service
+    // Automations target the server Location (not a workspace sandbox), so none of their tools or
+    // the command that creates them belong in a confined workspace environment. Bare server
+    // Locations (id === localID, local === false) keep prompt automations.
+    if (environment.id !== Environment.localID) return
     const config = yield* Config.Service
     const automations = yield* Automation.Service
     const sessions = yield* Session.Service
@@ -52,6 +61,7 @@ export const Plugin = {
       config,
       ctx.event,
       Effect.andThen(ctx.tool.reload(), ctx.command.reload()),
+      (entries) => Config.latest(entries, "automations") ?? true,
     )
     const enabled = () => Config.latest(loaded.entries, "automations") ?? true
 
@@ -70,9 +80,7 @@ export const Plugin = {
     const owned = (id: Automation.ID, sessionID: SessionSchema.ID) =>
       Effect.gen(function* () {
         const session = yield* caller(sessionID)
-        const info = yield* automations.get(id)
-        if (info.projectID !== session.projectID) return yield* new Automation.NotFoundError({ automationID: id })
-        return info
+        return yield* automations.get(id, { projectID: session.projectID })
       })
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
@@ -97,11 +105,24 @@ export const Plugin = {
               .pipe(Effect.map(changed("Created")), Effect.mapError(failure)),
         })
         editor.add({
+          name: "update",
+          description: "Update an automation in place; omitted fields stay unchanged.",
+          input: UpdateInput,
+          output: View,
+          options: { namespace: "automation", codemode: true },
+          execute: ({ id, ...changes }, context) =>
+            owned(id, context.sessionID).pipe(
+              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+              Effect.map(changed("Updated")),
+              Effect.mapError(failure),
+            ),
+        })
+        editor.add({
           name: "list",
           description: "List this project's automations with their status and next run, and the current time.",
           input: Schema.Struct({}),
           output: ListOutput,
-          options: { namespace: "automation", codemode: true },
+          options: { namespace: "automation", codemode: { idempotent: true } },
           execute: (_, context) =>
             Effect.gen(function* () {
               const session = yield* caller(context.sessionID)
@@ -160,7 +181,7 @@ export const Plugin = {
       if (!enabled()) return
       editor.add({
         name: "automation",
-        description: "create an automation, or list, pause, resume and delete this project's automations",
+        description: "create an automation, or list, update, pause, resume and delete this project's automations",
         execute: (input) =>
           ctx.session
             .prompt({
@@ -185,37 +206,58 @@ function changed(verb: string) {
 
 /** One line per automation, for models that read tool content rather than output (Code Mode off). */
 function summary(view: View) {
-  const trigger =
-    view.trigger.type === "at"
-      ? `at ${view.trigger.at}`
-      : view.trigger.type === "every"
-        ? `every ${view.trigger.every}`
-        : view.trigger.type === "cron"
-          ? `cron "${view.trigger.cron}"`
-          : `on ${view.trigger.server} ${view.trigger.event}`
-  const action =
-    view.action.type === "prompt"
-      ? `prompt ${view.action.to.session ?? `subagent ${view.action.to.subagent}`}: ${JSON.stringify(clip(view.action.prompt))}`
-      : view.action.type === "shell"
-        ? `shell: ${JSON.stringify(clip(view.action.command))}`
-        : `code: ${JSON.stringify(
-            clip(
-              view.action.code
-                .split("\n")
-                .find((line) => line.trim() !== "")
-                ?.trim() ?? "",
-            ),
-          )}`
+  const trigger = triggerSummary(view.trigger)
+  const action = actionSummary(view.action)
   return [
     `${view.id} "${view.name}": ${trigger} (${view.tz})`,
     view.status,
     view.nextDueAt && `next ${view.nextDueAt}`,
     view.expires && `expires ${view.expires}`,
+    view.timeout && `timeout ${view.timeout}`,
     action,
     view.lastOutput && `output: ${JSON.stringify(clip(view.lastOutput))}`,
   ]
     .filter(Boolean)
     .join(", ")
+}
+
+function triggerSummary(trigger: Automation.Trigger) {
+  switch (trigger.type) {
+    case "at":
+      return `at ${trigger.at}`
+    case "every":
+      return `every ${trigger.every}`
+    case "cron":
+      return `cron "${trigger.cron}"`
+    case "event":
+      return `on ${trigger.server} ${trigger.event}`
+    default:
+      return absurd<string>(trigger)
+  }
+}
+
+function actionSummary(action: Automation.Action) {
+  switch (action.type) {
+    case "prompt": {
+      const target =
+        action.to.session ??
+        `subagent ${action.to.subagent}${action.to.model === undefined ? "" : ` on ${action.to.model}`}`
+      return `prompt ${target}: ${JSON.stringify(clip(action.prompt))}`
+    }
+    case "shell":
+      return `shell: ${JSON.stringify(clip(action.command))}`
+    case "code":
+      return `code: ${JSON.stringify(
+        clip(
+          action.code
+            .split("\n")
+            .find((line) => line.trim() !== "")
+            ?.trim() ?? "",
+        ),
+      )}`
+    default:
+      return absurd<string>(action)
+  }
 }
 
 function clip(text: string) {
@@ -239,6 +281,7 @@ function toView(info: Automation.Info): View {
     status: info.status,
     nextDueAt: local(info.nextDueAt),
     expires: local(info.expires),
+    timeout: info.timeout,
     runCount: info.runCount,
     lastRunAt: local(info.lastRunAt),
     lastOutcome: info.lastOutcome,

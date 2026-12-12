@@ -6,7 +6,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { Document, Entry } from "@opencode/schema/config"
 import { Identifier } from "@opencode/schema/identifier"
 import { Global } from "@opencode/util/global"
-import { Duration, Effect, Schema, Scope, Stream } from "effect"
+import { Duration, Effect, Result, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
 import { Config } from "../../config.js"
@@ -14,27 +14,44 @@ import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Generate } from "../../generate.js"
-import { ImageNotice } from "../../image/notice.js"
 import { Job } from "../../job.js"
 import { Mime } from "../../mime.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
+import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
+import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
 
-export const name = "experimental_image_generate"
+export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
 const DOWNLOAD_TIMEOUT = Duration.seconds(30)
 const GENERATE_TIMEOUT = Duration.minutes(30)
+
+/** The completion notice for a background image job, tagged with its job ID like `<background-result kind="shell" id=…>` notices. */
+export function notice(input: { id: string; state: string; body: string }) {
+  return BackgroundResult.render(`kind="image" id="${input.id}" state="${input.state}"`, input.body)
+}
 const INPUT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 const EXTENSIONS: Record<string, string> = {
   "image/png": ".png",
   "image/jpeg": ".jpg",
   "image/webp": ".webp",
   "image/gif": ".gif",
+  "image/svg+xml": ".svg",
+  "image/avif": ".avif",
+  "image/heic": ".heic",
+  "image/heif": ".heif",
+  "image/bmp": ".bmp",
+  "image/tiff": ".tiff",
 }
+
+const FORMAT_LIST = (() => {
+  const unique = [...new Set(Object.values(EXTENSIONS))]
+  return unique.length <= 1 ? (unique[0] ?? "") : `${unique.slice(0, -1).join(", ")} or ${unique[unique.length - 1]}`
+})()
 
 export const description = [
   "Generates a new image, or edits existing ones.",
@@ -62,15 +79,11 @@ export const Input = Schema.Struct({
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
-      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and an existing file is overwritten. Defaults to a new file in the session's temp folder.",
+      "Where to save the image, relative to the session directory or absolute. The extension is replaced with the image's real format, and existing files are overwritten. Further images from the same request go next to it with -1, -2, … before the extension. Defaults to a new file in the session's temp folder.",
   }),
 })
 
-export const Output = Schema.Struct({
-  id: Schema.String.annotate({ description: "The image job's ID, repeated in its completion notice" }),
-  path: Schema.String.annotate({ description: "Where the image is saved, without its extension" }),
-  model: Schema.String.annotate({ description: "providerID/modelID" }),
-})
+export const Output = Schema.String
 
 export const Plugin = {
   id: "opencode.tool.image-generate",
@@ -157,17 +170,17 @@ export const Plugin = {
       source: string,
       context: FileAccess.Invocation,
     ) {
-      const bytes = /^https?:\/\//i.test(source)
+      const loaded = /^https?:\/\//i.test(source)
         ? yield* Effect.gen(function* () {
             // Downloads follow the same rule as the webfetch tool, so denying web access also covers image URLs.
             yield* permission.assert({
               action: "webfetch",
               resources: [source],
-              save: ["*"],
+              save: Permission.site(source),
               metadata: { url: source },
               ...Permission.invocation(context),
             })
-            return yield* Effect.gen(function* () {
+            const bytes = yield* Effect.gen(function* () {
               const response = yield* http
                 .execute(HttpClientRequest.get(source))
                 .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk))
@@ -183,6 +196,7 @@ export const Plugin = {
               }),
               Effect.mapError(toolFailure(`Unable to download ${source}`)),
             )
+            return { bytes, name: path.basename(source) }
           })
         : yield* Effect.gen(function* () {
             const target = yield* access.authorizeRead(source, context)
@@ -196,12 +210,15 @@ export const Plugin = {
               )
             if (info.size > MAX_INPUT_BYTES)
               return yield* new ToolFailure({ message: `${source} is larger than 20 MiB.` })
-            return (yield* target.environment.files.read(target.absolute)).bytes
+            return {
+              bytes: (yield* target.environment.files.read(target.absolute)).bytes,
+              name: target.environment.path.basename(target.absolute),
+            }
           })
-      const mime = Mime.detectMedia(bytes)
+      const mime = Mime.detectMedia(loaded.bytes)
       if (!mime || !INPUT_TYPES.includes(mime))
         return yield* new ToolFailure({ message: `${source} is not a PNG, JPEG, WebP or GIF image.` })
-      return { data: Buffer.from(bytes).toString("base64"), mime, name: path.basename(source) }
+      return { data: Buffer.from(loaded.bytes).toString("base64"), mime, name: loaded.name }
     })
 
     const notifyWhenDone = Effect.fn("ImageGenerateTool.notifyWhenDone")(
@@ -212,7 +229,7 @@ export const Plugin = {
           id: input.notificationID,
           sessionID: input.sessionID,
           description: "Image generation",
-          text: ImageNotice.text({
+          text: notice({
             id: input.id,
             state: info.status,
             body:
@@ -232,7 +249,7 @@ export const Plugin = {
     // On by default. `experimental.image_generate: false` is still honored for configs from when the tool was opt-in;
     // permissions are the supported way to turn it off. Internal plugins are not re-run on config changes, so reload the
     // tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), imageGenerate)
 
     // Registered only while an image model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.
@@ -256,7 +273,7 @@ export const Plugin = {
         if (!enabled || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: false },
+          options: { codemode: true },
           description,
           input: Input,
           output: Output,
@@ -269,8 +286,14 @@ export const Plugin = {
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               // The extension the image is saved with follows its real format, whatever the requested path ends in.
               const stem = target
-                ? target.absolute.slice(0, target.absolute.length - path.extname(target.absolute).length)
+                ? target.absolute.slice(
+                    0,
+                    target.absolute.length - target.environment.path.extname(target.absolute).length,
+                  )
                 : path.join(global.tmp, "images", context.sessionID, `image_${Identifier.create(false)}`)
+              const base = target ? FileAccess.parent(target) : undefined
+              const stemProbe =
+                target && base ? yield* access.resolve({ path: `${stem}.png`, base, kind: "file" }) : undefined
               const files = target?.environment.files ?? environment.files
 
               yield* permission.assert({
@@ -280,8 +303,8 @@ export const Plugin = {
                 metadata: { ...input, model: ref },
                 ...Permission.invocation(context),
               })
-              if (target) {
-                yield* access.authorizeExternal([target], context)
+              if (target && stemProbe) {
+                yield* access.authorizeExternal([target, stemProbe], context)
                 yield* permission.assert({
                   action: "edit",
                   resources: [target.resource],
@@ -312,30 +335,82 @@ export const Plugin = {
                       orElse: () => Effect.fail(new Error("Image generation timed out after 30 minutes.")),
                     }),
                   )
-                const image = result.images[0]
-                if (!image) return yield* Effect.fail(new Error(`${ref} returned no image.`))
-                const bytes = Buffer.from(image.data, "base64")
-                const mime = Mime.detectMedia(bytes)
-                const file = stem + (EXTENSIONS[mime ?? "image/png"] ?? ".png")
-                // The edit prompt covered the requested path. Replacing a different existing file needs its own
-                // approval; a new file only has to pass the deny rules.
-                if (target && file !== target.absolute) {
-                  const actual = yield* access.resolve({ path: file, kind: "file" })
-                  const replaces = yield* files.stat(file).pipe(
-                    Effect.as(true),
-                    Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-                  )
-                  const request = {
-                    action: "edit",
-                    resources: [actual.resource],
-                    ...Permission.invocation(context),
+                if (result.images.length === 0) return yield* Effect.fail(new Error(`${ref} returned no image.`))
+                const outputs = result.images.map((image, index) => {
+                  const bytes = Buffer.from(image.data, "base64")
+                  const detected = Mime.detectMedia(bytes)
+                  const declared = image.mime ? Mime.essence(image.mime) : undefined
+                  const ext =
+                    (detected ? EXTENSIONS[detected] : undefined) ??
+                    (declared ? EXTENSIONS[declared] : undefined) ??
+                    ".png"
+                  return {
+                    bytes,
+                    file: VideoGeneration.videoPath(stem + ext, index),
                   }
-                  yield* replaces
-                    ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                    : permission.assertNotDenied(request)
+                })
+                const save = Effect.fnUntraced(function* (file: string, bytes: Uint8Array) {
+                  // The edit prompt covered the requested path. Re-check deny rules before writing once the background
+                  // call finishes, and ask before replacing a different existing file.
+                  const saved = target
+                    ? yield* Effect.gen(function* () {
+                        const changed = file !== target.absolute
+                        const actual =
+                          changed && base ? yield* access.resolve({ path: file, base, kind: "file" }) : target
+                        if (actual.externalDirectory) {
+                          yield* permission.assertNotDenied({
+                            action: "external_directory",
+                            resources: [actual.externalDirectory.resource],
+                            ...Permission.invocation(context),
+                          })
+                        }
+                        const replaces =
+                          changed &&
+                          (yield* files.stat(actual.absolute).pipe(
+                            Effect.as(true),
+                            Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
+                          ))
+                        const request = {
+                          action: "edit",
+                          resources: [actual.resource],
+                          ...Permission.invocation(context),
+                        }
+                        yield* replaces
+                          ? permission.assert({ ...request, save: [FileAccess.always(actual)] })
+                          : permission.assertNotDenied(request)
+                        return actual.absolute
+                      })
+                    : file
+                  yield* files.write(saved, bytes)
+                  return saved
+                })
+                // The first image failing fails the request; a later one stops saving and keeps what was saved.
+                const written = [yield* save(outputs[0]!.file, outputs[0]!.bytes)]
+                let failed: { file: string; reason: string } | undefined
+                for (const output of outputs.slice(1)) {
+                  const saved = yield* Effect.result(save(output.file, output.bytes))
+                  if (Result.isFailure(saved)) {
+                    const error = saved.failure
+                    // A file error keeps its reason in its cause.
+                    const cause = error instanceof Environment.Failed ? error.cause : error
+                    failed = { file: output.file, reason: cause instanceof Error ? cause.message : String(cause) }
+                    break
+                  }
+                  written.push(saved.success)
                 }
-                yield* files.write(file, bytes)
-                return `Image request finished. Saved image: ${file} (${ref}).\nUse the read tool on this path to view the image.`
+                return [
+                  failed
+                    ? `Saved ${written.length} of ${outputs.length} images: ${written.join(", ")} (${ref}); stopped at ${failed.file}: ${failed.reason}.`
+                    : written.length === 1
+                      ? `Image request finished. Saved image: ${written[0]} (${ref}).`
+                      : `Image request finished. Saved ${written.length} images: ${written.join(", ")} (${ref}).`,
+                  ...(result.warnings ?? []).map((warning) => `Note: ${warning}.`),
+                  failed
+                    ? `Use the read tool on the saved ${written.length === 1 ? "path to view the image" : "paths to view the images"}.`
+                    : written.length === 1
+                      ? "Use the read tool on this path to view the image."
+                      : "Use the read tool on these paths to view the images.",
+                ].join("\n")
               }).pipe(
                 // The job keeps this text, so a restart can still deliver the outcome.
                 Effect.mapError((error) => new Error(`Image request failed for ${stem}: ${error.message}`)),
@@ -354,9 +429,8 @@ export const Plugin = {
               })
               yield* notifyWhenDone({ sessionID: context.sessionID, id, notificationID, file: stem })
               return {
-                output: { id, path: stem, model: ref },
-                content: [
-                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (.png, .jpg, .webp or .gif); the notice gives the exact path.${resolved.note ?? ""}`,
+                output: [
+                  `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
                   "Work on other tasks, or briefly tell the user what you started and end your response.",

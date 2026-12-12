@@ -6,7 +6,7 @@ import { Agent } from "../agent.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { Permission } from "../permission.js"
-import { Plugin } from "../plugin.js"
+import { Plugin } from "../plugin/service.js"
 import type { SessionSchema } from "../session/schema.js"
 import { Shell } from "../shell.js"
 import { ShellPermissions } from "../shell/permissions.js"
@@ -24,7 +24,7 @@ export const authorize = Effect.fnUntraced(function* (
   const agents = yield* Agent.Service
   const agent = yield* agents.select(owner.agent)
   if (invocation && !matchesAuthor(owner, agent.info, invocation))
-    return yield* Effect.fail("Create the automation with the session's current agent")
+    return yield* Effect.fail("Use the session's current agent for the automation")
   const select = yield* ShellSelect.Service
   const environment = yield* Environment.Service
   const access = yield* FileAccess.Service
@@ -41,8 +41,8 @@ export const authorize = Effect.fnUntraced(function* (
     command: action.command,
     program,
     target,
-    local: true,
     once: true,
+    policy: Effect.succeed(Permission.Policy.fromRules(agent.info?.permissions ?? [], owner.permissions ?? [])),
   }).pipe(Effect.mapError((error) => error.message))
   // No save patterns: approval applies only to the command stored in this automation.
   yield* Effect.forEach(

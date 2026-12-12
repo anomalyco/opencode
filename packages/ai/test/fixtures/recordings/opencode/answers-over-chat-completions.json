@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "metadata": {
+    "model": "deepseek-v4.1-flash",
+    "tags": [
+      "prefix:opencode",
+      "provider:opencode",
+      "protocol:chat-completions"
+    ],
+    "name": "opencode/answers-over-chat-completions",
+    "recordedAt": "2026-12-04T10:21:56.676Z"
+  },
+  "interactions": [
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://opencode.ai/inference/openai/v1/chat/completions",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"deepseek-v4.1-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly one word: hello\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_completion_tokens\":1024}"
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "text/event-stream"
+        },
+        "body": "data: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\"We\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\" need answer exactly one word hello\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\". Need comply\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"reasoning_content\":\".\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":null,\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"id\":\"gw-693060067283-21d016a\",\"object\":\"chat.completion.chunk\",\"created\":1796379716,\"model\":\"deepseek-v4.1-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":37,\"completion_tokens\":14,\"total_tokens\":51,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":11},\"cost\":0.00001116,\"opencode\":{\"billing_source\":\"balance\",\"list_cost\":0.00001116,\"tokens\":{\"input\":37,\"output\":14,\"reasoning\":11,\"cache_read\":0,\"cache_write_5m\":0,\"cache_write_1h\":0}}}}\n\ndata: [DONE]\n\n"
+      }
+    }
+  ]
+}

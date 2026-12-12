@@ -1,23 +1,25 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
-import { installNavMenus } from "../src/index"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
+import { installNavMenus, logoFiles } from "../src/index"
 
 let stop: () => void
 
 beforeEach(() => {
   document.body.innerHTML = `
     <header>
-      <a href="/" data-nav-logo aria-label="OpenCode home"><svg width="20" height="25"></svg></a>
-      <span><a href="/data" data-nav-product="data" aria-haspopup="menu" aria-expanded="false">Data</a></span>
+      <a href="/" data-nav-logo aria-label="OpenCode home" aria-haspopup="menu" aria-expanded="false"><svg width="20" height="25"></svg></a>
+      <a href="/data" data-nav-name>Data</a>
     </header>
     <main><a href="#elsewhere">Elsewhere</a></main>`
   stop = installNavMenus({ link: (path) => `https://example.test${path}` })
 })
 
-afterEach(() => stop())
+afterEach(() => {
+  stop()
+  jest.useRealTimers()
+})
 
 const logo = () => document.querySelector<HTMLElement>("[data-nav-logo]")!
-const name = () => document.querySelector<HTMLElement>("[data-nav-product]")!
-const chevron = () => document.querySelector<HTMLElement>("[data-nav-product-toggle]")!
+const name = () => document.querySelector<HTMLElement>("[data-nav-name]")!
 const menus = () => [...document.querySelectorAll<HTMLElement>("[data-nav-menu]:not([data-closing])")]
 const items = (menu: HTMLElement) => [...menu.querySelectorAll<HTMLAnchorElement>('[role="menuitem"]')]
 const press = (target: HTMLElement, key: string, shiftKey = false) =>
@@ -47,18 +49,48 @@ describe("logo menu", () => {
       "https://example.test/brand",
       "https://example.test/press",
     ])
-    expect(items(menu)[0]!.getAttribute("download")).toBe("opencode-logo-transparent-light.svg")
+    expect(items(menu)[8]!.getAttribute("download")).toBe("opencode-brand-assets.zip")
+    expect(items(menu)[0]!.tagName).toBe("BUTTON")
+    expect(items(menu)[0]!.getAttribute("aria-label")).toBe("Copy logo SVG, light")
     expect(items(menu)[0]!.querySelector("svg")).not.toBeNull()
   })
 
-  test("a long press opens it, and the next tap follows the logo even when the press sent no click", async () => {
+  test("a logo item copies its SVG, says so in place and to screen readers, and keeps the menu open", async () => {
+    const copied: string[] = []
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard")
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    })
+    logo().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 9 }))
+    const menu = menus()[0]!
+    const item = items(menu)[1]!
+    const said = new Promise<void>((resolve) =>
+      new MutationObserver((_, observer) => {
+        observer.disconnect()
+        resolve()
+      }).observe(menu.querySelector("[aria-live]")!, { childList: true, characterData: true, subtree: true }),
+    )
+    item.click()
+    await said
+    expect(copied).toEqual([logoFiles[1]!.svg])
+    expect(item.querySelector('[data-slot="label"]')!.textContent).toBe("Copied")
+    expect(menu.querySelector("[aria-live]")!.textContent).toBe("Copied wordmark SVG, light")
+    expect(menus()).toHaveLength(1)
+    if (original) Object.defineProperty(navigator, "clipboard", original)
+  })
+
+  test("a long press opens it, and the next tap follows the logo even when the press sent no click", () => {
+    jest.useFakeTimers()
     const touch = () =>
       logo().dispatchEvent(
         new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 10, clientY: 10 }),
       )
 
     touch()
-    await Bun.sleep(550)
+    jest.advanceTimersByTime(499)
+    expect(menus()).toHaveLength(0)
+    jest.advanceTimersByTime(1)
     expect(menus()[0]?.getAttribute("data-nav-menu")).toBe("logo")
 
     touch()
@@ -80,63 +112,20 @@ describe("logo menu", () => {
   })
 })
 
-describe("product menu", () => {
-  test("lists the products in order with this page's one current", () => {
-    name().focus()
+describe("product name", () => {
+  test("stays a plain link with no hover dropdown or touch toggle", () => {
+    jest.useFakeTimers()
+    expect(document.querySelector("[data-nav-product-toggle]")).toBeNull()
 
+    name().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }))
+    jest.runAllTimers()
     press(name(), "ArrowDown")
-
-    expect(items(menus()[0]!).map((item) => [item.textContent, item.getAttribute("aria-current")])).toEqual([
-      ["OpenCode", null],
-      ["Console", null],
-      ["Data", "page"],
-      ["Docs", null],
-    ])
-    expect(name().getAttribute("aria-expanded")).toBe("true")
-  })
-
-  test("each product card shows its label alone", () => {
-    name().focus()
-
-    press(name(), "ArrowDown")
-
-    expect(items(menus()[0]!).map((item) => item.querySelectorAll("[data-slot]").length)).toEqual([1, 1, 1, 1])
-  })
-
-  test("the chevron opens and closes it, showing the open state on the chevron and the name", () => {
-    chevron().click()
-    expect(chevron().getAttribute("aria-expanded")).toBe("true")
-    expect(name().getAttribute("aria-expanded")).toBe("true")
-
-    chevron().click()
 
     expect(menus()).toHaveLength(0)
-    expect(chevron().getAttribute("aria-expanded")).toBe("false")
-  })
-
-  test("Escape returns focus to the chevron that opened it", () => {
-    chevron().focus()
-    press(chevron(), "Enter")
-    press(document.activeElement as HTMLElement, "Escape")
-
-    expect(document.activeElement).toBe(chevron())
   })
 })
 
-describe("one menu at a time", () => {
-  test("opening the logo menu closes the product menu at once", () => {
-    name().focus()
-    press(name(), "ArrowDown")
-
-    logo().dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 9, clientY: 9 }),
-    )
-
-    expect(document.querySelectorAll("[data-nav-menu]")).toHaveLength(1)
-    expect(menus()[0]!.getAttribute("data-nav-menu")).toBe("logo")
-    expect(name().getAttribute("aria-expanded")).toBe("false")
-  })
-
+describe("closing", () => {
   test("a click elsewhere on the page closes it", () => {
     press(logo(), "ContextMenu")
 
@@ -153,7 +142,7 @@ describe("one menu at a time", () => {
     expect(menus()).toHaveLength(0)
   })
 
-  test("tells the host when one opens, so it can close its own menus", () => {
+  test("tells the host when it opens, so it can close its own menus", () => {
     const opened: string[] = []
     document.addEventListener("opencode-nav-menu-open", () => opened.push("open"), { once: true })
 

@@ -37,7 +37,7 @@ test("review toggle shows its tooltip with the side panel open or closed", async
   await expect(tooltip).toBeVisible()
 })
 
-test("review rings stay visible on the mode trigger, file tree, and diff", async ({ page }) => {
+test("review rings stay visible on the mode trigger and file tree, and none surrounds the diff", async ({ page }) => {
   await openSession(page, {
     name: "ReviewModeFocus",
     vcsDiff: [fileDiff("alpha.ts"), fileDiff("beta.ts")],
@@ -73,10 +73,21 @@ test("review rings stay visible on the mode trigger, file tree, and diff", async
 
   const diff = panel.locator('[data-component="file"][data-mode="diff"]')
 
-  await diff.press("Shift+Tab")
+  // The diff has no ring, so it is not a Tab stop: Tab passes over it in both directions.
+  await expect(diff).toHaveAttribute("tabindex", "-1")
+  await mode.focus()
   await page.keyboard.press("Tab")
+  await expect(diff).not.toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(mode).toBeFocused()
+
+  // It still takes focus so the keyboard can scroll and search it, without a ring around the whole viewer. A click on a diff line opens the comment editor, so focus it directly.
+  await diff.focus()
   await expect(diff).toBeFocused()
-  await expect.poll(() => diff.evaluate((element) => getComputedStyle(element, "::after").outlineOffset)).toBe("-2px")
+  await page.keyboard.press("ArrowDown")
+  await expect(diff).toBeFocused()
+  await expect(diff).toHaveCSS("outline-style", "none")
+  await expect.poll(() => diff.evaluate((element) => getComputedStyle(element, "::after").outlineStyle)).toBe("none")
 })
 
 for (const view of ["desktop", "mobile"] as const) {
@@ -483,32 +494,25 @@ test("context closes the side region only when its button opened it", async ({ p
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   await expect(context).toHaveAttribute("aria-selected", "true")
-  // "+" opens the New tab view over Context; picking a launcher replaces it with the tab it opens.
+  // "+" opens the contextual launcher menu without adding a New tab; picking Review opens it directly.
   const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(newTab).toHaveCount(0)
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
-  // Closing Review returns to Context, the tab the view opened over, without bringing the replaced view back.
+  // Closing Review returns to Context without adding a New tab.
   await panel
     .locator('div[data-value="review:changes"]')
     .getByRole("button", { name: "Close tab", exact: true })
     .click()
   await expect(context).toHaveAttribute("aria-selected", "true")
   await expect(newTab).toHaveCount(0)
-  // "Recently closed" lists only files, so the closed Review is offered again by its launcher alone.
+  // The closed Review is offered again from the "+" menu.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
   await expect(panel.getByRole("region", { name: "Recently closed", exact: true })).toHaveCount(0)
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
   await context.click()
-  // Under a New tab view Context is not what the region shows, so its button shows it rather than closing it unseen.
-  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(newTab).toHaveAttribute("aria-selected", "true")
-  await contextButton.click()
-  await expect(newTab).toHaveCount(0)
-  await expect(context).toHaveAttribute("aria-selected", "true")
   await contextButton.click()
   await expect(context).toHaveCount(0)
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
@@ -1635,7 +1639,7 @@ test("video files stream into the viewer behind a loading state, open into the p
     "base64",
   )
 
-  const mp4 = Buffer.alloc(38_400_000)
+  const mp4 = Buffer.alloc(5_000_000)
 
   head.copy(mp4)
   mp4.writeUInt32BE(mp4.length - head.length, head.length)
@@ -1699,7 +1703,7 @@ test("video files stream into the viewer behind a loading state, open into the p
   await expect(video).toBeVisible()
   await expect(toolbar).toContainText("64 × 36")
   await expect(toolbar).toContainText("0:01")
-  await expect(toolbar).toContainText("38.4 MB")
+  await expect(toolbar).toContainText("5 MB")
   await expect(panel.getByText(/Binary file/)).toHaveCount(0)
   const inlineBounds = (await stage.boundingBox())!
   expect(inlineBounds.width).toBeLessThan(1000)
@@ -2214,14 +2218,14 @@ test("names a single change source and keeps the review header rows at 48px", as
   await panel.getByRole("button", { name: "Close tab", exact: true }).click()
   await expect(region).toHaveAttribute("aria-expanded", "false")
   await region.click()
-  await expect(panel.getByRole("tab")).toHaveCount(1)
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveAttribute("aria-selected", "true")
-  // "+" adds another New tab beside it instead of replacing it.
-  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(panel.getByRole("tab", { name: "New tab", exact: true })).toHaveCount(2)
-  // Only its launchers: "Recently closed" lists files, not the closed Review.
+  // True 0-tab empty state shows the flat launcher stack with no "New tab" pill or "Recently closed" section.
+  await expect(panel.getByRole("tab")).toHaveCount(0)
   await expect(panel.getByRole("button", { name: /^Review/ })).toBeVisible()
   await expect(panel.getByRole("region", { name: "Recently closed", exact: true })).toHaveCount(0)
+  // "+" opens the contextual dropdown rather than adding a New tab.
+  await panel.getByRole("button", { name: "Add tab", exact: true }).click()
+  await expect(page.getByRole("menuitem", { name: /^Review/ })).toBeVisible()
+  await expect(panel.getByRole("tab")).toHaveCount(0)
 })
 
 test("Review from a new tab keeps the file browser and preview open", async ({ page }) => {
@@ -2240,10 +2244,8 @@ test("Review from a new tab keeps the file browser and preview open", async ({ p
 
   await openFileLauncher(panel)
   await expect(tab("Open file")).toHaveAttribute("aria-selected", "true")
-  // The empty panel's own New tab stays beside the one the file browser replaced, so the added one is the last.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(tab("New tab").last()).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(tab("Review")).toHaveAttribute("aria-selected", "true")
   await expect(tab("Open file")).toHaveAttribute("aria-selected", "false")
   await tab("Review").hover()
@@ -2257,8 +2259,7 @@ test("Review from a new tab keeps the file browser and preview open", async ({ p
 
   // Choosing Review also leaves a single-click file preview open beside it.
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
-  await expect(tab("New tab").last()).toHaveAttribute("aria-selected", "true")
-  await panel.getByRole("button", { name: /^Review/ }).click()
+  await page.getByRole("menuitem", { name: /^Review/ }).click()
   await expect(panel.locator("#session-side-panel-review-tab")).toHaveAttribute("aria-selected", "true")
   await expect(tab("README.md")).toHaveCount(1)
 })

@@ -1,6 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createMemo, Show } from "solid-js"
-import { useTerminalDimensions } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { FilePath } from "../../ui/file-path"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { usePromptMove } from "../../component/prompt/move"
@@ -12,14 +12,14 @@ export function SidebarOnboarding(props: { context: Plugin.Context; sessionID: s
     initial: { dismissed: false },
   })
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
-  const integrations = createMemo(() =>
-    props.context.data.location.integration.list(session()?.location ?? props.context.location),
-  )
   const showOnboarding = createMemo(() => {
     if (dimensions().height < 22) return false
-    const list = integrations()
-    if (!list) return false
-    return !onboarding.dismissed && !hasConnectedProvider(list)
+    const location = session()?.location ?? props.context.location
+    const integrations = props.context.data.location.integration.list(location)
+    const providers = props.context.data.location.provider.list(location)
+    const models = props.context.data.location.model.list(location)
+    if (!integrations || !providers || !models) return false
+    return !onboarding.dismissed && !hasConnectedProvider({ integrations, providers, models })
   })
 
   return (

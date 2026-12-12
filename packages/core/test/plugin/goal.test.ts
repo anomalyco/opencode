@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { Deferred, Effect, Layer, Option, Schedule, Schema, Stream } from "effect"
-import { AIError, InvalidRequestError, LanguageModel, type LLMRequest } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { AIError, type LLMRequest } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -24,8 +24,9 @@ import { tempGlobalLayer } from "../fixture/global"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { languageModel } from "../../../ai/test/lib/model"
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Working on it", "work") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Working on it", "work") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -33,14 +34,18 @@ const it = testEffect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
-      LayerNodePlatform.llmClient.replace(llmLayer),
+      LayerNodePlatform.aiClient.replace(llmLayer),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
           select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "goal", provider: "test", route: OpenAIChat.route }),
+                languageModel({
+                  id: "goal",
+                  provider: "test",
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -331,6 +336,54 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("keeps the reminder in place after a compaction so each step extends the request before it", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const summarize = (request: LLMRequest) => JSON.stringify(request.messages.at(-1)).includes("summar")
+      const calls = { remaining: 0 }
+      yield* serve((request) => {
+        if (summarize(request)) return TestLLM.text("## Objective\n- Make CI green", "summary")
+        if (isReview(request)) return TestLLM.text('{"verdict":"paused","reason":"Stop here."}', "review")
+        if (calls.remaining === 0) return TestLLM.text("On it.", "work")
+        calls.remaining--
+        return TestLLM.toolCall(`call-${calls.remaining}`, "missing_tool", {})
+      })
+      yield* sessions.prompt({ sessionID: session.id, text: "Look at the failing CI job" })
+      yield* sessions.wait(session.id)
+      yield* setGoal(session.id, {
+        id: "goal-compacted",
+        objective: "Make CI green",
+        status: "active",
+        rounds: 2,
+        maxRounds: 50,
+        boot: "an-earlier-process",
+        updatedAt: 0,
+      })
+      yield* sessions.compact({ sessionID: session.id })
+      yield* sessions.wait(session.id)
+
+      const before = (yield* llm.requests()).length
+      calls.remaining = 3
+      yield* sessions.prompt({ sessionID: session.id, text: "Carry on" })
+      yield* sessions.wait(session.id)
+      const steps = (yield* llm.requests())
+        .slice(before)
+        .filter((request) => !summarize(request) && !isReview(request))
+        .map((request) => request.messages.map((message) => JSON.stringify([message.role, message.content])))
+
+      expect(steps).toHaveLength(4)
+      // The provider caches each request up to its last message, which the next step can only reuse as its prefix.
+      steps
+        .slice(1)
+        .forEach((messages, index) => expect(messages.slice(0, steps[index]!.length)).toEqual(steps[index]!))
+      steps.forEach((messages) =>
+        expect(messages.filter((message) => message.includes("Keep working toward it."))).toHaveLength(1),
+      )
+    }),
+  )
+
   it.live("compacts and asks again when the reviewer's request is too large", () =>
     Effect.gen(function* () {
       const session = yield* project()
@@ -510,9 +563,7 @@ function withTools(verdicts: ReturnType<typeof reviewer>) {
 }
 
 function overflow() {
-  return TestLLM.failAfter(
-    new AIError({ reason: new InvalidRequestError({ message: "Too long", classification: "context-overflow" }) }),
-  )
+  return TestLLM.failAfter(new AIError({ reason: new AIError.ContextOverflow({ message: "Too long" }) }))
 }
 
 function isReview(request: LLMRequest) {

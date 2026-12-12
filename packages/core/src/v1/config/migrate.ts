@@ -30,6 +30,13 @@ export function normalizeAction(action: string) {
   if (action === "write" || action === "patch" || action === "apply_patch") return "edit"
   if (action === "task") return "subagent"
   if (action === "bash") return "shell"
+  return renamedTool(action)
+}
+
+// The media tools dropped their experimental prefix after native permission rules could name them.
+export function renamedTool(action: string) {
+  if (action === "experimental_image_generate") return "generate_image"
+  if (action === "experimental_video_generate") return "generate_video"
   return action
 }
 
@@ -117,8 +124,9 @@ export function migrateProvider(sourceID: string, info: ConfigProviderV1.Info) {
 }
 
 function migrateStandardProvider(info: ConfigProviderV1.Info) {
-  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider; it is not a provider package setting.
-  const { setCacheKey, ...rest } = info.options ?? {}
+  // V1 `setCacheKey` toggled `prompt_cache_key` for the whole provider, and `enterpriseUrl` configured Copilot sign-in,
+  // which now keeps it with the credential. Neither is a provider package setting.
+  const { setCacheKey, enterpriseUrl: _, ...rest } = info.options ?? {}
   const options = ConfigProviderOptionsV1.provider(rest)
   return {
     name: info.name,
@@ -246,9 +254,10 @@ function migrateModel(info: typeof ConfigProviderV1.Model.Type, npm: string | un
     capabilities,
     headers: info.headers,
     body: migrated?.body,
+    // V1 `disabled` hid a variant from the picker; it is not a provider option.
     variants:
       info.variants &&
-      Object.entries(info.variants).map(([id, options]) => ({ id, ...split(options) })),
+      Object.entries(info.variants).map(([id, { disabled: _, ...options }]) => ({ id, ...split(options) })),
     cost: costs,
     disabled: info.status === "deprecated" ? true : undefined,
     limit: info.limit && {
