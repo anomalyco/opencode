@@ -129,6 +129,32 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
 
+### Local servers
+
+OpenAI-compatible servers on localhost work with the same custom provider shape. For example [Ollama](https://github.com/ollama/ollama), or [MLX Stack](https://github.com/mukhanov/mlx-stack), which loads MLX and GGUF models on Apple Silicon and registers this provider in `opencode.json` for you when you load a model:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "local": {
+      "name": "Local",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:4000/v1",
+      },
+      "models": {
+        "local": {
+          "name": "Loaded model",
+        },
+      },
+    },
+  },
+}
+```
+
+Select the model with `opencode --model local/local`. Servers that only bind to loopback are single-machine by design.
+
 ## Endpoint
 
 Override `settings.baseURL` to send a catalog provider through a proxy or compatible endpoint. Its existing package,
