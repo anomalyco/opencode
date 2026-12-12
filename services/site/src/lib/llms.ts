@@ -26,6 +26,7 @@ export async function llmsText(locale: Locale) {
     [
       "/product",
       ...productPages.map((product) => `/${product.slug}`),
+      "/ai",
       ...extensionPages.filter((extension) => extension.product).map((extension) => `/product/${extension.slug}`),
     ]
       .map(page)
