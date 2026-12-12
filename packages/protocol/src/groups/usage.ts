@@ -18,7 +18,7 @@ export const UsageGroup = HttpApiGroup.make("server.usage")
           identifier: "experimental.usage.limits",
           summary: "Get usage limits",
           description:
-            "Return the OpenCode Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to, or null when it isn't signed in.",
+            "Return the usage limits of the connected plans and OpenCode Console workspace for the location, or null when none is signed in.",
         }),
       ),
   )

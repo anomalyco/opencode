@@ -250,6 +250,55 @@ fn a_go_allowance_matches_typescript() {
     support::wait_fixture(&kit.app, "E.16/usage-go");
 }
 
+/// Google AI Ultra shows its pooled allowance bar, plain per-model shares, zero-usage omission and unavailable state.
+#[test]
+fn google_ai_ultra_usage_renders_bar_breakdown_and_fallback() {
+    let open = |google: serde_json::Value, marker: &str| {
+        let mut server = Arc::into_inner(Server::new()).unwrap();
+        server.routes["/api/experimental/usage/limits"] = json!({ "budgets": [], "google": google });
+        let kit = kit_with(90, 34, Arc::new(server));
+        usage::show(&kit.local);
+        kit.wait_for(marker);
+        kit.app.text()
+    };
+
+    let active = open(
+        json!({
+            "status": "available",
+            "usedPercent": 80.0,
+            "remainingPercent": 20.0,
+            "resetsAt": 1798790400000.0,
+            "models": [
+                { "modelID": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen", "percent": 50.0 },
+                { "modelID": "gemini-4-neon", "name": "Gemini 4 Neon", "percent": 50.0 },
+            ],
+        }),
+        "Gemini 4 Hydrogen: 50%",
+    );
+    assert!(active.contains("Google AI Ultra"), "{active}");
+    assert!(active.contains("Monthly allowance: 80% used (20% remaining)"), "{active}");
+    assert!(active.contains("[################----] 80% used"), "{active}");
+    assert!(active.contains("Usage by model (share of total usage):"), "{active}");
+    assert!(active.contains("Gemini 4 Neon: 50%"), "{active}");
+
+    let zero = open(
+        json!({
+            "status": "available",
+            "usedPercent": 0.0,
+            "remainingPercent": 100.0,
+            "models": [],
+        }),
+        "Monthly allowance: 0% used (100% remaining)",
+    );
+    assert!(zero.contains("[--------------------] 0% used"), "{zero}");
+    assert!(!zero.contains("Usage by model"), "{zero}");
+
+    let unavailable = open(json!({ "status": "unavailable" }), "Usage temporarily unavailable");
+    assert!(unavailable.contains("Usage temporarily unavailable"), "{unavailable}");
+    assert!(!unavailable.contains("0% used"), "{unavailable}");
+    assert!(!unavailable.contains("100% used"), "{unavailable}");
+}
+
 /// A limit on whole vendors names them as a list, and its price floor in dollars.
 #[test]
 fn a_vendor_limit_names_its_vendors_and_its_price_floor() {

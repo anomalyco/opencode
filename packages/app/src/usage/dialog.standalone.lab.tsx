@@ -135,3 +135,89 @@ export const LoadFailed = {
     </DialogLabRuntime>
   ),
 }
+
+export const GooglePlan = {
+  render: () => (
+    <UsageLab
+      info={{
+        budgets: [],
+        google: {
+          status: "available",
+          usedPercent: 80,
+          remainingPercent: 20,
+          resetsAt,
+          models: [
+            { modelID: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", percent: 50 },
+            { modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 35 },
+            { modelID: "gemini-4-carbon", name: "Gemini 4 Carbon", percent: 15 },
+          ],
+        },
+      }}
+    />
+  ),
+}
+
+export const GooglePlanCritical = {
+  render: () => (
+    <UsageLab
+      info={{
+        budgets: [],
+        google: {
+          status: "available",
+          usedPercent: 96.4,
+          remainingPercent: 3.6,
+          resetsAt,
+          models: [{ modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 100 }],
+        },
+      }}
+    />
+  ),
+}
+
+export const GooglePlanZero = {
+  render: () => (
+    <UsageLab
+      info={{
+        budgets: [],
+        google: {
+          status: "available",
+          usedPercent: 0,
+          remainingPercent: 100,
+          resetsAt,
+          models: [],
+        },
+      }}
+    />
+  ),
+}
+
+export const GooglePlanUnavailable = {
+  render: () => (
+    <UsageLab
+      info={{
+        budgets: [],
+        google: { status: "unavailable" },
+      }}
+    />
+  ),
+}
+
+export const GoogleWithConsole = {
+  render: () => (
+    <UsageLab
+      info={{
+        ...info([anthropic(123.14)], "available"),
+        google: {
+          status: "available",
+          usedPercent: 42.5,
+          remainingPercent: 57.5,
+          resetsAt,
+          models: [
+            { modelID: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", percent: 60 },
+            { modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 40 },
+          ],
+        },
+      }}
+    />
+  ),
+}

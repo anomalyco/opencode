@@ -27,6 +27,34 @@ export const Go = Schema.Struct({
   monthly: Meter,
 }).annotate({ identifier: "UsageLimits.Go" })
 
+/** One model's share of total usage so far under a pooled allowance (sums to 100% when usage > 0%). */
+export interface GoogleModel extends Schema.Schema.Type<typeof GoogleModel> {}
+export const GoogleModel = Schema.Struct({
+  modelID: Model.ID,
+  name: Schema.String,
+  /** Share of total usage so far, 0-100, quantized to 0.1 percentage points. */
+  percent: Percent,
+}).annotate({ identifier: "UsageLimits.GoogleModel" })
+
+/** The connected Google AI Ultra plan's pooled monthly allowance. */
+export type Google = Schema.Schema.Type<typeof Google>
+export const Google = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("available"),
+    /** How much of the monthly allowance is used (0-100, quantized to 0.1). */
+    usedPercent: Percent,
+    /** How much of the monthly allowance remains (0-100, quantized to 0.1). */
+    remainingPercent: Percent,
+    /** When the monthly allowance resets, when Google reported it. */
+    resetsAt: Instant.pipe(optional),
+    /** Share of total usage so far by model; empty when overall usage is 0%. */
+    models: Schema.Array(GoogleModel),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("unavailable"),
+  }),
+]).annotate({ identifier: "UsageLimits.Google" })
+
 /** A model a budget covers, by the IDs OpenCode knows it by. */
 export interface BudgetModel extends Schema.Schema.Type<typeof BudgetModel> {}
 export const BudgetModel = Schema.Struct({
@@ -62,15 +90,20 @@ export const Budget = Schema.Struct({
   resetsAt: Instant,
 }).annotate({ identifier: "UsageLimits.Budget" })
 
-/** The usage limits of the OpenCode Console workspace a location is signed in to. */
+/** The OpenCode Console workspace a location is signed in to. */
+export interface Workspace extends Schema.Schema.Type<typeof Workspace> {}
+export const Workspace = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String.pipe(optional),
+  /** The member's usage page in OpenCode Console. */
+  usageURL: Schema.String,
+}).annotate({ identifier: "UsageLimits.Workspace" })
+
+/** The usage limits of the connected plans and OpenCode Console workspace for a location. */
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
-  workspace: Schema.Struct({
-    id: Schema.String,
-    name: Schema.String.pipe(optional),
-    /** The member's usage page in OpenCode Console. */
-    usageURL: Schema.String,
-  }),
+  workspace: Workspace.pipe(optional),
   go: Go.pipe(optional),
   budgets: Schema.Array(Budget),
+  google: Google.pipe(optional),
 }).annotate({ identifier: "UsageLimits.Info" })

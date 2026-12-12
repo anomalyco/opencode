@@ -22,7 +22,7 @@ export function createUsageLimits(input: {
   createEffect(() => {
     const model = input.model()
 
-    if (model && servedByConsole(model) && limits() === undefined) load()
+    if (model && (servedByConsole(model) || model.provider.id === "google-ai-plan") && limits() === undefined) load()
   })
   onCleanup(
     data.on("session.execution.succeeded", (event) => {
