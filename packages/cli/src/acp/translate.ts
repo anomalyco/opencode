@@ -28,6 +28,8 @@ export type TurnContext = {
   readonly start?: TurnStart
   readonly childUpdates: boolean
   readonly compaction: boolean
+  // Commands deliver no inbox item for the turn's start id, so their events skip the started gate.
+  readonly command?: boolean
 }
 
 type Tool = {
@@ -138,7 +140,10 @@ export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): 
       (!ctx.start || event.data.inboxID === ctx.start.id)
     return { state: started ? { ...settled, started: true } : settled, outputs: [] }
   }
-  if (!child && !state.started) return { state, outputs: [] }
+  if (!child && !state.started && !ctx.command) return { state, outputs: [] }
+  // Command turns carry no inbox anchor for the start id, so their first admitted root event marks
+  // the turn live — cancel/wind-down drain semantics then match prompt turns.
+  if (!child && !state.started) state = { ...state, started: true }
   return child ? childEvent(state, event, ctx, child) : rootEvent(state, event, ctx)
 }
 
