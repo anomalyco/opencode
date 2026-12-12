@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { agentKeyRefusal, hardwareInput, pageLetter, pageReload, pageShortcut, type PageKey } from "./keys"
+import { agentKeyCode, agentKeyRefusal, hardwareInput, pageLetter, pageReload, pageShortcut, type PageKey } from "./keys"
 
 test("only hardware input can run shell shortcuts, even while a CDP command is pending", () => {
   expect(hardwareInput({ type: "keyDown", _modifiers: 2 })).toBe(true)
@@ -13,6 +13,13 @@ test("agent key dispatch leaves the system clipboard and native menus to the use
 
   for (const [key, flags] of [["A", 2], ["A", 4], ["v", 0], ["Delete", 0], ["Enter", 0]] as const)
     expect(agentKeyRefusal(key, flags)).toBeUndefined()
+})
+
+test("agent key presses report the physical key code pages read", () => {
+  for (const [key, code] of [["Enter", "Enter"], ["ArrowLeft", "ArrowLeft"], ["Space", "Space"], [" ", "Space"], ["F5", "F5"], ["a", "KeyA"], ["A", "KeyA"], ["7", "Digit7"], [".", "Period"], ["?", "Slash"], ["!", "Digit1"], [")", "Digit0"], ["|", "Backslash"], ["\"", "Quote"]] as const)
+    expect(agentKeyCode(key)).toBe(code)
+
+  expect(agentKeyCode("é")).toBeUndefined()
 })
 
 /** A key press with `mod` as the platform's modifier: Command on macOS, Control elsewhere. */

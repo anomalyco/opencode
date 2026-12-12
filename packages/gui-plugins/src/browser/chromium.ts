@@ -23,7 +23,7 @@ import { afterRefusal, agentPasskeyRefusal, guardWebAuthn } from "./webauthn-gat
 import { cookieSite } from "./profile/sites"
 import { createDiagnostics } from "./diagnostics"
 import { loadIcon } from "./icon"
-import { agentKeyRefusal, hardwareInput, pageLetter, pageReload, pageShortcut, type PageShortcut } from "./keys"
+import { agentKeyCode, agentKeyRefusal, hardwareInput, pageLetter, pageReload, pageShortcut, type PageShortcut } from "./keys"
 import {
   createDocumentState,
   documentGeneration,
@@ -2704,7 +2704,7 @@ export function createBrowserPage(
     // Named keys need their character data too: Enter submits forms and inserts newlines only with "\r".
     const text = key === "Enter" ? "\r" : key === "Space" ? " " : key.length === 1 ? key : undefined
 
-    const event = { key: key === "Space" ? " " : key, windowsVirtualKeyCode: code, modifiers }
+    const event = { key: key === "Space" ? " " : key, code: agentKeyCode(key), windowsVirtualKeyCode: code, modifiers }
     const params = text !== undefined && !(modifiers & 6) ? { ...event, text } : event
 
     await input("Input.dispatchKeyEvent", { type: "keyDown", ...params })
