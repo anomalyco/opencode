@@ -16,6 +16,13 @@
 //! comment editor opened over it, stay where they are while the reply streams on. S streams
 //! another reply. `--size 1400x600 --script apps/desktop/scripts/quote-streaming.json` selects
 //! words in the reply above the streaming one, quotes them, and types a comment.
+//!
+//! Timeline › Quote in a table: a reply with a table, a list, a blockquote and a code block, the
+//! composer under it (variant Composer) or a question's dock in its place (Question open). A
+//! quote's comment editor opens by the quoted words in each, a table cell's and a code line's
+//! unkeyed text included. M quotes the selection with its comment open.
+//! `--size 1400x700 --variant "Question open" --script apps/desktop/scripts/quote-table.json`
+//! quotes words in the table's second row and types a comment.
 
 use crate::fixture_ids::{LAST_PROMPT, PROMPT, REPLY_ROW as REPLY};
 use rune::{Play, Tx};
@@ -42,6 +49,11 @@ const AWAY_KEYS: &[Trigger] = &[
 const STREAMING_KEYS: &[Trigger] = &[
     replay(streaming),
     Trigger { key: 's', label: "Stream a reply", run: |s, _| stream_reply(s) },
+];
+
+const TABLE_KEYS: &[Trigger] = &[
+    replay(table),
+    Trigger { key: 'm', label: "Quote and comment", run: |s, tx| crate::quote::add(s, true, tx) },
 ];
 
 const WORDS: std::ops::Range<usize> = 4..38;
@@ -75,6 +87,45 @@ fn scrolls_away(s: &mut App, tx: &mut Play<App>) {
     tx.after(1.4, |s, tx| crate::quote::add(s, true, tx));
 }
 
+const TABLE_PROMPT: &str = "Which jobs are still running?";
+const TABLE_REPLY: &str = concat!(
+    "Three jobs are still going:\n\n",
+    "| Job | State |\n",
+    "| --- | --- |\n",
+    "| Container fix (Rocky case + test), the Psychoscript 0.8.1 upgrade and the patch-hash fix | finish their CPU tests |\n",
+    "| Docs rebuild | queued |\n\n",
+    "Both should be done within the hour.\n\n",
+    "- first list item words\n- second list item words\n\n",
+    "> a quoted blockquote line\n\n",
+    "```\nlet code_line = 1;\n```\n"
+);
+
+fn table(s: &mut App, tx: &mut Play<App>) {
+    s.finish_stream();
+    let id = crate::stories::sid(s);
+    let reply = "msg_zzzzquotetable_a";
+    s.apply_event("session.user.created", &serde_json::json!({ "sessionID": id, "userMessageID": "msg_zzzzquotetable_u", "text": TABLE_PROMPT }));
+    for (ty, mut data) in [
+        ("session.execution.started", serde_json::json!({})),
+        ("session.step.started", serde_json::json!({ "agent": "build", "model": { "id": "claude-sonnet-4-5", "providerID": "anthropic" } })),
+        ("session.text.started", serde_json::json!({ "ordinal": 0 })),
+        ("session.text.delta", serde_json::json!({ "ordinal": 0, "delta": TABLE_REPLY })),
+        ("session.text.ended", serde_json::json!({ "ordinal": 0 })),
+        ("session.step.succeeded", serde_json::json!({})),
+        ("session.execution.succeeded", serde_json::json!({})),
+    ] {
+        data["assistantMessageID"] = reply.into();
+        data["sessionID"] = id.clone().into();
+        s.apply_event(ty, &data);
+    }
+    if *s.fixture_run.variant == 1 {
+        let mut q = s.fixture_run.fixture["question"].clone();
+        q["fields"] = q["fields"].as_array().and_then(|f| f.first().cloned()).into_iter().collect();
+        crate::stories::emit(s, "form.created", q, tx);
+    }
+    tx.after(0.2, |s, tx| tx.scroll_to(scroll_key(s), 0.0, f32::MAX));
+}
+
 fn streaming(s: &mut App, _: &mut Play<App>) {
     s.finish_stream();
     stream_reply(s);
@@ -99,4 +150,6 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story::session("Timeline/Quote scrolls away", AWAY_KEYS)
         .variants(&[("Top", 0), ("Bottom", 1)]),
     crate::stories::Story::session("Timeline/Quote while streaming", STREAMING_KEYS),
+    crate::stories::Story::session("Timeline/Quote in a table", TABLE_KEYS)
+        .variants(&[("Composer", 0), ("Question open", 1)]),
 ]);
