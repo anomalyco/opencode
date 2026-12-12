@@ -115,15 +115,6 @@ while let Some(event) = events.next().await {
 }
 ```
 
-## How it relates to TypeScript
-
-`opencode-ai` matches `@opencode/ai` on providers, defaults, and wire formats, with these Rust-specific APIs:
-
-- Fluent `IntoFuture` call builders (`client.generate(req).await?`, `client.agent_loop(req).until(...).collect().await?`).
-- Typed per-provider handles (`OpenAi::from_env()`, `Anthropic::from_env()`) that expose only supported modalities at compile time.
-- Typed `ProviderOptions` via `.provider_options(...)` in place of `native`. Unknown keys aren't forwarded, so send unmapped fields with `HttpOptions::body(serde_json::Value)`.
-- `std::time::Duration` for timeouts and intervals, and `#[non_exhaustive]` on public enums.
-
 ## Links
 
 - [API documentation on docs.rs](https://docs.rs/opencode-ai)
