@@ -177,6 +177,8 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "Không ngắt kết nối được {{provider}}.",
   "model.tag.free": "Miễn phí",
   "model.tag.latest": "Mới nhất",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Trả theo mức dùng, trừ vào số dư của bạn",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

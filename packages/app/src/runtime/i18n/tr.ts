@@ -196,6 +196,8 @@ export const dict = {
 
   "model.tag.free": "Ücretsiz",
   "model.tag.latest": "En yeni",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Kullandıkça öde, bakiyenizden düşülür",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

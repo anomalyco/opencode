@@ -172,6 +172,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} मोडेलहरू अब उपलब्ध छैनन्।",
   "model.tag.free": "नि:शुल्क",
   "model.tag.latest": "पछिल्लो",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "प्रयोगअनुसार भुक्तानी, तपाईंको ब्यालेन्सबाट काटिन्छ",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

@@ -390,6 +390,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "Les modèles {{provider}} ne sont plus disponibles.",
   "model.tag.free": "Gratuit",
   "model.tag.latest": "Le plus récent",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Paiement à l’usage, débité de votre solde",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

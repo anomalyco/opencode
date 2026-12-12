@@ -179,6 +179,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} དཔེ་ཚད་ཚུ་ད་ལས་ཕར་འཐོབ་མི་ཚུགས།",
   "model.tag.free": "རིན་མེད་སྟོང་པ",
   "model.tag.latest": "ད༌རེས༌ནངས༌པ",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "ལག་ལེན་འཐབ་མི་ལྟར་དངུལ་སྤྲོད། ཁྱོད་ཀྱི་ལྷག་ལུས་ནང་ལས་བཏོན་འོང་།",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

@@ -207,6 +207,8 @@ export const dict = {
 
   "model.tag.free": "免费",
   "model.tag.latest": "最新",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "按量付费，从余额中扣除",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

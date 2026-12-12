@@ -400,6 +400,8 @@ export const dict = {
 
   "model.tag.free": "Gratis",
   "model.tag.latest": "Más reciente",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Pago por uso, con cargo a tu saldo",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

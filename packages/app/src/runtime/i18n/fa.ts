@@ -168,6 +168,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "مدل های {{provider}} دیگر در دسترس نیستند.",
   "model.tag.free": "رایگان",
   "model.tag.latest": "آخرین",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "پرداخت به‌اندازهٔ مصرف، از موجودی شما کسر می‌شود",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",
