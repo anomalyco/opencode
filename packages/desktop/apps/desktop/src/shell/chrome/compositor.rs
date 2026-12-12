@@ -147,7 +147,11 @@ impl rune::Compositor<App> for AppCompositor {
                 f.effects_unchanged();
             }
             let clear = f.rt.clear_color();
-            f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+            let caches_before = f.rt.text.atlas.resident_caches.len();
+            f.prepare_ui();
+            if f.rt.text.atlas.resident_caches.len() < caches_before {
+                f.rt.invalidate();
+            }
             let (queue, device) = (f.queue, f.device);
             #[cfg(feature = "office")]
             let pages = &mut self.office;
