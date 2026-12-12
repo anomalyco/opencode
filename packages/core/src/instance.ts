@@ -50,6 +50,7 @@ import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
 import { SessionRunnerModel } from "./session/runner/model.js"
 import { SessionCompaction } from "./session/compaction.js"
+import { SessionSuggestion } from "./session/suggestion.js"
 import { SessionTitle } from "./session/title.js"
 import { SessionContext } from "./session/context.js"
 import { Skill } from "./skill.js"
@@ -119,6 +120,7 @@ const nodes = [
   SessionInstructions.node,
   SessionRunnerModel.node,
   SessionCompaction.node,
+  SessionSuggestion.node,
   SessionTitle.node,
   SessionContext.node,
   Snapshot.node,

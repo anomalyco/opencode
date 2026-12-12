@@ -138,6 +138,7 @@ type Store = {
     // session ID in that family, including the key itself once its info arrives.
     family: Record<string, string[]>
     active: Record<string, DataSessionStatus>
+    suggestion: Record<string, string | undefined>
     message: Record<string, SessionMessageInfo[]>
     messageCursor: Record<string, string | undefined>
     messageLoading: Record<string, boolean>
@@ -406,6 +407,7 @@ export function createData(config: CreateDataInput) {
       missing: {},
       family: {},
       active: {},
+      suggestion: {},
       message: {},
       messageCursor: {},
       messageLoading: {},
@@ -447,6 +449,11 @@ export function createData(config: CreateDataInput) {
   function setSessionActive(sessionID: string, status: DataSessionStatus) {
     activeUpdates?.set(sessionID, status)
     setStore("session", "active", sessionID, status)
+  }
+
+  function setSessionSuggestion(sessionID: string, text: string | undefined) {
+    if (store.session.suggestion[sessionID] === text) return
+    setStore("session", "suggestion", sessionID, text)
   }
 
   function removePending(sessionID: string, inboxID?: string) {
@@ -777,6 +784,7 @@ export function createData(config: CreateDataInput) {
         delete draft.messageCursor[sessionID]
         delete draft.messageLoading[sessionID]
         delete draft.pending[sessionID]
+        delete draft.suggestion[sessionID]
         if (messages.length) draft.message[sessionID] = messages
         if (pending.length) draft.pending[sessionID] = pending
       }),
@@ -831,6 +839,7 @@ export function createData(config: CreateDataInput) {
       produce((draft) => {
         delete draft.info[sessionID]
         delete draft.active[sessionID]
+        delete draft.suggestion[sessionID]
         delete draft.message[sessionID]
         delete draft.messageCursor[sessionID]
         delete draft.messageLoading[sessionID]
@@ -849,6 +858,7 @@ export function createData(config: CreateDataInput) {
   function handleEvent(event: OpenCodeEvent) {
     switch (event.type) {
       case "server.connected": {
+        setStore("session", "suggestion", reconcile({}))
         const updates = new Map<string, DataSessionStatus | undefined>()
         activeUpdates = updates
         refresh(() =>
@@ -1086,6 +1096,7 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.inbox.enqueued": {
+        setSessionSuggestion(event.data.sessionID, undefined)
         outbox.delete(event.data.inboxID)
         const item = {
           id: event.data.inboxID,
@@ -1342,7 +1353,11 @@ export function createData(config: CreateDataInput) {
           assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
         })
         return
+      case "session.prompt.suggested":
+        setSessionSuggestion(event.data.sessionID, event.data.text)
+        return
       case "session.execution.started":
+        setSessionSuggestion(event.data.sessionID, undefined)
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
         if (!store.session.info[event.data.sessionID] && !sync.has(`session:${event.data.sessionID}`)) return
@@ -1407,6 +1422,7 @@ export function createData(config: CreateDataInput) {
         refresh(() => result.session.sync(event.data.sessionID))
         return
       case "session.revert.staged":
+        setSessionSuggestion(event.data.sessionID, undefined)
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, "revert", event.data.revert)
         return
@@ -1415,6 +1431,7 @@ export function createData(config: CreateDataInput) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         return
       case "session.revert.committed":
+        setSessionSuggestion(event.data.sessionID, undefined)
         if (store.session.info[event.data.sessionID]) {
           setStore("session", "info", event.data.sessionID, "revert", undefined)
         }
@@ -1519,6 +1536,7 @@ export function createData(config: CreateDataInput) {
         if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
+        setSessionSuggestion(event.data.sessionID, undefined)
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
         setStore("session", "permission", event.data.sessionID, [
           ...(store.session.permission[event.data.sessionID] ?? []),
@@ -1593,6 +1611,7 @@ export function createData(config: CreateDataInput) {
         refreshLocation("vcs", result.location.vcs, location)
         break
       case "form.created":
+        setSessionSuggestion(event.data.form.sessionID, undefined)
         if (store.session.form[event.data.form.sessionID]?.some((form) => form.id === event.data.form.id)) break
         setStore("session", "form", event.data.form.sessionID, [
           ...(store.session.form[event.data.form.sessionID] ?? []),
@@ -1847,6 +1866,12 @@ export function createData(config: CreateDataInput) {
       },
       status(sessionID: string) {
         return store.session.active[sessionID] ?? "idle"
+      },
+      suggestion(sessionID: string) {
+        return store.session.suggestion[sessionID]
+      },
+      clearSuggestion(sessionID: string) {
+        setSessionSuggestion(sessionID, undefined)
       },
       active() {
         return Object.entries(store.session.active).flatMap(([sessionID, status]) =>

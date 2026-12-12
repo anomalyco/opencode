@@ -2250,6 +2250,7 @@ export type EventSubscribeInput = {
         | "session.tool.success"
         | "session.tool.failed"
         | "session.retry.scheduled"
+        | "session.prompt.suggested"
         | "session.compaction.started"
         | "session.compaction.delta"
         | "session.compaction.ended"
