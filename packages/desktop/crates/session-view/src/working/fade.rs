@@ -1,11 +1,11 @@
 //! Fades on the active session's last lane: Working's words, a stopped turn's Interrupted, and
 //! the finished turn's Copy/Sources.
 //!
-//! Turn-end handoff choreography (160 ms total, 0.0 pt layout shift):
+//! Turn-end handoff choreography (230 ms total, 0.0 pt layout shift):
 //! - t = 0..90 ms: `Working` fades `1.0 -> 0.0` (`Easing::EXIT`, <18% by 60 ms, 0% at 90 ms).
-//! - t = 60..160 ms: `Copy`, `Sources`, and `Interrupted` fade `0.0 -> 1.0` (`Easing::EASE_OUT`).
+//! - t = 90..230 ms: `Copy`, `Sources`, and `Interrupted` fade `0.0 -> 1.0` (`Easing::EASE_OUT`).
 //! - Reverse guard: leaving `Copy` uses `0 ms` delay (`90 ms EXIT`), while re-entering `Working`
-//!   waits `60 ms` when `Copy` was visible on the same run.
+//!   waits `90 ms` when `Copy` was visible on the same run.
 
 use std::cell::RefCell;
 
@@ -15,7 +15,7 @@ use rune::{Anim, AnimExt as _, Curve, Easing, Live, WakeKey};
 pub(super) const FADE_OUT: f32 = 0.09;
 /// Delay before `Copy`, `Sources`, or `Interrupted` enters: equals `FADE_OUT` so `Working` is
 /// 100% gone before `Copy`'s icon appears at the exact same x = 0 footprint (zero ghost overlap).
-pub(super) const HANDOFF_DELAY: f32 = 0.09;
+pub(super) const HANDOFF_DELAY: f32 = FADE_OUT;
 /// How long an entering status or footer element fades in (`Easing::EASE_OUT`).
 pub(super) const FADE_IN: f32 = 0.14;
 /// Kept for callers asking for the leaving duration.
@@ -142,16 +142,26 @@ impl Fades {
     }
 }
 
-/// One element's fade: its opacity track and where it stands.
+static NEXT_FADE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// One element's fade: its unique source identity, opacity track, and where it stands.
 pub struct Fade {
+    id: std::num::NonZeroU64,
     opacity: Live<f32>,
     state: RefCell<State>,
 }
 
 impl Default for Fade {
     fn default() -> Self {
-        Self { opacity: Live::new(0.0), state: RefCell::default() }
+        let raw = NEXT_FADE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let id = std::num::NonZeroU64::new(raw).unwrap_or(std::num::NonZeroU64::MIN);
+        Self { id, opacity: Live::new(0.0), state: RefCell::default() }
     }
+}
+
+impl Fade {
+    #[inline]
+    pub fn id(&self) -> std::num::NonZeroU64 { self.id }
 }
 
 /// Where a fade stands, for the lane `key` names (`"{session}\0{run_key}"`).

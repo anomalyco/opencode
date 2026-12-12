@@ -236,6 +236,9 @@ pub(super) fn run_all_servers(
                 });
             }
         }
+        for sid in &drop_global {
+            Tracked::untracked(&s.timeline_fx.ends).recall.clear_contacts(sid);
+        }
         if !other_unreported {
             let other_all_shown =
                 windows::other_windows_all_shown(&Tracked::untracked(&s.window).id);

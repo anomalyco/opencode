@@ -42,8 +42,10 @@ impl Marks {
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<StickyMark>() + 1),
             );
-            for k in sticky.keys() {
-                total = total.saturating_add(k.capacity());
+            for (k, m) in sticky.iter() {
+                total = total
+                    .saturating_add(k.capacity())
+                    .saturating_add(m.contact.as_ref().map_or(0, |_| size_of::<super::GroupContact>()));
             }
         }
         if let Ok(visible) = self.visible.try_borrow() {

@@ -586,7 +586,4 @@ impl session_view::TimelineHost for App {
         self.kernel.slots.get_mut(&crate::question::QUESTION).secret.forget(form_id);
         self.dismiss_form(form_id);
     }
-    fn note_tail_settled(&mut self, session: &str) {
-        self.tail_page(session);
-    }
 }

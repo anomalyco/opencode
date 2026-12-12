@@ -53,6 +53,6 @@ impl Working {
                 }
             }
         }
-        total
+        total.saturating_add(self.landings.bytes())
     }
 }

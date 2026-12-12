@@ -242,6 +242,7 @@ impl Ends {
     /// Bounds scroll/recall state to active sessions plus up to `max_closed` closed sessions so
     /// Undo Close Tab (⇧⌘T) preserves scroll position without unbounded growth.
     pub fn retain_bounded(&mut self, keep: &dyn Fn(&str) -> bool, max_closed: usize) {
+        self.recall.clear_closed_contacts(keep);
         // Every map that holds a session, so a closed one that followed its end (in `looks`,
         // `held` and `recall`, never `follow`) is pruned too.
         let mut closed: Vec<String> = self.follow.keys().chain(self.saved.keys()).filter(|id| !keep(id)).cloned().collect();

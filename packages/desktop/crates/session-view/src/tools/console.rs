@@ -26,14 +26,17 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let sum = c.summary();
     let command = sum.command().unwrap_or("");
     let out_len = current_output_len(s, c);
-    // While open the command shows in the console, so the trigger drops it.
+    // packages/session-ui/src/timeline-next/tools/shell.tsx:46: while open with
+    // an inline console, the command moves from the trigger into the console.
+    let inline = out_len <= log::INLINE;
     let writing = command.is_empty() && d.phase == Phase::Pending;
-    let subtitle = match (d.open() && out_len <= log::INLINE, writing) {
-        (true, _) => None,
-        (false, true) => Some(opencode_i18n::t!("ui.tool.shell.writingCommand").to_owned()),
-        (false, false) => Some(one_line(command)),
+    let subtitle = (!(d.open() && inline)).then(|| {
+        if writing { opencode_i18n::t!("ui.tool.shell.writingCommand").to_owned() } else { one_line(command) }
+    });
+    let t = Trigger {
+        title: opencode_i18n::t!("ui.tool.shell").into(), compact: true, subtitle, code: !writing,
+        console_command: !command.is_empty() && inline, tag: outcome(c), ..Default::default()
     };
-    let t = Trigger { title: opencode_i18n::t!("ui.tool.shell").into(), compact: true, subtitle, code: !writing, tag: outcome(c), ..Default::default() };
     if out_len > log::INLINE {
         // Size and the recovery action are useful even while shut. Opening this card changes
         // only its two actual excerpts, never mounts another scrolling console or its chrome.
@@ -65,8 +68,16 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     // trigger's foot (`timeline-next.css:395-402`, `:486-494`).
     disclosure(s, trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None), d, || {
         let out = current_output(s, c);
-        body(console(s, p, cx.session, c.id, (!command.is_empty()).then_some(command), &out), false, crate::timeline::rhythm::S - 6.0)
+        body(console(s, p, cx.session, c.id, (!command.is_empty()).then_some((command, d.open())), &out), false, crate::timeline::rhythm::S - 6.0)
     })
+}
+
+pub(super) fn command_ink<S: TimelineHost>(s: &S, el: El, shown: bool) -> El {
+    let ink = el.opacity(if shown { 1.0 } else { 0.0 });
+    if !crate::disclosure::springing(s) { return ink.opacity_motion(INSTANT); }
+    let spring = crate::disclosure::fold(s.knobs());
+    ink.animated_changes().opacity_motion(spring)
+        .transition(rune::Transition::opacity().springs(rune::SpringPair::new(spring, spring)))
 }
 
 /// How a command ended, where it did not succeed (`shellOutcome`): stopped, timed out, or the
@@ -405,14 +416,15 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 /// result, each with a copy button, scrolling together inside one region capped at [`MAX_H`]
 /// (`bash-scroll`, no scroll bar). The ring stays whole round all four corners, the scroll
 /// viewport clipped concentrically inside it.
-pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<&str>, out: &str) -> El {
+pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, bool)>, out: &str) -> El {
     let mut stack = col().key("bash-body").w_full();
-    if let Some(cmd) = command {
+    if let Some((cmd, open)) = command {
         let words = if exceeds_inline_console(cmd) {
             log::visible::<S>(p, cmd, TOOL_CODE, p.text, false, 20.0)
         } else {
             text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
         };
+        let words = command_ink(s, words, open);
         let (sess, cid) = (session.to_owned(), id.to_owned());
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| c.summary().command().unwrap_or("").to_owned());
         stack = stack.child(section(s, p, id, Part { name: "command", fill: p.bg_base, label: opencode_i18n::t!("ui.message.copy"), rule: false }, words, copy));

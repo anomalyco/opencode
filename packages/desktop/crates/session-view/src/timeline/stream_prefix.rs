@@ -386,6 +386,13 @@ impl Cursor {
                 scan.state = ScanState::Unsupported;
                 return None;
             }
+            // A table's last cells can still be revealing after a blank line.
+            // From the delimiter onward use the same document tree as the
+            // settled renderer. Never promote its cells to a zero-fade memo.
+            if scan.prev_bottom == Some(BlockKind::Table) {
+                scan.state = ScanState::Unsupported;
+                return None;
+            }
             if scan.candidate.is_some_and(|c| c.split == start) { scan.tail = MarkdownHints::default(); }
             let hints = scan_hints(line);
             merge(&mut scan.all, hints);

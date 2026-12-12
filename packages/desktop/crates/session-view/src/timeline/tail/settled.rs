@@ -23,7 +23,8 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
     let sources = reply.filter(|_| sources && !interrupted).and_then(|i| sources_of(s, t, i));
     let items = reply.map_or_else(Vec::new, |i| reply_meta(s, t, i));
     let hover_id = t.messages[reply.unwrap_or(anchor)].id();
-    let button = reply.map(|i| copy_button(s, p, &t.session, t.messages[i].id(), true));
+    let sealing = reply.and_then(|i| s.working_state().sealed_footer(&t.session, t.messages[i].id()));
+    let button = reply.map(|i| copy_button(s, p, &t.session, t.messages[i].id(), sealing.is_none()));
     let wrapper = row()
         .key("reply-footer")
         .h(COPY)
@@ -45,6 +46,11 @@ pub fn settled_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: Opti
         let trailing = if keep_copy { items_row } else { crate::style::hover_reveal(items_row) };
         wrapper.children(sources.as_ref().map(|c| crate::sources_chip::chip(s, p, c))).child(trailing)
     };
+    // packages/session-ui/src/timeline-next/row.tsx gates Copy on its
+    // reply. A later prompt can seal this row before its last ink lands.
+    let footer = if let Some(fade) = sealing {
+        footer.live_opacity(fade.binding_after_fade())
+    } else { footer };
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else {

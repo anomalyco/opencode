@@ -407,7 +407,12 @@ impl RowSpec {
                 FoldEdge::Open => (row, 0.0),
                 FoldEdge::Closed => (row, COMPACT_FEATHER.min(fold_edge)),
             };
-            let spring = if rising_tall || (smooth && edge == FoldEdge::Closed) {
+            // Prepending a measured prefix isn't a second open. Land the outer
+            // extent with the inner rows; stick_bottom or the detached keep
+            // then consumes exactly this delta without cutting a live sibling.
+            let spring = if matches!(disc_state, Some(crate::disclosure::Disclosure::SettlingTail { .. })) {
+                rune::Spring::NONE
+            } else if rising_tall || (smooth && edge == FoldEdge::Closed) {
                 crate::knobs::growth(k)
             } else {
                 crate::disclosure::fold(k)

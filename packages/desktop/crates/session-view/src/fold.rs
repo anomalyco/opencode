@@ -174,15 +174,12 @@ const FOLD_MASK_CAP: usize = 256;
 #[derive(Clone, Debug)]
 struct FoldMask {
     progress: rune::Live<f32>,
-    offset: rune::Live<[f32; 2]>,
-    travel: f32,
     seq: u64,
 }
 
 impl FoldMask {
     fn snap_shut(&self) {
         self.progress.snap(1.0);
-        self.offset.snap([0.0, 0.0]);
     }
 }
 
@@ -200,19 +197,15 @@ impl FoldMaskStore {
         disclosures: &std::collections::HashMap<String, crate::disclosure::Disclosure>,
         key: &str,
         shut: bool,
-        travel: f32,
-    ) -> (rune::Live<f32>, rune::Live<[f32; 2]>) {
+    ) -> rune::Live<f32> {
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = self.next_seq;
         let entry = self.entries.entry(key.to_owned()).or_insert_with(|| FoldMask {
             progress: rune::Live::new(if shut { 1.0 } else { 0.0 }),
-            offset: rune::Live::new([0.0, if shut { 0.0 } else { travel }]),
-            travel,
             seq,
         });
-        entry.travel = travel;
         entry.seq = seq;
-        let out = (entry.progress.clone(), entry.offset.clone());
+        let out = entry.progress.clone();
         while self.entries.len() > FOLD_MASK_CAP {
             let victim = self
                 .entries
@@ -233,10 +226,8 @@ impl FoldMaskStore {
             let target = if shut { 1.0 } else { 0.0 };
             if animate {
                 entry.progress.set(target);
-                if shut { entry.offset.snap([0.0, 0.0]); } else { entry.offset.set([0.0, entry.travel]); }
             } else {
                 entry.progress.snap(target);
-                entry.offset.snap([0.0, if shut { 0.0 } else { entry.travel }]);
             }
             self.next_seq = seq;
         }
@@ -343,11 +334,6 @@ pub fn measure(text: &str, width: f32) -> (f32, f32) {
     rune::text::measure_with(text, &[], crate::style::bubble_font(true), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
 }
 
-/// Cap on `fade_scrim` downward travel during expand springs: past a couple of viewports the
-/// scrim fades to 0 opacity long before reaching the bottom edge, so huge pastes never need full
-/// shaping on the UI thread.
-const MAX_SCRIM_TRAVEL: f32 = 1600.0;
-
 /// Single-pass plain-text fold check returning `(line_count, capped_height)` without shaping
 /// huge pastes (`hard > OVER` or visible ASCII exceeding the `OVER`-line bound).
 fn plain_fold_check(text: &str, width: f32, max_h: f32) -> (usize, f32) {
@@ -430,14 +416,12 @@ pub fn lines(text: &str, width: f32) -> usize {
 }
 
 /// Bottom-anchored 40 pt smoothstep fade scrim tied to `mask` (`0.0` expanded, `1.0` collapsed)
-/// and `offset` (riding the expanding row edge downward) on the timeline disclosure fold spring
+/// riding the presented clip bottom on the disclosure fold spring
 /// (`instant` under Reduce Motion or `Instant` disclosures).
 fn fade_scrim<S: TimelineHost>(
     s: &S,
     mask: &rune::Live<f32>,
-    offset: &rune::Live<[f32; 2]>,
     surface: Color,
-    folded_h: f32,
 ) -> El {
     let stops: [(f32, Color); 9] = std::array::from_fn(|i| {
         let t = i as f32 / 8.0;
@@ -448,33 +432,33 @@ fn fade_scrim<S: TimelineHost>(
         .key("fold-fade")
         .inert()
         .a11y_hidden()
-        .pin(Some(0.0), Some((folded_h - FADE).max(0.0)), Some(0.0), None)
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .ride_bottom(0.0)
         .h(FADE)
         .origin(0.5, 1.0)
         .linear_gradient(std::f32::consts::PI, stops);
     if crate::disclosure::springing(s) {
         let spring = crate::disclosure::fold(s.knobs());
         scrim
-            .live_offset(offset.smooth(spring))
             .live_h_frac(mask.smooth(spring))
             .live_opacity(mask.smooth(spring))
     } else {
-        scrim.live_offset(offset).live_h_frac(mask).live_opacity(mask)
+        scrim.live_h_frac(mask).live_opacity(mask)
     }
 }
 
 /// A prompt's words, folded with the toggle under them when they run past [`OVER`] lines.
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
-pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color) -> Vec<El> {
+pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, fold: Fold, quotes: bool, surface: Color, bottom_pad: f32) -> Vec<El> {
     if !s.fold_user_messages() {
         return vec![words];
     }
     let wrap_w = text_width(fold.viewport, quotes);
     let lh = crate::style::bubble_font(true).line_px().max(1.0);
     let folded_h = SHOW as f32 * crate::style::bubble_font(p.dark).line_px();
-    let max_h = folded_h + MAX_SCRIM_TRAVEL;
-    let (count, full_h) = if crate::user_markdown::active_on(shown) {
+    let max_h = (OVER + 1) as f32 * lh;
+    let (count, _) = if crate::user_markdown::active_on(shown) {
         let wrap_code = crate::user_markdown::has_code_block(shown) && s.wrap_code_blocks();
         let h = crate::user_markdown::visual_height_capped(shown, wrap_w, wrap_code, max_h);
         ((h / lh).round() as usize, h)
@@ -486,16 +470,27 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str, shown: &str, words: El, f
     }
     let fold_key = key(id);
     let open = s.expanded().contains(&fold_key);
-    let travel = (full_h - folded_h + 34.0).clamp(0.0, MAX_SCRIM_TRAVEL);
-    let (mask, offset) = s.expanded().fold_mask(&fold_key, !open, travel);
+    let shutting = !open && crate::disclosure::is_shutting(s, &fold_key);
+    let mask = s.expanded().fold_mask(&fold_key, !open);
     let mut clip = col()
         .key("fold")
         .child(words)
-        .child(fade_scrim(s, &mask, &offset, surface, folded_h));
-    if !open {
+        .child(fade_scrim(s, &mask, surface));
+    if shutting {
+        clip = clip.h(folded_h);
+    } else if !open {
         clip = clip.max_h(folded_h).clip_soft(0.0);
     }
-    vec![clip, toggle::<S>(p, id, open, fold.past)]
+    // Keep the toggle band on the same moving edge as `fade_scrim` with a full-width opaque
+    // `surface` backing through the bubble's bottom padding (`message/message-content.tsx`).
+    let band = col()
+        .w_full()
+        .pt(2.0)
+        .pb(bottom_pad)
+        .fill(surface)
+        .ride_bottom(0.0)
+        .child(toggle::<S>(p, id, open, fold.past));
+    vec![clip, band]
 }
 
 fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
@@ -507,7 +502,6 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         .expanded(open)
         .self_start()
         .h(24.0)
-        .mt(2.0)
         .gap(2.0)
         .center_y()
         .radius(4.0)

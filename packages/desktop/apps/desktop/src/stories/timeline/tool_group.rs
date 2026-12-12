@@ -229,23 +229,31 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
 const ROW_KEYS: &[Trigger] = &[
     replay(open_rows),
     Trigger { key: 'o', label: "Open or shut the Shell", run: |s, tx| press(s, tx, SHELL) },
-    Trigger { key: 'e', label: "Open or shut the Execute", run: |s, tx| press(s, tx, EXECUTE) },
+    Trigger { key: 'e', label: "Open or shut Execute output", run: |s, tx| press(s, tx, EXECUTE) },
 ];
 
 const SHELL: &str = "call_shell_tour";
 const EXECUTE: &str = "call_execute_tour";
 
 fn open_rows(s: &mut App, tx: &mut Play<App>) {
+    // The tour's completed Execute returns four lines of JSON. Keep the
+    // call intact so the real Output disclosure is mounted on every replay.
+    s.settings.new_code_mode_timeline = Some(false);
     tour(s, Some("c-call_shell_tour"), &[]);
+    let dir = s.session(crate::stories::fixture_ids::TOUR).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
+    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", true);
+    crate::disclosure::set_open(s, &session_view::tools::sub_key(EXECUTE, "output"), false);
+    crate::disclosure::set_open(s, &session_view::tools::key(SHELL), false);
     tx.after(0.6, |s, tx| press(s, tx, SHELL));
     tx.after(1.5, |s, tx| press(s, tx, EXECUTE));
     tx.after(2.4, |s, tx| press(s, tx, EXECUTE));
     tx.after(3.3, |s, tx| press(s, tx, SHELL));
 }
 
-/// Opens or shuts tool `id` (both shut by default in Compact), as a press on its row does.
+/// Press the same disclosure as the Shell trigger or Execute's Output row.
 fn press(s: &mut App, tx: &mut Tx, id: &str) {
-    crate::disclosure::toggle(session_view::tools::key(id), format!("tool-{id}"))(s, tx);
+    let key = if id == EXECUTE { session_view::tools::sub_key(id, "output") } else { session_view::tools::key(id) };
+    crate::disclosure::toggle(key, format!("tool-{id}"))(s, tx);
 }
 
 const ROW_KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Tool rows", "stage", &[crate::disclosure::FOLD_SPEED, crate::disclosure::FOLD_FEATHER])];
@@ -709,91 +717,5 @@ fn codemode_flattened_experiment_scene(s: &mut App) {
     ];
     s.timeline_fx.expanded.insert("c-call_cm_exp:call:0".into());
 }
-fn execute_sheet_variant(s: &mut App, variant: usize) {
-    use serde_json::json;
-    let sid = crate::stories::fixture_ids::TOUR;
-    let open = format!("execute-details:{sid}:call_execute_tour");
-    tour(s, Some("c-call_shell_tour"), &[&open]);
-    if variant == 0 {
-        return;
-    }
-    let Some(t) = s.transcripts.get_mut(sid) else { return };
-    for m in &mut t.messages {
-        let Message::Assistant(a) = m else { continue };
-        a.parts.update_each(|_, part| {
-            let Part::Tool(t) = part else { return false };
-            if &*t.id != "call_execute_tour" {
-                return false;
-            }
-            let (next_status, input, metadata) = match variant {
-                1 => (
-                    ToolStatus::Completed,
-                    json!({ "code": "const res = await fetch(\"https://kiln.example.com/health\");\nreturn res.status;" }),
-                    json!({ "output": "200" }),
-                ),
-                2 => (
-                    ToolStatus::Completed,
-                    json!({
-                        "code": "const r = await tools.shell({ workdir: \"/workspace/kiln\", command: `curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/health; curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://kiln.example.com/v1/artifacts/latest` });\nreturn r.output;"
-                    }),
-                    json!({ "output": "200\n200" }),
-                ),
-                3 => {
-                    let mut code_lines = vec![
-                        "const env = await tools.read({ path: \"ci/toolchain.env\" });".to_owned(),
-                        "const crates = await tools.read({ path: \"crates\" });".to_owned(),
-                        "const targets = [".to_owned(),
-                    ];
-                    for target in [
-                        "aarch64-apple-darwin",
-                        "x86_64-apple-darwin",
-                        "x86_64-unknown-linux-gnu",
-                        "aarch64-unknown-linux-gnu",
-                        "x86_64-pc-windows-msvc",
-                        "aarch64-pc-windows-msvc",
-                        "wasm32-unknown-unknown",
-                        "wasm32-wasip2",
-                    ] {
-                        code_lines.push(format!("  \"{target}\","));
-                    }
-                    code_lines.extend([
-                        "];".to_owned(),
-                        "const report = targets.map((triple, idx) => ({".to_owned(),
-                        "  triple,".to_owned(),
-                        "  tier: idx < 5 ? 1 : 2,".to_owned(),
-                        "  cached: true,".to_owned(),
-                        "}));".to_owned(),
-                        "return { toolchain: \"2026.1\", crates: crates.entries, report };".to_owned(),
-                    ]);
-                    let out = serde_json::to_string_pretty(&json!({
-                        "toolchain": "2026.1",
-                        "ok": true,
-                        "crates": [
-                            "kiln-core", "kiln-graph", "kiln-cache", "kiln-cli", "kiln-plugin-rust",
-                            "kiln-plugin-go", "kiln-plugin-swift", "kiln-plugin-node", "kiln-plugin-python", "kiln-plugin-zig"
-                        ],
-                        "checks": { "arch": "ok", "dialogSize": "ok", "cursorAllow": "ok", "locales": 62 }
-                    }))
-                    .unwrap_or_default();
-                    (ToolStatus::Completed, json!({ "code": code_lines.join("\n") }), json!({ "output": out }))
-                }
-                4 => (
-                    ToolStatus::Error,
-                    json!({ "code": "const manifest = JSON.parse(await Bun.file(\"ci/release-manifest.json\").text());\nreturn manifest.artifacts.map((a) => a.sha256);" }),
-                    json!({
-                        "error": true,
-                        "output": "Error: ENOENT: no such file or directory, open 'ci/release-manifest.json'\n    at async <anonymous> (codemode.js:1:29)"
-                    }),
-                ),
-                _ => (
-                    ToolStatus::Running,
-                    json!({ "code": "const check = await tools.shell({ command: \"./scripts/release.sh --verify-signatures\" });\nreturn { exitCode: check.exitCode, seconds: check.wallTimeSeconds };" }),
-                    json!({}),
-                ),
-            };
-            t.status = next_status;
-            t.payload = ToolPayload::new(&t.name, input, metadata);
-            true
-        });
-    }
-}
+#[path = "tool_group/execute_sheet.rs"] mod execute_sheet;
+use execute_sheet::execute_sheet_variant;

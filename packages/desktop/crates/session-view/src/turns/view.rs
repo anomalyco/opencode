@@ -160,8 +160,9 @@ fn draw_group<S: TimelineHost>(
             // shutting from there they slide away under it.
             trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
         };
+        let spring = crate::disclosure::springing(s).then(|| crate::disclosure::fold(s.knobs()));
         let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
-            s.ends().recall.marks(session).sticky_header(hk, sticky, trigger)
+            s.ends().recall.marks(session).group_header(hk, sticky, trigger, p.bg_base, spring)
         });
         trigger_anchor = Some(anc);
         trigger = tracked;
@@ -172,7 +173,7 @@ fn draw_group<S: TimelineHost>(
     };
     // The arrow shows while the pointer is over the label, and always while open.
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
-    trigger = trigger.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
+    trigger = trigger.child(a.group_opacity(if open || crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0));
     let mut c = col().w_full().min_w(0.0).children(trigger_anchor).child(trigger);
     if let Some(plan) = plan.filter(|_| open || shutting) {
         // A file header in the steps sticks under the label and the gap under it.
@@ -245,7 +246,9 @@ fn draw_group<S: TimelineHost>(
                 // innermost owner of the row it opens, so it feathers its own moving edge, and
                 // one folding shut clips at once so its own height drop springs it.
                 let feather = s.knobs().get(&crate::disclosure::FOLD_FEATHER);
-                let row = col().w_full().pt(gap).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
+                let row = col().w_full().pt(gap)
+                    .child(col().key("content").w_full().child(built))
+                    .fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
                 if closing { row.clip_soft(0.0) } else { row }
             })
             .virtual_rows_version(version)
@@ -268,7 +271,7 @@ fn draw_group<S: TimelineHost>(
         // the step list to the row's moving bottom so items stay stationary while the header and
         // top feather uncover or re-cover them.
         const TAIL_SHUT_MASK_H: f32 = 4096.0;
-        let list = if rising_tail {
+        let list = if rising_tail || settling_tail {
             let list = list.ride_bottom(f32::NEG_INFINITY);
             if open { list } else { list.pin(Some(0.0), None, Some(0.0), Some(TAIL_SHUT_MASK_H)) }
         } else {

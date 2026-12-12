@@ -57,7 +57,7 @@ pub enum Disclosure {
     OpeningTail { session: Arc<str>, until: f64, skip: usize },
     /// One-commit tracked settle after [`Disclosure::OpeningTail`]: prepends withheld rows inside
     /// `rows` with `El::instant_changes()`, then transitions to [`Disclosure::Open`].
-    SettlingTail { until: f64 },
+    SettlingTail { session: Arc<str>, until: f64 },
     /// `status: "closed"`, touched: shut where its default shows it open.
     Shut,
     /// Springing shut under the row's clip until `until` (preserving any staged `skip` on mid-rise
@@ -77,7 +77,7 @@ impl Disclosure {
 
     pub(super) fn due(&self) -> Option<f64> {
         match self {
-            Self::OpeningTail { until, .. } | Self::SettlingTail { until } | Self::Shutting { until, .. } => Some(*until),
+            Self::OpeningTail { until, .. } | Self::SettlingTail { until, .. } | Self::Shutting { until, .. } => Some(*until),
             Self::Open | Self::Shut => None,
         }
     }
@@ -105,10 +105,12 @@ pub enum Event<'a> {
 pub enum Effect {
     /// A fold's body unmounts or finishes staged opening at this time on the app clock.
     WakeAt(f64),
+    /// A staged tall-group open began rising: initialize its sticky-contact live tracks.
+    StartTail { session: Arc<str>, group: String },
     /// A staged tall-group open finished rising: snap the full list in above the sticky header.
     SettleTail { session: Arc<str>, group: String, rise: u64 },
-    /// Drops any saved `TailSight` on `session` for `group` when a staged rise cancels or finishes.
-    ClearTail { session: Arc<str>, group: String },
+    /// Drops any saved `TailSight` and eases (`!drop_contact`) or clears (`drop_contact`) contact.
+    ClearTail { session: Arc<str>, group: String, drop_contact: bool },
 }
 
 fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
@@ -124,10 +126,10 @@ impl Disclosures {
     #[inline]
     pub fn session_stamp(&self, session: &str) -> (u64, u64) { self.2.stamp(session) }
     #[inline]
-    pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session, &self.0) }
-    pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session, &self.0); }
-    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool { self.2.has_prunable(keep) }
-    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) { let _ = self.2.retain_sessions(keep); }
+    pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session, &self.0, self.3.has_timed()) }
+    pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session, &mut self.0, &self.1, &mut self.3); }
+    pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool { self.2.has_prunable(keep, &self.0, self.3.has_timed()) }
+    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) { let _ = self.2.retain_sessions_with(keep, &mut self.0, &self.1, &mut self.3); }
     pub fn has_prunable_maintenance(&self, keep: &dyn Fn(&str) -> bool) -> bool { retain::has_prunable_maintenance(self, keep) }
     pub fn prune_maintenance(&mut self, keep: &dyn Fn(&str) -> bool) -> bool { retain::prune_maintenance(self, keep) }
     pub fn estimated_bytes(&self) -> usize { retain::estimated_bytes(self) }
@@ -198,12 +200,9 @@ impl Disclosures {
 
     /// Whether any timed disclosure has reached its deadline at `now` (O(1) when none/cached).
     #[inline]
-    pub fn has_due_timer(&self, now: f64) -> bool { self.next_due().is_some_and(|due| due <= now + 1e-9) }
-
-    /// Whether `session` has a staged tall-group open due to settle at `now`.
-    pub fn tail_settle_due_for(&self, session: &str, now: f64) -> bool {
-        self.has_due_timer(now)
-            && self.0.values().any(|d| matches!(d, Disclosure::OpeningTail { session: s, until, skip } if &**s == session && *skip > 0 && *until <= now + 1e-9))
+    pub fn has_due_timer(&self, now: f64) -> bool {
+        self.next_due().is_some_and(|due| due <= now + 1e-9
+            || self.0.values().any(|d| matches!(d, Disclosure::OpeningTail { .. })))
     }
 
     /// True when no disclosures have been toggled in any state.
@@ -253,11 +252,11 @@ impl Disclosures {
         self.any_shutting_matching(|k| key_matches_parts(k, a, b, c))
     }
 
-    /// Live progress (`0.0` open, `1.0` folded shut) and vertical expand travel offset tracks
+    /// Live progress (`0.0` open, `1.0` folded shut)
     /// for a user prompt's bottom fade mask. Bounded to `FOLD_MASK_CAP` settled entries (active
     /// open/opening/shutting masks are never evicted).
-    pub fn fold_mask(&self, key: &str, shut: bool, travel: f32) -> (rune::Live<f32>, rune::Live<[f32; 2]>) {
-        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(&self.0, key, shut, travel)
+    pub fn fold_mask(&self, key: &str, shut: bool) -> rune::Live<f32> {
+        self.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(&self.0, key, shut)
     }
 
     /// Drives an existing fold-mask track for `key` toward `shut` (`1.0` shut, `0.0` open),
@@ -372,17 +371,22 @@ fn apply_effects<S: TimelineHost>(s: &mut S, mut tx: Option<&mut Tx>, now: Optio
     for effect in effects {
         match effect {
             Effect::WakeAt(_) => if let Some(tx) = tx.as_deref_mut() { s.expanded().sync_wake(now, tx); },
-            Effect::ClearTail { session, group } => s.ends().recall.marks(&session).clear_tail_anchor(&group),
+            Effect::StartTail { session, group } => s.ends().recall.marks(&session).start_group_contact(&group),
+            Effect::ClearTail { session, group, drop_contact } => {
+                let Some(marks) = s.ends().recall.get(&session) else { continue };
+                marks.clear_tail_anchor(&group);
+                if drop_contact { marks.clear_group_contact(&group); } else { marks.release_group_trigger(&group); }
+            }
             Effect::SettleTail { session, group, rise } => {
-                s.note_tail_settled(&session);
-                let marks = s.ends().recall.marks(&session);
+                let Some(marks) = s.ends().recall.get(&session) else { continue };
                 let anchor = marks.take_tail_anchor(&session, &group, rise);
                 let detached = s.active_session_id() == Some(&*session) && !s.ends().at_end(&session);
-                if detached
-                    && marks.group_spans_sticky_top(&group)
-                    && let (Some(tx), Some(anchor)) = (tx.as_deref_mut(), anchor)
-                {
-                    tx.keep_on_screen(crate::turns::group_step_path(&group, &anchor));
+                if detached && marks.group_spans_sticky_top(&group) && let (Some(tx), Some(anchor)) = (tx.as_deref_mut(), anchor) {
+                    // The first retained wrapper gains its predecessor's gap; anchor its inner content.
+                    marks.hold_group_trigger(&group);
+                    tx.keep_on_screen(format!("{}/content", crate::turns::group_step_path(&group, &anchor)));
+                } else {
+                    marks.release_group_trigger(&group);
                 }
             }
         }
@@ -427,7 +431,7 @@ pub fn springing<S: TimelineHost>(s: &S) -> bool {
 /// row's drawn rect (`recall::Marks`, written by `drawn_rect_into`), which answers in a press
 /// handler where `rune::memo::layout_with` is always `None`.
 fn travel<S: TimelineHost>(s: &S, row: &str, hint: f32) -> f32 {
-    let Some(marks) = s.active_session_id().map(|id| s.ends().recall.marks(id)) else {
+    let Some(marks) = s.active_session_id().and_then(|id| s.ends().recall.get(id)) else {
         return hint;
     };
     let head = if row.starts_with("cmp-") {
@@ -453,7 +457,7 @@ fn sticky_header(row: &str, header: &str) -> bool {
 /// `sticky_top` inset on the last drawn frame, so pinned-end closes should hold it.
 fn sticky_header_stuck<S: TimelineHost>(s: &S, row: &str, header: &str) -> bool {
     sticky_header(row, header)
-        && s.active_session_id().is_some_and(|id| s.ends().recall.marks(id).is_header_stuck(header))
+        && s.active_session_id().and_then(|id| s.ends().recall.get(id)).is_some_and(|m| m.is_header_stuck(header))
 }
 
 /// Whether closing an open fold `row` at the timeline's pinned end would sweep rows above it by
@@ -474,7 +478,7 @@ pub fn sweeps_end<S: TimelineHost>(s: &S, row: &str, hint: f32) -> bool {
     // Closing at the pinned end only pulls rows above down as far as the timeline is scrolled
     // past its top: in a short or barely-overflowing session, collapsing a fold sweeps little
     // or nothing above it and still folds smoothly on its spring.
-    let sweep = s.ends().recall.marks(id).scrolled_above().map_or(dist, |above| dist.min(above));
+    let sweep = s.ends().recall.get(id).and_then(|m| m.scrolled_above()).map_or(dist, |above| dist.min(above));
     sweep > cap
 }
 
@@ -485,7 +489,7 @@ const TAIL_ROW_H: f32 = 32.0;
 /// Drawn viewport height of the active session when it is pinned to the timeline's end.
 fn pinned_end_viewport<S: TimelineHost>(s: &S) -> Option<f32> {
     let id = s.active_session_id().filter(|id| s.ends().at_end(id))?;
-    s.ends().recall.marks(id).viewport_height().filter(|&vh| vh > 0.0)
+    s.ends().recall.get(id)?.viewport_height().filter(|&vh| vh > 0.0)
 }
 
 /// Leading planned-row count to withhold while a tall group of `rows` items rises open at the
@@ -726,12 +730,7 @@ pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mu
 /// Opens or shuts a virtualized tool group on the fold spring, evaluating `tail_skip(s, vh)`
 /// lazily inside the press only when opening a closed, non-shutting group at the pinned end.
 pub(crate) fn press_group_lazy<S: TimelineHost>(
-    s: &mut S,
-    tx: &mut Tx,
-    session: Option<&str>,
-    key: &str,
-    hint: f32,
-    tail_skip: impl FnOnce(&S, f32) -> Option<usize>,
+    s: &mut S, tx: &mut Tx, session: Option<&str>, key: &str, hint: f32, tail_skip: impl FnOnce(&S, f32) -> Option<usize>,
 ) {
     let open = s.expanded().contains(key);
     if springing(s) && !open {
@@ -779,6 +778,13 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         expanded.3.sync_wake(Some(now), None, tx);
         return false;
     };
+    // drawn_rect_into follows springs every frame. on_drawn_layout only
+    // reports once they rest, which is too late to brake at the sticky line.
+    for (key, d) in &expanded.0 {
+        if let Disclosure::OpeningTail { session, .. } = d && let Some(m) = s.ends().recall.get(session) {
+            m.sample_group_trigger(key);
+        }
+    }
     if now + 1e-9 < due {
         expanded.3.sync_wake(Some(now), Some(due), tx);
         return false;

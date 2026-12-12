@@ -30,7 +30,7 @@ fn shrink_map_slack<K: Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>) {
 }
 
 pub(super) fn has_prunable_maintenance(d: &Disclosures, keep: &dyn Fn(&str) -> bool) -> bool {
-    if d.2.has_prunable(keep) || has_map_slack(d.0.len(), d.0.capacity()) {
+    if d.2.has_prunable(keep, &d.0, d.3.has_timed()) || has_map_slack(d.0.len(), d.0.capacity()) {
         return true;
     }
     if d.0.iter().any(|(k, state)| {
@@ -44,6 +44,7 @@ pub(super) fn has_prunable_maintenance(d: &Disclosures, keep: &dyn Fn(&str) -> b
 }
 
 pub(super) fn prune_maintenance(d: &mut Disclosures, keep: &dyn Fn(&str) -> bool) -> bool {
+    let settled_timed = d.2.settle_evicted(keep, &mut d.0, &d.1, &mut d.3);
     let before_map = d.0.len();
     d.0.retain(|k, state| {
         !(matches!(state, Disclosure::Shut)
@@ -59,7 +60,7 @@ pub(super) fn prune_maintenance(d: &mut Disclosures, keep: &dyn Fn(&str) -> bool
         .prune_settled(&d.0, |k| d.2.owner_of(k).is_none_or(|o| !o.is_prunable(keep)));
 
     let removed_scope = d.2.retain_sessions(keep);
-    removed_map || removed_masks || removed_scope
+    settled_timed || removed_map || removed_masks || removed_scope
 }
 
 pub(super) fn estimated_bytes(d: &Disclosures) -> usize {
@@ -69,11 +70,8 @@ pub(super) fn estimated_bytes(d: &Disclosures) -> usize {
         .saturating_mul(size_of::<String>() + size_of::<Disclosure>() + 1);
     let map_entries = d.0.iter().fold(map_table, |acc, (k, state)| {
         let extra = match state {
-            Disclosure::OpeningTail { session, .. } => session.len(),
-            Disclosure::Open
-            | Disclosure::SettlingTail { .. }
-            | Disclosure::Shut
-            | Disclosure::Shutting { .. } => 0,
+            Disclosure::OpeningTail { session, .. } | Disclosure::SettlingTail { session, .. } => session.len(),
+            Disclosure::Open | Disclosure::Shut | Disclosure::Shutting { .. } => 0,
         };
         acc.saturating_add(k.capacity()).saturating_add(extra)
     });

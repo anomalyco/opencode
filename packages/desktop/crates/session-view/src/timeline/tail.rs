@@ -639,6 +639,7 @@ fn status_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, turn_key: &str, wo
                 rune::Transition::asymmetric(rune::Transition::identity(), rune::Transition::opacity())
                     .springs(rune::SpringPair::new(rune::Spring::NONE, rune::Spring::new(0.09, 0.0))),
             )
+            .transition_opacity_motion(INSTANT, rune::Curve::tween(crate::working::STATUS_EXIT, rune::Easing::EXIT))
     }
     .child(status_pair)
     .children(hint)

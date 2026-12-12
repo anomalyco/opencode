@@ -119,7 +119,7 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         .max_w(crate::style::bubble_max())
         .shrink()
         .px(12.0)
-        .py(8.0)
+        .pt(8.0)
         .corners([10.0, top, end, 10.0])
         .fill(fill)
         .hover_group_focus()
@@ -224,12 +224,16 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     } else {
         base_surface
     };
-    let words = crate::fold::view(s, p, id, fold_src, words, fold, quotes.is_some() && has_body, surface);
+    let quotes_below = quotes.is_some() && has_body;
+    let words = crate::fold::view(s, p, id, fold_src, words, fold, quotes_below, surface, if quotes_below { 0.0 } else { 8.0 });
+    let folded = words.len() > 1;
     let mut face = match quotes {
-        Some(quotes) if inline => bubble.child(quotes),
+        Some(quotes) if inline => bubble.pb(8.0).child(quotes),
         Some(cards) if !has_body => cards.key("bubble"),
+        Some(cards) if folded => bubble.w(342.0).children(words).child(col().w_full().pb(12.0).fill(surface).ride_bottom(0.0).child(cards)),
         Some(cards) => bubble.w(342.0).pb(12.0).children(words).child(cards),
-        None => bubble.children(words),
+        None if folded => bubble.children(words),
+        None => bubble.pb(8.0).children(words),
     };
     if let Some(button) = menu {
         // The bubble's colour fades in over 16 pt behind the chevron, so words under the corner
@@ -252,7 +256,10 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
         .pt(over)
         .child(row().w_full().justify_end().child(row().w_frac(0.82).justify_end().child(face)));
     match status {
-        Some(status) => c.child(row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status)),
+        Some(status) => {
+            let act = row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status);
+            c.child(if folded { act.ride_bottom(0.0) } else { act })
+        }
         None => c,
     }
 }

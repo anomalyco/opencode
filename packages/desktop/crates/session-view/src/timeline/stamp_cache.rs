@@ -105,7 +105,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) flatten_cm: bool,
     pub(super) fold: [u32; 4],
     pub(super) fold_bounce_bits: u32,
-    pub(super) turn_flags: [bool; 6],
+    pub(super) turn_flags: [bool; 7],
     pub(super) tile_knobs: u16,
     pub(super) working_shimmer_knobs: u64,
     pub(super) experiments_ver: (bool, u32, u32),
@@ -155,10 +155,10 @@ impl TimelineRowCtx {
         let fold_bounce_bits = fold_sp.bounce.to_bits();
         let tile_knobs = if tiles { crate::activity::tiles::knobs_stamp(k) } else { 0 };
         let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
-        let turn_flags = [script_diffs, flatten_cm, wrap_code, reduced_motion, smooth_timeline, tiles];
+        let (fold_user, assistive, springing) = (s.fold_user_messages(), s.assistive(), crate::disclosure::springing(s));
+        let turn_flags = [script_diffs, flatten_cm, wrap_code, reduced_motion, smooth_timeline, tiles, springing];
         let experiments_ver = crate::experiments::version_key(k);
         let table_knobs = TableKnobs::read(k, reduced_motion, render_tier);
-        let (fold_user, assistive, springing) = (s.fold_user_messages(), s.assistive(), crate::disclosure::springing(s));
         let (sources_enabled, sources_icons) = (k.get(&crate::knobs::SOURCES_ENABLED) > 0.5, k.get(&crate::knobs::SOURCES_ICONS) > 0.5);
         let media_cfg = crate::media::Config::read(s.transcript_media(), k).stamp();
         let narrow = crate::style::narrow();
@@ -471,7 +471,8 @@ pub(super) fn spec_sig<S: TimelineHost>(
                     if s.expanded().is_settling_tail(&disc) { return None; }
                     let open = crate::disclosure::is_open(s, &disc, disc.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
                     let shutting = !open && crate::disclosure::is_shutting(s, &disc);
-                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.digest, &disc, [open, shutting], s.expanded().opening_tail_skip(&disc), s.expanded().opening_tail_until(&disc).map(f64::to_bits)).hash(&mut h);
+                    let hdr_stamp = s.ends().recall.marks(&t.session).group_header_stamp(&disc, open || shutting);
+                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.digest, &disc, [open, shutting], hdr_stamp, s.expanded().opening_tail_skip(&disc), s.expanded().opening_tail_until(&disc).map(f64::to_bits)).hash(&mut h);
                 }
                 TurnRowKind::Thought { thinking, group } if !group.is_empty() => {
                     let default_open = ctx.detail.expanded(crate::detail::Category::Thinking);
@@ -508,7 +509,8 @@ pub(super) fn spec_sig<S: TimelineHost>(
         }
         RowContent::TurnFooter { reply, anchor, interrupted, sources } => {
             let keep_copy = reply.is_some() && ctx.latest_copy == reply.map(|i| i as usize);
-            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy).hash(&mut h);
+            let sealing = reply.and_then(|i| s.working_state().sealed_footer_id(&t.session, t.messages[i as usize].id()));
+            (TAG_TURN_FOOTER, *reply, *anchor, *interrupted, *sources, keep_copy, sealing).hash(&mut h);
             footer_dynamic_sig(s, t, *reply, ctx.narrow, &mut h);
         }
         _ => return None,

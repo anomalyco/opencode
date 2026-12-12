@@ -20,11 +20,34 @@ const LABEL_SETTLE_SECS: f64 = 0.85;
 
 #[derive(Clone, Copy)]
 struct GroupMotion {
-    seen: bool,
+    label: LabelPhase,
     was_live: bool,
-    label_hash: u64,
     slice_hash: u64,
     settle_until: f64,
+}
+
+// A memo verification rebuild is not a second label. Only a different
+// payload can arm insertion wipes on an already mounted group.
+#[derive(Clone, Copy)]
+enum LabelPhase {
+    Unseen,
+    Initial(u64),
+    Updated(u64),
+}
+
+impl LabelPhase {
+    fn seen(self) -> bool { !matches!(self, Self::Unseen) }
+    fn observe(&mut self, hash: u64) -> bool {
+        match *self {
+            Self::Unseen => *self = Self::Initial(hash),
+            Self::Initial(h) | Self::Updated(h) if h != hash => {
+                *self = Self::Updated(hash);
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 const SEEN_GROUPS_CAP: usize = 512;
@@ -88,7 +111,7 @@ pub(crate) fn note_live_slice(key: &str, slice_hash: u64) {
         } else {
             cache.insert_or_evict(
                 k,
-                GroupMotion { seen: false, was_live: true, label_hash: 0, slice_hash, settle_until: 0.0 },
+                GroupMotion { label: LabelPhase::Unseen, was_live: true, slice_hash, settle_until: 0.0 },
             );
         }
     });
@@ -109,7 +132,7 @@ pub(crate) fn group_settling<S: TimelineHost>(s: &S, key: &str, closed_slice_has
         return false;
     }
     let needs_clock = SEEN_GROUPS.with_borrow(|cache| {
-        cache.get(&k).is_some_and(|m| m.settle_until > 0.0 || (m.was_live && m.seen))
+        cache.get(&k).is_some_and(|m| m.settle_until > 0.0 || (m.was_live && m.label.seen()))
     });
     if !needs_clock {
         return false;
@@ -120,7 +143,7 @@ pub(crate) fn group_settling<S: TimelineHost>(s: &S, key: &str, closed_slice_has
         let active = m.was_live || m.settle_until > now;
         m.was_live = false;
         if active && let Some(sh) = closed_slice_hash {
-            if m.seen && m.slice_hash != 0 && sh != m.slice_hash {
+            if m.label.seen() && m.slice_hash != 0 && sh != m.slice_hash {
                 m.slice_hash = sh;
                 m.settle_until = m.settle_until.max(now + LABEL_SETTLE_SECS);
             } else if m.slice_hash == 0 {
@@ -212,24 +235,16 @@ pub(super) fn label_motion<S: TimelineHost>(
         let now = s.working_state().poll_clock();
         let seen_before = SEEN_GROUPS.with_borrow_mut(|cache| {
             let (m, _) = cache.get_or_insert_with(k, || GroupMotion {
-                seen: false,
+                label: LabelPhase::Unseen,
                 was_live: true,
-                label_hash: hash,
                 slice_hash: 0,
                 settle_until: 0.0,
             });
             m.was_live = true;
-            if !m.seen {
-                m.seen = true;
-                m.label_hash = hash;
-                false
-            } else {
-                if m.label_hash != hash {
-                    m.label_hash = hash;
-                    m.settle_until = m.settle_until.max(now + LABEL_SETTLE_SECS);
-                }
-                true
+            if m.label.observe(hash) {
+                m.settle_until = m.settle_until.max(now + LABEL_SETTLE_SECS);
             }
+            matches!(m.label, LabelPhase::Updated(_))
         });
         return LabelMotion { animate: true, seen_before };
     }
@@ -245,8 +260,7 @@ pub(super) fn label_motion<S: TimelineHost>(
             return false;
         }
         let hash = label_hash();
-        if m.label_hash != hash {
-            m.label_hash = hash;
+        if m.label.observe(hash) {
             m.settle_until = m.settle_until.max(now + LABEL_SETTLE_SECS);
         }
         arm_settle_due(m.settle_until);
