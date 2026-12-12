@@ -650,6 +650,7 @@ export function Session(props: {
       const item = {
         target: child.target,
         screenY: child.node.y - scroll.viewport.y,
+        slack: navigationSlack() > 0,
       }
       first ??= item
       const inset =
@@ -675,9 +676,11 @@ export function Session(props: {
     const end = rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK)
     setVisibleRowsEnd(end === rows.length ? undefined : end)
     scroll.stickyScroll = false
+    const folds = (row: SessionRow) => row.type === "message" && compactionFolded(row.messageID)
     // Only the gap follows a folded summary's line, so a place further on was in the summary, and goes back to the line.
-    const folded =
-      anchor.screenY < -1 && anchor.target.type === "part" && compactionFolded(anchor.target.ref.messageID)
+    const offset = anchor.screenY < -1 && folds(rows[index]!) ? 0 : anchor.screenY
+    // Blank rows must not stand in for a summary that folded from here on.
+    const shrunk = !anchor.slack && rows.slice(index).some(folds)
     const restore = () =>
       afterLayout(() => {
         const boundary = anchors.get(anchor.target)
@@ -689,7 +692,7 @@ export function Session(props: {
           return
         }
         const contentY = scroll.scrollTop + boundary.node.y - scroll.viewport.y
-        const target = contentY - (folded ? 0 : anchor.screenY)
+        const target = contentY - offset
         const maximum = Math.max(0, scroll.scrollHeight - scroll.viewport.height)
         if (target > maximum && visibleEnd() < rows.length) {
           const next = rowsAfter(weights(), visibleEnd(), TRANSCRIPT_BACKFILL_CHUNK)
@@ -697,7 +700,7 @@ export function Session(props: {
           restore()
           return
         }
-        if (target > maximum && !folded) {
+        if (target > maximum && !shrunk) {
           setNavigationSlack(
             messageNavigationSlack({
               top: target,
