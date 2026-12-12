@@ -277,7 +277,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         let col_w = exact_col_w(s);
         ((layout, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
             (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session),
-            super::group_hash::steps_disclosure_stamp(expanded, &t.session, None, &steps))).hash(&mut h);
+            super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps))).hash(&mut h);
         for st in &steps {
             if let Some(tp) = st.tool_ref() { (tp.summary().metadata_hash, tp.summary().input.input_hash).hash(&mut h); }
             else if let crate::turns::Step::Change { file, payload, .. } = st {

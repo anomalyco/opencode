@@ -5,7 +5,8 @@
 //! never over-estimates and leaves the kept tail shorter than the viewport (which would stop the
 //! sticky header mid-screen and jump upward when earlier rows prepend on `SettleTail`).
 
-use super::view::{ROW_MIN_H, is_work, plan, run_events, work_key};
+use super::plan::GroupPlan;
+use super::view::{ROW_MIN_H, is_work, run_events, work_key};
 use super::{Step, call, file_like, grouped_read, named_skill, script_change};
 use crate::TimelineHost;
 
@@ -30,13 +31,28 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
             let (end, turn_live) = proj.turn_bounds(*start, *end, turn_row.live);
             let live = turn_live && turn_row.live;
             let visible = &t.messages[..t.visible_len(s.session_revert(session))];
-            if let crate::timeline::TurnRowKind::Group { after_changes, group, .. } = &turn_row.kind
+            if let crate::timeline::TurnRowKind::Group { after_changes, group, fold: None } = &turn_row.kind
                 && let Some(last) = group.last()
                 && let Some(slice) = visible.get(*start..*start + last.entry as usize + 1)
-                && let Some(steps) = crate::timeline::group_hash::steps_from_locs(group, slice, script_diffs)
+                && let Some(prepared) = crate::timeline::group_hash::plan::resolve(s, t, group_key, *start, group, live, flat && *after_changes, true)
             {
-                let extra_after = crate::timeline::group_hash::extra_after_for(&steps, flat && *after_changes);
-                return tail_skip_for_steps(s, session, group_key, &steps, live, &extra_after, vh);
+                let plan = prepared.plan;
+                // Only resolve rows the backward walk actually measures.
+                return crate::disclosure::tail_skip_by(vh, plan.runs.len(), |idx| {
+                    let (i, n) = plan.runs[idx];
+                    if let Some(steps) = &prepared.fresh {
+                        return row_height(s, session, group_key, &steps[i..i + n], live, &plan);
+                    }
+                    let locs = &group[i..i + n];
+                    if let [loc] = locs {
+                        return loc.step(slice, script_diffs).map_or(ROW_MIN_H, |step| {
+                            row_height(s, session, group_key, &[step], live, &plan)
+                        });
+                    }
+                    crate::timeline::group_hash::steps_from_locs(locs, slice, script_diffs).map_or(ROW_MIN_H, |steps| {
+                        row_height(s, session, group_key, &steps, live, &plan)
+                    })
+                });
             }
             let slice = visible.get(*start..end.min(visible.len()))?;
             let entries = crate::timeline::entries_in(visible, slice, &detail);
@@ -45,34 +61,18 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
             let idx = Some(turn_row.block as usize)
                 .filter(|&bi| matches!(blocks.get(bi), Some(super::Block::Group { key, .. }) if key == group_key))
                 .or_else(|| blocks.iter().position(|b| matches!(b, super::Block::Group { key, .. } if key == group_key)))?;
-            let Some(super::Block::Group { steps, .. }) = blocks.get(idx) else {
+            let Some(super::Block::Group { steps, at, .. }) = blocks.get(idx) else {
                 return None;
             };
-            tail_skip_for_steps(s, session, group_key, steps, live, &placement.after_changes, vh)
+            let at = std::rc::Rc::new(crate::timeline::GroupLocs::new(at.clone()));
+            let plan = GroupPlan::new(s, session, steps, at, live, &placement.after_changes, &[]);
+            crate::disclosure::tail_skip_by(vh, plan.runs.len(), |idx| {
+                let (i, n) = plan.runs[idx];
+                row_height(s, session, group_key, &steps[i..i + n], live, &plan)
+            })
         })
         .flatten()
     });
-}
-
-fn tail_skip_for_steps<S: TimelineHost>(
-    s: &S,
-    session: &str,
-    group_key: &str,
-    steps: &[Step],
-    live: bool,
-    extra_after: &std::collections::HashSet<&str>,
-    vh: f32,
-) -> Option<usize> {
-    let runs = plan(steps);
-    if runs.len() <= 1 {
-        return None;
-    }
-    let flat = s.full_codemode(session) && !s.flatten_code_mode();
-    let placement = super::script_output_for_steps(steps, flat);
-    crate::disclosure::tail_skip_by(vh, runs.len(), |idx| {
-        let (i, n) = runs[idx];
-        row_height(s, session, group_key, &steps[i..i + n], live, &placement, extra_after)
-    })
 }
 
 /// Conservative lower bound on what one planned row of an open group draws.
@@ -82,8 +82,7 @@ fn row_height<S: TimelineHost>(
     group: &str,
     steps: &[Step],
     live: bool,
-    placement: &crate::tools::script::OutputPlacement<'_>,
-    extra_after: &std::collections::HashSet<&str>,
+    plan: &GroupPlan,
 ) -> f32 {
     let Some(first) = steps.first() else { return ROW_MIN_H };
     match first {
@@ -102,12 +101,12 @@ fn row_height<S: TimelineHost>(
         Step::Text { body } => prose_height(&body.prefix(PROSE_MAX_BYTES), PROSE_MAX_BYTES, 110.0, 16.0).max(ROW_MIN_H),
         st if grouped_read(st) || named_skill(st) => ROW_MIN_H,
         _ if file_like(first) || matches!(first, Step::Change { .. }) => {
-            file_run_height(s, session, steps, &placement.output_after)
+            file_run_height(s, session, steps, &plan.output)
         }
         st if st.tool_ref().is_some() => {
             let Some(t) = st.tool_ref() else { return ROW_MIN_H };
             let c = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
-            let after_changes = placement.after_changes.contains(t.id) || extra_after.contains(t.id);
+            let after_changes = plan.after.contains(t.id);
             let is_shell_msg = c.summary().shell_message;
             let cx = crate::tools::Ctx { session, live: live || is_shell_msg, sticky: 0.0 };
             if crate::tools::shows_body_with(s, cx, &c, after_changes) {
@@ -124,7 +123,7 @@ fn file_run_height<S: TimelineHost>(
     s: &S,
     session: &str,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (String, String)>,
 ) -> f32 {
     let mut i = 0;
     let mut sub_runs = 0usize;

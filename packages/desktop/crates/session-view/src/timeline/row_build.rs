@@ -15,10 +15,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kit::model::{self, Message, Part, Transcript};
 use rune::{El, col, text};
 
-use super::group_hash::{
-    self, RowMemoContext, extra_after_for, steps_from_locs, steps_have_mermaid_fence,
-    steps_may_have_math,
-};
+use super::group_hash::{self, RowMemoContext, extra_after_for, steps_from_locs};
 use super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
 use super::row_height::{
     FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_SES, FLAG_TICK, FLAG_UI,
@@ -297,7 +294,7 @@ impl RowSpec {
                     let flat_exec = script_diffs && !flatten_cm;
                     let turn_cx = ctx.turn(cx.base);
                     match &row.kind {
-                        TurnRowKind::Group { after_changes, group, .. } => {
+                        TurnRowKind::Group { after_changes, group, fold } => {
                             let disclosure = self.disclosure();
                             let open = crate::disclosure::is_open(s, &disclosure, disclosure.starts_with("r-") && detail.expanded(Category::Thinking));
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
@@ -308,37 +305,22 @@ impl RowSpec {
                                 .map_or(*start..end, |(first, last)| {
                                     *start + first.entry as usize..*start + last.entry as usize + 1
                                 });
-                            let mut can_memo = true;
-                            let mut cached_steps = None;
-                            let mut group_has_math = false;
-                            let mut group_file_ver = None;
-                            let open_aux = if open || shutting {
-                                match (!group.is_empty()).then(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs)).flatten() {
-                                    Some(steps) => {
-                                        let has_math = steps_may_have_math(&steps);
-                                        group_has_math = has_math;
-                                        hold_math_if(s, has_math);
-                                        let has_code_links = steps.iter().any(|st| matches!(st, Step::Text { body } if body.may_have_tick()));
-                                        group_file_ver = crate::tools::script::has_open_fallback(s, &t.session, &steps).then(|| s.script_file_version(&t.session));
-                                        let async_ver = (
-                                            has_math.then(super::row_height::math_version_tracked),
-                                            steps_have_mermaid_fence(&steps).then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation())),
-                                            has_code_links.then(|| s.code_links_version(&t.session)),
-                                            group_file_ver,
-                                        );
-                                        let aux = (cx.tools_aux(s, Some(&self.key), &steps), async_ver);
-                                        cached_steps = Some(steps);
-                                        Some(aux)
-                                    }
-                                    None => {
-                                        can_memo = false;
-                                        None
-                                    }
-                                }
-                            } else {
-                                None
-                            };
-                            if can_memo {
+                            let mounted = open || shutting;
+                            let resolve = || group_hash::plan::resolve(s, t, &self.key, *start, group, live, after, mounted).map(|p| p.plan);
+                            let plan = if mounted && fold.is_none() { resolve() } else { None };
+                            // A thought-only or work-only group draws its own disclosure, not a virtual list.
+                            let special = if mounted && fold.is_some() && !group.is_empty() {
+                                steps_from_locs(group, &t.messages[*start..range.end], script_diffs)
+                            } else { None };
+                            if !mounted || plan.is_some() || special.is_some() {
+                                let deps = plan.as_ref().map(|p| p.deps.clone()).or_else(|| {
+                                    special.as_ref().map(|steps| std::rc::Rc::new(group_hash::plan::Dependencies::new(s, &t.session, steps)))
+                                });
+                                let open_aux = deps.map(|deps| {
+                                    hold_math_if(s, deps.math);
+                                    let stamp = deps.stamp(s, &t.session, &self.key);
+                                    (deps, stamp)
+                                });
                                 let slice_hash = if open || shutting {
                                     group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm)
                                 } else {
@@ -355,20 +337,23 @@ impl RowSpec {
                                     turn_cx,
                                     slice_hash,
                                     (open || shutting).then_some((*start, range.end)),
-                                    (group.is_empty().then_some(block), group.as_ref()),
-                                    ([live, label_settling, open, shutting, after, settling_tail], s.expanded().opening_tail_skip(&disclosure)),
+                                    (group.is_empty().then_some(block), group.digest),
+                                    ([live, label_settling, open, shutting, after, settling_tail], s.expanded().opening_tail_skip(&disclosure), s.expanded().opening_tail_until(&disclosure).map(f64::to_bits)),
                                     [pt.to_bits(), fade.to_bits()],
-                                    (open_aux, tile_ver),
+                                    (open_aux.as_ref().map(|(_, stamp)| stamp), tile_ver),
                                 );
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_GROUP, ver);
-                                if let Some(w) = cache && !live && !label_settling && !settling_tail && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
-                                    let ids = cached_steps.as_deref().map_or_else(|| Box::new([]) as Box<[Box<str>]>, stamp_cache::collect_action_ids);
-                                    let shell_ver = (open || shutting).then(|| s.shell_output_version());
-                                    stamp_cache::store_with_files(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, group_file_ver, ids);
+                                if let Some(w) = cache && !live && !label_settling && !settling_tail && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) && open_aux.as_ref().is_none_or(|(d, _)| !d.skip_stamp_cache()) {
+                                    stamp_cache::store_group(s, t, self, proj, ctx, w, ver_hash, range.end, open_aux);
                                 }
                                 return self.memo_row_hashed(p, shell, ver_hash, || {
+                                    // A closed row only looks for its old heading on an actual memo miss.
+                                    let plan = if !mounted && fold.is_none() { resolve() } else { plan };
+                                    if let Some(plan) = plan {
+                                        return self.wrap(s, turns::planned_group(s, p, &t.session, &self.key, &plan, *start..range.end, live, fade).pt(*pt));
+                                    }
                                     if !group.is_empty()
-                                        && let Some(steps) = cached_steps.or_else(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs))
+                                        && let Some(steps) = special.or_else(|| steps_from_locs(group, &t.messages[*start..range.end], script_diffs))
                                     {
                                         let extra_after = extra_after_for(&steps, after);
                                         return self.wrap(s, turns::group(s, p, &t.session, &self.key, &steps, group, *start..range.end, live, fade, &extra_after).pt(*pt));
@@ -513,7 +498,7 @@ impl RowSpec {
                                 if let Some(steps) = steps_from_locs(group, slice, script_diffs) {
                                     let after = flat_exec && *after_changes;
                                     let eff_script = script_loc.filter(|_| flat_exec);
-                                    let aux = cx.tools_aux(s, None, &steps);
+                                    let aux = cx.tools_aux(s, &steps);
                                     let tool_media_ver = s.transcript_media().then(|| crate::media::turn::tool_media_stamp(t, *start, ctx.media_cfg));
                                     let script_file_ver = (*ckind == turns::Calls::Files && crate::tools::script::has_open_fallback(s, &t.session, &steps)).then(|| s.script_file_version(&t.session));
                                     let ver = (
@@ -704,7 +689,14 @@ impl RowSpec {
                 let flatten_cm = s.flatten_code_mode();
                 let flat_exec = script_diffs && !flatten_cm;
                 match &row.kind {
-                    TurnRowKind::Group { after_changes, group, .. } => {
+                    TurnRowKind::Group { after_changes, group, fold } => {
+                        let mounted = s.expanded().contains(&self.key) || crate::disclosure::is_shutting(s, &self.key);
+                        if fold.is_none() && let Some(last) = group.last()
+                            && let Some(prepared) = group_hash::plan::resolve(s, t, &self.key, *start, group, live, flat_exec && *after_changes, mounted)
+                        {
+                            let span = *start..*start + last.entry as usize + 1;
+                            return self.wrap(s, turns::planned_group(s, p, &t.session, &self.key, &prepared.plan, span, live, fade).pt(*pt));
+                        }
                         if let Some((grp_end, steps)) = steps_through_last(t, *start, group, script_diffs) {
                             let extra_after = extra_after_for(&steps, flat_exec && *after_changes);
                             return self.wrap(

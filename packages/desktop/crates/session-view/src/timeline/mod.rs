@@ -175,13 +175,44 @@ pub enum RowContent {
     TurnDiff { from: Box<str>, detail: Box<TurnDiffDetail> },
 }
 
+/// Turn-relative positions and their memo signature. A group can move within its turn
+/// during chunk assembly; only that relocation changes the signature.
+#[derive(Clone, PartialEq)]
+pub struct GroupLocs {
+    locs: Box<[turns::Loc]>,
+    pub(crate) digest: u64,
+}
+
+impl GroupLocs {
+    pub(crate) fn new(locs: Vec<turns::Loc>) -> Self {
+        Self { digest: Self::signature(&locs), locs: locs.into_boxed_slice() }
+    }
+
+    fn shift(&mut self, by: u32) {
+        for loc in &mut self.locs { loc.entry += by; }
+        self.digest = Self::signature(&self.locs);
+    }
+
+    fn signature(locs: &[turns::Loc]) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        locs.hash(&mut h);
+        h.finish()
+    }
+}
+
+impl std::ops::Deref for GroupLocs {
+    type Target = [turns::Loc];
+    fn deref(&self) -> &Self::Target { &self.locs }
+}
+
 /// Direct block kind on [`TurnRow`] so virtual rows reconstruct their steps from `loc` /
 /// `group` without re-folding the turn.
 #[derive(Clone, PartialEq)]
 pub enum TurnRowKind {
     Group {
         after_changes: bool,
-        group: std::rc::Rc<[turns::Loc]>,
+        group: std::rc::Rc<GroupLocs>,
         /// Disclosure key when different from [`RowSpec::key`] (thought-only or work-only group);
         /// `None` when the disclosure key equals `RowSpec::key`.
         fold: Option<Box<str>>,

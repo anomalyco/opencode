@@ -6,6 +6,8 @@
 //! content-complete (`detail_of`) per-message hashes keyed on the host's transcript version (and
 //! narrowing invalidation via `TimelineHost::transcript_changed_from`) makes unchanged rows O(1).
 
+pub(crate) mod plan;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -28,6 +30,7 @@ const PART_KEPT: usize = 256;
 const PART_REST_KEPT: usize = 64;
 
 pub(super) struct SessionCache {
+    pub(super) plans: plan::Plans,
     version: u64,
     edits: bool,
     script_diffs: bool,
@@ -48,6 +51,7 @@ impl SessionCache {
     fn new(version: u64, edits: bool, script_diffs: bool, flatten_cm: bool, t: &Transcript) -> Self {
         let n = t.messages.len();
         Self {
+            plans: plan::Plans::default(),
             version,
             edits,
             script_diffs,
@@ -76,6 +80,7 @@ impl SessionCache {
         self.per_msg.resize(n, None);
         self.per_msg_detail.clear();
         self.per_msg_detail.resize(n, None);
+        self.plans = plan::Plans::default();
         self.part_detail.clear();
         self.ranges.clear();
         self.detail_ranges.clear();
@@ -83,6 +88,7 @@ impl SessionCache {
 
     fn invalidate_from(&mut self, at: usize, version: u64, t: &Transcript) {
         let n = t.messages.len();
+        self.plans.invalidate_from(at);
         self.per_msg.truncate(at.min(self.per_msg.len()));
         self.per_msg.resize(n, None);
         self.per_msg_detail.truncate(at.min(self.per_msg_detail.len()));
@@ -172,6 +178,7 @@ pub(super) fn rest_trim(kept: &[(u64, String)], full_rest: bool) {
     CACHE.with(|cell| {
         super::lru::trim_kept_sessions(cell, kept, |sc| {
             if full_rest {
+                sc.plans.trim();
                 sc.part_detail.trim_to(PART_REST_KEPT);
                 if sc.ranges.capacity() > sc.ranges.len().max(8).saturating_mul(2) {
                     sc.ranges.shrink_to(sc.ranges.len());
@@ -364,6 +371,9 @@ fn detail_assistant_hash(
         false.hash(h);
     }
     for (pi, p) in a.parts.iter().enumerate() {
+        // A long assistant would evict its own prefix on every scan. Cache the
+        // first window; still hash every remaining part into the range digest.
+        if pi == PART_KEPT { part_detail = None; }
         let settled_tool = matches!(p, Part::Tool(t) if matches!(t.status, ToolStatus::Completed | ToolStatus::Error));
         let ph = match (part_detail.as_deref_mut(), settled_tool.then(|| a.part_gen(pi)).flatten()) {
             (Some(pd), Some(stamp)) => *pd.get_or_insert_with(stamp, || detail_part_hash(p)).0,
@@ -567,22 +577,6 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
     }
 }
 
-pub(super) fn steps_have_mermaid_fence(steps: &[Step<'_>]) -> bool {
-    steps.iter().any(|st| match st {
-        Step::Text { body } => body.may_have_mermaid(),
-        Step::Thought { body, .. } => body.may_have_mermaid(),
-        _ => false,
-    })
-}
-
-pub(super) fn steps_may_have_math(steps: &[Step<'_>]) -> bool {
-    steps.iter().any(|st| match st {
-        Step::Text { body } => body.may_have_math(),
-        Step::Thought { body, .. } => body.may_have_math(),
-        _ => false,
-    })
-}
-
 pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
     let mut h = DefaultHasher::new();
     let mut has_images = false;
@@ -615,7 +609,7 @@ pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [b
 pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 6], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, Option<(u8, Option<i64>, bool)>);
-pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, Option<u64>, u64, u64);
+pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, u64);
 
 #[inline]
 fn tool_key_rest<'a>(k: &'a str, session: &str) -> Option<&'a str> {
@@ -644,35 +638,11 @@ fn change_id_prefix_match(rest: &str, msg: &str, script: &str, index: usize) -> 
         .is_some_and(|tail| tail.is_empty() || tail.starts_with('/') || tail.starts_with('-'))
 }
 
-/// Row-scoped disclosure stamp for a `Calls` or open `Group` row: hashes only touched
-/// disclosures belonging to `steps` (and `group_key`), so toggling an unrelated group, thought,
-/// or off-screen code diff never invalidates this row's `rune::memo`.
+/// Disclosure stamp for a standalone Calls row. Groups share their pre-collected IDs.
 pub(super) fn steps_disclosure_stamp(
-    expanded: &crate::disclosure::Disclosures,
-    session: &str,
-    group_key: Option<&str>,
-    steps: &[Step<'_>],
+    expanded: &crate::disclosure::Disclosures, session: &str, steps: &[Step<'_>],
 ) -> u64 {
-    if expanded.none_touched() {
-        return 0;
-    }
-    expanded.stamp_matching(|k| {
-        if let Some(gk) = group_key {
-            if k.strip_prefix(gk).is_some_and(|r| r.starts_with(":events:")) {
-                return true;
-            }
-            if let Some(rest) = k.strip_prefix("r-") {
-                return steps.iter().any(|st| {
-                    matches!(st, Step::Thought { msg, index, .. }
-                        if rest.strip_prefix(*msg).and_then(|r| r.strip_prefix('-')).is_some_and(|n| n.parse::<usize>().ok() == Some(*index)))
-                });
-            }
-            if let Some(rest) = k.strip_prefix("ev-") {
-                return steps.iter().any(|st| matches!(st, Step::Notice(n) if n.id == rest));
-            }
-        }
-        key_matches_step(k, session, steps)
-    })
+    expanded.stamp_matching(|k| key_matches_step(k, session, steps))
 }
 
 fn key_matches_step(k: &str, session: &str, steps: &[Step<'_>]) -> bool {
@@ -713,13 +683,11 @@ impl<'a> RowMemoContext<'a> {
     pub(super) fn tools_aux<'s, S: TimelineHost>(
         self,
         s: &'s S,
-        group_key: Option<&str>,
         steps: &[Step<'_>],
     ) -> ToolsAuxStamp<'s> {
         (
             s.session_directory(self.base.0),
-            steps_disclosure_stamp(s.expanded(), self.base.0, group_key, steps),
-            group_key.map(|_| s.shell_output_version()),
+            steps_disclosure_stamp(s.expanded(), self.base.0, steps),
             crate::copied::stamp(s),
             calls_aux_stamp(s, steps),
         )

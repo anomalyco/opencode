@@ -10,10 +10,12 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
+use std::rc::Rc;
 
 use opencode_kit::model::{self, Message, Transcript};
 use opencode_ui::readability::{TableColumns, TableFade, TableLook, TableWidth};
 
+use super::group_hash::plan::Dependencies;
 use super::group_hash::{BaseStamp, LookStamp, TurnStamp};
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru, sync_opt_str};
 use super::row_build::RowShell;
@@ -125,6 +127,7 @@ pub(super) struct TimelineRowCtx {
     pub(super) highlighted_row: Option<Box<str>>,
     pub(super) has_more_above: bool,
     pub(super) ctx_hash: u64,
+    dynamic_hash: u64,
 }
 
 impl TimelineRowCtx {
@@ -168,7 +171,7 @@ impl TimelineRowCtx {
         (
             look, geom, layout, detail, fold, fold_bounce_bits, turn_flags, (tile_knobs, working_shimmer_knobs), experiments_ver,
             [fold_user, assistive, springing, sources_enabled, sources_icons, narrow, has_more_above, settled_software, software_decorative_reduced],
-            fade.to_bits(), (dynamic_hash, media_cfg),
+            fade.to_bits(), media_cfg,
         ).hash(&mut h);
         Self {
             look, geom, detail, script_diffs, flatten_cm, fold, fold_bounce_bits, turn_flags, tile_knobs,
@@ -177,7 +180,7 @@ impl TimelineRowCtx {
             fade, latest_copy,
             last_text_part: t.and_then(super::parts::last_text_part),
             highlighted_row: s.timeline_highlighted_row(session).map(Box::from),
-            has_more_above, ctx_hash: h.finish(),
+            has_more_above, dynamic_hash, ctx_hash: h.finish(),
         }
     }
 
@@ -257,7 +260,7 @@ pub(super) struct CacheHit {
 enum RowDiscCheck {
     None,
     Calls(u64),
-    Group { stamp: u64, exact: Box<[Box<str>]> },
+    Group(Rc<Dependencies>, u64),
 }
 
 struct CachedRow {
@@ -433,6 +436,11 @@ pub(super) fn spec_sig<S: TimelineHost>(
     s: &S, t: &Transcript, r: &RowSpec, proj: &Projection, ctx: &TimelineRowCtx,
 ) -> Option<u64> {
     let mut h = DefaultHasher::new();
+    // Other rows still validate the full host fingerprint. Its changes are local
+    // misses, not a wholesale eviction of unrelated settled groups.
+    if !matches!(&r.content, RowContent::Turn { detail, .. } if matches!(detail.kind, TurnRowKind::Group { .. })) {
+        ctx.dynamic_hash.hash(&mut h);
+    }
     match &r.content {
         RowContent::TurnText { message, part, live: false, pt } => {
             if super::row_height::is_turn_text_settling(s, &t.session, &r.key) { return None; }
@@ -463,7 +471,7 @@ pub(super) fn spec_sig<S: TimelineHost>(
                     if s.expanded().is_settling_tail(&disc) { return None; }
                     let open = crate::disclosure::is_open(s, &disc, disc.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
                     let shutting = !open && crate::disclosure::is_shutting(s, &disc);
-                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.as_ref(), [open, shutting], s.expanded().opening_tail_skip(&disc)).hash(&mut h);
+                    (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.digest, &disc, [open, shutting], s.expanded().opening_tail_skip(&disc), s.expanded().opening_tail_until(&disc).map(f64::to_bits)).hash(&mut h);
                 }
                 TurnRowKind::Thought { thinking, group } if !group.is_empty() => {
                     let default_open = ctx.detail.expanded(crate::detail::Category::Thinking);
@@ -508,7 +516,7 @@ pub(super) fn spec_sig<S: TimelineHost>(
     Some(h.finish())
 }
 
-/// Looks up a cached settled row stamp in `O(1)`. Returns `None` on any miss or invalidation.
+/// Check the row signature and its referenced host state without resolving transcript steps.
 pub(super) fn lookup<S: TimelineHost>(
     s: &S,
     t: &Transcript,
@@ -540,8 +548,8 @@ pub(super) fn lookup<S: TimelineHost>(
                     return None;
                 }
             }
-            RowDiscCheck::Group { stamp, exact } => {
-                if super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, Some(r.key.as_str()), &row.action_ids, exact) != *stamp {
+            RowDiscCheck::Group(deps, stamp) => {
+                if deps.stamp(s, &t.session, &r.key) != *stamp {
                     return None;
                 }
             }
@@ -581,46 +589,35 @@ pub(super) fn store<S: TimelineHost>(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn store_with_files<S: TimelineHost>(
-    s: &S,
-    t: &Transcript,
-    r: &RowSpec,
-    proj: &Projection,
-    ctx: &TimelineRowCtx,
-    write: CacheWrite,
-    ver_hash: u64,
-    dep_end: usize,
-    hold_math: bool,
-    collect_math: bool,
-    shell_ver: Option<u64>,
-    script_file_ver: Option<u64>,
-    action_ids: Box<[Box<str>]>,
+    s: &S, t: &Transcript, r: &RowSpec, proj: &Projection, ctx: &TimelineRowCtx, write: CacheWrite,
+    ver_hash: u64, dep_end: usize, hold_math: bool, collect_math: bool, shell_ver: Option<u64>,
+    script_file_ver: Option<u64>, action_ids: Box<[Box<str>]>,
+) {
+    let disc_check = if matches!(&r.content, RowContent::Turn { detail, .. } if matches!(detail.kind, TurnRowKind::Calls { .. })) {
+        RowDiscCheck::Calls(super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, None, &action_ids, &[]))
+    } else { RowDiscCheck::None };
+    insert(s, t, r, proj, ctx, write, ver_hash, dep_end, hold_math, collect_math, shell_ver, script_file_ver, action_ids, disc_check);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_group<S: TimelineHost>(
+    s: &S, t: &Transcript, r: &RowSpec, proj: &Projection, ctx: &TimelineRowCtx, write: CacheWrite,
+    ver_hash: u64, dep_end: usize, body: Option<(Rc<Dependencies>, u64)>,
+) {
+    let math = body.as_ref().is_some_and(|(d, _)| d.math);
+    let check = body.map_or(RowDiscCheck::None, |(deps, stamp)| RowDiscCheck::Group(deps, stamp));
+    insert(s, t, r, proj, ctx, write, ver_hash, dep_end, math, false, None, None, Box::new([]), check);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn insert<S: TimelineHost>(
+    s: &S, t: &Transcript, r: &RowSpec, proj: &Projection, ctx: &TimelineRowCtx, write: CacheWrite,
+    ver_hash: u64, dep_end: usize, hold_math: bool, collect_math: bool, shell_ver: Option<u64>,
+    script_file_ver: Option<u64>, action_ids: Box<[Box<str>]>, disc_check: RowDiscCheck,
 ) {
     let Some(version) = s.transcript_version(&t.session) else { return };
     let Some(sig) = spec_sig(s, t, r, proj, ctx) else { return };
     let action_st = action_stamp(s, &action_ids);
-    let disc_check = match &r.content {
-        RowContent::Turn { start, detail, .. } => match &detail.kind {
-            TurnRowKind::Group { group, .. } => {
-                let d = r.disclosure();
-                let open = crate::disclosure::is_open(s, &d, d.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
-                if open || crate::disclosure::is_shutting(s, &d) {
-                    let Some(last) = group.last() else { return };
-                    let Some(slice) = t.messages.get(*start..(*start + last.entry as usize + 1).min(t.messages.len())) else { return };
-                    let Some(steps) = super::group_hash::steps_from_locs(group, slice, ctx.script_diffs) else { return };
-                    let exact: Box<[Box<str>]> = steps.iter().filter_map(|st| match st {
-                        Step::Thought { msg, index, .. } => Some(format!("r-{msg}-{index}").into_boxed_str()),
-                        Step::Notice(n) => Some(format!("ev-{}", n.id).into_boxed_str()),
-                        _ => None,
-                    }).collect();
-                    let stamp = super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, Some(r.key.as_str()), &action_ids, &exact);
-                    RowDiscCheck::Group { stamp, exact }
-                } else { RowDiscCheck::None }
-            }
-            TurnRowKind::Calls { .. } => RowDiscCheck::Calls(super::group_hash::ids_disclosure_stamp(s.expanded(), &t.session, None, &action_ids, &[])),
-            _ => RowDiscCheck::None,
-        },
-        _ => RowDiscCheck::None,
-    };
     let source_id = s.transcript_source_id();
     let lookup_key = (source_id, t.session.as_str());
     let cached = CachedRow {
@@ -783,7 +780,8 @@ pub(super) fn cache_bytes() -> usize {
                 let rows_bytes = sc.rows.table_bytes().saturating_add(sc.rows.iter().fold(0usize, |a, (rk, rv)| {
                     let ids_bytes = rv.action_ids.len().saturating_mul(std::mem::size_of::<Box<str>>())
                         .saturating_add(rv.action_ids.iter().fold(0usize, |b, id| b.saturating_add(id.len())));
-                    a.saturating_add(rk.capacity()).saturating_add(ids_bytes)
+                    let group = match &rv.disc_check { RowDiscCheck::Group(d, _) if Rc::strong_count(d) == 1 => d.bytes(), _ => 0 };
+                    a.saturating_add(rk.capacity()).saturating_add(ids_bytes).saturating_add(group)
                 }));
                 acc.saturating_add(k.1.capacity())
                     .saturating_add(sc.first_id.as_ref().map_or(0, String::capacity))

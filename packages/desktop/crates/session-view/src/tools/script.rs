@@ -255,7 +255,7 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
     s: &S,
     session: &str,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (String, String)>,
 ) -> f32 {
     let mut total = 0.0f32;
     let mut key_buf = String::new();
@@ -408,13 +408,13 @@ fn block_has_open_fallback<S: TimelineHost>(
 /// The non-empty script `Output` placed after change `(msg, script, index)`. Builds the
 /// [`change_id`] lookup key into the reused `key_buf` (no per-change `format!`) and skips it
 /// entirely when no script places an `Output` row (`output_after` empty, the common case).
-fn output_at<'m, 'a>(
-    output_after: &'m std::collections::HashMap<String, (&'a str, String)>,
+fn output_at<'m, Id>(
+    output_after: &'m std::collections::HashMap<String, (Id, String)>,
     key_buf: &mut String,
     msg: &str,
     script: &str,
     index: usize,
-) -> Option<&'m (&'a str, String)> {
+) -> Option<&'m (Id, String)> {
     if output_after.is_empty() {
         return None;
     }
@@ -438,9 +438,9 @@ pub struct OutputPlacement<'a> {
 
 /// Splits `list` into stacked card blocks, breaking only after a change that places a non-empty
 /// script `Output` row below it.
-fn blocks(
+fn blocks<Id>(
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (Id, String)>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;

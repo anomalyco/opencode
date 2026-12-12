@@ -220,8 +220,8 @@ fn is_active_tail_row(r: &RowSpec, t: &Transcript) -> bool {
                 return true;
             }
             match &detail.kind {
-                TurnRowKind::Group { group, .. }
-                | TurnRowKind::Events { group }
+                TurnRowKind::Group { group, .. } => group.iter().any(|loc| is_open_assistant(t, *start + loc.entry as usize)),
+                TurnRowKind::Events { group }
                 | TurnRowKind::Thought { group, .. } => {
                     group.iter().any(|loc| is_open_assistant(t, *start + loc.entry as usize))
                 }

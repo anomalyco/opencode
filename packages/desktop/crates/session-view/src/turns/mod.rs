@@ -21,6 +21,7 @@ mod label_settle;
 mod labels;
 pub mod codemode;
 mod view;
+pub(crate) mod plan;
 
 pub use blocks::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, subagent as subagent_row, thought_row, thoughts};
 pub(crate) use blocks::thought_row_with_stream;
@@ -28,8 +29,8 @@ pub use codemode::{output_after_from_script, script_output_for_blocks, script_ou
 pub use heights::press_group;
 pub(crate) use label_settle::{group_settling, has_due_settle, next_settle_due, note_live_slice, settle_due};
 pub use labels::{Label, label};
-pub use view::{group, group_disclosure_key};
-pub(crate) use view::group_step_path;
+pub use view::{group, group_disclosure_key, group_step_path};
+pub(crate) use view::planned_group;
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 

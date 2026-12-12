@@ -2,14 +2,17 @@
 //! its sticky header, virtualized step rows, disclosure rail, and step edge spacing.
 //! Standalone block renderers live in [`super::blocks`].
 
+use std::rc::Rc;
+
 use rune::{El, col, el, row};
 
 use super::blocks::{
     file_key, file_run_foot_is_flush, file_run_head_is_card, file_runs_owned, file_step_is_card,
-    has_open_thought, thoughts_in_row,
+    thoughts_in_row,
 };
 use super::labels::{activity_words, used_words};
-use super::{Loc, Step, call, file_like, file_tool, grouped_read, label, named_skill, source_call_id};
+use super::plan::{GroupPlan, Heading};
+use super::{Loc, Step, call, file_like, grouped_read, named_skill, source_call_id};
 use crate::TimelineHost;
 use crate::activity::{event_row, events, label as activity};
 use crate::focus::FocusExt;
@@ -61,9 +64,8 @@ pub fn group<S: TimelineHost>(
     if steps.iter().all(|st| matches!(st, Step::Thought { .. })) {
         return thoughts_in_row(s, p, steps, &[], live, false, fade, crate::style::sticky_top(), Some(key));
     }
-    let work = activity::work_events(steps);
-    let work_only = !work.is_empty() && steps.iter().all(is_work);
-    if work_only {
+    if steps.iter().all(is_work) {
+        let work = activity::work_events(steps);
         // Work alone folds by its events key, while its timeline row and scroll hold live on `key`.
         let disclosure = group_disclosure_key(key, steps);
         let hint = run_events(steps).iter().filter(|e| e.title.is_some()).count() as f32 * ROW_MIN_H;
@@ -86,13 +88,32 @@ pub fn group<S: TimelineHost>(
             },
         );
     }
+    if s.expanded().contains(key) || crate::disclosure::is_shutting(s, key) {
+        let plan = Rc::new(GroupPlan::new(s, session, steps, Rc::new(crate::timeline::GroupLocs::new(at.to_vec())), live, extra_after, &[]));
+        return planned_group(s, p, session, key, &plan, turn, live, fade);
+    }
+    let heading = Heading::new(steps, activity::activity_with(steps, s.full_codemode(session)));
+    draw_group(s, p, session, key, &heading, None, turn, live, fade)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn planned_group<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, key: &str, plan: &Rc<GroupPlan>, turn: std::ops::Range<usize>, live: bool, fade: f32,
+) -> El {
+    draw_group(s, p, session, key, &plan.heading, Some(plan), turn, live, fade)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_group<S: TimelineHost>(
+    s: &S, p: &Pal, session: &str, key: &str, heading: &Heading, plan: Option<&Rc<GroupPlan>>,
+    turn: std::ops::Range<usize>, live: bool, fade: f32,
+) -> El {
     let open = s.expanded().contains(key);
     // Shutting, the steps stay mounted below a header that has already folded to 28 pt, and the
     // row's clip folds them away; the rail stops taking presses so a click mid-fold never
     // re-opens the group (#460).
     let shutting = !open && crate::disclosure::is_shutting(s, key);
-    let named = activity::activity_with_work(steps, &work, s.full_codemode(session));
-    let words_text = named.as_ref().map_or_else(|| label(steps).text(), activity::Activity::text);
+    let words_text = heading.text();
     // Keep the trigger bounded by the timeline width so long multi-tool group labels truncate
     // instead of overflowing (`packages/session-ui/src/components/message-part.css:1431-1434`, `opencode#66821`).
     let mut trigger = row()
@@ -122,9 +143,8 @@ pub fn group<S: TimelineHost>(
     }
     // A card of files or an expanded thought in the group holds headers that stick under this one
     // (Desktop's `--sticky-accordion-top`, `message-part.css:1330-1332`, `opencode#65246`).
-    let files = (open || shutting)
-        && steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { msg, file, .. } if crate::tools::script::is_expandable(s, session, msg, file)));
-    let open_thought = (open || shutting) && has_open_thought(s, steps);
+    let files = plan.is_some_and(|p| p.files);
+    let open_thought = plan.is_some_and(|p| p.open_thought);
     let mut trigger_anchor = None;
     if open || shutting {
         let sticky = crate::style::sticky_top();
@@ -144,15 +164,15 @@ pub fn group<S: TimelineHost>(
         trigger_anchor = Some(anc);
         trigger = tracked;
     }
-    trigger = match named {
-        Some(a) => trigger.child(activity_words(s, p, session, key, &a, live)),
-        None => trigger.child(used_words(s, p, key, &label(steps), live)),
+    trigger = match heading {
+        Heading::Activity(a) => trigger.child(activity_words(s, p, session, key, a, live)),
+        Heading::Used(l) => trigger.child(used_words(s, p, key, l, live)),
     };
     // The arrow shows while the pointer is over the label, and always while open.
     let a = el().key("arrow").w(16.0).h(24.0).ml(2.0).center().child(arrow(p, open));
     trigger = trigger.child(if open || crate::style::hover_none() { a } else { a.group_opacity(0.0, 1.0) });
     let mut c = col().w_full().min_w(0.0).children(trigger_anchor).child(trigger);
-    if open || shutting {
+    if let Some(plan) = plan.filter(|_| open || shutting) {
         // A file header in the steps sticks under the label and the gap under it.
         let top = crate::style::sticky_top();
         // The steps stack as growth rows on the fold's spring, so a step folding open or shut
@@ -161,79 +181,47 @@ pub fn group<S: TimelineHost>(
         // found again from the transcript by its place (`Loc`), never the whole turn's fold.
         let fold = crate::disclosure::fold(s.knobs());
         let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
-        let all_items = plan(steps);
         let tail_skip = s.expanded().opening_tail_skip(key);
-        let skip = tail_skip.map_or(0, |n| n.min(all_items.len().saturating_sub(1)));
+        let skip = tail_skip.map_or(0, |n| n.min(plan.runs.len().saturating_sub(1)));
         let rising_tail = skip > 0;
-        let items = std::rc::Rc::new(if skip > 0 { all_items[skip..].to_vec() } else { all_items });
+        let keys = &plan.keys[skip..];
         let script_diffs = s.full_codemode(session);
         let flat = script_diffs && !s.flatten_code_mode();
-        let placement = super::script_output_for_steps(steps, flat);
-        let mut after_refs: std::collections::HashSet<&str> = placement.after_changes.clone();
-        after_refs.extend(extra_after.iter().copied());
-        let edges: Vec<(f32, f32)> = items
-            .iter()
-            .map(|&(i, n)| {
-                let slice = &steps[i..i + n];
-                (step_head(slice), step_foot(s, session, live, slice, &after_refs, &placement.output_after))
-            })
-            .collect();
+        let edges = &plan.edges[skip..];
         let first_head = edges.first().map_or(TRIGGER_INSET, |&(h, _)| h);
         let last_foot = edges.last().map_or(TRIGGER_INSET, |&(_, f)| f);
         let top_gap = (GROUP_GAP - TRIGGER_INSET - first_head).max(0.0);
-        let row_gaps: std::rc::Rc<Vec<f32>> = std::rc::Rc::new(
-            items
-                .iter()
-                .enumerate()
-                .map(|(j, _)| {
-                    if j == 0 {
-                        return 0.0;
-                    }
-                    (GROUP_GAP - edges[j - 1].1 - edges[j].0).max(0.0)
-                })
-                .collect(),
-        );
         let pb = (TRIGGER_INSET - last_foot).max(0.0);
         let rail_top = top_gap + first_head;
         let rail_bottom = pb + last_foot;
-        let after_ids: std::rc::Rc<std::collections::HashSet<String>> = std::rc::Rc::new(
-            after_refs.into_iter().map(str::to_owned).collect(),
-        );
-        let output_after: std::rc::Rc<std::collections::HashMap<String, (String, String)>> = std::rc::Rc::new(
-            placement.output_after.into_iter().map(|(k, (sid, text))| (k, (sid.to_owned(), text))).collect(),
-        );
-        let keys: std::rc::Rc<Vec<String>> = std::rc::Rc::new(items.iter().map(|&(i, _)| item_key(steps, at, i)).collect());
         if open && rising_tail {
             // Save the rise's first planned key until `on_visible_rows_detail` replaces it with
             // the step actually visible below the sticky header.
             let rise = s.expanded().opening_tail_until(key).map_or(0, f64::to_bits);
-            s.ends().recall.marks(session).set_tail_group(session, key, skip, rise, &keys);
+            s.ends().recall.marks(session).set_tail_group(session, key, skip, rise, keys);
         }
-        let sight = (rising_tail && open).then(|| (session.to_owned(), key.to_owned(), keys.clone()));
+        let sight = (rising_tail && open).then(|| (session.to_owned(), key.to_owned(), plan.clone()));
         let settling_tail = open && !rising_tail && s.expanded().is_settling_tail(key);
-        let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
-        let has_md_media = steps.iter().any(|st| matches!(st, Step::Text { body } if body.may_have_image()));
-        let has_diagram = steps.iter().any(|st| match st {
-            Step::Text { body } => body.may_have_mermaid(),
-            Step::Thought { body, .. } => body.may_have_mermaid(),
-            _ => false,
-        });
-        let media_ver = has_md_media.then(|| (s.media_store().markdown.version(), s.media_store().viewing.as_ref().map(|v| v.id.as_str())));
-        let diagram_ver = has_diagram.then(|| (s.diagrams().open_id(), rune_kit::mermaid::web_ready_generation()));
-        let script_file_ver = crate::tools::script::has_open_fallback(s, session, steps).then(|| s.script_file_version(session));
-        let version = (key, &*keys, flat, flatten, media_ver, diagram_ver, script_file_ver);
-        let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
-        let (row_keys, span, step_keys) = (keys.clone(), turn, keys.clone());
+        let media_ver = plan.deps.media_stamp(s, session);
+        let diagram_ver = plan.deps.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width(s).to_bits()));
+        let script_file_ver = plan.deps.fallback.then(|| s.script_file_version(session));
+        let text_ver = plan.deps.text_stamp(s);
+        let version = (key, keys, flat, flatten, media_ver, diagram_ver, script_file_ver, text_ver);
+        let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
+        let (row_keys, span, items) = (plan.clone(), turn, plan.clone());
         let group_marks = s.ends().recall.marks(&session);
         let list = col().key("rows").w_full().transition(rune::Transition::none()).whole_rows().growth(rune::GrowthSpec { spring: fold, edge });
         let list = if settling_tail { list.instant_changes() } else { list };
         let list = list
-            .virtual_rows(count, 36.0, move |_: &S, j| row_keys[j].clone().into(), move |s: &S, j| {
+            .virtual_rows(count, 36.0, move |_: &S, j| row_keys.keys[skip + j].clone().into(), move |s: &S, j| {
                 // Rows build after the group's row returns, maybe beside another timeline's.
                 crate::style::set_sticky_top(top);
                 let _marks = crate::recall::enter(std::rc::Rc::clone(&group_marks));
-                let (i, n) = items[j];
+                let index = skip + j;
+                let at = &items.at;
+                let (i, n) = items.runs[index];
+                let gap = if j == 0 { 0.0 } else { (GROUP_GAP - items.edges[index - 1].1 - items.edges[index].0).max(0.0) };
                 let (built, closing) = s.with_transcript(&session, |t| {
                     let messages = t.messages.get(span.clone())?;
                     let steps: Vec<Step> = at.get(i..i + n)?.iter().map(|l| l.step(messages, script_diffs)).collect::<Option<_>>()?;
@@ -249,20 +237,20 @@ pub fn group<S: TimelineHost>(
                     } else {
                         fade
                     };
-                    Some((step_item(s, &p, cx, &group_key, &step_keys[j], &steps, live, step_fade, &after_ids, &output_after), closing_step(s, &group_key, &steps, &output_after)))
+                    Some((step_item(s, &p, cx, &group_key, &items.keys[index], &steps, live, step_fade, &items.after, &items.output), closing_step(s, &group_key, &steps, &items.output)))
                 }).flatten().unwrap_or_else(|| (col(), false));
                 // The gap is the row's own, so the list holds rows alone. Each step is the
                 // innermost owner of the row it opens, so it feathers its own moving edge, and
                 // one folding shut clips at once so its own height drop springs it.
                 let feather = s.knobs().get(&crate::disclosure::FOLD_FEATHER);
-                let row = col().w_full().pt(row_gaps[j]).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
+                let row = col().w_full().pt(gap).child(built).fold_glide(crate::disclosure::fold(s.knobs())).fold_feather(feather);
                 if closing { row.clip_soft(0.0) } else { row }
             })
             .virtual_rows_version(version)
             .virtual_overscan(0.5, 0.25);
         let list = if let Some((sight_session, sight_group, sight_keys)) = sight {
             list.on_visible_rows_detail(move |s: &mut S, visible: rune::VisibleRows| {
-                s.ends().recall.marks(&sight_session).set_tail_visible(&sight_session, &sight_group, &sight_keys, &visible);
+                s.ends().recall.marks(&sight_session).set_tail_visible(&sight_session, &sight_group, &sight_keys.keys[skip..], &visible);
                 false
             })
         } else {
@@ -305,7 +293,7 @@ pub fn group<S: TimelineHost>(
 }
 
 /// Keyed selector path to virtual step `step` inside tool group `group` (`steps-box -> tail-clip -> steps -> rows`).
-pub(crate) fn group_step_path(group: &str, step: &str) -> String {
+pub fn group_step_path(group: &str, step: &str) -> String {
     format!("{group}/steps-box/tail-clip/steps/rows/{step}")
 }
 
@@ -353,9 +341,9 @@ fn next_run(steps: &[Step], i: usize) -> usize {
 
 /// An open group's rows: each the step at its first index and how many steps it draws (plain
 /// reads, file edits, named skills and work running on in a row share one).
-pub(super) fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
-    let mut out = Vec::new();
-    let mut i = 0;
+pub(super) fn plan(steps: &[Step], prefix: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = prefix.to_vec();
+    let mut i = prefix.last().map_or(0, |&(start, n)| start + n);
     while i < steps.len() {
         let n = next_run(steps, i);
         out.push((i, n));
@@ -367,7 +355,7 @@ pub(super) fn plan(steps: &[Step]) -> Vec<(usize, usize)> {
 /// The key of the group row whose first step is `steps[i]`, as [`step_item`] keys it: from
 /// what the step is (an id, or its place in the transcript, `at`), never its place among the
 /// group's steps, so a step joining the group above an open row never remounts the rows under it.
-fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
+pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
     match &steps[i] {
         st if is_work(st) => work_key(st),
         Step::Thought { msg, index, .. } => format!("r-{msg}-{index}"),
@@ -400,7 +388,7 @@ pub(super) fn run_events(steps: &[Step]) -> Vec<events::Event> {
 
 /// How far inside its box an open group's row visually starts (`TRIGGER_INSET` for a 28 pt
 /// trigger, `0.0` for a bordered file card, top half-leading for commentary prose).
-fn step_head(steps: &[Step]) -> f32 {
+pub(super) fn step_head(steps: &[Step]) -> f32 {
     let Some(first) = steps.first() else { return TRIGGER_INSET };
     match first {
         st if is_work(st) => TRIGGER_INSET,
@@ -418,7 +406,7 @@ fn step_head(steps: &[Step]) -> f32 {
 /// How far inside its box an open group's row visually ends (`TRIGGER_INSET` for a 28 pt
 /// trigger or thought row whose open prose trim lives inside `body_slot`; `0.0` for a card,
 /// flat/open execute, or open tool body; bottom half-leading for commentary prose).
-fn step_foot<S: TimelineHost>(
+pub(super) fn step_foot<S: TimelineHost>(
     s: &S,
     session: &str,
     live: bool,

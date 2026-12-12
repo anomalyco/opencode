@@ -136,6 +136,7 @@ pub(super) fn group_hash_entry_bytes(sc: &SessionCache) -> usize {
         .saturating_add(sc.per_msg.capacity().saturating_mul(std::mem::size_of::<Option<u64>>()))
         .saturating_add(sc.per_msg_detail.capacity().saturating_mul(std::mem::size_of::<Option<u64>>()))
         .saturating_add(sc.part_detail.table_bytes())
+        .saturating_add(sc.plans.bytes())
         .saturating_add(sc.ranges.capacity().saturating_mul(std::mem::size_of::<(usize, usize, bool)>() + std::mem::size_of::<u64>() + 1))
         .saturating_add(sc.detail_ranges.capacity().saturating_mul(std::mem::size_of::<(usize, usize)>() + std::mem::size_of::<u64>() + 1))
 }
@@ -155,7 +156,10 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
         RowContent::Turn { detail, .. } => {
             let kind = match &detail.kind {
                 TurnRowKind::Group { group, fold, .. } => {
-                    rc_locs_bytes(group, seen_rc).saturating_add(fold.as_deref().map_or(0, str::len))
+                    let bytes = if seen_rc.insert(Rc::as_ptr(group) as usize) {
+                        std::mem::size_of::<super::GroupLocs>() + std::mem::size_of_val(&group[..])
+                    } else { 0 };
+                    bytes.saturating_add(fold.as_deref().map_or(0, str::len))
                 }
                 TurnRowKind::Events { group }
                 | TurnRowKind::Thought { group, .. }
