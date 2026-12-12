@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  stdenv,
   callPackage,
   bun,
   nodejs,
@@ -48,7 +49,10 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   env.MODELS_DEV_API_JSON = "${models-dev}/dist/_api.json";
   env.OPENCODE_DISABLE_MODELS_FETCH = true;
   env.OPENCODE_VERSION = finalAttrs.version;
-  env.OPENCODE_CHANNEL = "prod";
+  # The Desktop client discovers the CLI service through service.json, which only
+  # the latest, dev, beta, and next channels register under; prod registers
+  # service-prod.json and Desktop would never find the service.
+  env.OPENCODE_CHANNEL = "latest";
   env.NODE_OPTIONS = "--max-old-space-size=4096";
 
   buildPhase = ''
@@ -76,7 +80,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
           ++ lib.optional stdenvNoCC.hostPlatform.isDarwin sysctl
         )
       } ${lib.optionalString stdenvNoCC.hostPlatform.isLinux ''
-        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath [ wayland ]}
+        --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath ([ wayland ] ++ [ stdenv.cc.cc ])}
       ''}
 
     ln -s opencode $out/bin/opencode2

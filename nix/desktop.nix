@@ -72,12 +72,20 @@ stdenv.mkDerivation (finalAttrs: {
                        'console.warn(`Warning: This script requires bun@''${expectedBunVersionRange}'
     ''
     # https://github.com/electron/electron/issues/31121
-    # mac builds use a .app bundle which doesnt have this issue
+    # mac builds use a .app bundle which doesn't have this issue
     + lib.optionalString stdenv.hostPlatform.isLinux ''
       substituteInPlace \
         packages/desktop/src/main/windows/appearance.ts \
         packages/desktop/src/main/service/desktop-cli.ts \
+        packages/desktop/src/main/service/sidecar-probe.ts \
+        packages/desktop/src/main/windows/early.ts \
         --replace-fail "process.resourcesPath" "'$out/opt/opencode-desktop/resources'"
+    ''
+    # Icon Composer compiles icon.icon with Xcode's actool, which is not a Nix
+    # build input; the pre-generated ICNS covers every macOS the build supports.
+    + lib.optionalString stdenv.hostPlatform.isDarwin ''
+      substituteInPlace packages/desktop/electron-builder.config.ts \
+        --replace-fail 'icon: "resources/icons/icon.icon"' 'icon: "resources/icons/icon.icns"'
     '';
 
   preBuild = ''
@@ -95,22 +103,27 @@ stdenv.mkDerivation (finalAttrs: {
 
     cd packages/desktop
 
-    export OPENCODE_CLI_DIST="$TMPDIR/desktop-cli"
+    # script/build.ts bundles the CLI from ../cli/dist when the channel's package
+    # is staged there, and fails for prod otherwise. Stage the Nix-built CLI at
+    # that path instead of downloading a published one.
     cli_package=$(bun -e 'import { getCurrentCli } from "./script/utils.ts"; console.log(getCurrentCli().package.replace("@opencode/", ""))')
     # copyBuiltCliToResources joins this dist with the npm package name getCurrentCli()
     # reports, not the Nix build's name. It reads only .version from the manifest and
     # writes it as opencode-cli.version beside the binary.
-    mkdir -p "$OPENCODE_CLI_DIST/$cli_package/bin"
-    cp ${lib.getExe opencode} "$OPENCODE_CLI_DIST/$cli_package/bin/opencode"
+    mkdir -p "../cli/dist/$cli_package/bin"
+    cp ${lib.getExe opencode} "../cli/dist/$cli_package/bin/opencode"
     # OPENCODE_VERSION is what the bundled CLI prints for --version, so the manifest
     # and the executable cannot drift.
     bun -e 'await Bun.write(process.argv[1], JSON.stringify({ version: process.env.OPENCODE_VERSION }) + "\n")' \
-      "$OPENCODE_CLI_DIST/$cli_package/package.json"
+      "../cli/dist/$cli_package/package.json"
 
     bun run build
-    npx electron-builder --dir \
+    # electron-builder is not on PATH; bun run resolves it from the node_modules/.bin
+    # the Nix install places in the workspace.
+    bun run electron-builder --dir --publish never \
       --config electron-builder.config.ts \
       --config.mac.identity=null \
+      ${lib.optionalString stdenv.hostPlatform.isDarwin "--config.electronFuses.resetAdHocDarwinSignature=false"} \
       --config.electronDist="$HOME/.electron-dist"
 
     runHook postBuild
