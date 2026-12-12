@@ -54,7 +54,7 @@ if [ "${OPENCODE_RUNE_SMOKE_HEADLESS:-0}" = "1" ]; then
       echo "Motion gate summary for $story:"
       cat "$gate"
       bad="$home/motion-$name.fail.txt"
-      awk -v story_name="$name" '
+      awk '
         {
           kind = $1
           elem = $2
@@ -65,17 +65,10 @@ if [ "${OPENCODE_RUNE_SMOKE_HEADLESS:-0}" = "1" ]; then
           if (kind == "pixel-jitter" ||
               kind == "pinned-tail-jitter" ||
               kind == "fold-header-overlap" ||
+              kind == "scroll-fight" ||
               kind == "reversal" ||
               kind == "never-settles") {
             print
-            next
-          }
-          if (kind == "scroll-fight") {
-            # Allow programmatic open->close pinned-offset-reversed on tool-fold until the next Rune
-            # pin lands the motion_gate/check/scroll.rs last-move-frame fix; always fail against max.
-            if (!(story_name == "tool-fold" && index($0, "pinned offset reversed") > 0)) {
-              print
-            }
             next
           }
           if (frame >= 10 && kind == "ink-overlap" && index($0, "label/sheen") == 0) {
