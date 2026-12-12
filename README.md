@@ -109,6 +109,8 @@ If you're interested in contributing to OpenCode, please read our [contributing 
 
 If you are working on a project that's related to OpenCode and is using "opencode" as part of its name, for example "opencode-dashboard" or "opencode-mobile", please add a note to your README to clarify that it is not built by the OpenCode team and is not affiliated with us in any way.
 
+OpenCode's Sign in with Google uses a Google OAuth client that Google approved for OpenCode only (in [`packages/core/src/plugin/provider/google-ai-plan.ts`](packages/core/src/plugin/provider/google-ai-plan.ts)). Forks and redistributions need their own OAuth client, which won't get access to Google AI plans unless Google approves it. See [NOTICE](NOTICE).
+
 ---
 
 **Join our community** [Discord](https://discord.gg/opencode) | [X.com](https://x.com/opencode)

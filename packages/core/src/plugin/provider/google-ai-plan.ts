@@ -24,6 +24,7 @@ const plansURL = "https://ai.dev/ultra"
 // Google's guide to using the plan in other apps.
 const guideURL = "https://ai.dev/connect"
 // Google's allowlisted Desktop app client. Desktop client secrets are not confidential (RFC 8252), but /token needs it.
+// Approved for OpenCode only. Forks must register their own OAuth client (see NOTICE).
 const clientID = "680186431664-n77kagmc2shlutibutg718vdv027dpl1.apps.googleusercontent.com"
 const clientSecret = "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"
 const tokenURL = "https://oauth2.googleapis.com/token"
