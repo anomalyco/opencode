@@ -441,6 +441,36 @@ describe("Job", () => {
       expect(marker).toMatchObject({ id: job.id, status: "running" })
       if (!marker) return yield* Effect.die("background marker missing")
       yield* jobs.completeBackground(marker.notificationID)
+
+      // A Code Mode script a shutdown interrupts before any handoff saved it is left running for the next boot too,
+      // rather than settled as an error that boot cannot wake its session for.
+      const sessionID = SessionSchema.ID.make("ses_codemode_interrupted")
+      const notices: Array<string> = []
+      const run = yield* CodeModeJob.make(
+        jobs,
+        (input) => Effect.sync(() => notices.push(input.text)).pipe(Effect.andThen(Effect.die("no notice expected"))),
+        yield* Scope.Scope,
+      ).pipe(
+        Effect.provideService(Flag.Service, { enabled: () => Effect.succeed(true) } as unknown as Flag.Interface),
+        Effect.provideService(ToolOutput.Service, {
+          truncate: Effect.succeed,
+          save: () => Effect.succeed(""),
+        } as unknown as ToolOutput.Interface),
+      )
+      if (!run) throw new Error("expected a Code Mode job runner")
+      const gate = yield* Deferred.make<void>()
+      yield* run({ sessionID, progress: () => Effect.void } as unknown as Tool.Context, () =>
+        Deferred.await(gate).pipe(Effect.andThen(Effect.interrupt)),
+        { background: true },
+      )
+      const script = (yield* jobs.pendingBackground).find((item) => item.recovery.kind === "codemode" && item.recovery.sessionID === sessionID)
+      if (!script) return yield* Effect.die("script marker missing")
+      yield* Deferred.succeed(gate, undefined)
+      yield* jobs.wait({ id: script.id })
+      yield* CodeModeJob.waitBackground(sessionID)
+      expect(notices).toEqual([])
+      expect((yield* jobs.pendingBackground).find((item) => item.id === script.id)).toMatchObject({ status: "running" })
+      yield* jobs.completeBackground(script.notificationID)
     }),
   )
 
