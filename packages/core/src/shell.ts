@@ -980,7 +980,7 @@ const layer = () =>
         if (target.local) invocation.cwd = path.resolve(cwdBase, invocation.cwd)
 
         const id = Shell.ID.ascending()
-        const args = ShellSelect.args(invocation.shell, invocation.command)
+        const args = ShellSelect.args(invocation.shell, invocation.command, { remote: !target.local })
         const storagePath = target.local
           ? path.join(outputDir, `${id}.out`)
           : yield* ShellCapture.remoteStoragePath(target, invocation.cwd, location.project.id, id)
@@ -1014,9 +1014,12 @@ const layer = () =>
         const baseInput: RunCreateInput = {
           info,
           args,
-          env: Object.fromEntries(
-            Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-          ),
+          env: {
+            ...Object.fromEntries(
+              Object.entries(invocation.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+            ),
+            ...ShellSelect.commandEnv(invocation.shell, invocation.command, { remote: !target.local }),
+          },
           timeout: invocation.timeout,
           toolCall: input.toolCall,
           waited: input.waited === true,
