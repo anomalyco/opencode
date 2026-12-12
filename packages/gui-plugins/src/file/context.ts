@@ -43,8 +43,10 @@ export interface FileShared {
   }
   /** Reveals a selected line range on a mounted file view when a link action targets it. */
   readonly reveal: {
+    line(session: string, path: string): number | undefined
+    clear(session: string, path: string): void
     register(session: string, path: string, run: () => void): () => void
-    run(session: string, path: string): void
+    request(session: string, path: string, line: number): void
   }
   /** The tab is the session's selected side tab. */
   active(session: MountedSession, id: string): boolean

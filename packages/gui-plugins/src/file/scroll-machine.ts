@@ -117,7 +117,7 @@ export function transitionFileScroll(state: FileScrollState, event: FileScrollEv
       ? restore(state.context, state.attempt + 1, NONE)
       : unchanged(state)
 
-  // The reveal's offset is already stored; an unsaved user offset must not overwrite it.
+  // Drop any unsaved user offset before a link reveals its line.
   if (event.type === "reveal.requested") {
     const cancel = framed(state) ? CANCEL : NONE
 
