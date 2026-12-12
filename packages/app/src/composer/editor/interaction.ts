@@ -660,6 +660,12 @@ export function createComposerEditor(input: {
     parts() {
       return draft.state.prompt
     },
+    insertText(content: string) {
+      if (!content) return
+      draft.addText(content)
+      dispatch(DRAFT_EDITED)
+      restoreFocus()
+    },
     contextItem(id: string) {
       return draft.state.context.items.find((item) => item.key === id)
     },

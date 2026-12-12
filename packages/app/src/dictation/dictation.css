@@ -1,0 +1,28 @@
+[data-component="composer-dictation"] .dictation-recording,
+[data-component="composer-dictation"] .dictation-recording [data-slot="icon"] {
+  color: var(--v2-state-fg-danger);
+}
+
+[data-component="composer-dictation"] .dictation-pulse {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--v2-state-fg-danger);
+  animation: dictation-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes dictation-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
