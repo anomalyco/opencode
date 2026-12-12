@@ -2,7 +2,9 @@ import { Marked, Tokenizer, type MarkedExtension } from "marked"
 
 export type MarkdownDialect = "standard" | "cjk-strong"
 
-export function createMarkdownBase(dialect: MarkdownDialect = "standard") {
+type MarkdownMask = (src: string, masked: string) => string
+
+export function createMarkdownBase(dialect: MarkdownDialect = "standard", maskMath?: MarkdownMask) {
   const parser = new Marked({
     renderer: {
       link({ href, title, tokens }) {
@@ -17,34 +19,59 @@ export function createMarkdownBase(dialect: MarkdownDialect = "standard") {
     },
   })
 
-  return dialect === "cjk-strong" ? parser.use(cjkStrong) : parser
+  return dialect === "cjk-strong" ? parser.use(cjkStrong(maskMath)) : parser
 }
 
-const cjkStrong: MarkedExtension = {
+const openingQuote = /^[“‘（【《「『]/u
+
+const closingBoundary = /^[、。！？；：，”’）】》」』]\*\*\p{Script=Han}/u
+
+const cjkStrong = (maskMath?: MarkdownMask): MarkedExtension => ({
   tokenizer: {
     emStrong(src, maskedSrc, prevChar) {
-      if (!src.startsWith("**") || prevChar === "*") return false
+      if (!src.startsWith("**") || src[2] === "*" || prevChar === "*") return false
 
-      // Marked has already masked escapes, links, and code spans. Match only a plain, same-line pair of double stars.
-      const masked = maskedSrc.slice(-src.length)
-      const match = /^\*\*[^*\r\n]*[、。！？；：，]\*\*(?=\p{Script=Han})/u.exec(masked)
+      // Marked masks escapes, links and code. The worker also knows which stars belong to a formula.
+      const tail = maskedSrc.slice(-src.length)
+      const masked = maskMath ? maskMath(src, tail) : tail
+      const end = cjkStrongEnd(masked)
 
-      if (!match) return false
+      if (!end) return false
 
-      // Change only the delimiter lookahead. Marked still validates the opener and parses the original text.
-      const end = match[0].length
-      const punctuation = end - 3
+      // Treat the candidate as end of input, so Marked still pairs inner emphasis on the original text.
+      const quoted = prevChar && /\p{Script=Han}/u.test(prevChar) && openingQuote.test(src.slice(2))
 
       const token = Tokenizer.prototype.emStrong.call(
         this,
-        src,
-        masked.slice(0, punctuation) + "a" + masked.slice(punctuation + 1),
-        prevChar,
+        src.slice(0, end),
+        masked.slice(0, end),
+        quoted ? "" : prevChar,
       )
 
       return token?.type === "strong" && token.raw.length === end ? token : false
     },
   },
+})
+
+function cjkStrongEnd(masked: string) {
+  const close = masked.indexOf("**", 2)
+
+  if (close < 0 || !closingBoundary.test(masked.slice(close - 1))) return
+  const end = close + 2
+  const next = masked.indexOf("**", end)
+
+  // In **注意：**打开**设置** the next pair opens a new span. In **警告：**不可撤销**，请确认。**
+  // it can only close an inner span. Keep that pair intact and check the outer boundary instead.
+  if (next < 0) return end
+  const after = masked.slice(next + 2)
+
+  if (openingQuote.test(after) || !/^[\s\p{P}\p{S}]/u.test(after) || /[\s\p{P}\p{S}]$/u.test(masked.slice(end, next)))
+    return end
+  const outer = masked.indexOf("**", next + 2)
+
+  if (outer < 0) return end
+
+  if (closingBoundary.test(masked.slice(outer - 1))) return outer + 2
 }
 
 const smallParsers: Partial<Record<MarkdownDialect, Marked>> = {}

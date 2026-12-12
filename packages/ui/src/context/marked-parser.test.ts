@@ -41,6 +41,17 @@ test("honors CJK strong delimiters on the worker path", async () => {
 })
 
 test.each([
+  ["$", "a*b", "$"],
+  ["$", "\\text{a。**中文}", "$"],
+  ["\\(", "\\text{a。**中文}", "\\)"],
+])("keeps the whole formula inside CJK bold: %s%s%s", async (open, tex, close) => {
+  const html = await createMarkdownParser(undefined, "cjk-strong").parse(`**重点是 ${open}${tex}${close}。**然后`)
+  expect(html).toStartWith('<p><strong>重点是 <span class="katex">')
+  expect(html).toContain(`<annotation encoding="application/x-tex">${tex}</annotation>`)
+  expect(html).toEndWith("</span>。</strong>然后</p>\n")
+})
+
+test.each([
   "Energy is $E = mc^2$.",
   "因此 $x^2$ 是正数",
   "因此$x^2$是正数",

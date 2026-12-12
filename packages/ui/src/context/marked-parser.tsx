@@ -9,7 +9,7 @@ export function createMarkdownParser(
   render: (html: string, block: boolean, display?: boolean) => string = (html) => html,
   dialect?: MarkdownDialect,
 ) {
-  return createMarkdownBase(dialect).use(
+  return createMarkdownBase(dialect, maskMath).use(
     mathExtension((token) => render(renderMath(token), false, token.displayMode === true)),
     codeExtension(render),
   )
@@ -53,6 +53,36 @@ const inlineDollarMathRegex =
   /\$\$(?!\$)((?:\\.|[^\\\n])*?(?:\\.|[^\\\n$]))\$\$|\$(?=[^\s$])((?:\\.|[^\\\n$])*?(?:\\\S|[^\s\\$]))\$(?!\w)/y
 
 const inlineParenMathRegex = /^\\\(((?:\\.|[^\\\n])*?)\\\)/
+
+// Use the same delimiters as the math tokenizer. Marked masks \( as ++, so read the original
+// source for delimiters and keep offsets aligned with its mask for links, code and escapes.
+function maskMath(src: string, masked: string) {
+  const start = /\$|\\\(|\*\*/g
+  start.lastIndex = 2
+
+  for (let match; (match = start.exec(src)); ) {
+    if (match[0] === "**") {
+      if (masked.startsWith("**", match.index)) break
+      continue
+    }
+
+    const dollar = match[0] === "$"
+
+    if (masked[match.index] !== (dollar ? "$" : "+")) continue
+    const pattern = dollar ? inlineDollarMathRegex : inlineParenMathRegex
+    pattern.lastIndex = 0
+    const math = pattern.exec(src.slice(match.index))
+
+    if (!math) continue
+    start.lastIndex = match.index + math[0].length
+
+    if (math[0].includes("*")) {
+      masked = masked.slice(0, match.index) + "a".repeat(math[0].length) + masked.slice(start.lastIndex)
+    }
+  }
+
+  return masked
+}
 
 const blockMathRegex = /^(\${1,2})\n((?:\\[^]|[^\\])+?)\n\1(?:\n|$)/
 
