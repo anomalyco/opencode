@@ -19460,7 +19460,7 @@
             }
           }
         },
-        "description": "Return the OpenCode Go allowance and Console budgets of the OpenCode Console workspace the location is signed in to, or null when it isn't signed in.",
+        "description": "Return the usage limits of the connected plans and OpenCode Console workspace for the location, or null when none is signed in.",
         "summary": "Get usage limits"
       }
     },
@@ -31775,24 +31775,75 @@
         "required": ["rolling", "weekly", "monthly"],
         "additionalProperties": false
       },
+      "UsageLimits.Google": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["available"]
+              },
+              "usedPercent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "remainingPercent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "resetsAt": {
+                "type": "number",
+                "description": "Milliseconds since the Unix epoch"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/UsageLimits.GoogleModel"
+                }
+              }
+            },
+            "required": ["status", "usedPercent", "remainingPercent", "models"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": ["unavailable"]
+              }
+            },
+            "required": ["status"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "UsageLimits.GoogleModel": {
+        "type": "object",
+        "properties": {
+          "modelID": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "percent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          }
+        },
+        "required": ["modelID", "name", "percent"],
+        "additionalProperties": false
+      },
       "UsageLimits.Info": {
         "type": "object",
         "properties": {
           "workspace": {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string"
-              },
-              "name": {
-                "type": "string"
-              },
-              "usageURL": {
-                "type": "string"
-              }
-            },
-            "required": ["id", "usageURL"],
-            "additionalProperties": false
+            "$ref": "#/components/schemas/UsageLimits.Workspace"
           },
           "go": {
             "$ref": "#/components/schemas/UsageLimits.Go"
@@ -31802,9 +31853,12 @@
             "items": {
               "$ref": "#/components/schemas/UsageLimits.Budget"
             }
+          },
+          "google": {
+            "$ref": "#/components/schemas/UsageLimits.Google"
           }
         },
-        "required": ["workspace", "budgets"],
+        "required": ["budgets"],
         "additionalProperties": false
       },
       "UsageLimits.Meter": {
@@ -31824,6 +31878,22 @@
           }
         },
         "required": ["percent", "limited", "resetsAt"],
+        "additionalProperties": false
+      },
+      "UsageLimits.Workspace": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "usageURL": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "usageURL"],
         "additionalProperties": false
       },
       "V2Event": {

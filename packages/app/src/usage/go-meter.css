@@ -24,7 +24,12 @@
     outline-offset: -2px;
   }
 
-  &[data-state="limited"] {
+  &[data-state="warning"] {
+    color: var(--v2-state-fg-warning);
+  }
+
+  &[data-state="limited"],
+  &[data-state="danger"] {
     color: var(--v2-state-fg-danger);
   }
 }
@@ -43,7 +48,12 @@
     fill: var(--v2-background-bg-inverse);
   }
 
-  [data-limited] > &[data-filled] {
+  [data-tone="warning"] > &[data-filled] {
+    fill: var(--v2-state-fg-warning);
+  }
+
+  [data-limited] > &[data-filled],
+  [data-tone="danger"] > &[data-filled] {
     fill: var(--v2-state-fg-danger);
   }
 }
@@ -51,8 +61,9 @@
 /* Wider than the shared menu's 160px minimum, so each window's bar has room. */
 [data-component="menu-v2-content"][data-slot="go-meter-popover"] {
   min-width: 288px;
-  /* The Usage dialog's reached colour, for the windows' bars and percents. */
+  /* The Usage dialog's threshold colours, for the windows' bars and percents. */
   --usage-reached: var(--v2-red-900);
+  --usage-warning: var(--v2-state-fg-warning);
 }
 
 [data-color-scheme="dark"] [data-component="menu-v2-content"][data-slot="go-meter-popover"] {

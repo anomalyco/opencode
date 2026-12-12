@@ -497,7 +497,11 @@ export type WebSearchID = string
 
 export type WebSearchResult = { url: string; title?: string; content?: string; time: { published?: number } }
 
+export type UsageLimitsWorkspace = { id: string; name?: string; usageURL: string }
+
 export type UsageLimitsMeter = { percent: number; limited: boolean; resetsAt: number }
+
+export type UsageLimitsGoogleModel = { modelID: string; name: string; percent: number }
 
 export type ConfigModelShort = string
 
@@ -1302,6 +1306,16 @@ export type VcsInfo = { provider?: string; branch: VcsBranch }
 export type WebSearchProvider = { id: WebSearchID; name: string }
 
 export type UsageLimitsGo = { rolling: UsageLimitsMeter; weekly: UsageLimitsMeter; monthly: UsageLimitsMeter }
+
+export type UsageLimitsGoogle =
+  | {
+      status: "available"
+      usedPercent: number
+      remainingPercent: number
+      resetsAt?: number
+      models: Array<UsageLimitsGoogleModel>
+    }
+  | { status: "unavailable" }
 
 export type ConfigModelCapabilities = {
   tools?: boolean
@@ -3130,9 +3144,10 @@ export type ConfigEntry =
 export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
 export type UsageLimitsInfo = {
-  workspace: { id: string; name?: string; usageURL: string }
+  workspace?: UsageLimitsWorkspace
   go?: UsageLimitsGo
   budgets: Array<UsageLimitsBudget>
+  google?: UsageLimitsGoogle
 }
 
 export type GenerateImageResponse = { data: GenerateImageResult }

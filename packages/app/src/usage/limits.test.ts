@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { UsageLimitsBudget, UsageLimitsInfo } from "@opencode/client/promise"
-import { goMeter, goRows, modelBadge, modelUsage, usageLevel, usageView } from "./limits"
+import { formatPercent, goMeter, goRows, googleTone, googleView, modelBadge, modelUsage, usageLevel, usageView } from "./limits"
 
 const RESET = Date.UTC(2026, 10, 1)
 
@@ -197,5 +197,63 @@ describe("goMeter", () => {
       kind: "limited",
       resetsAt: later,
     })
+  })
+})
+
+describe("googleView", () => {
+  test("applies neutral/warning/danger thresholds and normalizes model shares", () => {
+    expect(googleTone(0)).toBe("neutral")
+    expect(googleTone(79.9)).toBe("neutral")
+    expect(googleTone(80)).toBe("warning")
+    expect(googleTone(94.9)).toBe("warning")
+    expect(googleTone(95)).toBe("danger")
+    expect(googleTone(100)).toBe("danger")
+    expect(formatPercent(80.0)).toBe("80")
+    expect(formatPercent(5.1)).toBe("5.1")
+
+    expect(
+      googleView({
+        status: "available",
+        usedPercent: 80,
+        remainingPercent: 20,
+        resetsAt: RESET,
+        models: [
+          { modelID: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", percent: 50 },
+          { modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 50 },
+        ],
+      }),
+    ).toEqual({
+      status: "available",
+      usedPercent: 80,
+      remainingPercent: 20,
+      tone: "warning",
+      resetsAt: RESET,
+      models: [
+        { modelID: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", percent: 50, share: 50 },
+        { modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 50, share: 50 },
+      ],
+    })
+
+    expect(
+      googleView({
+        status: "available",
+        usedPercent: 0,
+        remainingPercent: 100,
+        models: [{ modelID: "gemini-4-neon", name: "Gemini 4 Neon", percent: 100 }],
+      }),
+    ).toMatchObject({ status: "available", tone: "neutral", models: [] })
+
+    expect(googleView({ status: "unavailable" })).toEqual({ status: "unavailable" })
+  })
+
+  test("omits the Console section when only Google AI Ultra is connected", () => {
+    const view = usageView({
+      budgets: [],
+      google: { status: "available", usedPercent: 5.1, remainingPercent: 94.9, resetsAt: RESET, models: [] },
+    })
+
+    expect(view.console).toBe(false)
+    expect(view.footer).toEqual({ kind: "google", resetsAt: RESET })
+    expect(view.google).toMatchObject({ status: "available", usedPercent: 5.1, remainingPercent: 94.9, tone: "neutral" })
   })
 })

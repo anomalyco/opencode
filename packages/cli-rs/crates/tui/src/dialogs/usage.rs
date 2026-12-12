@@ -2,7 +2,7 @@
 
 use opencode_api::generated::{
     ModelInfo, ProviderInfo, UsageLimitsBudget, UsageLimitsBudgetCoverage, UsageLimitsBudgetPer,
-    UsageLimitsBudgetScope, UsageLimitsInfo,
+    UsageLimitsBudgetScope, UsageLimitsGoogle, UsageLimitsInfo,
 };
 use opencode_api::js::locale_compare;
 use opencode_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
@@ -94,6 +94,32 @@ pub fn level(usage: &ModelUsage, model: &ModelInfo) -> Level {
         return Level::Low;
     }
     Level::Plenty
+}
+
+/// Formats a percentage quantized to 0.1 points, dropping a trailing `.0`.
+pub fn format_percent(value: f64) -> String {
+    let rounded = ((value * 10.0).round() / 10.0).clamp(0.0, 100.0);
+    if rounded.fract() == 0.0 { format!("{rounded:.0}") } else { format!("{rounded:.1}") }
+}
+
+/// Single ASCII progress bar for a pooled percentage allowance, e.g. `[################----]`.
+pub fn google_usage_bar(used_percent: f64, width: usize) -> String {
+    let filled = if used_percent <= 0.0 {
+        0
+    } else {
+        ((used_percent.clamp(0.0, 100.0) / 100.0) * width as f64).round().clamp(1.0, width as f64) as usize
+    };
+    format!("[{}{}]", "#".repeat(filled), "-".repeat(width - filled))
+}
+
+fn google_tone_color(cx: &DialogCx, used_percent: f64) -> Option<Color> {
+    if used_percent >= 95.0 {
+        Some(cx.theme.text.feedback.error.base)
+    } else if used_percent >= 80.0 {
+        Some(cx.theme.text.feedback.warning.base)
+    } else {
+        None
+    }
 }
 
 /// `formatDollars`: whole amounts without cents, and a sliver as `<$0.01`.
@@ -198,6 +224,16 @@ pub fn show(local: &Rc<Local>) {
     );
 }
 
+pub fn show_google(local: &Rc<Local>) {
+    local.dialogs.replace(
+        bind!(local, |local, cx| {
+            build_google(cx, &local, false)
+        }, else View::new(&cx.app)),
+        None,
+        DialogOptions::default(),
+    );
+}
+
 #[derive(Clone)]
 struct Row {
     model: ModelInfo,
@@ -229,13 +265,67 @@ fn rows(local: &Local) -> Vec<Row> {
     rows
 }
 
+fn build_google(cx: &Rc<DialogCx>, local: &Rc<Local>, standalone: bool) -> View {
+    let app = &cx.app;
+    let theme = &cx.theme;
+    let head = if standalone {
+        header(cx, HeaderProps::new("Usage"))
+    } else {
+        let title = Text::new(app, vec!["Usage › ".fg(theme.text.muted), "Google AI Ultra".fg(theme.text.base)])
+            .fg(theme.text.base);
+        header(cx, HeaderProps { title_view: Some(title.as_any()), ..HeaderProps::default() })
+    };
+    let google = local.usage().flatten().and_then(|info| info.google);
+    let body = match google {
+        Some(UsageLimitsGoogle::Available(value)) => {
+            let fg = google_tone_color(cx, value.used_percent).unwrap_or(theme.text.base);
+            let used = format_percent(value.used_percent);
+            let remaining = format_percent(value.remaining_percent);
+            let summary = View::new(app);
+            if standalone {
+                summary.add(&Text::new(app, "Google AI Ultra").fg(theme.text.base).bold());
+            }
+            summary.add(&Text::new(app, format!("Monthly allowance: {used}% used ({remaining}% remaining)")).fg(fg));
+            summary.add(&Text::new(app, format!("{} {used}% used", google_usage_bar(value.used_percent, 20))).fg(fg));
+            if let Some(resets_at) = value.resets_at {
+                summary.add(&Text::new(app, format!("Resets {}", format_reset(resets_at))).fg(theme.text.muted));
+            }
+            let view = View::new(app).gap(1).child(&summary);
+            if value.used_percent > 0.0 && !value.models.is_empty() {
+                let breakdown = View::new(app)
+                    .child(&Text::new(app, "Usage by model (share of total usage):").fg(theme.text.muted));
+                for item in &value.models {
+                    breakdown.add(
+                        &Text::new(app, format!("  {}: {}%", item.name, format_percent(item.percent)))
+                            .fg(theme.text.base),
+                    );
+                }
+                view.add(&breakdown);
+            }
+            view
+        }
+        _ => {
+            let view = View::new(app);
+            if standalone {
+                view.add(&Text::new(app, "Google AI Ultra").fg(theme.text.base).bold());
+            }
+            view.add(&Text::new(app, "Usage temporarily unavailable").fg(theme.text.muted).wrap(WrapMode::Word));
+            view
+        }
+    };
+    layout(cx, &head, &body, None)
+}
+
 fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let error = cx.theme.text.feedback.error.base;
+    let warning = cx.theme.text.feedback.warning.base;
     let state = local.usage();
-    // Reopen on a state change because signed-out, loading, and ready states use different layouts, and the header
-    // reads differently with a Go allowance.
-    let layout = |local: &Local| local.usage().map(|info| info.map(|info| info.go.is_some()));
-    let shown = layout(local);
+    // Reopen on a state change because signed-out, loading, Google-only and ready states use different layouts, and
+    // the header reads differently with a Go or Google allowance.
+    let layout_key = |local: &Local| {
+        local.usage().map(|info| info.map(|info| (info.workspace.is_some(), info.go.is_some(), info.google.is_some())))
+    };
+    let shown = layout_key(local);
     let weak = Rc::downgrade(local);
     let reopened = Rc::new(Cell::new(false));
     let handle: Rc<RefCell<Option<Select<String>>>> = Rc::default();
@@ -249,7 +339,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         if reopened.get() {
             return;
         }
-        if layout(&local) != shown {
+        if layout_key(&local) != shown {
             reopened.set(true);
             let again = local.clone();
             local.app.defer(move |_| show(&again));
@@ -257,7 +347,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         }
         *relisted.borrow_mut() = rows(&local);
         if let Some(handle) = refresh.borrow().as_ref() {
-            handle.set_options(options(&local, &relisted.borrow(), &selected.borrow(), error));
+            handle.set_options(options(&local, &relisted.borrow(), &selected.borrow(), warning, error));
         }
     })));
     let Some(info) = state else { return message(cx, "Usage", "Loading…", false) };
@@ -269,11 +359,14 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             true,
         );
     };
+    if info.workspace.is_none() && info.google.is_some() {
+        return build_google(cx, local, true);
+    }
     let resets = listed.borrow().iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
     let description = [
-        info.workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
+        info.workspace.as_ref().and_then(|workspace| workspace.name.as_ref()).map(|name| format!("Workspace: {name}")),
         (!listed.borrow().is_empty()).then(|| {
-            let label = if info.go.is_some() { "Console limits reset" } else { "Resets" };
+            let label = if info.go.is_some() || info.google.is_some() { "Console limits reset" } else { "Resets" };
             format!("{label} {}", format_reset(resets))
         }),
     ]
@@ -281,7 +374,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let mut props = SelectProps::new("Usage", options(local, &listed.borrow(), &None, error));
+    let mut props = SelectProps::new("Usage", options(local, &listed.borrow(), &None, warning, error));
     props.description = Some(description);
     props.placeholder = Some("Search models".into());
     let (app, muted) = (cx.app.clone(), cx.theme.text.muted);
@@ -301,6 +394,10 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let weak = Rc::downgrade(local);
     let chosen = listed.clone();
     props.on_select = Some(Rc::new(bind!(weak, |local, option: &SelectOption<String>| {
+        if option.value.starts_with("google:") {
+            show_google(&local);
+            return;
+        }
         let row = chosen.borrow().iter().find(|row| key(&row.model) == option.value).cloned();
         if let Some(row) = row {
             crate::dialogs::usage_model::show(&local, row.model);
@@ -318,7 +415,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         let app = local.app.clone();
         // The footer follows the selection; set the rows after the move finishes.
         let listed = listed.clone();
-        app.defer(move |_| handle.set_options(options(&local, &listed.borrow(), &active.borrow(), error)));
+        app.defer(move |_| handle.set_options(options(&local, &listed.borrow(), &active.borrow(), warning, error)));
     }));
     let (view, select) = select::select(cx, props);
     *handle.borrow_mut() = Some(select);
@@ -327,22 +424,65 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     view
 }
 
-/// The workspace's Go allowance, then what the Console limits leave each model.
-fn options(local: &Local, rows: &[Row], active: &Option<String>, error: Color) -> Vec<SelectOption<String>> {
-    let go = local.usage().flatten().and_then(|info| info.go.clone());
-    let category = go.is_some().then(|| "Console limits".to_owned());
-    let mut options = go.map_or_else(Vec::new, |go| {
-        [("5-hour", go.rolling), ("Weekly", go.weekly), ("Monthly", go.monthly)]
-            .map(|(title, meter)| {
-                let mut option = SelectOption::new(title, format!("go:{title}"))
-                    .category("OpenCode Go")
-                    .description(format!("resets {}", format_reset(meter.resets_at)))
-                    .footer(format!("{}% used", (meter.percent + 0.5).floor()));
-                option.footer_color = meter.limited.then_some(error);
-                option
-            })
-            .into()
-    });
+/// Google AI Ultra and OpenCode Go allowances, then what the Console limits leave each model.
+fn options(
+    local: &Local,
+    rows: &[Row],
+    active: &Option<String>,
+    warning: Color,
+    error: Color,
+) -> Vec<SelectOption<String>> {
+    let info = local.usage().flatten();
+    let google = info.as_ref().and_then(|info| info.google.clone());
+    let go = info.and_then(|info| info.go);
+    let category = (go.is_some() || google.is_some()).then(|| "Console limits".to_owned());
+    let mut options = Vec::new();
+    if let Some(google) = google {
+        match google {
+            UsageLimitsGoogle::Available(value) => {
+                let bar = google_usage_bar(value.used_percent, 20);
+                let remaining = format!("{}% remaining", format_percent(value.remaining_percent));
+                let reset = value.resets_at.map_or_else(String::new, |at| format!(" · resets {}", format_reset(at)));
+                let mut option = SelectOption::new("Monthly allowance", "google:allowance".to_owned())
+                    .category("Google AI Ultra")
+                    .description(format!("{bar} {remaining}{reset}"))
+                    .footer(format!("{}% used", format_percent(value.used_percent)));
+                if value.used_percent >= 95.0 {
+                    option.footer_color = Some(error);
+                } else if value.used_percent >= 80.0 {
+                    option.footer_color = Some(warning);
+                }
+                options.push(option);
+                if value.used_percent > 0.0 {
+                    for item in value.models {
+                        options.push(
+                            SelectOption::new(format!("  {}", item.name), format!("google:model:{}", item.model_id))
+                                .category("Google AI Ultra")
+                                .description("share of total usage")
+                                .footer(format!("{}%", format_percent(item.percent))),
+                        );
+                    }
+                }
+            }
+            _ => {
+                options.push(
+                    SelectOption::new("Monthly allowance", "google:allowance".to_owned())
+                        .category("Google AI Ultra")
+                        .description("Usage temporarily unavailable"),
+                );
+            }
+        }
+    }
+    if let Some(go) = go {
+        for (title, meter) in [("5-hour", go.rolling), ("Weekly", go.weekly), ("Monthly", go.monthly)] {
+            let mut option = SelectOption::new(title, format!("go:{title}"))
+                .category("OpenCode Go")
+                .description(format!("resets {}", format_reset(meter.resets_at)))
+                .footer(format!("{}% used", (meter.percent + 0.5).floor()));
+            option.footer_color = meter.limited.then_some(error);
+            options.push(option);
+        }
+    }
     // Spend shared between models would look counted twice on every row, so only the selected one shows it.
     let first = options.first().map(|option| option.value.clone()).or_else(|| rows.first().map(|row| key(&row.model)));
     let selected = active.clone().or(first);

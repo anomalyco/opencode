@@ -13544,7 +13544,7 @@ pub struct ExperimentalUsageLimitsInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct UsageLimitsInfoWorkspace {
+pub struct UsageLimitsWorkspace {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -13626,11 +13626,82 @@ pub struct UsageLimitsBudget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsGoogleModel {
+    #[serde(rename = "modelID")]
+    pub model_id: String,
+    pub name: String,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub percent: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsGoogleAvailable {
+    pub status: tag::Available,
+    #[serde(rename = "usedPercent", serialize_with = "crate::ser::number")]
+    pub used_percent: f64,
+    #[serde(rename = "remainingPercent", serialize_with = "crate::ser::number")]
+    pub remaining_percent: f64,
+    #[serde(
+        rename = "resetsAt",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resets_at: Option<f64>,
+    pub models: Vec<UsageLimitsGoogleModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct UsageLimitsGoogleUnavailable {
+    pub status: tag::Unavailable,
+}
+
+/// `UsageLimits.Google`, tagged by `status`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum UsageLimitsGoogle {
+    Available(UsageLimitsGoogleAvailable),
+    Unavailable(UsageLimitsGoogleUnavailable),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for UsageLimitsGoogle {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl UsageLimitsGoogle {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("status").as_str() {
+            Some("available") => raw.variant().map(Self::Available),
+            Some("unavailable") => raw.variant().map(Self::Unavailable),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl UsageLimitsGoogle {
+    /// The `status` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Available(value) => value.status.as_str(),
+            Self::Unavailable(value) => value.status.as_str(),
+            Self::Unknown(value) => value.get("status").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct UsageLimitsInfo {
-    pub workspace: UsageLimitsInfoWorkspace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<UsageLimitsWorkspace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub go: Option<UsageLimitsGo>,
     pub budgets: Vec<UsageLimitsBudget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google: Option<UsageLimitsGoogle>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -15579,11 +15650,11 @@ impl SessionCompactionDeltaView<'_> {
 pub mod tag {
     tags! {
         Active = "active", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated", Answered = "answered",
-        ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio", Before = "before",
-        Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled",
-        Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
-        CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
-        ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
+        ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio",
+        Available = "available", Before = "before", Blob = "blob", Boolean = "boolean", Builtin = "builtin",
+        Busy = "busy", Cancelled = "cancelled", Choice = "choice", Code = "code", Codemode = "codemode",
+        Command = "command", CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete",
+        Completed = "completed", ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
         CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",
         Delta = "delta", Detail = "detail", Directory = "directory", Disabled = "disabled", Document = "document",
         Env = "env", EnvSecretUpdated = "env_secret.updated", Error = "error", Event = "event", Every = "every",
@@ -15645,9 +15716,9 @@ pub mod tag {
         Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
         Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
         TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
-        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
-        Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
-        WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",
-        WorktreeUpdated = "worktree.updated",
+        TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unavailable = "unavailable",
+        Unpaired = "unpaired", Uri = "uri", Url = "url", User = "user", VcsBranchUpdated = "vcs.branch.updated",
+        Video = "video", Webrtc = "webrtc", WebsearchUpdated = "websearch.updated", Websocket = "websocket",
+        WorktreeResolved = "worktree.resolved", WorktreeUpdated = "worktree.updated",
     }
 }

@@ -70,6 +70,7 @@ import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
 import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
+import { GoogleMeter } from "@/usage/google-meter"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -603,6 +604,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   // Loaded with the budgets above. Only a workspace the member subscribes to Go in has an allowance.
   const goUsage = () => data.location.usage.limits(location().ref)?.go
+  const googleUsage = () => data.location.usage.limits(location().ref)?.google
 
   // `navigated`: the arrows have moved through the results since the query last changed.
   const [query, setQuery] = createStore({ search: "", navigated: false })
@@ -1231,6 +1233,16 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
                       <span class="min-w-0 truncate">
                         {row.list ? language.t(listTitles[row.list]) : row.item.provider.name}
                       </span>
+                      <Show when={!row.list && row.item.provider.id === "google-ai-plan" && googleUsage()}>
+                        {(usage) => (
+                          <span class="ms-auto flex min-w-0 ps-2">
+                            <GoogleMeter
+                              google={usage()}
+                              onViewAll={() => void dialog.show(() => <DialogUsage location={location().ref} />)}
+                            />
+                          </span>
+                        )}
+                      </Show>
                     </span>
                   }
                 >

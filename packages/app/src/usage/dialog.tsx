@@ -22,13 +22,17 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useData } from "@/runtime/server/current"
 import { useUsageFormat } from "./format"
 import {
+  formatPercent,
   type BudgetLabel,
   type BudgetNote,
   type BudgetRow,
   type Callout,
   type CurrentModel,
+  type GoogleModelShare,
+  type GoogleView,
   type GoRow,
   type LimitAction,
+  type UsageTone,
   usageView,
 } from "./limits"
 import {
@@ -40,7 +44,17 @@ import {
 } from "./machine"
 import "./dialog.css"
 
-/** The Usage dialog: the location's OpenCode Go allowance and Console budgets, refreshed when it opens. */
+const GOOGLE_GUIDE_URL = "https://ai.dev/connect"
+
+const MODEL_SHARE_COLORS = [
+  "var(--v2-blue-600)",
+  "var(--v2-purple-600)",
+  "var(--v2-green-600)",
+  "var(--v2-orange-600)",
+  "var(--v2-pink-600)",
+] as const
+
+/** The Usage dialog: connected plans' allowances and Console budgets, refreshed when it opens. */
 export function DialogUsage(props: {
   location: LocationRef
   /** The model in use, so a per-model budget shows this model's counter. */
@@ -253,6 +267,12 @@ export function UsageDialogContent(props: {
   const footer = () => {
     const value = view().footer
 
+    if (value.kind === "google") {
+      if (value.resetsAt === undefined) return ""
+
+      return language.t("usage.footer.resets", { time: format.time(value.resetsAt) })
+    }
+
     if (value.kind === "credits-only") return language.t("usage.footer.creditsOnly", { workspace: workspace() })
 
     return language.t(value.kind === "budgets-reset" ? "usage.footer.budgetsReset" : "usage.footer.resets", {
@@ -318,13 +338,28 @@ export function UsageDialogContent(props: {
           <span class="flex h-7 min-w-0 flex-1 items-center">
             <Line class="text-v2-text-text-faint">{footer()}</Line>
           </span>
-          <Button
-            variant="ghost"
-            class="text-v2-text-text-muted!"
-            onClick={() => platform.openExternal(props.info.workspace.usageURL)}
+          <Show
+            when={props.info.workspace}
+            fallback={
+              <Button
+                variant="ghost"
+                class="text-v2-text-text-muted!"
+                onClick={() => platform.openExternal(GOOGLE_GUIDE_URL)}
+              >
+                {language.t("common.learnMore")}
+              </Button>
+            }
           >
-            {language.t("usage.footer.details")}
-          </Button>
+            {(current) => (
+              <Button
+                variant="ghost"
+                class="text-v2-text-text-muted!"
+                onClick={() => platform.openExternal(current().usageURL)}
+              >
+                {language.t("usage.footer.details")}
+              </Button>
+            )}
+          </Show>
         </>
       }
     >
@@ -341,6 +376,7 @@ export function UsageDialogContent(props: {
           </div>
         )}
       </Show>
+      <Show when={view().google}>{(google) => <GoogleSection google={google()} />}</Show>
       <Show when={view().go}>
         {(rows) => (
           <Section label={language.t("usage.section.go")}>
@@ -361,73 +397,190 @@ export function UsageDialogContent(props: {
           </Section>
         )}
       </Show>
-      <Section label={language.t("usage.section.console")} badge={view().workspace} dimmed={view().dimmed}>
-        <Show
-          when={view().budgets.length > 0}
-          fallback={
-            <Panel gap={8}>
-              <Message
-                title={language.t("usage.empty.title")}
-                body={language.t("usage.empty.body", { workspace: workspace() })}
-              />
-            </Panel>
-          }
-        >
-          <Panel>
-            <For each={view().budgets}>
-              {(row, index) => (
-                <>
-                  <Show when={index() > 0}>
-                    <Divider />
-                  </Show>
-                  <Item>
-                    <div class="flex items-start justify-between self-stretch">
-                      <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <Line class="font-[530] text-v2-text-text-base">{label(row.label)}</Line>
-                        <p class="m-0 text-[13px] leading-text-compact font-[440] tracking-[-0.04px] text-v2-text-text-muted">
-                          {scope(row)}
-                        </p>
+      <Show when={view().console}>
+        <Section label={language.t("usage.section.console")} badge={view().workspace} dimmed={view().dimmed}>
+          <Show
+            when={view().budgets.length > 0}
+            fallback={
+              <Panel gap={8}>
+                <Message
+                  title={language.t("usage.empty.title")}
+                  body={language.t("usage.empty.body", { workspace: workspace() })}
+                />
+              </Panel>
+            }
+          >
+            <Panel>
+              <For each={view().budgets}>
+                {(row, index) => (
+                  <>
+                    <Show when={index() > 0}>
+                      <Divider />
+                    </Show>
+                    <Item>
+                      <div class="flex items-start justify-between self-stretch">
+                        <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <Line class="font-[530] text-v2-text-text-base">{label(row.label)}</Line>
+                          <p class="m-0 text-[13px] leading-text-compact font-[440] tracking-[-0.04px] text-v2-text-text-muted">
+                            {scope(row)}
+                          </p>
+                        </div>
+                        <Spend
+                          status={
+                            row.reached
+                              ? language.t("usage.budget.reached")
+                              : language.t("usage.budget.left", { amount: format.money(row.left) })
+                          }
+                          reached={row.reached}
+                        >
+                          {row.reached
+                            ? language.t("usage.budget.spentOf", {
+                                spent: format.money(row.spent),
+                                limit: format.money(row.limit, "auto"),
+                              })
+                            : language.t("usage.budget.of", { limit: format.money(row.limit, "auto") })}
+                        </Spend>
                       </div>
-                      <Spend
-                        status={
-                          row.reached
-                            ? language.t("usage.budget.reached")
-                            : language.t("usage.budget.left", { amount: format.money(row.left) })
-                        }
-                        reached={row.reached}
-                      >
-                        {row.reached
-                          ? language.t("usage.budget.spentOf", {
-                              spent: format.money(row.spent),
-                              limit: format.money(row.limit, "auto"),
-                            })
-                          : language.t("usage.budget.of", { limit: format.money(row.limit, "auto") })}
-                      </Spend>
+                      <Track fill={row.fill} reached={row.reached} />
+                    </Item>
+                  </>
+                )}
+              </For>
+              <Show when={view().action}>
+                {(value) => (
+                  <div class="flex items-center gap-4 self-stretch px-4">
+                    <div class="flex min-w-0 flex-1 flex-col gap-1">
+                      <Line class="font-[530] text-v2-text-text-base">{action(value()).title}</Line>
+                      <p class="m-0 text-[13px] leading-text-base font-[440] tracking-[-0.04px] text-v2-text-text-muted">
+                        {action(value()).body}
+                      </p>
                     </div>
-                    <Track fill={row.fill} reached={row.reached} />
-                  </Item>
-                </>
-              )}
-            </For>
-            <Show when={view().action}>
-              {(value) => (
-                <div class="flex items-center gap-4 self-stretch px-4">
-                  <div class="flex min-w-0 flex-1 flex-col gap-1">
-                    <Line class="font-[530] text-v2-text-text-base">{action(value()).title}</Line>
-                    <p class="m-0 text-[13px] leading-text-base font-[440] tracking-[-0.04px] text-v2-text-text-muted">
-                      {action(value()).body}
-                    </p>
+                    <Button variant="neutral" onClick={switchModel}>
+                      {language.t("usage.action.switch")}
+                    </Button>
                   </div>
-                  <Button variant="neutral" onClick={switchModel}>
-                    {language.t("usage.action.switch")}
-                  </Button>
+                )}
+              </Show>
+            </Panel>
+          </Show>
+        </Section>
+      </Show>
+    </UsageFrame>
+  )
+}
+
+function GoogleSection(props: { google: GoogleView }) {
+  const language = useLanguage()
+  const format = useUsageFormat()
+
+  return (
+    <Section label={language.t("usage.section.google")}>
+      <Show
+        when={props.google.status === "available" ? props.google : undefined}
+        fallback={
+          <Panel gap={8}>
+            <Message
+              title={language.t("usage.google.unavailable.title")}
+              body={language.t("usage.google.unavailable.body")}
+            />
+          </Panel>
+        }
+      >
+        {(available) => (
+          <Panel>
+            <Item>
+              <div class="flex items-start justify-between gap-2 self-stretch">
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <Line class="font-[530] text-v2-text-text-base">{language.t("usage.google.monthly")}</Line>
+                  <Show when={available().resetsAt}>
+                    {(at) => (
+                      <Line class="text-v2-text-text-muted">
+                        {language.t("usage.go.resetsIn", { duration: format.duration(at()) })}
+                      </Line>
+                    )}
+                  </Show>
                 </div>
-              )}
+                <Spend
+                  status={language.t("usage.go.used", { percent: formatPercent(available().usedPercent) })}
+                  tone={available().tone}
+                >
+                  {language.t("usage.google.remaining", { percent: formatPercent(available().remainingPercent) })}
+                </Spend>
+              </div>
+              <Track fill={available().usedPercent / 100} tone={available().tone} />
+            </Item>
+            <Show when={available().models.length > 0}>
+              <Divider />
+              <Item>
+                <ModelShareBreakdown models={available().models} />
+              </Item>
             </Show>
           </Panel>
+        )}
+      </Show>
+    </Section>
+  )
+}
+
+/**
+ * Per-model breakdown of a pooled allowance: one stacked proportion bar whose colored segments sum to 100% of usage so
+ * far, paired with a compact color legend clearly subtitled as a share of the unified monthly allowance.
+ */
+export function ModelShareBreakdown(props: { models: readonly GoogleModelShare[]; compact?: boolean }) {
+  const language = useLanguage()
+
+  return (
+    <div data-slot="usage-model-breakdown" class={props.compact ? "flex flex-col gap-1.5" : "flex flex-col gap-3"}>
+      <div class="flex flex-col gap-0.5">
+        <Show when={!props.compact}>
+          <Line class="font-[530] text-v2-text-text-base">{language.t("usage.google.byModel")}</Line>
         </Show>
-      </Section>
-    </UsageFrame>
+        <span
+          class={
+            props.compact
+              ? "text-[11px] leading-4 font-[530] tracking-[0.05px] text-v2-text-text-faint"
+              : "text-[12px] leading-4 text-v2-text-text-muted"
+          }
+        >
+          {language.t("usage.google.shareSubtitle")}
+        </span>
+      </div>
+      <div
+        data-slot="usage-stacked-bar"
+        class="flex h-2 items-center gap-[1px] self-stretch overflow-hidden rounded-[2px] bg-v2-background-bg-layer-03"
+      >
+        <For each={props.models}>
+          {(model, index) => (
+            <div
+              data-slot="usage-stacked-segment"
+              class="h-2 min-w-[2px]"
+              style={{
+                width: `${model.share}%`,
+                "background-color": MODEL_SHARE_COLORS[index() % MODEL_SHARE_COLORS.length],
+              }}
+            />
+          )}
+        </For>
+      </div>
+      <div
+        data-slot="usage-model-legend"
+        class={props.compact ? "flex flex-wrap items-center gap-x-2.5 gap-y-1" : "flex flex-wrap items-center gap-x-4 gap-y-1.5"}
+      >
+        <For each={props.models}>
+          {(model, index) => (
+            <span class="inline-flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-v2-text-text-muted">
+              <span
+                aria-hidden="true"
+                class="size-2 shrink-0 rounded-[2px]"
+                style={{ "background-color": MODEL_SHARE_COLORS[index() % MODEL_SHARE_COLORS.length] }}
+              />
+              <span class="truncate text-v2-text-text-base">{model.name}</span>
+              <span class="shrink-0 tabular-nums">{formatPercent(model.percent)}%</span>
+            </span>
+          )}
+        </For>
+      </div>
+    </div>
   )
 }
 
@@ -526,28 +679,50 @@ function GoItem(props: { row: GoRow; used: string; children: JSX.Element }) {
   )
 }
 
-function Spend(props: { status: string; reached: boolean; children: JSX.Element }) {
+function resolveTone(props: { reached?: boolean; tone?: UsageTone }): UsageTone {
+  if (props.tone) return props.tone
+
+  if (props.reached) return "danger"
+
+  return "neutral"
+}
+
+function toneTextClass(tone: UsageTone) {
+  if (tone === "danger") return "text-[var(--usage-reached)]"
+
+  if (tone === "warning") return "text-[var(--usage-warning)]"
+
+  return "text-v2-text-text-base"
+}
+
+function Spend(props: { status: string; reached?: boolean; tone?: UsageTone; children: JSX.Element }) {
+  const tone = () => resolveTone(props)
+
   return (
     <div class="flex shrink-0 items-center gap-1.5">
-      <Line
-        class={`font-[530] tabular-nums ${props.reached ? "text-[var(--usage-reached)]" : "text-v2-text-text-base"}`}
-      >
-        {props.status}
-      </Line>
+      <Line class={`font-[530] tabular-nums ${toneTextClass(tone())}`}>{props.status}</Line>
       <svg width="3" height="3" viewBox="0 0 3 3" aria-hidden="true" class="shrink-0 text-v2-icon-icon-muted">
         <circle cx="1.5" cy="1.5" r="0.5625" fill="currentColor" />
       </svg>
-      <Line class="text-v2-text-text-muted">{props.children}</Line>
+      <Line class="text-v2-text-text-muted tabular-nums">{props.children}</Line>
     </div>
   )
 }
 
-export function Track(props: { fill: number; reached: boolean }) {
+export function Track(props: { fill: number; reached?: boolean; tone?: UsageTone }) {
+  const tone = () => resolveTone(props)
+
   return (
     <div class="flex h-2 items-center self-stretch overflow-hidden rounded-[2px] bg-v2-background-bg-layer-03">
       <div
+        data-slot="usage-track-fill"
+        data-tone={tone()}
         class="h-2"
-        classList={{ "bg-v2-background-bg-inverse": !props.reached, "bg-[var(--usage-reached)]": props.reached }}
+        classList={{
+          "bg-v2-background-bg-inverse": tone() === "neutral",
+          "bg-[var(--usage-warning)]": tone() === "warning",
+          "bg-[var(--usage-reached)]": tone() === "danger",
+        }}
         style={{ width: `${Math.max(0, Math.min(1, props.fill)) * 100}%` }}
       />
     </div>
