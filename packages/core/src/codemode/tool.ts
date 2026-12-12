@@ -1166,10 +1166,10 @@ function progressHooks(
             status: "running",
             input: CodeModeAgents.display(call.name, call.args),
           })
-        default:
-          if (call.extension === "bun")
-            return start(call, { status: "running", ...CodeModeBun.display(call.name, call.args) })
-          return Effect.void
+        default: {
+          const shown = call.extension === "bun" ? CodeModeBun.display(call.name, call.args) : undefined
+          return shown ? start(call, { status: "running", ...shown }) : Effect.void
+        }
       }
     },
     "extension.after": settle,
