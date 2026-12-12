@@ -4,6 +4,7 @@ import { Meta, Title } from "@solidjs/meta"
 import { For } from "solid-js"
 import { LocaleLinks } from "~/component/locale-links"
 import { ShareMeta } from "~/component/share-meta"
+import { CopyCommandList } from "~/component/site/download-sections"
 import { ExternalArrow } from "~/component/site/icons"
 import { Site } from "~/component/site/site"
 import { useMarkdown } from "~/component/site/use-markdown"
@@ -12,10 +13,48 @@ import { useI18n } from "~/context/i18n"
 import { aiContent, aiMarkdown } from "~/lib/ai-content"
 import { ogImage } from "~/lib/og"
 
+type Token = { kind?: "flag" | "command" | "string" | "operator" | "output"; text: string }
+
+const keywords = new Set(["const", "let", "var", "await", "async", "import", "from", "export", "return", "new", "for"])
+const pattern = /\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:_\d+)*(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*(?=\s*\()|\b[A-Za-z_$][\w$]*\b/g
+
+/** Tokenizes the synced example snippet into the site's --token-* slots (docs-variants.css). */
+function highlightTs(source: string): Token[] {
+  const tokens: Token[] = []
+  let cursor = 0
+  for (const match of source.matchAll(pattern)) {
+    const start = match.index ?? 0
+    if (start > cursor) tokens.push({ text: source.slice(cursor, start) })
+    const value = match[0]
+    const next = source[start + value.length]
+    const kind: Token["kind"] = value.startsWith("//")
+      ? "output"
+      : value.startsWith('"') || value.startsWith("'")
+        ? "string"
+        : /^\d/.test(value)
+          ? "operator"
+          : keywords.has(value)
+            ? "flag"
+            : next === "("
+              ? "command"
+              : undefined
+    tokens.push({ kind, text: value })
+    cursor = start + value.length
+  }
+  if (cursor < source.length) tokens.push({ text: source.slice(cursor) })
+  return tokens
+}
+
 export default function AiPage() {
   const i18n = useI18n()
   const markdown = useMarkdown("/ai", aiMarkdown)
   const shareImage = ogImage("/")
+  const installItems = aiContent.installs.map((item) => ({
+    id: item.method,
+    method: item.label,
+    command: item.command,
+  }))
+  const exampleTokens = highlightTs(aiContent.example.code)
 
   return (
     <Site page="ai" markdown={markdown}>
@@ -54,30 +93,12 @@ export default function AiPage() {
         </div>
       </header>
 
-      <section data-component="block" aria-labelledby="ai-install">
+      <section data-component="block" data-slot="product-download" aria-labelledby="ai-install">
         <h2 id="ai-install" data-slot="label">
           Install
         </h2>
         <div data-slot="body">
-          <ul data-component="ai-installs">
-            <For each={aiContent.installs}>
-              {(item) => (
-                <li>
-                  <button
-                    type="button"
-                    data-slot="install"
-                    data-funnel-copy="install"
-                    data-funnel-method={item.method}
-                    aria-label={`Copy ${item.label} install command: ${item.command}`}
-                  >
-                    <span data-slot="pkg">{item.label}</span>
-                    <code data-slot="command">{item.command}</code>
-                    <span data-slot="status">{i18n.t("site.action.copy")}</span>
-                  </button>
-                </li>
-              )}
-            </For>
-          </ul>
+          <CopyCommandList items={installItems} copies="ai" />
         </div>
       </section>
 
@@ -95,7 +116,11 @@ export default function AiPage() {
               </a>
             </div>
             <pre tabIndex={0}>
-              <code>{aiContent.example.code}</code>
+              <code>
+                <For each={exampleTokens}>
+                  {(token) => (token.kind ? <span data-token={token.kind}>{token.text}</span> : token.text)}
+                </For>
+              </code>
             </pre>
           </div>
         </div>

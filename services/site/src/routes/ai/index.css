@@ -1,69 +1,30 @@
 [data-page="ai"] {
+  /* The OpenCode syntax colours from docs-variants.css, 4.5:1+ in both light and dark themes. */
+  --token-command: light-dark(#a64b14, #fab283);
+  --token-flag: light-dark(#7a3fc4, #9d7cd8);
+  --token-string: light-dark(#2b7a3d, #7fd88f);
+  --token-operator: light-dark(#0f6e7a, #56b6c2);
+  --token-output: var(--text-weak);
+
+  [data-component="hero"] {
+    gap: 1.25rem;
+  }
+
   [data-slot="hero-actions"] {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.75rem;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
   }
 
-  [data-component="ai-installs"] {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    list-style: none;
-    margin: 0;
-    padding: 0;
+  /* Compact rhythm for short blocks without heavy hairline dividers between small sections. */
+  [data-component="block"] {
+    --block-space: 2.25rem;
+    padding-top: 0;
+    border-top: 0;
 
-    li {
-      margin: 0;
-    }
-
-    [data-slot="install"] {
-      width: 100%;
-      display: grid;
-      grid-template-columns: 4.5rem minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 1rem;
-      padding: 0.875rem 1rem;
-      background: var(--bg-weak);
-      border: 1px solid var(--border);
-      color: var(--text-strong);
-      font-family: var(--font-mono);
-      font-size: var(--mono-size);
-      text-align: start;
-      cursor: pointer;
-      transition:
-        background-color 150ms ease,
-        border-color 150ms ease;
-
-      &:hover,
-      &:focus-visible {
-        background: var(--bg-weaker);
-        border-color: var(--border-strong);
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--link);
-        outline-offset: 0;
-      }
-    }
-
-    [data-slot="pkg"] {
-      color: var(--text-weak);
-    }
-
-    [data-slot="command"] {
-      font-family: inherit;
-      overflow-x: auto;
-      white-space: nowrap;
-    }
-
-    [data-slot="status"] {
-      color: var(--text-weak);
-      font-size: var(--fs-small);
-    }
-
-    [data-slot="install"][data-copied] [data-slot="status"] {
-      color: var(--text-strong);
+    [data-slot="body"] {
+      gap: 1.25rem;
     }
   }
 
@@ -76,7 +37,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 1rem;
-      padding: 0.625rem 1rem;
+      padding: 0.5rem 0.875rem;
       border-bottom: 1px solid var(--border);
       font-family: var(--font-mono);
       font-size: var(--fs-small);
@@ -98,19 +59,47 @@
 
     pre {
       margin: 0;
-      padding: 1rem;
+      padding: 0.875rem 1rem;
       overflow-x: auto;
       font-family: var(--font-mono);
       font-size: var(--mono-size);
       line-height: 1.6;
       color: var(--text-strong);
     }
+
+    code {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: inherit;
+      font-size: inherit;
+    }
+
+    [data-token="command"] {
+      color: var(--token-command);
+    }
+
+    [data-token="flag"] {
+      color: var(--token-flag);
+    }
+
+    [data-token="string"] {
+      color: var(--token-string);
+    }
+
+    [data-token="operator"] {
+      color: var(--token-operator);
+    }
+
+    [data-token="output"] {
+      color: var(--token-output);
+    }
   }
 
   [data-component="ai-features"] {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 2rem var(--gutter);
+    gap: 1.5rem var(--gutter);
     list-style: none;
     margin: 0;
     padding: 0;
