@@ -44,18 +44,31 @@ pub(in crate::service) use windows::Process;
 /// How long output is still read after the child exits.
 const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 
+/// The most one command's output file may hold. A runaway command (an endless
+/// loop, a full-screen program redrawing) would otherwise fill the disk, and
+/// nothing removes the file until it is a week old.
+const MAX_OUTPUT_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
 /// The output file and the actor queue, in the order every byte goes through
 /// them: the file first, so it always holds at least what subscribers have
 /// seen, even when the actor is backpressured.
 struct OutputSink {
     file: Option<File>,
+    written: u64,
+    limit: u64,
     actor: Sender<ActorMessage>,
 }
 
 impl OutputSink {
     fn new(file: File, actor: Sender<ActorMessage>) -> Self {
+        Self::with_limit(file, actor, MAX_OUTPUT_FILE_BYTES)
+    }
+
+    fn with_limit(file: File, actor: Sender<ActorMessage>, limit: u64) -> Self {
         Self {
             file: Some(file),
+            written: 0,
+            limit,
             actor,
         }
     }
@@ -63,20 +76,29 @@ impl OutputSink {
     /// Returns false once the actor is gone.
     fn write(&mut self, bytes: &[u8]) -> bool {
         let mut newlines = 0;
-        if let Some(file) = &mut self.file
-            && let Err(error) = write_counting(file, bytes, &mut newlines)
-        {
-            // Ordered before this chunk's output, so the error is visible no
-            // later than the bytes the file lacks.
-            self.file = None;
-            if self
-                .actor
-                .send(ActorMessage::OutputFileFailed(format!(
-                    "failed to write output file: {error}"
-                )))
-                .is_err()
-            {
-                return false;
+        if let Some(file) = &mut self.file {
+            let room = usize::try_from(self.limit - self.written).unwrap_or(usize::MAX);
+            let keep = &bytes[..bytes.len().min(room)];
+            let failure = match write_counting(&mut *file, keep, &mut newlines) {
+                Err(error) => Some(format!("failed to write output file: {error}")),
+                Ok(()) if keep.len() < bytes.len() => Some(format!(
+                    "output file reached its {} byte limit; the rest of the output was not saved",
+                    self.limit
+                )),
+                Ok(()) => None,
+            };
+            self.written += keep.len() as u64;
+            if let Some(message) = failure {
+                // Ordered before this chunk's output, so the error is visible no
+                // later than the bytes the file lacks.
+                self.file = None;
+                if self
+                    .actor
+                    .send(ActorMessage::OutputFileFailed(message))
+                    .is_err()
+                {
+                    return false;
+                }
             }
         }
         self.actor
@@ -305,6 +327,70 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    fn sink(
+        limit: u64,
+    ) -> (
+        OutputSink,
+        std::path::PathBuf,
+        crossbeam_channel::Receiver<ActorMessage>,
+    ) {
+        let path =
+            std::env::temp_dir().join(format!("opencode-pty-sink-{:032x}", rand::random::<u128>()));
+        let (actor, messages) = crossbeam_channel::unbounded();
+        let sink = OutputSink::with_limit(File::create(&path).unwrap(), actor, limit);
+        (sink, path, messages)
+    }
+
+    #[test]
+    fn the_output_file_stops_at_the_limit_and_the_rest_still_streams() {
+        let (mut sink, path, messages) = sink(8);
+        assert!(sink.write(
+            b"a
+b
+"
+        ));
+        assert!(sink.write(
+            b"c
+d
+e
+f
+"
+        ));
+        assert!(sink.write(
+            b"g
+"
+        ));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"a
+b
+c
+d
+"
+        );
+        let _ = std::fs::remove_file(&path);
+
+        let received = messages.try_iter().collect::<Vec<_>>();
+        let failures = received
+            .iter()
+            .filter_map(|message| match message {
+                ActorMessage::OutputFileFailed(message) => Some(message.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("8 byte limit"), "{failures:?}");
+        // Subscribers still get every byte; only the line counts stop at the file.
+        let streamed = received
+            .iter()
+            .filter_map(|message| match message {
+                ActorMessage::Output { bytes, newlines } => Some((bytes.len(), *newlines)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(streamed, [(4, 2), (8, 2), (2, 0)]);
     }
 
     #[test]
