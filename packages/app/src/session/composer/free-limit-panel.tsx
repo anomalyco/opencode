@@ -4,6 +4,7 @@ import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
+import { useServerFlag } from "@/runtime/server/flag"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -56,6 +57,7 @@ export function SessionFreeLimitPanel(props: { resetAt: number | null; selection
   const platform = usePlatform()
   const dialog = useDialog()
   const location = useWorkspaceLocation()
+  const goOnboarding = useServerFlag("go_onboarding")
 
   const reset = () => {
     const at = props.resetAt
@@ -86,6 +88,10 @@ export function SessionFreeLimitPanel(props: { resetAt: number | null; selection
   }
 
   const subscribe = () => {
+    if (goOnboarding())
+      return void import("@/onboarding/go-dialog").then((x) =>
+        x.openGoOnboarding(dialog, { directory: location().directory, selection: props.selection() }),
+      )
     platform.openExternal(GO_URL)
     connect("opencode")
   }

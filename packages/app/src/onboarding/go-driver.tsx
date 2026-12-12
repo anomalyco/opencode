@@ -1,0 +1,304 @@
+import { useDialog } from "@opencode/ui/context/dialog"
+import {
+  createEffect,
+  createMemo,
+  createRoot,
+  createSignal,
+  getOwner,
+  onCleanup,
+  runWithOwner,
+  untrack,
+} from "solid-js"
+import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
+import { createProviderDialogController } from "@/providers/connect/controller"
+import type { ModelSelection } from "@/providers/models/selection"
+import { useLanguage } from "@/runtime/i18n/language"
+import { usePlatform } from "@/runtime/platform/platform"
+import { useData } from "@/runtime/server/current"
+import { DialogUsage } from "@/usage/dialog"
+import type { GoOnboardingAction } from "./go-dialog"
+import {
+  createGoMachine,
+  goPollDelay,
+  transitionGoMachine,
+  type GoMachineEffect,
+  type GoMachineEvent,
+} from "./go-machine"
+
+type SignIn = { status: () => "pending" | "complete" | "failed"; dispose: () => void }
+
+/** Runs the Go machine's effects for one open dialog: sign-in, checkout, usage polling and activation. */
+export function createGoOnboarding(options: { directory?: string; selection?: ModelSelection }) {
+  const platform = usePlatform()
+  const language = useLanguage()
+  const data = useData()
+  const dialog = useDialog()
+  const owner = getOwner()
+  const directory = options.directory
+  const location = directory ? { directory } : undefined
+  // Usage limits are read at the default Location when the dialog has no directory of its own.
+  const usageRef = () => location ?? data.location.default()
+  const limits = () => data.location.usage.limits(usageRef())
+  const [state, setState] = createSignal(createGoMachine({ windowID: platform.windowID ?? "" }))
+  const [synced, setSynced] = createSignal(false)
+  const queue: GoMachineEvent[] = []
+  let draining = false
+  // The machine decides when sign-in and checkout polling stop; these only hold the timers and the sign-in.
+  let statusTimer: ReturnType<typeof setTimeout> | undefined
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let signIn: SignIn | undefined
+
+  const catalog = createMemo(() =>
+    options.selection
+      ? options.selection.list()
+      : (data.location.model.list(location) ?? []).map((model) => ({
+          id: model.id,
+          name: model.name,
+          provider: { id: model.providerID },
+          status: model.status,
+        })),
+  )
+
+  const dispatch = (event: GoMachineEvent) => {
+    queue.push(event)
+
+    if (draining) return
+    draining = true
+
+    try {
+      while (queue.length > 0) {
+        try {
+          const previous = untrack(state)
+          const result = transitionGoMachine(previous, queue[0])
+          setState(result.state)
+
+          result.effects.forEach((effect) => void Promise.try(() => run(effect)).catch(console.error))
+
+          if (result.state !== previous) arm()
+        } finally {
+          queue.shift()
+        }
+      }
+    } finally {
+      draining = false
+    }
+  }
+
+  const run = (effect: GoMachineEffect) => {
+    if (effect.type === "startSignIn") {
+      if (limits()) return dispatch({ type: "signInComplete", at: Date.now() })
+
+      return connect()
+    }
+
+    if (effect.type === "pollStatus") {
+      clearTimeout(statusTimer)
+      statusTimer = setTimeout(checkSignIn, effect.delayMs)
+
+      return
+    }
+
+    if (effect.type === "openCheckout") return platform.openExternal(effect.url)
+
+    if (effect.type === "readUsage") return readUsage()
+
+    if (effect.type === "refresh") return void refresh()
+
+    if (effect.type === "selectModel") return options.selection?.set(effect.model, { recent: true })
+
+    clearTimeout(statusTimer)
+    clearTimeout(pollTimer)
+    statusTimer = undefined
+    pollTimer = undefined
+
+    // Abandons a sign-in still in the browser; one that completed keeps its credential.
+    if (signIn?.status() !== "pending") return
+    signIn.dispose()
+    signIn = undefined
+  }
+
+  // Device sign-in through the provider controller, headless: it picks the OpenCode sign-in method on its own.
+  const connect = () => {
+    signIn?.dispose()
+    signIn = runWithOwner(owner, () =>
+      createRoot((dispose) => {
+        const [status, setStatus] = createSignal<"pending" | "complete" | "failed">("pending")
+
+        const controller = createProviderDialogController({
+          directory,
+          standalone: true,
+          selected: () => CONSOLE_INTEGRATION,
+          onSelect: () => undefined,
+          onConnected: () => setStatus("complete"),
+        })
+
+        createEffect(() => {
+          const view = controller.view()
+
+          if (view.body.kind === "console-start") controller.input({ type: "method.selected", index: view.body.signIn })
+
+          if (view.connect?.status === "failed") setStatus("failed")
+        })
+
+        return { status, dispose }
+      }),
+    )
+  }
+
+  const checkSignIn = () => {
+    statusTimer = undefined
+
+    if (untrack(state).type !== "signing-in") return
+
+    if (!signIn) connect()
+    const status = signIn?.status()
+
+    if (status === "complete") return dispatch({ type: "signInComplete", at: Date.now() })
+
+    if (status === "failed") return dispatch({ type: "signInError" })
+    statusTimer = setTimeout(checkSignIn, 500)
+  }
+
+  const readUsage = () => {
+    const ref = usageRef()
+    data.location.usage.invalidate(ref)
+    void data.location.usage
+      .sync(ref)
+      .then(() => {
+        const info = data.location.usage.limits(ref)
+
+        if (info === undefined) return dispatch({ type: "usageError", at: Date.now() })
+        dispatch({ type: "usage", at: Date.now(), info })
+      })
+      .catch(() => dispatch({ type: "usageError", at: Date.now() }))
+  }
+
+  // Checkout polls at the machine's pace; it rereads the delay after every change, so focus and the stall apply at once.
+  const arm = () => {
+    clearTimeout(pollTimer)
+    const delay = goPollDelay(untrack(state))
+    pollTimer = delay === undefined ? undefined : setTimeout(readUsage, delay)
+  }
+
+  const refresh = () => {
+    setSynced(false)
+    data.location.integration.invalidate(location)
+    data.location.provider.invalidate(location)
+    data.location.model.invalidate(location)
+
+    return Promise.all([
+      data.location.integration.sync(location),
+      data.location.provider.sync(location),
+      data.location.model.sync(location),
+    ])
+      .catch(() => undefined)
+      .then(() => setSynced(true))
+  }
+
+  // Activation waits for a Go model to reach the catalog; the machine's own timeout covers one that never does.
+  createEffect(() => {
+    if (state().type !== "activating" || !synced()) return
+    const models = catalog()
+
+    if (!models.some((model) => model.provider.id === "opencode-go")) return
+    const current = options.selection?.current()
+    untrack(() =>
+      dispatch({
+        type: "modelsSynced",
+        at: Date.now(),
+        models,
+        selection: current && { providerID: current.provider.id, modelID: current.id },
+      }),
+    )
+  })
+
+  createEffect(() => {
+    if (state().type === "cancelled") dialog.close()
+  })
+
+  const focus = (focused: boolean) => () => dispatch({ type: "focus", focused, at: Date.now() })
+  const onFocus = focus(true)
+  const onBlur = focus(false)
+  window.addEventListener("focus", onFocus)
+  window.addEventListener("blur", onBlur)
+  const ticker = setInterval(() => dispatch({ type: "tick", now: Date.now() }), 1_000)
+  void data.location.usage.sync(usageRef()).catch(() => undefined)
+
+  onCleanup(() => {
+    dispatch({ type: "cancel" })
+    window.removeEventListener("focus", onFocus)
+    window.removeEventListener("blur", onBlur)
+    clearInterval(ticker)
+    clearTimeout(statusTimer)
+    clearTimeout(pollTimer)
+    signIn?.dispose()
+
+    if (untrack(state).type !== "cancelled") return
+
+    // A cancelled checkout checks once more on the next app focus, so a payment finished after closing still lands.
+    const recheck = () => {
+      data.location.usage.invalidate(usageRef())
+      void refresh()
+    }
+
+    window.addEventListener("focus", recheck, { once: true })
+  })
+
+  const chooseModel = () => {
+    const selection = options.selection
+
+    if (!selection) return dialog.close()
+    void import("@/providers/models/select-dialog").then((x) =>
+      dialog.show(() => <x.DialogSelectModel provider="opencode-go" model={selection} />),
+    )
+  }
+
+  // The not-admin screen's way out: the OpenCode accounts, where another workspace can be added or picked.
+  const switchWorkspace = () =>
+    void import("@/providers/connect/dialog").then((x) => {
+      const controller = x.useProviderConnectController()
+      controller.select(CONSOLE_INTEGRATION)
+      void dialog.show(() => (
+        <x.DialogConnectProvider
+          controller={controller}
+          directory={directory}
+          selection={options.selection}
+          standalone
+          accounts
+        />
+      ))
+    })
+
+  return {
+    state,
+    signedIn: () => {
+      const info = limits()
+
+      return info ? (info.workspace.name ?? language.t("usage.workspace.fallback")) : undefined
+    },
+    model: () => {
+      const current = state()
+      const selected = current.type === "active" ? current.model : undefined
+
+      return selected && catalog().find((m) => m.provider.id === selected.providerID && m.id === selected.modelID)?.name
+    },
+    act: (action: GoOnboardingAction) => {
+      if (action === "start") return dispatch({ type: "start", at: Date.now() })
+
+      if (action === "cancel") return dispatch({ type: "cancel" })
+
+      if (action === "reopen") return dispatch({ type: "reopenCheckout" })
+
+      if (action === "checkAgain") return dispatch({ type: "checkAgain", at: Date.now() })
+
+      if (action === "retry") return dispatch({ type: "retry", at: Date.now() })
+
+      if (action === "viewUsage") return void dialog.show(() => <DialogUsage location={usageRef()} />)
+
+      if (action === "chooseModel") return chooseModel()
+
+      if (action === "switchWorkspace") return switchWorkspace()
+      dialog.close()
+    },
+  }
+}

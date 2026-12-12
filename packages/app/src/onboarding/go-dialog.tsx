@@ -1,15 +1,18 @@
 import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
+import { useDialog } from "@opencode/ui/context/dialog"
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { Loader } from "@opencode/ui/loader"
 import { For, Match, Show, Switch, type JSX } from "solid-js"
 import { GoUpsellHero } from "@/providers/connect/go-upsell-hero"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
+import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
 import { Track } from "@/usage/dialog"
 import { useUsageFormat } from "@/usage/format"
 import { goRows } from "@/usage/limits"
+import { createGoOnboarding } from "./go-driver"
 import type { GoMachineState, GoWorkspace } from "./go-machine"
 
 export type GoOnboardingAction =
@@ -22,6 +25,20 @@ export type GoOnboardingAction =
   | "switchWorkspace"
   | "viewUsage"
   | "chooseModel"
+
+/** Opens the Go dialog: sign-in, checkout in the browser, then "You're on Go". */
+export function openGoOnboarding(
+  dialog: ReturnType<typeof useDialog>,
+  options: { directory?: string; selection?: ModelSelection },
+) {
+  void dialog.show(() => <DialogGoOnboarding directory={options.directory} selection={options.selection} />)
+}
+
+export function DialogGoOnboarding(props: { directory?: string; selection?: ModelSelection }) {
+  const go = createGoOnboarding({ directory: props.directory, selection: props.selection })
+
+  return <GoOnboardingView state={go.state()} signedIn={go.signedIn()} model={go.model()} on={go.act} />
+}
 
 const TEXT = "text-[13px] font-[440] leading-text-base tracking-[-0.04px] text-v2-text-text-muted"
 

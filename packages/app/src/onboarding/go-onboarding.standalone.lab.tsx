@@ -3,7 +3,7 @@ import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { onMount } from "solid-js"
 import { DialogLabRuntime } from "@/lab/dialog-runtime"
-import { GoOnboardingView } from "./go-dialog"
+import { GoOnboardingView, openGoOnboarding } from "./go-dialog"
 import { createGoMachine, type GoMachineState } from "./go-machine"
 
 const context = createGoMachine({ windowID: "lab-window" })
@@ -90,3 +90,28 @@ export const ActiveChooseModel = page({
   usage,
   needsModelChoice: true,
 })
+
+function DrivenPage() {
+  const dialog = useDialog()
+
+  const open = () => openGoOnboarding(dialog, {})
+
+  onMount(open)
+
+  return (
+    <div class="flex min-h-[560px] items-end justify-center">
+      <Button variant="ghost-muted" onClick={open}>
+        Open
+      </Button>
+    </div>
+  )
+}
+
+/** The dialog with its driver, against the Lab's signed-out server. */
+export const Driven = {
+  render: () => (
+    <DialogLabRuntime>
+      <DrivenPage />
+    </DialogLabRuntime>
+  ),
+}

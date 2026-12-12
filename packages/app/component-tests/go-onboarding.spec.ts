@@ -106,3 +106,31 @@ test("Go onboarding active shows each Go window's usage", async ({ mount, page }
   await expect(meters.nth(0)).toContainText("0% used · Resets in")
   await expect(meters.nth(2)).toContainText("Monthly")
 })
+
+test("with go_onboarding off, Subscribe to Go keeps opening the website and the OpenCode sign-in", async ({
+  mount,
+  page,
+}) => {
+  await mount("session-free-limit--limit-reached")
+  await page.locator('[data-action="session-free-limit-subscribe"]').click()
+
+  await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
+  await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
+})
+
+test("the driven dialog starts sign-in, cancels back to the intro, and closes on Not now", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+
+  await expect(dialog).toHaveAttribute("data-state", "intro")
+  await expect(dialog.locator('[data-action="start"]')).toHaveText("Sign in & subscribe")
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "signing-in")
+
+  await dialog.locator('[data-action="cancel"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "intro")
+
+  await dialog.locator('[data-action="close"]').click()
+  await expect(dialog).toHaveCount(0)
+})
