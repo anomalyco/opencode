@@ -1,0 +1,136 @@
+---
+title: "Rust"
+description: "Use opencode-ai on crates.io, the async Rust port of @opencode/ai."
+---
+
+`opencode-ai` ([crates.io](https://crates.io/crates/opencode-ai)) is the async Rust port of `@opencode/ai` and needs Rust 1.88 or later. It has the same 38 providers, wire formats, error classification, and replay cassettes.
+
+## Install
+
+Add `opencode-ai` and `tokio` to your crate.
+
+```sh
+cargo add opencode-ai tokio --features tokio/macros,tokio/rt-multi-thread
+```
+
+Default features enable `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`. Enable `all-providers`, `all-media`, `full`, `websocket`, `testing`, or individual provider and modality features as needed.
+
+```toml title="Cargo.toml"
+[dependencies]
+opencode-ai = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+## Text
+
+Create a `Client` and a provider (which reads its environment variable at request time), then call `client.text(...)`.
+
+```rust title="basics_text.rs"
+let model = provider.model("gpt-4.1-mini");
+
+let answer = client
+    .text(Request::prompt(
+        model,
+        "Name the largest planet in one word.",
+    ))
+    .await?;
+```
+
+## Full generation
+
+Use `client.generate(...)` to inspect message parts, token usage, and the finish reason.
+
+```rust title="basics_generate.rs"
+let response = client
+    .generate(
+        Request::prompt(
+            provider.model("gpt-4.1-mini"),
+            "Say hello in one short sentence.",
+        )
+        .system("You are concise.")
+        .max_tokens(40)
+        .temperature(0.0),
+    )
+    .await?;
+
+let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
+let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
+let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
+```
+
+## Streaming and collecting
+
+Stream `StreamEvent` values with `client.stream(...)`, or fold them with `collect_response()`.
+
+```rust title="basics_stream.rs" region="stream"
+// A Request is plain, provider-neutral data you can keep, clone, edit and send again.
+let request =
+    Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+
+let mut text = String::new();
+let mut stream = client.stream(request.clone()).await?;
+while let Some(event) = stream.next().await {
+    match event? {
+        StreamEvent::TextDelta(d) => text.push_str(&d.text),
+        StreamEvent::Finish(f) => {
+            let _ = (
+                f.finish.reason,
+                f.usage.as_ref().and_then(|u| u.total_tokens),
+            );
+        }
+        _ => {}
+    }
+}
+```
+
+## Tool loops
+
+Define typed tools with `Tool::typed::<T>` and run loops with `client.agent_loop(...)`.
+
+```rust title="tools_loop.rs" region="loop"
+let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+    .output_schema::<WeatherOutput>()
+    .execute(|input, _ctx| async move {
+        Ok(WeatherOutput {
+            celsius: if input.city == "Paris" { 18 } else { 25 },
+        })
+    });
+
+let mut events = client
+    .agent_loop(
+        Request::prompt(
+            model.clone(),
+            "Is it warmer in Paris or in Lisbon right now?",
+        )
+        .tools([weather.clone()]),
+    )
+    .until(|state| state.steps.len() >= 4)
+    .await?;
+while let Some(event) = events.next().await {
+    match event? {
+        StreamEvent::ToolResult(ev) => println!("{} {:?}", ev.name, ev.result),
+        StreamEvent::StepFinish(ev) => println!("step {:?}", ev.finish.reason),
+        _ => {}
+    }
+}
+```
+
+## How it relates to TypeScript
+
+`opencode-ai` matches `@opencode/ai` on providers, defaults, and wire formats, with these Rust-specific APIs:
+
+- Fluent `IntoFuture` call builders (`client.generate(req).await?`, `client.agent_loop(req).until(...).collect().await?`).
+- Typed per-provider handles (`OpenAi::from_env()`, `Anthropic::from_env()`) that expose only supported modalities at compile time.
+- Typed `ProviderOptions` via `.provider_options(...)` in place of `native`. Unknown keys aren't forwarded, so send unmapped fields with `HttpOptions::body(serde_json::Value)`.
+- `std::time::Duration` for timeouts and intervals, and `#[non_exhaustive]` on public enums.
+
+## Links
+
+- [API documentation on docs.rs](https://docs.rs/opencode-ai)
+- [opencode-ai on crates.io](https://crates.io/crates/opencode-ai)
+- [Rust crate CHANGELOG](https://github.com/anomalyco/opencode/blob/dev/packages/ai-rs/crates/opencode-ai/CHANGELOG.md)
+- [Rust README and examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs)
+
+## Next
+
+- [Reference](/build/ai/reference) lists all TypeScript entry points, providers, and error reasons.

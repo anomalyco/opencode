@@ -1,0 +1,82 @@
+---
+title: "Effect"
+description: "Use @opencode/ai/effect for Effect and Stream return types, composable layers, and TestLLM."
+---
+
+`@opencode/ai/effect` exports the same `ai` calls, `Provider`, and `AIError` as `@opencode/ai`, returning `Effect` and `Stream` values with `Duration.Input` time options. Provide `AI.layerFetch` once at the edge of your program.
+
+```ts title="basics/text.effect.ts"
+const model = openai().model("gpt-4.1-mini")
+
+export const program = ai.text({ model, prompt: "Name the largest planet in one word." })
+```
+
+## Streams
+
+`ai.stream` and `ai.loop` return an Effect `Stream` of `StreamEvent` values.
+
+```ts title="basics/stream.effect.ts" region="stream"
+const request = ai.request({ model: openai().model("gpt-4.1-mini"), prompt: "Count from 1 to 5.", temperature: 0 })
+
+const streamed = ai.stream(request).pipe(
+  Stream.filter((event) => event.type === "text-delta"),
+  Stream.map((event) => event.text),
+  Stream.mkString,
+)
+```
+
+## Promise to Effect mapping
+
+| Promise (`@opencode/ai`) | Effect (`@opencode/ai/effect`) |
+| --- | --- |
+| `await ai.text(input)` | `yield* ai.text(input)` |
+| `for await (const e of ai.stream(input))` | `ai.stream(input)` (`Stream`) |
+| `tool({ execute: async ... })` | `tool({ execute })` returning `Effect` |
+| `AI.make({ fetch })` | `AI.layerFetch` or `AI.layerWith(http)` |
+| `AI.make({ middleware })` | `AI.layerMiddleware(middleware, base)` |
+| Per-call `{ middleware }` | `AI.withMiddleware(middleware)` |
+| `catch (error)` with `AIError` | `AIError` in the error channel (`Effect.catchReasons`) |
+
+## Middleware
+
+Wrap a base layer with `AI.layerMiddleware` to inspect or modify every HTTP request.
+
+```ts title="http/middleware.effect.ts" region="client"
+// Client-wide middleware is a layer over the one that sends: `AI.layerFetch` by default.
+export const layer = <E, R>(base: Layer.Layer<AI.Services, E, R>) =>
+  AI.layerMiddleware((request, next) => next(HttpClientRequest.setHeader(request, "x-team", "search")), base)
+```
+
+## Testing with `TestLLM`
+
+Import `TestLLM` from `@opencode/ai/testing` and provide `TestLLM.layer()` to script responses and inspect recorded requests without network traffic.
+
+```ts title="testing/test-llm.effect.ts" region="test-llm"
+import { Effect } from "effect"
+import { ai, Message } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+import { TestLLM } from "@opencode/ai/testing"
+
+const model = openai().model("gpt-4.1-mini")
+
+// Code under test: it only needs `AI`.
+const greet = (name: string) =>
+  ai.generate({ model, prompt: `Greet ${name}.` }).pipe(Effect.map((response) => Message.text(response.message)))
+
+// A scripted `AI` for tests: queue responses, then inspect the requests the code sent.
+const greetings = Effect.gen(function* () {
+  const test = yield* TestLLM.Test
+  yield* test.push(TestLLM.text("Hello, Ada!", "text-1"))
+  yield* test.always(TestLLM.textWithUsage("Hello again!", "text-2", 12)) // after the queue runs out
+
+  const first = yield* greet("Ada")
+  const second = yield* greet("Grace")
+  const requests = yield* test.requests()
+  return { first, second, prompts: requests.map((request) => Message.text(request.messages[0])) }
+}).pipe(Effect.provide(TestLLM.layer()))
+```
+
+## Next
+
+- [Rust](/build/ai/rust) covers the `opencode-ai` Rust port.
+- [Reference](/build/ai/reference) lists all entry points, providers, and `AIError` reasons.

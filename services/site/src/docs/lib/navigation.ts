@@ -141,6 +141,21 @@ export const docsSections: DocsSection[] = [
         ],
       },
       {
+        title: "AI",
+        items: [
+          { title: "Overview", slug: "build/ai" },
+          { title: "Quick start", slug: "build/ai/quick-start" },
+          { title: "Providers", slug: "build/ai/providers" },
+          { title: "Tools", slug: "build/ai/tools" },
+          { title: "Media", slug: "build/ai/media" },
+          { title: "Errors", slug: "build/ai/errors" },
+          { title: "Advanced", slug: "build/ai/advanced" },
+          { title: "Effect", slug: "build/ai/effect" },
+          { title: "Rust", slug: "build/ai/rust" },
+          { title: "Reference", slug: "build/ai/reference" },
+        ],
+      },
+      {
         title: "Effect",
         items: [
           { title: "Plugins", slug: "build/plugins/effect" },

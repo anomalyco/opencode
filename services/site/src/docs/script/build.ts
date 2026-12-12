@@ -18,6 +18,7 @@ import { cssVariantsForProduction, devOnlyCss } from "../../../script/css-varian
 import { foldSettingsForProduction } from "../../../script/fold-settings"
 import { config } from "../../config"
 import { docsSets, latestDocs, v1Docs } from "../config"
+import { loadExamples, pagesOf, syncExamples } from "../lib/ai-examples"
 import { docsLocaleHref, docsLocaleMarkdownHref } from "../lib/navigation"
 import type {
   docsPageLocales,
@@ -154,6 +155,7 @@ for (const href of pagefindSites) {
   await mkdir(pagefind, { recursive: true })
   await Bun.$`${path.join(root, "node_modules/.bin/pagefind")} --site ${pagefind} --exclude-selectors ${exclude}`.quiet()
 }
+await checkAiExamples()
 checkFileNames()
 await checkAssetPrefix()
 await Bun.$`bun ${path.join(import.meta.dir, "validate-links.ts")} ${output}`
@@ -182,6 +184,21 @@ async function checkBudget() {
     const size = Bun.gzipSync(await Bun.file(path.join(cache, "client", file)).bytes(), { level: 9 }).length
     console.log(`docs: ${file} ${(size / 1024).toFixed(1)} kB gzipped (budget ${(budget / 1024).toFixed(1)} kB)`)
     if (size > budget) throw new Error(`docs: ${file} is ${size} bytes gzipped, over its ${budget} byte budget`)
+  }
+}
+
+/** Fails when any @opencode/ai docs code block drifts from packages/ai/examples or packages/ai-rs examples. */
+async function checkAiExamples() {
+  const examples = await loadExamples()
+  const stale: string[] = []
+  for (const page of pagesOf()) {
+    const source = await Bun.file(page).text()
+    if (syncExamples(source, page, examples) !== source) stale.push(path.relative(root, page))
+  }
+  if (stale.length) {
+    throw new Error(
+      `docs: @opencode/ai examples are out of date (run bun run sync:ai-examples):\n  ${stale.join("\n  ")}`,
+    )
   }
 }
 

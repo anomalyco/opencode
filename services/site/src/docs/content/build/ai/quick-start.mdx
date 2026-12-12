@@ -1,0 +1,84 @@
+---
+title: "Quick start"
+description: "Generate text, stream events, fold streams with ai.collect, and build multi-turn conversations in @opencode/ai."
+---
+
+Create a model from a provider, then pass it to a call on `ai`.
+
+| Call | Returns |
+| --- | --- |
+| `ai.text` | The complete answer text (plain input only; fails with `Incomplete` if finish reason is not `stop`) |
+| `ai.generate` | `{ message, usage, finish }` |
+| `ai.stream` | `AsyncIterable<StreamEvent>` from one model call |
+| `ai.loop` | `AsyncIterable<StreamEvent>` across model calls and tool executions |
+| `ai.collect` | Folds `ai.stream` or `ai.loop` into `{ message, steps, messages, usage, finish }` |
+| `ai.request` | A plain, provider-neutral `LLMRequest` object |
+
+## Full generation
+
+Use `ai.generate` when you need the message parts, token usage, or finish reason.
+
+```ts title="basics/generate.ts"
+const response = await ai.generate({
+  model: openai().model("gpt-4.1-mini"),
+  system: "You are concise.",
+  prompt: "Say hello in one short sentence.",
+  maxTokens: 40,
+  temperature: 0,
+})
+
+const text = Message.text(response.message) // also Message.reasoning and Message.toolCalls
+const tokens = response.usage?.totalTokens
+const reason = response.finish.reason // "stop", "length", "tool-calls", "content-filter", "error" or "unknown"
+```
+
+## Stream events
+
+Use `ai.stream` for incremental `StreamEvent` values. Text arrives as `text-delta` events, and a `finish` event closes the stream.
+
+```ts title="basics/stream.ts" region="stream"
+// `ai.request` builds a plain, provider-neutral request you can keep, edit with a spread and send again.
+const request = ai.request({ model: openai().model("gpt-4.1-mini"), prompt: "Count from 1 to 5.", temperature: 0 })
+
+let text = ""
+for await (const event of ai.stream(request)) {
+  if (event.type === "text-delta") text += event.text
+  if (event.type === "finish") console.log(event.reason, event.usage?.totalTokens)
+}
+```
+
+## Fold a stream
+
+Pass any stream from `ai.stream` or `ai.loop` to `ai.collect` to get the final message and per-step records.
+
+```ts title="basics/stream.ts" region="collect"
+// `collect` folds the events of `stream` or `loop` into one result instead.
+const result = await ai.collect(ai.stream(request))
+result.message // the final assistant message
+result.steps // one { message, usage?, finish } per model call
+```
+
+## Multi-turn conversations
+
+An `LLMRequest` is a plain object. Spread it to append the assistant reply and the next user message.
+
+```ts title="basics/conversation.ts"
+const model = openai().model("gpt-4.1-mini")
+const first = ai.request({
+  model,
+  system: "Answer in one word.",
+  messages: [Message.user("My favorite color is teal. Remember it.")],
+  temperature: 0,
+})
+const reply = await ai.generate(first)
+
+// A request is plain data: spread it to add the reply and the next turn.
+const second = { ...first, messages: [...first.messages, reply.message, Message.user("What is my favorite color?")] }
+// `ai.text` takes plain input; a built request goes to `ai.generate`.
+const answer = Message.text((await ai.generate(second)).message)
+```
+
+## Next
+
+- [Providers](/build/ai/providers) shows how to switch providers, use bundled catalogs, and pass `native` options.
+- [Tools](/build/ai/tools) adds tool definitions and `ai.loop`.

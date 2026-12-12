@@ -1,0 +1,32 @@
+import { describe, expect, test } from "bun:test"
+import { loadExamples, pagesOf, syncExamples } from "~/docs/lib/ai-examples"
+
+// The @opencode/ai docs pages show only exact #region slices from packages/ai/examples (run offline
+// against recorded cassettes in packages/ai CI) and packages/ai-rs/crates/opencode-ai/examples
+// (tested with `cargo test --examples`). Run `bun run sync:ai-examples` from services/site after
+// updating an example.
+const examples = await loadExamples()
+const pages = await Promise.all(pagesOf().map(async (page) => ({ page, source: await Bun.file(page).text() })))
+
+describe("@opencode/ai docs examples", () => {
+  test("finds docs pages to verify", () => {
+    expect(pages.length).toBeGreaterThan(0)
+  })
+
+  test.each(pages.map((page) => [page.page.split("/content/")[1], page] as const))(
+    "%s matches its example regions",
+    (_, page) => {
+      expect(syncExamples(page.source, page.page, examples)).toBe(page.source)
+    },
+  )
+
+  test("rejects a TypeScript block that isn't an example region", () => {
+    expect(() => syncExamples("```ts\nconst a = 1\n```", "page.mdx", examples)).toThrow("packages/ai/examples")
+  })
+
+  test("rejects a Rust block that isn't an example region", () => {
+    expect(() => syncExamples("```rust\nfn main() {}\n```", "page.mdx", examples)).toThrow(
+      "packages/ai-rs/crates/opencode-ai/examples",
+    )
+  })
+})

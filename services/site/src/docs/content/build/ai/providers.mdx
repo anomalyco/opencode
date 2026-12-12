@@ -1,0 +1,79 @@
+---
+title: "Providers"
+description: "Configure built-in providers, use bundled catalogs, pass native options, and call compatible endpoints in @opencode/ai."
+---
+
+Import provider functions from `@opencode/ai/providers`. Without an explicit `apiKey`, each provider reads its environment variable when a request is sent.
+
+```ts title="providers/built-in.ts"
+// A provider is a function from settings to a provider value. Without `apiKey` it reads its environment variables
+// (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, ...) when each request is sent.
+const provider = openai()
+const gpt = provider.model("gpt-4.1-mini") // the provider's default language API: Responses
+const chat = provider.model("gpt-4.1-mini", { api: "chat-completions" }) // another language API by name
+const claude = anthropic().model("claude-haiku-4-5")
+const gemini = google().model("gemini-2.5-flash")
+
+// A `Secret` prints as "<redacted>" from String, JSON.stringify and console.log.
+const keyed = openai({ apiKey: Secret.make(process.env.OPENAI_API_KEY ?? "") }).model("gpt-4.1-mini")
+
+// Each provider's package path exports `model(id, settings)` for hosts that load providers by name.
+const fromPath = responses("gpt-4.1-mini", { headers: { "x-application": "examples" } })
+
+// A model is a plain record: change it with a spread.
+const short = { ...gpt, options: { ...gpt.options, maxTokens: 20 } }
+```
+
+## Bundled catalogs
+
+`openai()`, `anthropic()`, and `opencode()` bundle their [models.dev](https://models.dev) catalogs. Calling `.model(id)` with a bundled ID selects the recommended API and fills in limits, costs, and capabilities.
+
+Pass `{ api }` to select another language API by name, such as `{ api: "chat-completions" }`. Passing `apiKey: false` skips environment lookups for local servers.
+
+## Native options
+
+Pass provider-specific parameters under `native`. Each API maps the keys it types to wire names and sends any other key as written.
+
+```ts title="http/overlays.ts" region="native"
+const model = openai().model("gpt-4.1-mini")
+// The keys this API maps from `native`. Any other key goes to the provider as written.
+const mapped = model.api.nativeKeys
+
+const answer = await ai.text({
+  model,
+  prompt: "Say ok.",
+  native: {
+    serviceTier: "default", // mapped: sent as service_tier
+    prompt_cache_retention: "in_memory", // not mapped: sent as written
+  },
+})
+```
+
+## HTTP overlays
+
+Use `http` for per-request headers, timeouts, custom `fetch`, query parameters, or raw JSON body overrides.
+
+```ts title="http/overlays.ts" region="http"
+const overlaid = await ai.text({
+  model,
+  prompt: "Say ok.",
+  // Typed for the selected model, mapped to the provider's wire names.
+  native: { serviceTier: "default", textVerbosity: "medium" },
+  http: {
+    headers: { "x-request-source": "examples" }, // merged over the provider's headers
+    // The last word on the body, for a field nothing maps yet.
+    body: { metadata: { example: "overlays" } },
+  },
+})
+```
+
+## Compatible endpoints
+
+Use `openaiCompatible({ baseURL })` for any OpenAI-compatible host (Chat Completions by default, or `.model(id, { api: "responses" })` for Responses) and `anthropicCompatible({ baseURL })` for Anthropic Messages endpoints.
+
+See [Reference](/build/ai/reference) for the full list of all 38 providers.
+
+## Next
+
+- [Tools](/build/ai/tools) covers `tool()`, schemas, `ai.loop`, and async tools.
+- [Advanced](/build/ai/advanced) covers `Provider.make` and custom wire APIs with `Api.make`.

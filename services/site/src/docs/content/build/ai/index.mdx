@@ -1,0 +1,38 @@
+---
+title: "AI overview"
+description: "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers with @opencode/ai."
+---
+
+`@opencode/ai` is the library OpenCode uses for model calls. It calls text, image, video, speech, transcription, decision, and embedding models across 38 providers through one TypeScript API.
+
+- Calls return plain Promises and `AsyncIterable` streams from `@opencode/ai`, or `Effect` and `Stream` values from [`@opencode/ai/effect`](/build/ai/effect).
+- Every failure is a typed `AIError` with a tagged `reason`.
+- [`opencode-ai`](/build/ai/rust) is the async Rust port.
+
+## Install
+
+Install `@opencode/ai` with Bun or npm.
+
+```sh
+bun add @opencode/ai
+# or
+npm install @opencode/ai
+```
+
+## Make a call
+
+Set `OPENAI_API_KEY`, import `ai` from `@opencode/ai` and `openai` from `@opencode/ai/providers`, and pass a model to `ai.text`.
+
+```ts title="basics/text.ts"
+const model = openai().model("gpt-4.1-mini")
+
+const answer = await ai.text({ model, prompt: "Name the largest planet in one word." })
+```
+
+Every TypeScript and Rust code sample in these docs is synced from the CI-tested examples in [`packages/ai/examples`](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples) and [`packages/ai-rs/crates/opencode-ai/examples`](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs/crates/opencode-ai/examples).
+
+## Next
+
+- [Quick start](/build/ai/quick-start) covers `ai.generate`, streaming, `ai.collect`, and multi-turn conversations.
+- [Providers](/build/ai/providers) shows how to configure providers, select APIs, and pass native options.
+- [Tools](/build/ai/tools) covers tool loops, schemas, and async tools.
