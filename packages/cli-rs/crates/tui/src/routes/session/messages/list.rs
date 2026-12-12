@@ -2387,7 +2387,8 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                     }
                     // A script that starts its first agent moves from Activity to its own line at Low verbosity.
                     SessionMessageAssistantContentItem::Tool(tool) => {
-                        (2u8, &tool.id, &tool.name, grouping::delegation(tool)).hash(&mut hasher)
+                        (2u8, &tool.id, &tool.name, grouping::delegation(tool), grouping::tool_shell_id(tool))
+                            .hash(&mut hasher)
                     }
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }
@@ -2398,6 +2399,7 @@ fn shape(message: &SessionMessageInfo) -> u64 {
         SessionMessageInfo::Synthetic(synthetic) => {
             synthetic.description.as_deref().is_none_or(|text| text.trim().is_empty()).hash(&mut hasher);
             grouping::instruction_paths(Some(message)).hash(&mut hasher);
+            grouping::shell_notice_id(message).hash(&mut hasher);
         }
         SessionMessageInfo::Compaction(compaction) => {
             std::mem::discriminant(compaction).hash(&mut hasher);

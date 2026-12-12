@@ -9,12 +9,16 @@ import type {
 } from "@opencode/client/promise"
 import { Effect, Option, Predicate, Schema } from "effect"
 import { createComputed, createMemo, createSignal, mapArray, untrack, type Accessor } from "solid-js"
-import { currentContentDefaultOpen, currentToolHasLoadedFiles } from "../message/current-tool-state"
+import {
+  currentContentDefaultOpen,
+  currentToolHasLoadedFiles,
+  currentToolMetadata,
+} from "../message/current-tool-state"
 import { turnCommentary } from "./commentary"
 import { goAccess } from "./go-access"
 import { TimelineRow, type PartGroup, type PartRef, type TimelineRowMap } from "./timeline-row"
 import { timelineNoticeRequired, type TimelineDetail } from "./detail"
-import { placeFactOf, type PlaceFact } from "./facts"
+import { placeFactOf, toolName, type PlaceFact } from "./facts"
 import {
   placeContent,
   placeNotice,
@@ -529,6 +533,7 @@ export namespace Timeline {
                     : [],
                 ),
               ),
+              shellCompletionGrouper(messages, Timeline.resolveContent),
             )
           : rows,
       ),
@@ -810,9 +815,69 @@ function spaceUnderReports(reports: ReadonlySet<string>, rows: TimelineRow.Timel
   })
 }
 
-function groupMessages(rows: TimelineRow.TimelineRow[], detail: TimelineDetail, separate: ReadonlySet<string>) {
+/** A completion joins only the adjacent activity group that started its shell, within one run. */
+export function shellCompletionGrouper(
+  messages: SessionMessageInfo[],
+  resolve: (message: SessionMessageInfo | undefined, partID: string) => Content | undefined,
+) {
+  let run = 0
+
+  const byID = new Map(
+    messages.map((message) => {
+      if (message.type === "idle") run++
+
+      return [message.id, { message, run }] as const
+    }),
+  )
+
+  return (previous: TimelineRow.TimelineRow | undefined, row: TimelineRow.TimelineRow) => {
+    if (!Predicate.isTagged(row, "Notice") || !Predicate.isTagged(previous, "AssistantPart")) return
+
+    if (previous.group.type !== "context" || previous.userMessageID !== row.userMessageID) return
+    const entry = byID.get(row.messageID)
+
+    if (!entry) return
+    const notice = entry.message
+
+    if (notice.type !== "synthetic" || notice.metadata?.source !== "shell" || timelineNoticeRequired(notice)) return
+    const shellID = notice.metadata.shellID
+
+    if (!Predicate.isString(shellID) || !shellID) return
+
+    const match = previous.group.refs.some((ref) => {
+      const origin = byID.get(ref.messageID)
+
+      if (origin?.run !== entry.run) return false
+      const part = resolve(origin.message, ref.partID)
+
+      return part?.type === "tool" && toolName(part.name) === "shell" && currentToolMetadata(part).shellID === shellID
+    })
+
+    if (!match) return
+
+    return new TimelineRow.AssistantPart({
+      ...previous,
+      group: { ...previous.group, refs: [...previous.group.refs, { messageID: row.messageID, partID: row.messageID }] },
+    })
+  }
+}
+
+function groupMessages(
+  rows: TimelineRow.TimelineRow[],
+  detail: TimelineDetail,
+  separate: ReadonlySet<string>,
+  groupShellCompletion: ReturnType<typeof shellCompletionGrouper>,
+) {
   return rows.reduce<TimelineRow.TimelineRow[]>((result, row) => {
     const previous = result.at(-1)
+    const shellGroup = groupShellCompletion(previous, row)
+
+    if (shellGroup) {
+      result[result.length - 1] = shellGroup
+
+      return result
+    }
+
     // Live status renders nothing while other feedback shows, so a group below it spaces from the content above it.
     const above = Predicate.isTagged(previous, "Activity") ? result.at(-2) : previous
 
