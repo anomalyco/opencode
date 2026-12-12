@@ -68,6 +68,18 @@ test("a missing folder stays missing while offline and while reconnecting checks
   expect(missingLocation(exhausted.state, deleted)).toBe(deleted)
 })
 
+test("retrying a missing folder rechecks it without relying on reconnect", () => {
+  const retry = transitionLocationSync(missing, { type: "retry.requested" })
+
+  expect(retry.state).toEqual({ status: "syncing", attempt: 2, retries: 0, location: deleted, missing: true })
+  expect(retry.effects).toEqual([{ type: "sync", attempt: 2, location: deleted, timeout: LOCATION_SYNC_TIMEOUT }])
+  expect(missingLocation(retry.state, deleted)).toBe(deleted)
+
+  const resolved = transitionLocationSync(retry.state, { type: "info.resolved", attempt: 2 }).state
+  expect(missingLocation(resolved, deleted)).toBeUndefined()
+  expect(transitionLocationSync(resolved, { type: "sync.succeeded", attempt: 2 }).state.status).toBe("synced")
+})
+
 test("a folder that comes back clears the missing view as soon as the server resolves it", () => {
   const checking = transitionLocationSync(missing, target(deleted)).state
   const resolved = transitionLocationSync(checking, { type: "info.resolved", attempt: 2 }).state

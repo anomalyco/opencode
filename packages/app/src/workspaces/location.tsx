@@ -4,6 +4,7 @@ import { type Accessor, createEffect, createMemo, createSignal, onCleanup, untra
 import { type LocationContext, useServerSDK } from "@/runtime/server/client"
 import { useData, useServer } from "@/runtime/server/current"
 import {
+  canRetryMissing,
   createLocationSyncState,
   missingLocation,
   sameLocationRef,
@@ -17,6 +18,8 @@ export type WorkspaceLocation = LocationContext & {
   readonly current: LocationGetOutput | undefined
   /** Set only when the server reports that this exact Location's folder does not exist. */
   readonly missing: LocationRef | undefined
+  readonly canRetryMissing: boolean
+  readonly retryMissing: () => void
 }
 
 const context = createSimpleContext({
@@ -83,6 +86,14 @@ const context = createSimpleContext({
     })
     onCleanup(() => dispatch({ type: "disposed" }))
     const missing = createMemo(() => missingLocation(syncState(), ref()))
+    const retryable = createMemo(() => canRetryMissing(syncState()) && connected())
+
+    function retryMissing() {
+      if (!retryable()) return
+
+      data.location.invalidate(ref())
+      dispatch({ type: "retry.requested" })
+    }
 
     createEffect(() => {
       const id = current()?.project.id
@@ -99,6 +110,8 @@ const context = createSimpleContext({
       ref: ref(),
       current: current(),
       missing: missing(),
+      canRetryMissing: retryable(),
+      retryMissing,
     }))
   },
 })

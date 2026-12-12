@@ -30,6 +30,8 @@ export type LocationSyncState =
 
 export type LocationSyncEvent =
   | { readonly type: "target.updated"; readonly location: LocationRef; readonly connected: boolean }
+  /** A person asked to check a missing folder again. */
+  | { readonly type: "retry.requested" }
   /** The server resolved the Location, so its folder exists. */
   | { readonly type: "info.resolved"; readonly attempt: number }
   | { readonly type: "sync.succeeded"; readonly attempt: number }
@@ -59,6 +61,9 @@ export function transitionLocationSync(state: LocationSyncState, event: Location
   if (event.type === "disposed") return { state: { status: "disposed" }, effects: clearTimer(state) }
 
   if (event.type === "target.updated") return targetUpdated(state, event)
+
+  if (event.type === "retry.requested")
+    return state.status === "missing" ? sync(state.location, state.attempt + 1, true) : unchanged(state)
 
   if (event.attempt !== state.attempt) return unchanged(state)
 
@@ -92,6 +97,10 @@ export function transitionLocationSync(state: LocationSyncState, event: Location
 }
 
 /** The Location whose folder is missing, only while it is still the current one. */
+export function canRetryMissing(state: LocationSyncState) {
+  return state.status === "missing"
+}
+
 export function missingLocation(state: LocationSyncState, current: LocationRef) {
   if (state.status === "disposed" || !sameLocationRef(state.location, current)) return
 
