@@ -650,7 +650,6 @@ export function Session(props: {
       const item = {
         target: child.target,
         screenY: child.node.y - scroll.viewport.y,
-        inside: child.node.y + child.node.height > scroll.viewport.y,
       }
       first ??= item
       const inset =
@@ -676,8 +675,9 @@ export function Session(props: {
     const end = rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK)
     setVisibleRowsEnd(end === rows.length ? undefined : end)
     scroll.stickyScroll = false
-    // A summary that folded while the reader was inside it has only its line to go back to.
-    const folded = anchor.inside && anchor.target.type === "part" && compactionFolded(anchor.target.ref.messageID)
+    // Only the gap follows a folded summary's line, so a place further on was in the summary, and goes back to the line.
+    const folded =
+      anchor.screenY < -1 && anchor.target.type === "part" && compactionFolded(anchor.target.ref.messageID)
     const restore = () =>
       afterLayout(() => {
         const boundary = anchors.get(anchor.target)
@@ -1115,6 +1115,24 @@ export function Session(props: {
     // The body can leave the bottom below the view without a scroll event.
     afterLayout(updateAwayFromBottom)
   }
+  // A summary also folds when it completes or verbosity drops. Its line is what is left of the place of a reader inside
+  // it, and one below it keeps their own.
+  createEffect(
+    on(
+      () => messages().flatMap((item) => (item.type === "compaction" && compactionFolded(item.id) ? [item.id] : [])),
+      (folded, before) => {
+        const closed = folded.filter((id) => before && !before.includes(id))
+        // Find is on its way to another match, and a reader who follows the end stays there.
+        if (!closed.length || findSeek || !scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+        // The last layout still has the summary open.
+        const top = scroll.viewport.y
+        const node = scroll.getChildren().find((node) => node.y < top && node.y + node.height > top)
+        if (node && closed.some((id) => anchors.forMessage(id)?.node === node))
+          return scroll.scrollChildIntoView(node, { align: "start" })
+        pinAbove()
+      },
+    ),
+  )
   /** The lowest compaction on screen with a summary to fold. */
   const shownCompaction = () => {
     if (!scroll || scroll.isDestroyed) return
