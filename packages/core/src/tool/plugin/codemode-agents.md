@@ -87,7 +87,7 @@ Options: `schema`, `system`, `model`, `label`, `retries`; `label` titles the cal
 
 ## Schemas
 
-With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix, so the script gets a value it can use without parsing. Repair is bounded: for `agent()` and `worker.ask()`, a mismatch gets one reminder in that attempt and `retries` (0–3) allows another; `llm()` retries a mismatch internally up to three times.
+With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix, so the script gets a value it can use without parsing. Repair is bounded: `agent()` and `worker.ask()` allow one reminder per attempt, and `retries` (0–3) adds another attempt; `llm()` makes up to three schema attempts each time it runs.
 
 ```js
 const Findings = {

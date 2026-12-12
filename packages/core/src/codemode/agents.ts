@@ -236,12 +236,12 @@ export const unavailable = Service.of({ register: () => Effect.void, current: Ef
 // prettier-ignore
 const guide = `## agent(), agent.start() and llm() in Code Mode
 
-Scripts you run with \`execute\` also have these globals. Options are optional, and unknown option keys are errors.
+Inside \`execute\`, these globals accept an optional options object. Unknown keys are errors.
 - \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` stops anything it left running when the call ends.
 - \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the checked value, so do not parse it. Use it to classify, extract, summarize or judge text the script already has.
 
-\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 additional attempts after a failed turn or schema miss, never a manual loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
+\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 extra attempts on failure. Use it instead of a manual retry loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
 
 Reuse one worker when later turns need earlier context:
 \`\`\`js
@@ -270,7 +270,7 @@ If a later required step fails, return the requested failure value or propagate 
 const llmOnlyGuide = `## llm() in Code Mode
 
 Scripts you run with \`execute\` also have this global:
-- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the value checked against that JSON Schema, so do not parse it. \`system\` is an instruction separate from \`prompt\`. It defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to choose another, using \`tools.opencode.models\` for ids and variants. \`label\` titles the call in progress. \`retries\` allows 0–3 additional attempts after a failure or schema miss, never a manual loop. Use it for text the script already has. After any usage or rate limit, no more calls start.`
+- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the value checked against that JSON Schema, so do not parse it. \`system\` is an instruction separate from \`prompt\`. Without a \`#variant\`, \`llm()\` prefers the model's \`low\` variant, then \`minimal\`, then \`none\`, when available; pass \`model: "providerID/modelID#variant"\` to choose another, using \`tools.opencode.models\` for ids and variants. \`label\` titles the call in progress. \`retries\` allows 0–3 extra attempts on failure. Use it for text the script already has. After any usage or rate limit, no more calls start.`
 
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
