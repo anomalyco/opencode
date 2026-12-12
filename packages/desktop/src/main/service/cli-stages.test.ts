@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { NodeFileSystem, NodePath } from "@effect/platform-node"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, type FileSystem, type Path } from "effect"
 
-import { cleanStages } from "./cli-stages"
+import { cleanStages, installCli } from "./cli-stages"
+import { keptStages, stageName } from "./cli-version"
 
 describe("cleanStages", () => {
   test.each([
@@ -35,4 +36,35 @@ describe("cleanStages", () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+})
+
+test("stages same-version Nix builds separately and preserves an adopted build during cleanup", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "opencode-nix-stages-"))
+  const layers = Layer.mergeAll(NodeFileSystem.layer, NodePath.layer)
+  const run = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
+    Effect.runPromise(effect.pipe(Effect.provide(layers)))
+
+  try {
+    const bundled = path.join(root, "bundled-cli")
+    const stages = path.join(root, "stages")
+    const name = "opencode-cli"
+    const version = "2.4.4"
+    writeFileSync(bundled, "build A")
+    const first = await run(installCli(bundled, stages, name, version, "a".repeat(64)))
+    writeFileSync(bundled, "build B")
+    const second = await run(installCli(bundled, stages, name, version, "b".repeat(64)))
+
+    expect(readFileSync(second, "utf8")).toBe("build B")
+    const unrelated = path.join(stages, stageName("2.4.3", process.arch, "a".repeat(64)))
+    mkdirSync(unrelated)
+
+    await run(cleanStages(second, { keep: keptStages(version, version) }))
+
+    expect(readFileSync(first, "utf8")).toBe("build A")
+    expect(readdirSync(stages).sort()).toEqual(
+      [path.basename(path.dirname(first)), path.basename(path.dirname(second))].sort(),
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

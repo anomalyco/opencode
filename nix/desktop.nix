@@ -62,6 +62,8 @@ stdenv.mkDerivation (finalAttrs: {
 
   env = opencode.env // {
     ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+    # Same-version CLI derivations can contain different executables.
+    OPENCODE_DESKTOP_CLI_BUILD_ID = builtins.hashString "sha256" (toString opencode);
   };
 
   postPatch =
