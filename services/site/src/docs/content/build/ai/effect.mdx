@@ -25,9 +25,10 @@ const program = ai.text({
   prompt: "Name the largest planet in one word.",
 })
 
-return Effect.runPromise(
+const answer = await Effect.runPromise(
   program.pipe(Effect.provide(AI.layerFetch)),
 )
+console.log(answer)
 ```
 
 ## Stream text
@@ -50,9 +51,10 @@ const stream = ai
     Stream.mkString,
   )
 
-return Effect.runPromise(
+const text = await Effect.runPromise(
   stream.pipe(Effect.provide(AI.layerFetch)),
 )
+console.log(text)
 ```
 
 ## Call tools
@@ -83,7 +85,8 @@ const program = ai
   )
   .pipe(Effect.map((result) => Message.text(result.message)))
 
-return Effect.runPromise(
+const answer = await Effect.runPromise(
   program.pipe(Effect.provide(AI.layerFetch)),
 )
+console.log(answer)
 ```
