@@ -27,6 +27,9 @@ export const MODEL_SYNC_TIMEOUT_MS = 8_000
 /** Consecutive usage failures that end the wait. */
 export const USAGE_ERROR_LIMIT = 3
 
+/** A signed-out usage answer re-enters signing-in once; a second one ends the attempt instead of looping. */
+export const SIGN_IN_NULL_RETRIES = 1
+
 /** The rollout arm the app sends with checkout, when it assigns one. */
 export type GoArm = "on" | "off"
 
@@ -61,8 +64,15 @@ type CheckoutFields = {
 export type GoMachineState = GoMachineContext &
   (
     | { readonly type: "intro" }
-    | { readonly type: "signing-in"; readonly startedAt: number }
-    | { readonly type: "checking"; readonly startedAt: number }
+    | { readonly type: "signing-in"; readonly startedAt: number; readonly nullRetries: number }
+    | {
+        readonly type: "checking"
+        /** When this usage read began, for the check timeout. */
+        readonly checkedAt: number
+        /** The sign-in attempt this check followed, so a signed-out retry keeps its ten-minute deadline. */
+        readonly signInStartedAt: number
+        readonly nullRetries: number
+      }
     | ({ readonly type: "checkout" } & CheckoutFields)
     | ({ readonly type: "slow" } & CheckoutFields)
     | ({ readonly type: "stalled" } & CheckoutFields)
@@ -183,7 +193,7 @@ export function transitionGoMachine(state: GoMachineState, event: GoMachineEvent
     if (state.type !== "intro") return noop(state)
 
     return {
-      state: { ...contextOf(state), type: "signing-in", startedAt: event.at },
+      state: { ...contextOf(state), type: "signing-in", startedAt: event.at, nullRetries: 0 },
       effects: [
         { type: "startSignIn" },
         { type: "pollStatus", delayMs: SIGN_IN_POLL_MS },
@@ -195,7 +205,13 @@ export function transitionGoMachine(state: GoMachineState, event: GoMachineEvent
     if (state.type !== "signing-in") return noop(state)
 
     return {
-      state: { ...contextOf(state), type: "checking", startedAt: event.at },
+      state: {
+        ...contextOf(state),
+        type: "checking",
+        checkedAt: event.at,
+        signInStartedAt: state.startedAt,
+        nullRetries: state.nullRetries,
+      },
       effects: [{ type: "stopPolling" }, { type: "readUsage" }],
     }
   }
@@ -291,7 +307,7 @@ export function transitionGoMachine(state: GoMachineState, event: GoMachineEvent
 
     if (state.retryFrom === "sign-in")
       return {
-        state: { ...contextOf(state), type: "signing-in", startedAt: event.at },
+        state: { ...contextOf(state), type: "signing-in", startedAt: event.at, nullRetries: 0 },
         effects: [
           { type: "startSignIn" },
           { type: "pollStatus", delayMs: SIGN_IN_POLL_MS },
@@ -299,7 +315,13 @@ export function transitionGoMachine(state: GoMachineState, event: GoMachineEvent
       }
 
     return {
-      state: { ...contextOf(state), type: "checking", startedAt: event.at },
+      state: {
+        ...contextOf(state),
+        type: "checking",
+        checkedAt: event.at,
+        signInStartedAt: event.at,
+        nullRetries: 0,
+      },
       effects: [{ type: "readUsage" }],
     }
   }
@@ -309,11 +331,19 @@ export function transitionGoMachine(state: GoMachineState, event: GoMachineEvent
 
 function usage(state: GoMachineState, at: number, info: UsageLimitsInfo | null): GoMachineTransition {
   if (state.type === "checking") {
-    if (!info)
+    if (!info) {
+      if (state.nullRetries >= SIGN_IN_NULL_RETRIES) return failed(state, undefined, "sign-in")
+
       return {
-        state: { ...contextOf(state), type: "signing-in", startedAt: at },
+        state: {
+          ...contextOf(state),
+          type: "signing-in",
+          startedAt: state.signInStartedAt,
+          nullRetries: state.nullRetries + 1,
+        },
         effects: [{ type: "pollStatus", delayMs: SIGN_IN_POLL_MS }],
       }
+    }
 
     if (info.go) return activating(state, info, at)
 
@@ -363,7 +393,7 @@ function tick(state: GoMachineState, now: number): GoMachineTransition {
   }
 
   if (state.type === "checking") {
-    if (now - state.startedAt < CHECK_TIMEOUT_MS) return noop(state)
+    if (now - state.checkedAt < CHECK_TIMEOUT_MS) return noop(state)
 
     return failed(state, undefined, "check")
   }

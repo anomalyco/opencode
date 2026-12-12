@@ -109,7 +109,12 @@ describe("signing in", () => {
   test("a completed sign-in stops the device poll and reads usage once", () => {
     const result = transitionGoMachine(start(0).state, { type: "signInComplete", at: 1_000 })
 
-    expect(stateOf(result)).toMatchObject({ type: "checking", startedAt: 1_000 })
+    expect(stateOf(result)).toMatchObject({
+      type: "checking",
+      checkedAt: 1_000,
+      signInStartedAt: 0,
+      nullRetries: 0,
+    })
     expect(result.effects).toEqual([{ type: "stopPolling" }, { type: "readUsage" }])
   })
 
@@ -202,11 +207,30 @@ describe("checking usage after sign-in", () => {
     ])
   })
 
-  test("a signed-out answer returns to signing in and polls again", () => {
+  test("a signed-out answer returns to signing in and polls again without resetting the deadline", () => {
     const result = transitionGoMachine(checking(), { type: "usage", at: 4_000, info: null })
 
-    expect(stateOf(result)).toMatchObject({ type: "signing-in", startedAt: 4_000 })
+    expect(stateOf(result)).toMatchObject({ type: "signing-in", startedAt: 0, nullRetries: 1 })
     expect(result.effects).toEqual([{ type: "pollStatus", delayMs: SIGN_IN_POLL_MS }])
+  })
+
+  test("a second signed-out answer fails instead of looping", () => {
+    const first = transitionGoMachine(checking(), { type: "usage", at: 4_000, info: null })
+    const again = transitionGoMachine(first.state, { type: "signInComplete", at: 4_500 }).state
+
+    const failed = transitionGoMachine(again, { type: "usage", at: 5_000, info: null })
+
+    expect(stateOf(failed)).toMatchObject({ type: "failed", retryFrom: "sign-in" })
+    expect(failed.effects).toEqual([{ type: "stopPolling" }])
+  })
+
+  test("the signed-out retry keeps the original ten-minute sign-in deadline", () => {
+    const retry = transitionGoMachine(checking(), { type: "usage", at: 4_000, info: null }).state
+
+    expect(stateOf(transitionGoMachine(retry, { type: "tick", now: SIGN_IN_TIMEOUT_MS - 1 }))).toBe(retry)
+    expect(
+      stateOf(transitionGoMachine(retry, { type: "tick", now: SIGN_IN_TIMEOUT_MS })),
+    ).toMatchObject({ type: "failed", retryFrom: "sign-in" })
   })
 
   test("a usage error fails the check, and Try again checks again", () => {
@@ -216,7 +240,7 @@ describe("checking usage after sign-in", () => {
 
     const retried = transitionGoMachine(failed.state, { type: "retry", at: 5_000 })
 
-    expect(stateOf(retried)).toMatchObject({ type: "checking", startedAt: 5_000 })
+    expect(stateOf(retried)).toMatchObject({ type: "checking", checkedAt: 5_000 })
     expect(retried.effects).toEqual([{ type: "readUsage" }])
   })
 
