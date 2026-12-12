@@ -749,7 +749,7 @@ function factorAt(factor: Factor, path: readonly string[]): number {
   return typeof first === "number" ? first : 1
 }
 
-// v2 lists exact MIME types; opencode's capabilities use the broad kind.
+// v2 lists exact MIME types. Audio input keeps those formats for request validation; other modalities use broad kinds.
 function modality(value: string) {
   if (value === "application/pdf") return "pdf"
   const kind = value.split("/")[0]
