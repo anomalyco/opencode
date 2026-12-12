@@ -203,39 +203,35 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     settingsEntries.push({ id: "settings-check-updates", title: I18n.T("check.title") });
 
-    // A check or download under way, in words for the Check for updates row: the step, the bytes
-    // and the percent, as the host's progress toast says them. `null` when nothing runs.
+    // A download or staging step under way, in concise words for the Check for updates row:
+    // version and transferred MB (or the staging step) without repeating the button's verb or
+    // percent. `null` while idle or checking (when the button's spinner carries the status).
     function progressLine(state) {
-        if (!state) {
+        if (!state || state.phase === "checking") {
             return null;
-        }
-        if (state.phase === "checking") {
-            return I18n.T("toast.checking");
         }
         // Behind a ready update, a newer release stages: name that one.
         const staging = state.stagingVersion || state.version || "";
+        const versionLabel = staging ? I18n.T("toast.staging.description", { version: staging }) : "";
         const stage = state.stage;
         if (!stage) {
-            return state.phase === "downloading"
-                ? I18n.T("toast.downloading.title", { version: staging })
-                : null;
+            return state.phase === "downloading" && versionLabel ? versionLabel : null;
         }
-        const percent = state.progress != null ? Math.floor(state.progress * 100) : null;
         if (stage === "downloading" && state.totalBytes) {
             const mb = (bytes) => (bytes / 1000000).toFixed(1);
-            const line = I18n.T("toast.downloading.description", {
+            const bytes = I18n.T("row.downloading.bytes", {
                 done: mb(state.bytesDownloaded || 0),
                 total: mb(state.totalBytes),
-                percent: percent || 0,
             });
-            return `${I18n.T("toast.downloading.title", { version: staging })} ${line}`;
+            return versionLabel ? `${versionLabel} · ${bytes}` : bytes;
         }
         if (stage === "patching" || stage === "unpacking") {
-            return percent != null
-                ? `${I18n.T("toast.applying.title")} ${percent}%`
-                : I18n.T("toast.applying.title");
+            return versionLabel ? `${I18n.T("toast.applying.title")} · ${versionLabel}` : I18n.T("toast.applying.title");
         }
-        return stage === "verifying" ? I18n.T("toast.verifying.title") : null;
+        if (stage === "verifying") {
+            return versionLabel ? `${I18n.T("toast.verifying.title")} · ${versionLabel}` : I18n.T("toast.verifying.title");
+        }
+        return null;
     }
 
     ctx.AddSettingsPage({

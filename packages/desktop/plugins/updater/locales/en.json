@@ -35,6 +35,7 @@
   "toast.checking": "Checking for updates…",
   "toast.downloading.title": "Downloading OpenCode {{version}}…",
   "toast.downloading.description": "{{done}} / {{total}} MB · {{percent}}%",
+  "row.downloading.bytes": "{{done}} / {{total}} MB",
   "toast.downloadingDelta.description": "{{done}} / {{total}} MB · Delta · {{percent}}%",
   "toast.applying.title": "Applying update…",
   "toast.applying.description": "OpenCode {{version}} · {{percent}}%",

@@ -161,6 +161,7 @@ fn view(app: &App, p: &Pal) -> El {
     };
     let btn_label = msg(label_key, label_fallback);
     let busy = matches!(phase, Some("checking" | "downloading" | "installing"));
+    let fraction = summary.as_ref().and_then(|(_, fraction)| *fraction);
     let section_title = msg("section.title", "Updates");
 
     let notes_control = crate::settings::switch(p, "release-notes-switch", notes_on).on_press(move |s: &mut App| {
@@ -171,7 +172,7 @@ fn view(app: &App, p: &Pal) -> El {
     });
     let kit = opencode_ui::palette::kit(p);
     let mut btn = opencode_ui::widgets::button(btn_label.clone(), rune_kit::ButtonVariant::Neutral).disabled(run.is_none());
-    if busy {
+    if busy && fraction.is_none() {
         // `ui.button`'s `loading`: the 14 pt loader before the words, in their colour.
         let k_spin = kit.clone();
         btn = btn.label_with(move |style, ink| {
@@ -183,8 +184,8 @@ fn view(app: &App, p: &Pal) -> El {
         btn = btn.on_press(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
     }
     let button = btn.build(&kit).key("check-updates-button");
-    let check_control = match summary.and_then(|(_, fraction)| fraction) {
-        Some(fraction) => rune::col().key("check-updates-control").gap(6.0).items_end().child(button).child(progress_bar(p, fraction)),
+    let check_control = match fraction {
+        Some(fraction) => rune::el().key("check-updates-control").child(button).child(progress_bar(p, fraction)),
         None => button,
     };
 
@@ -261,11 +262,19 @@ fn view(app: &App, p: &Pal) -> El {
         .child(crate::settings::pages::section(p, &format!("plugin-section-{section_title}"), Some(&section_title), card))
 }
 
-/// The row's inline bar under Check now: 3 pt, the toast's track and fill.
+/// Full-width 3 pt progress rail pinned directly beneath the Check for updates button,
+/// matching `plugins/updater/view.js` without shifting the button's vertical alignment.
 fn progress_bar(p: &Pal, fraction: f32) -> El {
-    let k = opencode_ui::palette::kit(p);
-    let fill = rune::el().key("fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).radius(1.5).fill(p.icon);
-    rune::row().key("check-updates-progress").w(120.0).h(3.0).radius(1.5).fill(k.c.surface_base).clip_rounded(1.5).a11y_hidden().child(fill)
+    let fill = rune::el().key("check-updates-progress-fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).radius(1.5).fill(p.icon);
+    rune::el()
+        .key("check-updates-progress")
+        .pin(Some(0.0), None, Some(0.0), Some(-9.0))
+        .h(3.0)
+        .radius(1.5)
+        .fill(p.layer3)
+        .clip_rounded(1.5)
+        .a11y_hidden()
+        .child(fill)
 }
 
 fn run_action(s: &mut App, tx: &mut Tx, action: &'static str) {

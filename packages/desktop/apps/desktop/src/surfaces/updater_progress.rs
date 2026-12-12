@@ -238,20 +238,48 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / 1_000_000.0)
 }
 
-/// What Settings › Updates says under Check for updates while a check or download runs: the
-/// progress toast's words on one line, and how far the bar is.
+/// What Settings › Updates says under Check for updates while a download or staging step runs,
+/// and how far the bar is. Mirrors `plugins/updater/init.js`'s `progressLine`.
 pub(crate) fn summary(app: &App) -> Option<(String, Option<f32>)> {
     let service = app.kernel.slots.untracked(&UPDATER).service()?;
-    let busy = service.borrow().staging_version_now().is_some() || service.borrow().snapshot().state == View::Checking;
-    if !busy {
-        return None;
-    }
-    let entry = progress_entry(app);
-    let line = match entry.description {
-        Some(d) => format!("{} {d}", entry.title),
-        None => entry.title,
+    let service = service.borrow();
+    let version = service.staging_version_now()?;
+    let version_label = if version.is_empty() {
+        String::new()
+    } else {
+        msg("toast.staging.description", "OpenCode {{version}}").replace("{{version}}", version)
     };
-    Some((line, entry.progress))
+    let with_version = |prefix: String| {
+        if version_label.is_empty() {
+            prefix
+        } else {
+            format!("{prefix} · {version_label}")
+        }
+    };
+    let (line, fraction) = match service.snapshot().progress {
+        Some(p) if p.phase.downloads() && p.total > 0 => {
+            let bytes = msg("row.downloading.bytes", "{{done}} / {{total}} MB")
+                .replace("{{done}}", &megabytes(p.downloaded))
+                .replace("{{total}}", &megabytes(p.total));
+            let line = if version_label.is_empty() {
+                bytes
+            } else {
+                format!("{version_label} · {bytes}")
+            };
+            (line, p.fraction().map(|f| f as f32))
+        }
+        Some(p) if matches!(p.phase, StagePhase::Patching | StagePhase::Unpacking) => {
+            (with_version(msg("toast.applying.title", "Applying update…")), p.fraction().map(|f| f as f32))
+        }
+        Some(p) if p.phase == StagePhase::Verifying => {
+            (with_version(msg("toast.verifying.title", "Verifying update…")), None)
+        }
+        None if matches!(service.snapshot().state, View::Downloading(_)) && !version_label.is_empty() => {
+            (version_label, None)
+        }
+        _ => return None,
+    };
+    Some((line, fraction))
 }
 
 /// The toast of the check under way, from the service's snapshot.
