@@ -43,3 +43,20 @@ test("unfavoriting from the keyboard follows the model to its group", async ({ m
   ).toBeInViewport()
   expect(await scrollTop(list)).toBeGreaterThan(0)
 })
+
+test("with Go connected, OpenCode's copy of a Go model says it bills the balance and lists after Go's", async ({
+  mount,
+  page,
+}) => {
+  await mount("app-dialog-model-selector--workspace-zen-copy")
+  const list = page.getByRole("dialog").getByRole("listbox")
+  const favorites = list.getByRole("group", { name: "Favorites" }).getByRole("option")
+
+  await expect(favorites).toHaveCount(2)
+  await expect(favorites.nth(0)).toContainText("OpenCode Go")
+  await expect(favorites.nth(0)).not.toContainText("Balance")
+  await expect(favorites.nth(1)).toContainText("Balance")
+  // A free model and a model Go does not serve keep their rows as they were.
+  await expect(list.getByRole("option", { name: /Claude Opus 5.5/ })).not.toContainText("Balance")
+  await expect(list.getByRole("option", { name: /Big Pickle/ })).not.toContainText("Balance")
+})

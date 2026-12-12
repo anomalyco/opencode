@@ -142,6 +142,21 @@ const workspaceModels: LabModel[] = [
   ...models.filter((model) => model.provider.id === "anthropic"),
 ]
 
+// The workspace's catalog with OpenCode's pay-as-you-go copy of a Go model, which bills the balance.
+const zenCopyModels: LabModel[] = [
+  ...workspaceModels,
+  makeModel({
+    id: "kimi-k3",
+    name: "Kimi K3",
+    family: "kimi",
+    providerID: "opencode",
+    providerName: "Personal / OpenCode",
+    integrationID: "opencode",
+    inputCost: 1,
+    outputCost: 3,
+  }),
+]
+
 // The sign-in accounts, the active one first, and an API key the picker's menu leaves out.
 const consoleAccounts = (...labels: string[]) => [
   {
@@ -188,8 +203,9 @@ function SelectorLab(props: {
   empty?: boolean
   many?: boolean
   workspace?: boolean
+  zenCopy?: boolean
 }) {
-  const all = props.workspace ? workspaceModels : props.many ? manyModels : models
+  const all = props.zenCopy ? zenCopyModels : props.workspace ? workspaceModels : props.many ? manyModels : models
 
   const dialog = useDialog()
 
@@ -197,9 +213,11 @@ function SelectorLab(props: {
     current: props.empty ? "" : "opencode:claude-opus-5-5",
     favorite: props.many
       ? ["anthropic:claude-sonnet-5", "zeta:zz-model-24"]
-      : props.favorite
-        ? ["anthropic:claude-sonnet-5"]
-        : [],
+      : props.zenCopy
+        ? ["opencode:kimi-k3", "opencode-go:kimi-k3"]
+        : props.favorite
+          ? ["anthropic:claude-sonnet-5"]
+          : [],
   })
 
   const find = (key: string) => all.find((model) => keyOf(model) === key)
@@ -327,6 +345,15 @@ export const WorkspaceGoLimited = {
   render: () => (
     <DialogLabRuntime integrations={consoleAccounts("Personal")} usageLimits={goUsage([100, 78, 52], true)}>
       <SelectorLab workspace />
+    </DialogLabRuntime>
+  ),
+}
+
+/** Both copies of Kimi K3 are favorites: Go's lists first, and OpenCode's says it bills the balance. */
+export const WorkspaceZenCopy = {
+  render: () => (
+    <DialogLabRuntime integrations={consoleAccounts("Personal")}>
+      <SelectorLab zenCopy />
     </DialogLabRuntime>
   ),
 }
