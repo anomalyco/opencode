@@ -219,6 +219,23 @@ describe("acp turn events over the wire", () => {
     acp.server.send(...turn(sessionID, "msg_notice_second", textDelta(sessionID, "msg_reaction_2", "second reaction")))
     await acp.waitForUpdate(({ update }) => JSON.stringify(update).includes("second reaction"))
 
+    expect(acp.updates.filter(({ update }) => update.sessionUpdate === "session_info_update")).toEqual(
+      ["first", "second"].map((name) => ({
+        sessionId: sessionID,
+        update: {
+          sessionUpdate: "session_info_update",
+          _meta: {
+            "opencode/shell": {
+              shellID: `sh_${name}`,
+              jobID: `job_sh_${name}`,
+              notificationID: `msg_notice_${name}`,
+              state: "completed",
+              exit: 0,
+            },
+          },
+        },
+      })),
+    )
     expect(
       turnUpdates(acp.updates)
         .map(({ update }) => update)
