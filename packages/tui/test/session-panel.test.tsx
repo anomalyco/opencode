@@ -449,6 +449,8 @@ test("Enter in the diff panel cannot approve a pending permission in either pres
 
   focus(setup, "left")
   await setup.waitFor(() => setup.renderer.currentFocusedRenderable !== panel)
+  setup.mockInput.pressTab()
+  await setup.flush()
   setup.mockInput.pressEnter()
   await setup.waitFor(() => setup.requests.permission.length === 1)
   expect(setup.requests.permission).toEqual([{ decision: "once" }])
@@ -489,6 +491,8 @@ test.each([true, false])("a form cannot capture diff keys (form already pending:
 
   focus(setup, "left")
   await setup.waitFor(() => setup.renderer.currentFocusedRenderable !== panel)
+  setup.mockInput.pressTab()
+  await setup.flush()
   setup.mockInput.pressKey("x")
   await setup.waitFor(() => setup.renderer.currentFocusedEditor?.plainText === "answerx")
   setup.mockInput.pressEnter()
