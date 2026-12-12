@@ -2,8 +2,9 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, shell_notice, step_ended,
-    succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, file_diff, interrupted,
+    shell_notice, step_ended, subagent_report, succeeded, text_delta, tool_called, tool_failed, tool_progress,
+    tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -14,7 +15,9 @@ fn ctx(child_updates: bool) -> TurnContext {
         cwd: "/workspace".to_owned(),
         start: Some(TurnStart { kind: StartKind::Input, id: "msg_input".to_owned() }),
         child_updates,
+        subagents: false,
         compaction: false,
+        terminal_output: false,
     }
 }
 
@@ -24,15 +27,37 @@ fn live(events: Vec<Value>) -> Vec<Value> {
     all
 }
 
+/// A command turn: no inbox id of its own, so any delivery may start its fold.
+fn command_ctx() -> TurnContext {
+    TurnContext {
+        session_id: ROOT.to_owned(),
+        cwd: "/workspace".to_owned(),
+        start: None,
+        child_updates: false,
+        subagents: false,
+        compaction: false,
+        terminal_output: false,
+    }
+}
+
 struct Run {
     state: TurnState,
     updates: Vec<Value>,
     children: Vec<Value>,
+    subagents: Vec<Value>,
+    to_child: Vec<Value>,
     terminal: Option<Terminal>,
 }
 
 fn run(events: &[Value], ctx: &TurnContext) -> Run {
-    let mut result = Run { state: TurnState::default(), updates: Vec::new(), children: Vec::new(), terminal: None };
+    let mut result = Run {
+        state: TurnState::default(),
+        updates: Vec::new(),
+        children: Vec::new(),
+        subagents: Vec::new(),
+        to_child: Vec::new(),
+        terminal: None,
+    };
     for (index, event) in events.iter().enumerate() {
         let mut event = event.clone();
         event["id"] = json!(format!("evt_{}", index + 1));
@@ -41,7 +66,13 @@ fn run(events: &[Value], ctx: &TurnContext) -> Run {
         for output in folded.outputs {
             match output {
                 Output::SessionUpdate { update, .. } => result.updates.push(json!(update)),
+                Output::SubagentUpdate { session, update } => {
+                    result.subagents.push(json!({ "sessionId": session, "update": update }));
+                }
                 Output::ChildUpdate { update, .. } => result.children.push(json!(update)),
+                Output::SessionUpdateTo { session, update, diff } => {
+                    result.to_child.push(json!({ "session": session, "update": update, "diff": diff.is_some() }));
+                }
                 _ => {}
             }
         }
@@ -732,16 +763,515 @@ fn replay_rows() {
     for (name, compaction, messages, expected) in rows {
         let capabilities = opencode_acp::capabilities::Capabilities {
             child_session_updates: false,
+            subagents: false,
             form_elicitation: false,
             compaction,
+            terminal_output: false,
         };
+        let mut holds = std::collections::HashMap::new();
         let actual = json!(
             messages
                 .iter()
-                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities))
+                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
                 .map(|(update, _)| json!(update))
                 .collect::<Vec<_>>()
         );
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
+    }
+}
+
+// A backgrounded shell replays as an in-progress card, and its notice further down the history completes it -
+// succeeded or not - instead of leaving the card spinning forever.
+#[test]
+fn completes_a_backgrounded_shell_card_from_its_replayed_notice() {
+    let capabilities = opencode_acp::capabilities::Capabilities {
+        child_session_updates: false,
+        subagents: false,
+        form_elicitation: false,
+        compaction: false,
+        terminal_output: false,
+    };
+    let tool = json!({
+        "type": "tool", "id": "call_sh_bg", "name": "shell",
+        "state": {
+            "status": "running", "input": { "command": "build", "background": true },
+            "metadata": { "shellID": "sh_bg", "status": "running" },
+        },
+    });
+    let notice = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+    });
+    let failed = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"error\" command=\"build\">\nboom\n</background-result>",
+    });
+    let run = |messages: &[Value]| -> Value {
+        let mut holds = std::collections::HashMap::new();
+        json!(
+            messages
+                .iter()
+                .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
+                .map(|(update, _)| json!(update))
+                .collect::<Vec<_>>()
+        )
+    };
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool.clone()])), notice]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "completed" },
+        ]),
+    );
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool.clone()])), failed]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "failed" },
+        ]),
+    );
+    // A notice the producer stored with metadata - the shape the core always sends - settles the
+    // card carrying that metadata, the same card the live settle attaches it to.
+    let rich = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+        "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 },
+    });
+    assert_matches(
+        &run(&[crate::wire::assistant_message("msg_a", json!([tool])), rich]),
+        &json!([
+            { "sessionUpdate": "tool_call", "toolCallId": "call_sh_bg", "status": "pending" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "in_progress" },
+            { "sessionUpdate": "user_message_chunk", "messageId": "msg_notice" },
+            { "sessionUpdate": "tool_call_update", "toolCallId": "call_sh_bg", "status": "completed",
+              "rawOutput": { "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 } } },
+        ]),
+    );
+}
+
+// A terminal-capable client gets the `_meta` terminal protocol on shell calls: the pending call
+// creates the terminal, a backgrounded one streams its handoff text while the card spins, its
+// notice finishes it, and a foreground result - succeeded or failed - carries its output and exit
+// code.
+#[test]
+fn streams_shell_calls_through_the_terminal_meta() {
+    let mut terminals = ctx(false);
+    terminals.terminal_output = true;
+    let events = live(
+        [
+            background_shell(ROOT, "sh_bg"),
+            vec![
+                shell_notice(ROOT, "msg_notice", "sh_bg", true),
+                delivered(ROOT, "msg_notice"),
+                tool_started(ROOT, "call_fg", "shell"),
+                tool_called(ROOT, "call_fg", json!({ "command": "echo hi" })),
+                tool_succeeded(ROOT, "call_fg", json!({ "exit": 0 }), "hi"),
+                tool_started(ROOT, "call_bad", "shell"),
+                tool_called(ROOT, "call_bad", json!({ "command": "exit 2" })),
+                tool_failed(
+                    ROOT,
+                    "call_bad",
+                    json!({
+                        "error": { "type": "tool.error", "message": "boom" },
+                        "metadata": { "exit": 2 },
+                        "content": [{ "type": "text", "text": "boom" }],
+                    }),
+                ),
+                // A non-shell tool never gets terminal meta, capability or not.
+                tool_started(ROOT, "call_read", "read"),
+                tool_called(ROOT, "call_read", json!({ "path": "/workspace/src/index.ts" })),
+                tool_succeeded(ROOT, "call_read", json!({}), "contents"),
+            ],
+        ]
+        .concat(),
+    );
+    let result = run(&events, &terminals);
+    let metas: Vec<Value> = result
+        .updates
+        .iter()
+        .filter(|update| {
+            matches!(update.get("sessionUpdate").and_then(Value::as_str), Some("tool_call") | Some("tool_call_update"))
+        })
+        .map(|update| update.get("_meta").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_matches(
+        &json!(metas),
+        &json!([
+            { "terminal_info": { "terminal_id": "call_sh_bg" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_sh_bg", "data": "backgrounded" } },
+            { "terminal_exit": { "terminal_id": "call_sh_bg" } },
+            { "terminal_info": { "terminal_id": "call_fg" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_fg", "data": "hi" },
+              "terminal_exit": { "terminal_id": "call_fg", "exit_code": 0 } },
+            { "terminal_info": { "terminal_id": "call_bad" } },
+            null,
+            { "terminal_output": { "terminal_id": "call_bad", "data": "boom" },
+              "terminal_exit": { "terminal_id": "call_bad", "exit_code": 2 } },
+            null,
+            null,
+            null,
+        ]),
+    );
+    // The card link rides the content, which replaces wholesale on every update: each shell
+    // update re-carries the terminal item, and a non-shell call never grows one.
+    let content_of = |id: &str, status: &str| {
+        result
+            .updates
+            .iter()
+            .rev()
+            .find(|update| {
+                update.get("toolCallId").and_then(Value::as_str) == Some(id)
+                    && update.get("status").and_then(Value::as_str) == Some(status)
+            })
+            .map(|update| update["content"].clone())
+    };
+    assert_eq!(
+        content_of("call_sh_bg", "pending").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // The handoff update materializes the item on an update that had no content.
+    assert_eq!(
+        content_of("call_sh_bg", "in_progress").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // Two helpers run on one completed update: exactly one item, then the text parts.
+    assert_eq!(
+        content_of("call_fg", "completed").unwrap(),
+        json!([
+            { "type": "terminal", "terminalId": "call_fg" },
+            { "type": "content", "content": { "type": "text", "text": "hi" } },
+        ]),
+    );
+    assert_eq!(content_of("call_bad", "failed").unwrap()[0], json!({ "type": "terminal", "terminalId": "call_bad" }),);
+    let read = content_of("call_read", "completed").unwrap();
+    assert!(!read.as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "terminal")));
+}
+
+// A cancelled turn abandons its open shell call: the terminal finishes without an exit code, since
+// the command never reported one and no notice can arrive for it anymore, and the card must stop
+// spinning rather than wait forever.
+#[test]
+fn finishes_an_abandoned_shell_terminal_without_an_exit() {
+    let mut terminals = ctx(false);
+    terminals.terminal_output = true;
+    let events = live(vec![
+        tool_started(ROOT, "call_open", "shell"),
+        tool_called(ROOT, "call_open", json!({ "command": "sleep 60" })),
+    ]);
+    let result = translated(&events, &terminals);
+    let abandoned = &result["abandoned"][0];
+    assert_matches(
+        abandoned,
+        &json!({
+            "toolCallId": "call_open", "status": "failed",
+            "_meta": { "terminal_exit": { "terminal_id": "call_open" } },
+        }),
+    );
+    // The subset matcher above cannot enforce absence: an exit code the command never reported, or
+    // streamed output, would stay green. Pin both.
+    assert!(abandoned["_meta"]["terminal_exit"].get("exit_code").is_none());
+    assert!(abandoned["_meta"].get("terminal_output").is_none());
+}
+
+// The replayed history of a terminal-capable client carries the same meta: the replayed call
+// creates the terminal, its stored output streams whatever the stored end state - completed or
+// error - and the replayed notice finishes a backgrounded one with the exit code the notice's
+// metadata names.
+#[test]
+fn replays_shell_calls_through_the_terminal_meta() {
+    let capabilities = opencode_acp::capabilities::Capabilities {
+        child_session_updates: false,
+        subagents: false,
+        form_elicitation: false,
+        compaction: false,
+        terminal_output: true,
+    };
+    let tool = json!({
+        "type": "tool", "id": "call_sh_bg", "name": "shell",
+        "state": {
+            "status": "running", "input": { "command": "build", "background": true },
+            "metadata": { "shellID": "sh_bg", "status": "running" },
+            "content": [{ "type": "text", "text": "backgrounded" }],
+        },
+    });
+    let completed = json!({
+        "type": "tool", "id": "call_done", "name": "shell",
+        "state": {
+            "status": "completed", "input": { "command": "echo hi" },
+            "metadata": { "exit": 0 },
+            "content": [{ "type": "text", "text": "hi" }],
+        },
+    });
+    let errored = json!({
+        "type": "tool", "id": "call_bad", "name": "shell",
+        "state": {
+            "status": "error", "input": { "command": "exit 2" },
+            "metadata": { "exit": 2 },
+            "content": [{ "type": "text", "text": "boom" }],
+            "error": { "type": "tool.error", "message": "boom" },
+        },
+    });
+    let notice = json!({
+        "id": "msg_notice", "type": "user",
+        "text": "<background-result kind=\"shell\" id=\"sh_bg\" state=\"completed\" command=\"build\">\noutput\n</background-result>",
+        "metadata": { "source": "shell", "shellID": "sh_bg", "state": "completed", "exit": 0 },
+    });
+    let mut holds = std::collections::HashMap::new();
+    let updates: Vec<Value> = [crate::wire::assistant_message("msg_a", json!([tool, completed, errored])), notice]
+        .iter()
+        .flat_map(|message| opencode_acp::replay::updates(message, "/workspace", &capabilities, &mut holds))
+        .map(|(update, _)| json!(update))
+        .collect();
+    let metas: Vec<Value> = updates
+        .iter()
+        .filter(|update| {
+            matches!(update.get("sessionUpdate").and_then(Value::as_str), Some("tool_call") | Some("tool_call_update"))
+        })
+        .map(|update| update.get("_meta").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_matches(
+        &json!(metas),
+        &json!([
+            { "terminal_info": { "terminal_id": "call_sh_bg" } },
+            { "terminal_output": { "terminal_id": "call_sh_bg", "data": "backgrounded" } },
+            { "terminal_info": { "terminal_id": "call_done" } },
+            { "terminal_output": { "terminal_id": "call_done", "data": "hi" },
+              "terminal_exit": { "terminal_id": "call_done", "exit_code": 0 } },
+            { "terminal_info": { "terminal_id": "call_bad" } },
+            { "terminal_output": { "terminal_id": "call_bad", "data": "boom" },
+              "terminal_exit": { "terminal_id": "call_bad", "exit_code": 2 } },
+            { "terminal_exit": { "terminal_id": "call_sh_bg", "exit_code": 0 } },
+        ]),
+    );
+    // The same link rides the replayed content: each replayed shell update re-carries the item.
+    let content_of = |id: &str, status: &str| {
+        updates
+            .iter()
+            .rev()
+            .find(|update| {
+                update.get("toolCallId").and_then(Value::as_str) == Some(id)
+                    && update.get("status").and_then(Value::as_str) == Some(status)
+            })
+            .map(|update| update["content"].clone())
+    };
+    assert_eq!(
+        content_of("call_sh_bg", "pending").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // The handoff update materializes the item on an update that had no content.
+    assert_eq!(
+        content_of("call_sh_bg", "in_progress").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    assert_eq!(
+        content_of("call_sh_bg", "completed").unwrap(),
+        json!([{ "type": "terminal", "terminalId": "call_sh_bg" }]),
+    );
+    // Two helpers run on one completed update: exactly one item, then the text parts.
+    assert_eq!(
+        content_of("call_done", "completed").unwrap(),
+        json!([
+            { "type": "terminal", "terminalId": "call_done" },
+            { "type": "content", "content": { "type": "text", "text": "hi" } },
+        ]),
+    );
+    assert_eq!(content_of("call_bad", "failed").unwrap()[0], json!({ "type": "terminal", "terminalId": "call_bad" }),);
+}
+
+// #67598: the standard `subagents` capability maps each child lifecycle status onto a `subagent_update` for its
+// immediate parent, with the terminal statuses carrying the RFD's idle stop reasons.
+#[test]
+fn reports_child_lifecycle_as_standard_subagent_updates() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+
+    let announce = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Explore"),
+            durable_event("session.execution.started", json!({ "sessionID": "ses_child" })),
+        ]),
+        &standard,
+    );
+    assert_matches(
+        &json!(announce.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+        ]),
+    );
+
+    let interrupted_run =
+        run(&live(vec![child_created("ses_child", ROOT, "Explore"), interrupted("ses_child")]), &standard);
+    assert_matches(
+        &json!(interrupted_run.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "idle", "stopReason": "cancelled" } } },
+        ]),
+    );
+
+    let failed_run = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Explore"),
+            failed("ses_child", json!({ "type": "tool.error", "message": "boom" })),
+        ]),
+        &standard,
+    );
+    assert_matches(
+        &json!(failed_run.subagents),
+        &json!([
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "running" } } },
+            { "sessionId": ROOT, "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_child", "title": "Explore", "state": { "state": "idle", "stopReason": "error", "error": { "type": "tool.error", "message": "boom" } } } },
+        ]),
+    );
+
+    // A child without a title announces without one, and a grandchild announces on its intermediate parent.
+    let nested = run(
+        &live(vec![child_created("ses_child", ROOT, ""), child_created("ses_grandchild", "ses_child", "Deeper")]),
+        &standard,
+    );
+    assert!(nested.subagents[0]["update"].get("title").is_none());
+    assert_matches(
+        &json!(nested.subagents[1]),
+        &json!({ "sessionId": "ses_child", "update": { "sessionUpdate": "subagent_update", "sessionId": "ses_grandchild", "title": "Deeper", "state": { "state": "running" } } }),
+    );
+
+    // Without either capability nothing is reported; with both, a client receives both forms of the same status.
+    let plain = run(&live(vec![child_created("ses_child", ROOT, "Explore")]), &ctx(false));
+    assert!(plain.subagents.is_empty());
+    assert!(plain.children.is_empty());
+    let mut both = ctx(true);
+    both.subagents = true;
+    let both_run = run(&live(vec![child_created("ses_child", ROOT, "Explore")]), &both);
+    assert_eq!(both_run.subagents.len(), 1);
+    assert_matches(
+        &json!(both_run.children),
+        &json!([{ "childSessionId": "ses_child", "depth": 1, "type": "status", "status": "created" }]),
+    );
+}
+
+/// A command turn records what started its fold: a report's delivery streams the report's parent turn but is
+/// reset before resolving (`consume`), a prompt delivery is the turn's own. Without the terminal event, which
+/// resets `started` itself for the next fold (`terminal`), so the flags here are the delivery gate's record.
+#[test]
+fn a_command_turn_records_whether_a_report_delivery_started_its_fold() {
+    let events = [
+        subagent_report(ROOT, "msg_report", "ses_child"),
+        delivered(ROOT, "msg_report"),
+        text_delta(ROOT, "msg_report_reply", "found", 0),
+    ];
+    let report = run(&events, &command_ctx());
+    assert!(report.state.started);
+    assert!(report.state.report_turn);
+    assert_eq!(report.updates.len(), 1);
+
+    let prompt = run(&[delivered(ROOT, "msg_input"), text_delta(ROOT, "msg_reply", "hi", 0)], &command_ctx());
+    assert!(prompt.state.started);
+    assert!(!prompt.state.report_turn);
+}
+
+/// A child's completed tool call is delivered only to the child session in the standard `subagents` path, and it
+/// carries the diff source the client turns into content, like the `child_updates` path does.
+#[test]
+fn a_child_tool_call_reaches_the_child_session_with_its_diff_source() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+    let result = run(
+        &live(vec![
+            child_created("ses_child", ROOT, "Edit"),
+            tool_started("ses_child", "call_edit", "edit"),
+            tool_succeeded(
+                "ses_child",
+                "call_edit",
+                json!({ "files": [file_diff("src/a.ts", "one\n", "two\n", "modified")] }),
+                "done",
+            ),
+        ]),
+        &standard,
+    );
+    assert!(result.updates.is_empty());
+    assert_eq!(result.to_child.len(), 2);
+    assert_eq!(result.to_child[0]["diff"], json!(false));
+    assert_eq!(result.to_child[1]["diff"], json!(true));
+}
+
+// Zed renders its subagent card from `_meta.subagent_session_info` on the delegation tool call, so the link
+// rides the running and completed updates as soon as the tool's metadata names the child — but only for
+// `subagents` clients, only on a `subagent` tool, and only when the metadata has the session.
+#[test]
+fn links_the_subagent_tool_call_with_the_child_session() {
+    let mut standard = ctx(false);
+    standard.subagents = true;
+
+    let linked = run(
+        &live(vec![
+            tool_started(ROOT, "call_subagent", "subagent"),
+            tool_called(ROOT, "call_subagent", json!({ "description": "Map the auth flow" })),
+            tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            tool_succeeded(
+                ROOT,
+                "call_subagent",
+                json!({ "sessionID": "ses_child", "status": "running" }),
+                "background",
+            ),
+        ]),
+        &standard,
+    );
+    assert_eq!(linked.updates.len(), 4);
+    // The pending and first running updates precede the metadata, so they carry no link yet.
+    assert!(linked.updates[0].get("_meta").is_none());
+    assert!(linked.updates[1].get("_meta").is_none());
+    for update in &linked.updates[2..] {
+        assert_matches(
+            update,
+            &json!({ "_meta": { "subagent_session_info": { "session_id": "ses_child", "message_start_index": 0 } } }),
+        );
+    }
+
+    // A failed delegation links the same way, for the card a client may already have shown.
+    let failed_link = run(
+        &live(vec![
+            tool_started(ROOT, "call_subagent", "subagent"),
+            tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            tool_failed(ROOT, "call_subagent", json!({ "error": { "type": "tool.error", "message": "boom" } })),
+        ]),
+        &standard,
+    );
+    let failed_update = failed_link.updates.last().expect("failed tool call update");
+    assert_matches(
+        failed_update,
+        &json!({ "status": "failed", "_meta": { "subagent_session_info": { "session_id": "ses_child" } } }),
+    );
+
+    // No capability, another tool, or a childless metadata: no link.
+    for (events, ctx) in [
+        (
+            vec![
+                tool_started(ROOT, "call_subagent", "subagent"),
+                tool_progress(ROOT, "call_subagent", json!({ "sessionID": "ses_child" })),
+            ],
+            ctx(false),
+        ),
+        (
+            vec![
+                tool_started(ROOT, "call_read", "read"),
+                tool_progress(ROOT, "call_read", json!({ "sessionID": "ses_child" })),
+            ],
+            standard.clone(),
+        ),
+        (
+            vec![tool_started(ROOT, "call_subagent", "subagent"), tool_progress(ROOT, "call_subagent", json!({}))],
+            standard.clone(),
+        ),
+    ] {
+        let run = run(&live(events), &ctx);
+        assert_eq!(run.updates.len(), 2);
+        assert!(run.updates.iter().all(|update| update.get("_meta").is_none()));
     }
 }

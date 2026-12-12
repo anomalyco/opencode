@@ -6,13 +6,16 @@ use std::sync::{Arc, LazyLock};
 use indexmap::IndexSet;
 use opencode_api::generated::ToolContent;
 use opencode_api::tool::{
-    ExternalDirectoryInput, Field, PatchInput, ShellInput, ToolInput, ToolKind, read_display_text,
+    ExternalDirectoryInput, Field, PatchInput, ShellInput, SubagentInput, ToolInput, ToolKind, read_display_text,
 };
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::paths;
-use crate::update::{Content, Input, Location, RawOutput, ToolCall, ToolCallContent, ToolCallUpdate};
+use crate::update::{
+    Content, Input, Kind, Location, RawOutput, TerminalExit, TerminalInfo, TerminalOutput, ToolCall, ToolCallContent,
+    ToolCallUpdate, Update,
+};
 
 /// What a completed tool call's diffs are rebuilt from (`DiffSource`).
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +142,67 @@ pub fn tool_kind(tool_name: &str) -> ToolKind {
     ToolKind::of(&tool_name.to_lowercase())
 }
 
+/// A shell tool call, the only one the terminal protocol covers.
+pub fn is_shell(tool_name: &str) -> bool {
+    tool_kind(tool_name) == ToolKind::Shell
+}
+
+/// A tool result's text parts joined, the output a terminal card streams.
+pub fn part_text(parts: &[Part]) -> String {
+    let texts = parts.iter().filter_map(|part| match part {
+        Part::Text(text) => Some(*text),
+        _ => None,
+    });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+/// The `_meta` terminal protocol a terminal-capable client gets for a shell call: `terminal_info` on
+/// the pending call creates the display terminal, whose spinner then tracks the call's status.
+pub fn terminal_created(update: &mut Update, id: &str) {
+    update.meta.terminal_info = Some(TerminalInfo { terminal_id: id.to_owned() });
+    terminal_link(update, id);
+}
+
+/// Output streamed into the call's terminal. The exit must not ride the same update while the call
+/// stays in progress: Zed marks the terminal exited at the first `terminal_exit` and ignores the rest.
+pub fn terminal_output(update: &mut Update, id: &str, data: &str) {
+    update.meta.terminal_output = Some(TerminalOutput { terminal_id: id.to_owned(), data: data.to_owned() });
+    terminal_link(update, id);
+}
+
+/// The end of the call's terminal, so the card stops spinning and shows the exit code the result or
+/// notice reports, if it names one.
+pub fn terminal_exit(update: &mut Update, id: &str, exit: Option<i64>) {
+    update.meta.terminal_exit = Some(TerminalExit { terminal_id: id.to_owned(), exit_code: exit });
+    terminal_link(update, id);
+}
+
+/// The tool call's terminal content item, which turns the card into the client's terminal view;
+/// the `_meta` alone only registers the terminal. Content replaces wholesale on every update, so
+/// each shell update re-carries the item.
+fn terminal_link(update: &mut Update, id: &str) {
+    let is_terminal = |content: &ToolCallContent| matches!(content, ToolCallContent::Terminal { .. });
+    match &mut update.kind {
+        Kind::ToolCall(call) => {
+            if !call.content.iter().any(is_terminal) {
+                call.content.insert(0, ToolCallContent::Terminal { terminal_id: Cow::Owned(id.to_owned()) });
+            }
+        }
+        Kind::ToolCallUpdate(update) => {
+            let content = update.content.get_or_insert_with(Vec::new);
+            if !content.iter().any(is_terminal) {
+                content.insert(0, ToolCallContent::Terminal { terminal_id: Cow::Owned(id.to_owned()) });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The exit code a tool result's metadata reports, if it names one.
+pub fn metadata_exit(metadata: Option<&Input>) -> Option<i64> {
+    metadata?.get("exit").and_then(Value::as_i64)
+}
+
 fn kind(tool_name: &str) -> &'static str {
     match tool_kind(tool_name) {
         ToolKind::Shell => "execute",
@@ -204,11 +268,18 @@ pub fn absolute_path(path: &str, cwd: &str) -> String {
 }
 
 fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {
-    if tool_kind(tool_name) == ToolKind::Shell {
-        let shell = ShellInput(ToolInput::map(input));
-        return shell.command().str().or(shell.cmd().str()).or(fallback).unwrap_or(tool_name).to_owned();
+    match tool_kind(tool_name) {
+        ToolKind::Shell => {
+            let shell = ShellInput(ToolInput::map(input));
+            shell.command().str().or(shell.cmd().str()).or(fallback).unwrap_or(tool_name).to_owned()
+        }
+        // A delegation's title is its task, like the shell's is its command; the tool name alone says nothing.
+        ToolKind::Subagent => {
+            let description = SubagentInput(ToolInput::map(input)).description().str();
+            description.filter(|title| !title.is_empty()).or(fallback).unwrap_or(tool_name).to_owned()
+        }
+        _ => fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned(),
     }
-    fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned()
 }
 
 fn raw_input(tool_name: &str, input: &Arc<Input>, cwd: &str) -> Arc<Input> {
@@ -283,5 +354,19 @@ mod tests {
         assert_eq!(locate("bash", json!({ "cwd": "sub" })), vec![at("sub")]);
         assert_eq!(locate("glob", json!({ "path": "/abs/../x" })), vec![Location { path: "/abs/../x".to_owned() }]);
         assert!(locate("webfetch", json!({ "url": "x" })).is_empty());
+    }
+
+    #[test]
+    fn titles_a_subagent_call_with_its_task() {
+        let titled = |input| {
+            let input = Arc::new(serde_json::from_value::<Input>(input).unwrap());
+            pending_tool_call("c".into(), "subagent", &input, None, "/w").title
+        };
+        assert_eq!(titled(json!({ "agent": "explore", "description": "Find the tests" })), "Find the tests");
+        assert_eq!(titled(json!({ "agent": "explore", "description": "" })), "subagent");
+        assert_eq!(titled(json!({ "agent": "explore" })), "subagent");
+        // The legacy `task` name reads the same input.
+        let input = Arc::new(serde_json::from_value::<Input>(json!({ "subagent_type": "explore" })).unwrap());
+        assert_eq!(pending_tool_call("c".into(), "task", &input, None, "/w").title, "task");
     }
 }
