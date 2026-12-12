@@ -29,7 +29,10 @@ pub(super) fn apply_batch_effects(
                 .or_else(|| st.waker.clone()),
         )
     };
-    let mut sessions = std::mem::take(&mut app.kernel.slots.get_mut(&BROWSER_RPC).sessions);
+    let (prev_polling, mut sessions) = {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        (std::mem::replace(&mut st.polling, true), std::mem::take(&mut st.sessions))
+    };
     let mut synced_conns: Vec<(router::SessionKey, u64, Option<String>)> =
         Vec::with_capacity(batch.len());
     for (key, effects) in batch {
@@ -88,14 +91,19 @@ pub(super) fn apply_batch_effects(
         }
         synced_conns.push((key, att.generation, att.attach.connection_id().map(str::to_owned)));
     }
-    {
+    let run_deferred = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
         for (key, generation, conn) in synced_conns {
             st.router.sync_connection(&key, generation, conn.as_deref());
         }
         st.sessions = sessions;
-    }
+        st.polling = prev_polling;
+        !prev_polling && std::mem::take(&mut st.reconcile_deferred)
+    };
     sync_mcp_suppression(app);
     tunnel::sync_remote_tunnels(app);
     drain_start_waiters(app);
+    if run_deferred {
+        super::comes_back::on_browser_plugin_changed(app);
+    }
 }

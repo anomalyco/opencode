@@ -96,7 +96,7 @@ pub(super) fn server_suppressed(st: &BrowserRpcState, server_key: &ServerKey) ->
 /// on the active same-machine local server when there is no cached verdict yet (Home, Draft,
 /// restored/background tabs, or slow SSE before any session attaches).
 pub(super) fn maybe_start_capability_probe(app: &mut App) {
-    if !app.live() || app.browser_unsupported() {
+    if !app.live() || !app.browser_rpc_enabled() {
         return;
     }
     let Some(server) = live_server_clone(app) else {

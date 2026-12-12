@@ -126,6 +126,15 @@ impl RpcHoldManager {
         self.states.is_empty()
     }
 
+    /// Clears every active/cooldown hold immediately and re-throttles any still-open tabs.
+    pub fn clear(&mut self, app: &mut App) {
+        for hid in std::mem::take(&mut self.states).into_keys() {
+            if app.workspace_panes.browser.host.tab(hid).is_some() {
+                app.workspace_panes.browser.host.set_tab_unthrottled(hid, false);
+            }
+        }
+    }
+
     /// Returns `Some(earliest_cooldown_wake)` when every tracked hold and busy-session agent tab
     /// is already in its steady state (`Active` while ongoing, `Cooldown` with `now < until` while
     /// idle), avoiding per-frame `get_mut(&BROWSER_RPC)` churn during 30 s cooldowns and busy turns.

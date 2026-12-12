@@ -347,10 +347,27 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
     let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
     if has_peeked_worker_msg(cell_id)
         || st.held_worker_msg.is_some()
+        || st.reconcile_deferred
         || !st.start_waiters.is_empty()
         || !st.router.dirty_sync_sessions.is_empty()
     {
         return false;
+    }
+    if !app.live() || !app.browser_rpc_enabled() {
+        return st.sessions.is_empty()
+            && st.holds.is_empty()
+            && st.server_verdicts.is_empty()
+            && st.mcp_suppressed.is_empty()
+            && st.routed_sessions.is_empty()
+            && st.preserved_wire_tabs.is_empty()
+            && st.preserved_captures.is_empty()
+            && st.on_screen.is_none()
+            && st.created_starts.is_empty()
+            && st.wake.get() == RpcWake::Idle
+            && st.idle_sweep.get() == IdleSweepState::Idle
+            && st.tunnels.is_empty()
+            && st.reconcile_stamp.get().is_none()
+            && st.tabs_sync_stamp.get().is_none();
     }
     let host = &Tracked::untracked(&app.workspace_panes.browser).host;
     if host.has_cdp_events()
@@ -362,14 +379,6 @@ fn is_settled_core(app: &App, now: Instant) -> bool {
     let (host_quiet, _, _) = host.quiet_snapshot(now);
     if !host_quiet {
         return false;
-    }
-    if !app.live() || app.browser_unsupported() {
-        return st.sessions.is_empty()
-            && st.holds.is_empty()
-            && st.wake.get() == RpcWake::Idle
-            && st.idle_sweep.get() == IdleSweepState::Idle
-            && st.tunnels.next_wake().is_none()
-            && st.reconcile_stamp.get().is_none();
     }
     let Some(prev_rec) = st.reconcile_stamp.get() else {
         return false;

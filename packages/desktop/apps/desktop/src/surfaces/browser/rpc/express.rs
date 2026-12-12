@@ -21,9 +21,20 @@ struct Express {
     sub: Option<(String, EventReceiver)>,
 }
 
+/// Drops any live express control-event subscription when browser RPC deactivates.
+pub(super) fn clear(s: &mut App) {
+    if s.kernel.slots.try_untracked(&EXPRESS).is_some_and(|st| st.sub.is_some()) {
+        s.kernel.slots.get_mut(&EXPRESS).sub = None;
+    }
+}
+
 /// The browser's quiet poll: starts (or cancels) the commands the window's server announced since
 /// the last, in order, subscribing on the first poll after the window joins a server (or moves to another).
 pub fn poll(s: &mut App) {
+    if !s.live() || !s.browser_rpc_enabled() {
+        clear(s);
+        return;
+    }
     let current = peer::base(s).map(str::to_owned);
     let st = s.kernel.slots.get_or_default(&EXPRESS);
     if st.sub.as_ref().map(|(base, _)| base) != current.as_ref() {

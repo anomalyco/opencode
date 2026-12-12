@@ -325,9 +325,8 @@ fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTr
 /// live servers (active and parked), preserving parked attachments across cross-server switches
 /// while cleanly disposing closed tabs, signed-out/removed servers, and replaced server handles.
 pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
-    if !app.live() || app.browser_unsupported() {
-        app.kernel.slots.untracked(&BROWSER_RPC).reconcile_stamp.set(None);
-        return false;
+    if !app.live() || !app.browser_rpc_enabled() {
+        return comes_back::deactivate_if_active(app);
     }
     let (cur_stamp, prev_stamp) = {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);

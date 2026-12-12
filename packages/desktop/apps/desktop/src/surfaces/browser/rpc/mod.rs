@@ -36,13 +36,16 @@ use opencode_kit::servers::ServerKey;
 use rune::{Tx, Waker, time::Instant};
 use serde_json::Value;
 
-pub use self::comes_back::{on_location_shutdown, person_came};
+pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came};
 use self::effects::apply_batch_effects;
 /// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch
 /// earlier in this same tick (even if `browser.poll` returned `changed == false`), preventing
 /// `SKIP_BROWSER_RPC_QUIET` from deferring same-tick CDP delivery.
 #[inline]
 pub(crate) fn has_same_tick_browser_events(app: &App) -> bool {
+    if !app.live() || !app.browser_rpc_enabled() {
+        return false;
+    }
     let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     host.has_cdp_events()
@@ -169,6 +172,10 @@ pub struct BrowserRpcState {
     live_tabs_cache: std::cell::Cell<LiveTabsCache>,
     holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
     holds_busy_cache: std::cell::Cell<Option<stamp::HoldsBusyCache>>,
+    /// True while `sessions` is temporarily moved out during `poll` or `apply_batch_effects`.
+    polling: bool,
+    /// Deferred `on_browser_plugin_changed` run once `sessions` is restored.
+    reconcile_deferred: bool,
     /// Narrow `Tracked` cell bumped only when UI-visible RPC ownership or suppression changes,
     /// isolating UI readers from internal poll/command/CDP/timer ticks on `BROWSER_RPC`.
     ui_tracked: rune::Tracked<()>,
@@ -193,6 +200,7 @@ impl Default for BrowserRpcState {
             reconcile_stamp: Default::default(), tabs_sync_stamp: Default::default(),
             session_summary: Default::default(), live_tabs_cache: Default::default(),
             holds_quiet_cache: Default::default(), holds_busy_cache: Default::default(),
+            polling: false, reconcile_deferred: false,
             ui_tracked: rune::Tracked::new(()),
             ui_digest: std::cell::Cell::new(0),
         };
@@ -291,6 +299,9 @@ pub fn on_sse_connected(app: &mut App, server_key: &ServerKey) {
             st.server_verdicts.remove(server_key);
         }
     }
+    if !app.browser_rpc_enabled() {
+        return;
+    }
     collect_and_apply_session_effects(
         app,
         server_key,
@@ -308,11 +319,17 @@ pub fn on_plugin_updated(app: &mut App, server_key: &ServerKey) {
         st.probe_gen = st.probe_gen.saturating_add(1);
         st.server_verdicts.remove(server_key);
     }
+    if !app.browser_rpc_enabled() {
+        return;
+    }
     collect_and_apply_session_effects(app, server_key, |_| true, || AttachEvent::PluginUpdated);
 }
 
 /// Routes an SSE `rpc.experimental.browser.control` frame to the owning attachment in O(1) via `EventRouter`.
 pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
+    if !app.browser_rpc_enabled() {
+        return;
+    }
     let Some(conn_id) = data.get("connectionID").and_then(Value::as_str) else { return };
     let target = {
         let st = app.kernel.slots.untracked(&BROWSER_RPC);
@@ -355,6 +372,9 @@ pub fn on_control_event(app: &mut App, server_key: &ServerKey, data: &Value) {
 
 /// Called when `session.created`, `session.moved`, or `session.deleted` arrives over SSE.
 pub fn on_session_lifecycle(app: &mut App, server_key: &ServerKey, ty: &str, session_id: &str) {
+    if !app.browser_rpc_enabled() {
+        return;
+    }
     let event = match ty {
         "session.created" => AttachEvent::SessionCreated,
         "session.moved" => AttachEvent::SessionMoved,
@@ -453,6 +473,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if stamp::is_dormant_poll(app) {
         return false;
     }
+    if !app.live() || !app.browser_rpc_enabled() {
+        return comes_back::deactivate_if_active(app);
+    }
     let started = Instant::now();
     let now = started;
     let pre_ui_ver = rune::Tracked::version(&app.kernel.slots.untracked(&BROWSER_RPC).ui_tracked);
@@ -516,6 +539,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let mut step4_mutated_state = !fetched_commands.is_empty();
     let (mut sessions, mut preserved_captures, mut holds, mut dirty_sync, mut ref_counter, waker) = {
         let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        st.polling = true;
         (
             std::mem::take(&mut st.sessions),
             std::mem::take(&mut st.preserved_captures),
@@ -646,8 +670,18 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let had_tick_effects = !tick_effects.is_empty();
     apply_batch_effects(app, tick_effects, Some(tx));
     stamp::finish_step4(app, pre, step4_mutated_state, had_tick_effects);
-    if released_pin {
+    let deferred = {
+        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+        st.polling = false;
+        std::mem::take(&mut st.reconcile_deferred)
+    };
+    if deferred {
+        comes_back::on_browser_plugin_changed(app);
+    } else if released_pin {
         let _ = reconcile_sessions(app, now);
+    }
+    if !app.live() || !app.browser_rpc_enabled() {
+        earliest_wake = None;
     }
     let browser_changed = super::poll_fast::effective_browser_cell(app) != pre_browser_ver;
     let side_changed = app.kernel.slots.version(&crate::panels::SIDE) != pre_side_ver;

@@ -60,6 +60,11 @@ pub(super) struct RemoteTunnelManager {
 }
 
 impl RemoteTunnelManager {
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.tunnels.is_empty()
+    }
+
     pub(super) fn has_server(&self, key: &ServerKey) -> bool {
         self.tunnels.contains_key(key)
     }

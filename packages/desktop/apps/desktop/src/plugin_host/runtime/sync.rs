@@ -584,19 +584,22 @@ mod imp {
         if matches!(auth.trust, TrustSync::Revoked | TrustSync::Invalidated { .. }) {
             changed |= app.plugins.trusted.remove(id).is_some();
         }
-        let Some(idx) = app.plugins.find(id) else {
-            return changed;
-        };
-        if let TrustSync::Invalidated { hash, files } = &auth.trust {
-            changed |= sync_dir_origin(app, idx, files.as_ref());
-            if app.plugins.list[idx].tier.needs_trust() {
-                step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
+        if let Some(idx) = app.plugins.find(id) {
+            if let TrustSync::Invalidated { hash, files } = &auth.trust {
+                changed |= sync_dir_origin(app, idx, files.as_ref());
+                if app.plugins.list[idx].tier.needs_trust() {
+                    step_trust_local(app, idx, TrustEvent::FilesChanged(hash.clone()));
+                }
+            }
+            dormant::forget(app, id);
+            changed |= transition_stopped(app, idx, invalidated && !auth.disabled);
+            if matches!(auth.trust, TrustSync::Revoked) {
+                step_trust_local(app, idx, TrustEvent::Revoke);
             }
         }
-        dormant::forget(app, id);
-        changed |= transition_stopped(app, idx, invalidated && !auth.disabled);
-        if matches!(auth.trust, TrustSync::Revoked) {
-            step_trust_local(app, idx, TrustEvent::Revoke);
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::surfaces::browser::PLUGIN {
+            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
         }
         changed
     }
@@ -676,6 +679,10 @@ mod imp {
                     changed = true;
                 }
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::surfaces::browser::PLUGIN {
+            crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
         }
         changed
     }

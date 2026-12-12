@@ -155,6 +155,8 @@ pub struct PluginHost {
     pub list: Vec<Plugin>,
     /// The plugins turned off in Settings › Plugins.
     disabled: BTreeSet<String>,
+    /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
+    records_known: bool,
     /// Plugins from outside the app the user OKed: plugin id → the SHA-256 of their files.
     trusted: BTreeMap<String, String>,
     pub(crate) shared: bridge::shared::Shared,
@@ -352,6 +354,12 @@ impl PluginHost {
     /// override, or dev plugin shadowing a built-in ID).
     pub fn is_builtin_plugin(&self, id: &str) -> bool {
         self.list.iter().any(|p| p.half.is_builtin(id) && p.running())
+    }
+
+    /// Whether plugin enabled/disabled overrides have been loaded from storage (or the boot packet).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn records_known(&self) -> bool {
+        self.records_known
     }
 
     /// Whether the user explicitly disabled plugin `id`.

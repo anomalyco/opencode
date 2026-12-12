@@ -59,6 +59,8 @@ fn start(app: &mut App, i: usize) {
                     crate::plugin_host::contrib::bump();
                     bump();
                     poll_state::mark_dirty(app);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
                 } else if !app.plugins.list[i].trust.allows() {
                     app.plugins.list[i].life = Life::AwaitingTrust;
                     crate::plugin_host::contrib::bump();
@@ -122,6 +124,8 @@ fn start_loaded(app: &mut App, i: usize) {
         crate::plugin_host::contrib::bump();
         bump();
         poll_state::mark_dirty(app);
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
         return;
     }
     if !app.plugins.list[i].trust.allows() {
@@ -184,6 +188,8 @@ fn start_loaded(app: &mut App, i: usize) {
     if app.plugins.list[i].running() {
         dormant::note_started(app, i);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
 }
 
 /// How long a plugin whose start ran out of time shows its error card before it starts again, in s.
@@ -771,4 +777,6 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
         Life::Discovered | Life::Loading | Life::Refused(_) => return,
     }
     save_record(app, id, None);
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
 }

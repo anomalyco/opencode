@@ -143,6 +143,7 @@ fn refresh_records(app: &mut App) -> bool {
     let Some((overrides, trusted)) = crate::storage::plugin_records() else { return false };
     app.plugins.disabled = overrides.into_iter().filter(|(_, on)| !on).map(|(id, _)| id).collect();
     app.plugins.trusted = trusted;
+    app.plugins.records_known = true;
     true
 }
 
@@ -216,6 +217,8 @@ fn start_later(app: &mut App) {
         // Stage B is in: what the record couldn't say about overrides and trust, it does now.
         refresh_records(app);
         settle_later(app);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
         first_screen::start_dormant_app_halves(app);
         if first_screen::debug_bar_shown() {
             adopt_later_id(app, "debug");

@@ -393,6 +393,17 @@ mod native {
                 && std::env::var_os("OPENCODE_BROWSER_LIVE_TEST").as_deref() != Some(std::ffi::OsStr::new("1"))
         }
 
+        /// Whether `experimental.browser` RPC may attach or probe on this window: requires a
+        /// supported browser engine, loaded plugin override records, and the built-in `browser`
+        /// plugin not disabled in Settings -> Extensions -> Plugins.
+        pub(crate) fn browser_rpc_enabled(&self) -> bool {
+            if self.browser_unsupported() {
+                return false;
+            }
+            let plugins = rune::Tracked::untracked(&self.plugins);
+            plugins.records_known() && plugins.plugin_available(PLUGIN)
+        }
+
         pub fn browser_plugin_ready(&self) -> bool {
             !self.browser_unsupported()
                 && !self.narrow()

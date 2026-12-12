@@ -492,7 +492,7 @@ pub(super) fn sync_on_reconcile(app: &mut App, now: Instant) -> bool {
 /// text-only offscreen attachments that have remained idle for at least [`IDLE_PRUNE_AFTER`] or
 /// exceed [`MAX_OFFSCREEN_TEXT_ATTACHMENTS`].
 pub(super) fn poll(app: &mut App, now: Instant) -> bool {
-    if !app.live() || app.browser_unsupported() {
+    if !app.live() || !app.browser_rpc_enabled() {
         return false;
     }
     {
