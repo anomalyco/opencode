@@ -101,6 +101,23 @@ for (const item of cases) {
   })
 }
 
+for (const item of [
+  { id: "intro", hint: "Le paiement s’ouvre dans votre navigateur" },
+  { id: "intro-signed-in", hint: "Connecté à Personal" },
+]) {
+  test(`Go onboarding ${item.id} shows its whole footer hint in French`, async ({ mount, page }) => {
+    await mount(`app-go-onboarding--${item.id}`, { globals: { locale: "fr" } })
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
+    const dialog = page.locator('[data-component="go-onboarding"]')
+    const hint = dialog.locator('[data-slot="go-onboarding-hint"]')
+
+    await expect(hint).toHaveText(item.hint)
+    await expect(hint).toBeInViewport({ ratio: 1 })
+    const size = await hint.evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }))
+    expect(size.scroll).toBeLessThanOrEqual(size.client)
+  })
+}
+
 test("Go onboarding active shows each Go window's usage", async ({ mount, page }) => {
   await mount("app-go-onboarding--active")
   const meters = page.locator('[data-slot="go-onboarding-meter"]')

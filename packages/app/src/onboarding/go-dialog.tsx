@@ -111,13 +111,22 @@ export function GoOnboardingView(props: {
               </ul>
             </DialogBody>
             <DialogFooter>
-              <span class={`min-w-0 flex-1 truncate ${TEXT}`}>
-                {props.signedIn
-                  ? language.t("go.onboarding.intro.signedIn", { workspace: props.signedIn })
-                  : language.t("go.onboarding.intro.browser")}
-              </span>
-              {action("go.onboarding.intro.notNow", "close")}
-              {action(props.signedIn ? "go.onboarding.intro.continue" : "go.onboarding.intro.signIn", "start", true)}
+              {/* Long locales push the hint onto its own line above the buttons instead of cutting it off. */}
+              <div class="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-2">
+                <span data-slot="go-onboarding-hint" class={`min-w-0 grow break-words ${TEXT}`}>
+                  {props.signedIn
+                    ? language.t("go.onboarding.intro.signedIn", { workspace: props.signedIn })
+                    : language.t("go.onboarding.intro.browser")}
+                </span>
+                <div class="flex shrink-0 gap-2">
+                  {action("go.onboarding.intro.notNow", "close")}
+                  {action(
+                    props.signedIn ? "go.onboarding.intro.continue" : "go.onboarding.intro.signIn",
+                    "start",
+                    true,
+                  )}
+                </div>
+              </div>
             </DialogFooter>
           </Match>
           <Match when={narrow("signing-in")}>
