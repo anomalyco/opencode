@@ -7,6 +7,7 @@
 //! completes and publishes (or retries on failure) on its own thread while the foreground lanes
 //! stay free to serve active tab switches immediately.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -30,10 +31,23 @@ pub(super) enum Claim {
     Miss,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct EarlyWorkerGuard(Arc<AtomicBool>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for EarlyWorkerGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Pre-connect head-start page read for the restored session.
 pub struct Early {
     path: String,
+    asked: Instant,
     state: Arc<Mutex<State>>,
+    worker_running: Arc<AtomicBool>,
+    ready_unclaimed: Arc<AtomicBool>,
 }
 
 /// How long an early page stands in for a read: the launch's own connect comes milliseconds
@@ -46,10 +60,14 @@ impl Early {
     pub fn ask(server: &Server, path: String) -> Option<Early> {
         let asked = Instant::now();
         let state = Arc::new(Mutex::new(State::InFlight { asked, on_done: None }));
+        let worker_running = Arc::new(AtomicBool::new(true));
+        let ready_unclaimed = Arc::new(AtomicBool::new(false));
         let (server, asked_path, shared) = (server.clone(), path.clone(), state.clone());
+        let (worker_ref, ready_ref) = (Arc::clone(&worker_running), Arc::clone(&ready_unclaimed));
         std::thread::Builder::new()
             .name("opencode-first-page".into())
             .spawn(move || {
+                let _worker_guard = EarlyWorkerGuard(worker_ref);
                 let answer = server.read_early_message_page(&asked_path).ok();
                 let ended = Instant::now();
                 let deliver = {
@@ -57,6 +75,9 @@ impl Early {
                     match std::mem::replace(&mut *guard, State::Consumed) {
                         State::InFlight { on_done: Some(done), .. } => Some((done, answer)),
                         State::InFlight { asked, on_done: None } => {
+                            if answer.is_some() {
+                                ready_ref.store(true, Ordering::Release);
+                            }
                             *guard = State::Ready { asked, answer, ended };
                             None
                         }
@@ -71,7 +92,15 @@ impl Early {
                 }
             })
             .ok()?;
-        Some(Early { path, state })
+        Some(Early { path, asked, state, worker_running, ready_unclaimed })
+    }
+
+    /// Lock-free UI-thread check whether `"opencode-first-page"` is still executing (including any
+    /// attached completion callback) or holds an unconsumed fresh `WireMessagePage`.
+    #[inline]
+    pub(crate) fn is_in_flight(&self) -> bool {
+        self.worker_running.load(Ordering::Acquire)
+            || (self.ready_unclaimed.load(Ordering::Acquire) && self.asked.elapsed() < FRESH)
     }
 
     /// Claims the early read for `path` without blocking. If still in flight, `make_on_done`
@@ -81,7 +110,9 @@ impl Early {
             return Claim::Miss;
         }
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        match std::mem::replace(&mut *guard, State::Consumed) {
+        let prev = std::mem::replace(&mut *guard, State::Consumed);
+        self.ready_unclaimed.store(false, Ordering::Release);
+        match prev {
             State::InFlight { asked, on_done: None } if asked.elapsed() < FRESH => {
                 let done = make_on_done(asked);
                 *guard = State::InFlight { asked, on_done: Some(done) };

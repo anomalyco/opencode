@@ -1,20 +1,33 @@
 //! Mutex-guarded reader queue paired with lock-free atomic mirrors refreshed inside the critical
-//! section on every mutating lock drop so quiet 165 Hz frames read `epoch` and `stalled` with
-//! zero `Mutex::lock` overhead. Read locks return a read-only `QueueReadGuard` (no `DerefMut`)
-//! so mutations are statically forced through `QueueWriteGuard` and can never bypass mirror sync.
+//! section on every mutating lock drop so quiet 165 Hz frames read `epoch`, `stalled`, and
+//! `in_flight` with zero `Mutex::lock` overhead. Read locks return a read-only `QueueReadGuard`
+//! (no `DerefMut`) so mutations are statically forced through `QueueWriteGuard` and can never
+//! bypass mirror sync.
 
 #![forbid(unsafe_code)]
 
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{LaneHealth, QueueState};
+
+/// Linear (non-`Clone`) RAII token accounting for one queued, worker-active, or channel-buffered
+/// page read from before enqueue until the UI thread finishes adopting or discarding the result.
+pub(super) struct PageFlight(Arc<AtomicUsize>);
+
+impl Drop for PageFlight {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub(super) struct SharedQueue {
     state: Mutex<QueueState>,
     epoch: AtomicU64,
     stalled: AtomicBool,
+    in_flight: Arc<AtomicUsize>,
 }
 
 /// Read-only mutex guard for `QueueState` (intentionally omits `DerefMut`).
@@ -58,7 +71,19 @@ impl SharedQueue {
             state: Mutex::new(state),
             epoch: AtomicU64::new(epoch),
             stalled: AtomicBool::new(stalled),
+            in_flight: Arc::new(AtomicUsize::new(0)),
         })
+    }
+
+    #[inline]
+    pub(super) fn begin_flight(&self) -> PageFlight {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        PageFlight(Arc::clone(&self.in_flight))
+    }
+
+    #[inline]
+    pub(super) fn has_in_flight_pages(&self) -> bool {
+        self.in_flight.load(Ordering::Acquire) > 0
     }
 
     #[inline]

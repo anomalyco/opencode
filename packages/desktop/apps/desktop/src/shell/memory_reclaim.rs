@@ -20,8 +20,9 @@ use self::keep::{
 #[cfg(target_arch = "wasm32")]
 use self::maintenance::drop_transcripts_now as drop_transcripts_sync;
 use self::maintenance::{
-    MaintenanceState, SweepMode, commit_phase, drop_transcripts_off_ui as offload_transcripts,
-    reset_on_rest, run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
+    MaintenanceState, SweepMode, begin_maintenance_reclaim, commit_phase,
+    drop_transcripts_off_ui as offload_transcripts, end_maintenance_reclaim, reset_on_rest,
+    run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
     trim_media_after_tab_close,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -359,6 +360,7 @@ struct SweepAccum {
 }
 
 fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
+    begin_maintenance_reclaim(mode);
     let full_rest = mode.is_full_rest();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let initial_active = crate::servers::runtime::active(s).clone();
@@ -406,6 +408,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     if mode.is_rest_or_maintenance() {
         opencode_kit::model::release_tls_zstd_contexts();
     }
+    end_maintenance_reclaim(mode);
 }
 
 fn sweep_current_server(

@@ -2,8 +2,11 @@
 //!
 //! One shared feed serves every open window in the process:
 //! - Staggered windows share a single 1 Hz request cadence via `PerfProcessFeed`.
-//! - Rest reclaim is bracketed asynchronously through an explicit [`RestReclaimState`] machine;
-//!   `procwatch::usage()` is never called synchronously on the UI thread inside `on_rest`.
+//! - Rest reclaim is bracketed asynchronously through an explicit [`RestReclaimState`] machine,
+//!   and 5-minute active maintenance / Windows `SegmentHeap` compaction reclaims are bracketed
+//!   separately via [`MaintenanceReclaimState`] (`lastMaintenanceReclaim`, preserving
+//!   `lastRestReclaim` semantics); `procwatch::usage()` is never called synchronously on the UI
+//!   thread inside `on_rest` or `SweepMode::Maintenance`.
 //! - Conditional `mimalloc` arena counters (Linux builds using patched mimalloc v3.3) are read
 //!   outside the shared mutex at `<= 1 Hz` and exposed as [`PerfByteGauge`] rows via
 //!   [`rune_perf_monitor::ui::PerfAttribution`] (Windows/macOS use `std::alloc::System`, where
@@ -11,6 +14,8 @@
 //! - Dropping the last active [`rune_perf_monitor::SamplingLease`] clears retained history and
 //!   releases export memory so reopening hours later never fits an OLS slope across an idle gap.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use rune::time::Instant;
@@ -18,6 +23,53 @@ use rune_perf_monitor::ui::{PerfByteGauge, PerfProcessFeed, launch_origin};
 
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_REST_BEFORE_AGE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Lock-free mirror of `SharedFeed::had_lease` so 5-minute maintenance sweeps and off-UI Windows
+/// `SegmentHeap` compactions incur zero mutex locks or syscalls while Perf Panel is closed.
+#[cfg(not(target_arch = "wasm32"))]
+static HAS_ACTIVE_LEASE: AtomicBool = AtomicBool::new(false);
+
+/// Signed before/after OS and live-heap memory deltas across the most recent bracketed 5-minute
+/// `SweepMode::Maintenance` pass (or off-UI Windows `SegmentHeap` compaction).
+///
+/// Kept strictly separate from `lastRestReclaim` (`App::on_rest`) so idle-rest reclaim semantics
+/// stay accurate and backward-compatible. Positive deltas indicate bytes reclaimed (`before - after`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaintenanceReclaim {
+    /// Monotonic acquisition timestamp (`MemorySample::at`) of the post-reclaim OS sample.
+    pub at: Instant,
+    /// Signed resident memory drop (`before_rss - after_rss`).
+    pub delta_bytes: i64,
+    /// Signed platform-primary memory drop (`footprint` on macOS, `Private WS` on Windows,
+    /// `RssAnon` on Linux).
+    pub primary_delta_bytes: Option<i64>,
+    /// Signed private commit drop (`PrivateUsage` on Windows; `None` elsewhere).
+    pub commit_delta_bytes: Option<i64>,
+    /// Signed counted live-heap drop (`before_heap_live - after_heap_live`).
+    pub heap_live_delta_bytes: Option<i64>,
+    /// Cumulative bracketed maintenance/compaction reclaims recorded during this capture session.
+    pub count: u32,
+}
+
+impl MaintenanceReclaim {
+    /// Signed milliseconds elapsed between `origin` and `self.at` (matching
+    /// `ProcessMetrics::from_history_with_origin` for `Export Logs` snapshots).
+    pub fn at_ms_since(self, origin: Instant) -> f64 {
+        if self.at >= origin {
+            self.at.saturating_duration_since(origin).as_secs_f64() * 1_000.0
+        } else {
+            -(origin.saturating_duration_since(self.at).as_secs_f64() * 1_000.0)
+        }
+    }
+}
+
+/// Export-projected `MaintenanceReclaim` aligned onto a window capture's `reclaim_origin`
+/// (`monitor_epoch.or(first_sample_at)`, matching `rune-perf-monitor`'s `lastRestReclaim`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct MaintenanceReclaimExport {
+    pub(super) at_us_signed: i128,
+    pub(super) reclaim: MaintenanceReclaim,
+}
 
 /// Optional allocator arena counters sampled alongside the latest OS memory sample.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,9 +118,7 @@ impl AllocatorGauges {
 /// non-negative, and ordered (`committed >= heap_live`). Reserved-only readings still appear.
 pub fn allocator_gauges(alloc: Option<AllocatorStats>, heap_live: Option<i64>) -> AllocatorGauges {
     let mut out = AllocatorGauges::empty();
-    let Some(stats) = alloc else {
-        return out;
-    };
+    let Some(stats) = alloc else { return out };
     if let Some(committed) = stats.committed_bytes {
         out.push(
             PerfByteGauge::new("allocator.committed", committed)
@@ -98,23 +148,14 @@ pub fn allocator_gauges(alloc: Option<AllocatorStats>, heap_live: Option<i64>) -
 enum RestReclaimState {
     #[default]
     Idle,
-    AwaitingAfter {
-        before_rss: u64,
-        rest_at: Instant,
-    },
+    AwaitingAfter { before_rss: u64, rest_at: Instant },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 enum RestEvent {
-    Arm {
-        before_rss: u64,
-        rest_at: Instant,
-    },
-    Sample {
-        at: Instant,
-        after_rss: Option<u64>,
-    },
+    Arm { before_rss: u64, rest_at: Instant },
+    Sample { at: Instant, after_rss: Option<u64> },
     Reset,
 }
 
@@ -122,11 +163,7 @@ enum RestEvent {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RestEffect {
     None,
-    Record {
-        rest_at: Instant,
-        before_rss: u64,
-        after_rss: u64,
-    },
+    Record { rest_at: Instant, before_rss: u64, after_rss: u64 },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,10 +182,11 @@ fn step_rest_reclaim(state: &mut RestReclaimState, event: RestEvent) -> RestEffe
             RestEvent::Sample { at, after_rss },
         ) if at > rest_at => {
             *state = RestReclaimState::Idle;
-            match after_rss {
-                Some(after_rss) => RestEffect::Record { rest_at, before_rss, after_rss },
-                None => RestEffect::None,
-            }
+            after_rss.map_or(RestEffect::None, |after_rss| RestEffect::Record {
+                rest_at,
+                before_rss,
+                after_rss,
+            })
         }
         (RestReclaimState::Idle | RestReclaimState::AwaitingAfter { .. }, RestEvent::Sample { .. }) => {
             RestEffect::None
@@ -156,168 +194,147 @@ fn step_rest_reclaim(state: &mut RestReclaimState, event: RestEvent) -> RestEffe
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_arch = "wasm32")))]
-mod mimalloc_stats {
-    use super::AllocatorStats;
+/// Explicit state machine bracketing `SweepMode::Maintenance` and off-UI Windows `SegmentHeap`
+/// compaction completions with pre- and post-reclaim `ProcessSampler` readings.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum MaintenanceReclaimState {
+    #[default]
+    Idle,
+    /// `SweepMode::Maintenance` is running on the UI thread with pre-sweep `before`.
+    InSweep { before: rune_perf_monitor::MemorySample },
+    /// Off-UI Windows `SegmentHeap` compaction worker is running (`from_sweep` preserves UI-sweep
+    /// fallback if `compact_windows_heap_bg` returns `SpawnBusy`).
+    #[cfg(target_os = "windows")]
+    AwaitingCompact { before: rune_perf_monitor::MemorySample, from_sweep: bool },
+    /// Waiting for an asynchronous `ProcessSampler` read strictly after `ready_at`.
+    AwaitingSample { before: rune_perf_monitor::MemorySample, ready_at: Instant },
+}
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct MiStatCount {
-        total: i64,
-        peak: i64,
-        current: i64,
-    }
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+enum MaintenanceReclaimEvent {
+    SweepBegin { before: rune_perf_monitor::MemorySample },
+    SweepEnd { finished_at: Instant },
+    #[cfg(target_os = "windows")]
+    CompactStarted { fallback_before: Option<rune_perf_monitor::MemorySample> },
+    #[cfg(target_os = "windows")]
+    CompactCancelled,
+    #[cfg(target_os = "windows")]
+    CompactFinished { finished_at: Instant },
+    Sample { after: rune_perf_monitor::MemorySample },
+    Reset,
+}
 
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct MiStatCounter {
-        total: i64,
-    }
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaintenanceReclaimEffect {
+    None,
+    RequestSample,
+    Record { before: rune_perf_monitor::MemorySample, after: rune_perf_monitor::MemorySample },
+}
 
-    const ZERO_COUNT: MiStatCount = MiStatCount { total: 0, peak: 0, current: 0 };
-    const ZERO_COUNTER: MiStatCounter = MiStatCounter { total: 0 };
-    const MI_STAT_VERSION: usize = 5;
-
-    /// Exact mirror of `mi_stats_t` in
-    /// `vendor/libmimalloc-sys/c_src/mimalloc/v3/include/mimalloc-stats.h`
-    /// (`MI_STAT_VERSION = 5`, `MI_BIN_HUGE = 73`, `MI_CBIN_COUNT = 6`).
-    ///
-    /// `mi_stats_get` validates `size == sizeof(mi_stats_t)` and `version == MI_STAT_VERSION`
-    /// before copying (`v3/src/stats.c:588`), returning `false` on any ABI mismatch without writing.
-    #[repr(C, align(8))]
-    #[allow(dead_code)]
-    struct MiStats {
-        size: usize,
-        version: usize,
-        pages: MiStatCount,
-        reserved: MiStatCount,
-        committed: MiStatCount,
-        reset: MiStatCounter,
-        purged: MiStatCounter,
-        page_committed: MiStatCount,
-        pages_abandoned: MiStatCount,
-        threads: MiStatCount,
-        malloc_normal: MiStatCount,
-        malloc_huge: MiStatCount,
-        malloc_requested: MiStatCount,
-        mmap_calls: MiStatCounter,
-        commit_calls: MiStatCounter,
-        reset_calls: MiStatCounter,
-        purge_calls: MiStatCounter,
-        arena_count: MiStatCounter,
-        malloc_normal_count: MiStatCounter,
-        malloc_huge_count: MiStatCounter,
-        malloc_guarded_count: MiStatCounter,
-        arena_rollback_count: MiStatCounter,
-        arena_purges: MiStatCounter,
-        pages_extended: MiStatCounter,
-        pages_retire: MiStatCounter,
-        page_searches: MiStatCounter,
-        page_searches_count: MiStatCounter,
-        segments: MiStatCount,
-        segments_abandoned: MiStatCount,
-        segments_cache: MiStatCount,
-        _segments_reserved: MiStatCount,
-        heaps: MiStatCount,
-        theaps: MiStatCount,
-        pages_reclaim_on_alloc: MiStatCounter,
-        pages_reclaim_on_free: MiStatCounter,
-        pages_reabandon_full: MiStatCounter,
-        pages_unabandon_busy_wait: MiStatCounter,
-        heaps_delete_wait: MiStatCounter,
-        _stat_reserved: [MiStatCount; 4],
-        _stat_counter_reserved: [MiStatCounter; 4],
-        malloc_bins: [MiStatCount; 74],
-        page_bins: [MiStatCount; 74],
-        chunk_bins: [MiStatCount; 6],
-    }
-
-    const _: () = assert!(std::mem::align_of::<MiStats>() >= 8);
-    const _: () = assert!(
-        std::mem::size_of::<MiStats>() == 2 * std::mem::size_of::<usize>() + 173 * 24 + 25 * 8
-    );
-    const _: () =
-        assert!(std::mem::offset_of!(MiStats, reserved) == 2 * std::mem::size_of::<usize>() + 24);
-    const _: () =
-        assert!(std::mem::offset_of!(MiStats, committed) == 2 * std::mem::size_of::<usize>() + 48);
-
-    impl MiStats {
-        fn new_header() -> Self {
-            Self {
-                size: std::mem::size_of::<Self>(),
-                version: MI_STAT_VERSION,
-                pages: ZERO_COUNT,
-                reserved: ZERO_COUNT,
-                committed: ZERO_COUNT,
-                reset: ZERO_COUNTER,
-                purged: ZERO_COUNTER,
-                page_committed: ZERO_COUNT,
-                pages_abandoned: ZERO_COUNT,
-                threads: ZERO_COUNT,
-                malloc_normal: ZERO_COUNT,
-                malloc_huge: ZERO_COUNT,
-                malloc_requested: ZERO_COUNT,
-                mmap_calls: ZERO_COUNTER,
-                commit_calls: ZERO_COUNTER,
-                reset_calls: ZERO_COUNTER,
-                purge_calls: ZERO_COUNTER,
-                arena_count: ZERO_COUNTER,
-                malloc_normal_count: ZERO_COUNTER,
-                malloc_huge_count: ZERO_COUNTER,
-                malloc_guarded_count: ZERO_COUNTER,
-                arena_rollback_count: ZERO_COUNTER,
-                arena_purges: ZERO_COUNTER,
-                pages_extended: ZERO_COUNTER,
-                pages_retire: ZERO_COUNTER,
-                page_searches: ZERO_COUNTER,
-                page_searches_count: ZERO_COUNTER,
-                segments: ZERO_COUNT,
-                segments_abandoned: ZERO_COUNT,
-                segments_cache: ZERO_COUNT,
-                _segments_reserved: ZERO_COUNT,
-                heaps: ZERO_COUNT,
-                theaps: ZERO_COUNT,
-                pages_reclaim_on_alloc: ZERO_COUNTER,
-                pages_reclaim_on_free: ZERO_COUNTER,
-                pages_reabandon_full: ZERO_COUNTER,
-                pages_unabandon_busy_wait: ZERO_COUNTER,
-                heaps_delete_wait: ZERO_COUNTER,
-                _stat_reserved: [ZERO_COUNT; 4],
-                _stat_counter_reserved: [ZERO_COUNTER; 4],
-                malloc_bins: [ZERO_COUNT; 74],
-                page_bins: [ZERO_COUNT; 74],
-                chunk_bins: [ZERO_COUNT; 6],
-            }
+#[cfg(not(target_arch = "wasm32"))]
+fn step_maintenance_reclaim(
+    state: &mut MaintenanceReclaimState,
+    event: MaintenanceReclaimEvent,
+) -> MaintenanceReclaimEffect {
+    use MaintenanceReclaimEffect as Eff;
+    use MaintenanceReclaimEvent as Ev;
+    use MaintenanceReclaimState as St;
+    match (*state, event) {
+        (_, Ev::Reset) => {
+            *state = St::Idle;
+            Eff::None
         }
-    }
-
-    /// Samples live `mimalloc` arena stats once per 1 Hz OS sample via `mi_stats_get`.
-    ///
-    /// Called strictly outside the shared process mutex so our lock never nests with mimalloc's
-    /// `subproc->heaps_lock`. On Unix release builds (`!MI_DEBUG && MI_SECURE<=2`), `madvise`
-    /// purges leave `committed.current` undecremented, so `committed_bytes` remains `None`.
-    #[allow(unsafe_code)]
-    pub(super) fn sample() -> Option<AllocatorStats> {
-        unsafe extern "C" {
-            fn mi_version() -> std::ffi::c_int;
-            fn mi_stats_get(stats: *mut MiStats) -> bool;
+        #[cfg(target_os = "windows")]
+        (St::AwaitingCompact { .. }, Ev::SweepBegin { .. }) => Eff::None,
+        (_, Ev::SweepBegin { before }) => {
+            *state = St::InSweep { before };
+            Eff::None
         }
-        // SAFETY: `mi_version` reads the compile-time version constant in linked mimalloc 3.3.x.
-        if unsafe { mi_version() } / 100 != 303 {
-            return None;
+        #[cfg(target_os = "windows")]
+        (St::InSweep { before }, Ev::CompactStarted { .. }) => {
+            *state = St::AwaitingCompact { before, from_sweep: true };
+            Eff::None
         }
-        let mut stats = MiStats::new_header();
-        // SAFETY: `stats` carries exact `size = size_of::<MiStats>()` and `version = 5`;
-        // `mi_stats_copy` (`v3/src/stats.c:588`) validates both before copying into `stats`.
-        if !unsafe { mi_stats_get(&raw mut stats) } {
-            return None;
+        #[cfg(target_os = "windows")]
+        (St::AwaitingCompact { .. }, Ev::CompactStarted { .. }) => Eff::None,
+        #[cfg(target_os = "windows")]
+        (St::Idle | St::AwaitingSample { .. }, Ev::CompactStarted { fallback_before }) => {
+            *state = fallback_before
+                .map_or(St::Idle, |before| St::AwaitingCompact { before, from_sweep: false });
+            Eff::None
         }
-        u64::try_from(stats.reserved.current).ok().map(|reserved| AllocatorStats {
-            committed_bytes: None,
-            reserved_bytes: Some(reserved),
-        })
+        #[cfg(target_os = "windows")]
+        (St::AwaitingCompact { before, from_sweep }, Ev::CompactCancelled) => {
+            *state = if from_sweep { St::InSweep { before } } else { St::Idle };
+            Eff::None
+        }
+        #[cfg(target_os = "windows")]
+        (_, Ev::CompactCancelled) => Eff::None,
+        (St::InSweep { before }, Ev::SweepEnd { finished_at }) => {
+            *state = St::AwaitingSample { before, ready_at: finished_at };
+            Eff::RequestSample
+        }
+        (_, Ev::SweepEnd { .. }) => Eff::None,
+        #[cfg(target_os = "windows")]
+        (St::AwaitingCompact { before, .. }, Ev::CompactFinished { finished_at }) => {
+            *state = St::AwaitingSample { before, ready_at: finished_at };
+            Eff::RequestSample
+        }
+        #[cfg(target_os = "windows")]
+        (_, Ev::CompactFinished { .. }) => Eff::None,
+        (St::AwaitingSample { before, ready_at }, Ev::Sample { after }) if after.at > ready_at => {
+            *state = St::Idle;
+            Eff::Record { before, after }
+        }
+        (_, Ev::Sample { .. }) => Eff::None,
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn signed_u64_drop(before: Option<u64>, after: Option<u64>) -> Option<i64> {
+    let (b, a) = before.zip(after)?;
+    i64::try_from(i128::from(b) - i128::from(a)).ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_maintenance_reclaim(
+    before: rune_perf_monitor::MemorySample,
+    after: rune_perf_monitor::MemorySample,
+    prev_count: u32,
+) -> Option<MaintenanceReclaim> {
+    let primary_of = |u: &procwatch::Usage| -> Option<u64> {
+        if cfg!(target_os = "macos") {
+            u.footprint
+        } else if cfg!(target_os = "windows") {
+            u.anonymous_resident
+        } else {
+            u.anonymous_resident.or(u.resident)
+        }
+    };
+    let primary_delta_bytes = signed_u64_drop(primary_of(&before.usage), primary_of(&after.usage));
+    let delta_bytes =
+        signed_u64_drop(before.usage.resident, after.usage.resident).or(primary_delta_bytes)?;
+    let commit_delta_bytes =
+        signed_u64_drop(before.usage.private_commit, after.usage.private_commit);
+    let heap_live_delta_bytes = before
+        .heap_live_bytes
+        .zip(after.heap_live_bytes)
+        .and_then(|(b, a)| i64::try_from(i128::from(b) - i128::from(a)).ok());
+    Some(MaintenanceReclaim {
+        at: after.at,
+        delta_bytes,
+        primary_delta_bytes,
+        commit_delta_bytes,
+        heap_live_delta_bytes,
+        count: prev_count.saturating_add(1),
+    })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_arch = "wasm32")))]
+mod mimalloc_stats;
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_arch = "wasm32")))]
 fn sample_mimalloc_stats() -> Option<AllocatorStats> {
@@ -331,8 +348,8 @@ const fn sample_mimalloc_stats() -> Option<AllocatorStats> {
     None
 }
 
-/// Process-wide multiplexer combining [`PerfProcessFeed`] with rest-reclaim bracketing and
-/// timestamped optional allocator arena stats.
+/// Process-wide multiplexer combining [`PerfProcessFeed`] with rest/maintenance-reclaim bracketing
+/// and timestamped optional allocator arena stats.
 pub(super) struct SharedFeed {
     pub(super) feed: PerfProcessFeed,
     had_lease: bool,
@@ -341,6 +358,9 @@ pub(super) struct SharedFeed {
     latest_allocator: Option<(Instant, AllocatorStats)>,
     #[cfg(not(target_arch = "wasm32"))]
     rest_reclaim: RestReclaimState,
+    #[cfg(not(target_arch = "wasm32"))]
+    maintenance_reclaim: MaintenanceReclaimState,
+    last_maintenance_reclaim: Option<MaintenanceReclaim>,
 }
 
 impl Default for SharedFeed {
@@ -353,6 +373,9 @@ impl Default for SharedFeed {
             latest_allocator: None,
             #[cfg(not(target_arch = "wasm32"))]
             rest_reclaim: RestReclaimState::Idle,
+            #[cfg(not(target_arch = "wasm32"))]
+            maintenance_reclaim: MaintenanceReclaimState::Idle,
+            last_maintenance_reclaim: None,
         }
     }
 }
@@ -364,11 +387,15 @@ impl SharedFeed {
         if self.feed.active_leases() > 0 {
             if !self.had_lease {
                 self.had_lease = true;
+                #[cfg(not(target_arch = "wasm32"))]
+                HAS_ACTIVE_LEASE.store(true, Ordering::Release);
                 self.feed.history_mut().set_export_recording(true);
                 super::residency::sync_panel_leases(true);
             }
         } else if self.had_lease {
             self.had_lease = false;
+            #[cfg(not(target_arch = "wasm32"))]
+            HAS_ACTIVE_LEASE.store(false, Ordering::Release);
             super::residency::sync_panel_leases(false);
             self.feed.clear();
             self.feed.history_mut().release_export_history();
@@ -376,8 +403,13 @@ impl SharedFeed {
             {
                 self.last_ingested_at = None;
                 let _ = step_rest_reclaim(&mut self.rest_reclaim, RestEvent::Reset);
+                let _ = step_maintenance_reclaim(
+                    &mut self.maintenance_reclaim,
+                    MaintenanceReclaimEvent::Reset,
+                );
             }
             self.latest_allocator = None;
+            self.last_maintenance_reclaim = None;
         }
     }
 
@@ -386,6 +418,17 @@ impl SharedFeed {
         let (alloc_at, stats) = self.latest_allocator?;
         let last_at = self.feed.history().samples().last().map(|s| s.at)?;
         (last_at == alloc_at).then_some(stats)
+    }
+
+    /// Latest recorded maintenance / active-compaction reclaim delta for this capture session.
+    pub(super) fn latest_maintenance_reclaim(&self) -> Option<MaintenanceReclaim> {
+        self.last_maintenance_reclaim
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fresh_before_sample(&self, now: Instant) -> Option<rune_perf_monitor::MemorySample> {
+        let sample = self.feed.history().samples().last().copied()?;
+        (now.saturating_duration_since(sample.at) <= MAX_REST_BEFORE_AGE).then_some(sample)
     }
 }
 
@@ -418,9 +461,7 @@ pub(super) fn ingest_outside_lock() {
     {
         let pending = {
             let st = shared().lock().unwrap_or_else(|e| e.into_inner());
-            let Some(sample) = st.feed.sampler().latest() else {
-                return;
-            };
+            let Some(sample) = st.feed.sampler().latest() else { return };
             if st.last_ingested_at.is_some_and(|prev| sample.at <= prev) {
                 return;
             }
@@ -440,7 +481,226 @@ pub(super) fn ingest_outside_lock() {
         ) {
             st.feed.record_rest_reclaim(rest_at, before_rss, after_rss);
         }
+        if let MaintenanceReclaimEffect::Record { before, after } = step_maintenance_reclaim(
+            &mut st.maintenance_reclaim,
+            MaintenanceReclaimEvent::Sample { after: pending },
+        ) {
+            let prev_count = st.last_maintenance_reclaim.map_or(0, |r| r.count);
+            if let Some(rec) = build_maintenance_reclaim(before, after, prev_count) {
+                st.last_maintenance_reclaim = Some(rec);
+            }
+        }
     }
+}
+
+/// Returns the latest recorded maintenance/compaction reclaim delta without starting collection.
+pub(crate) fn latest_maintenance_reclaim() -> Option<MaintenanceReclaim> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+        return None;
+    }
+    with_feed(|st| st.latest_maintenance_reclaim())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn request_active_sample_if_leased(st: &SharedFeed) -> Option<rune_perf_monitor::SamplingLease> {
+    (st.feed.active_leases() > 0).then(|| st.feed.sampler().subscribe())
+}
+
+/// Captures the pre-sweep OS sample when a 5-minute `SweepMode::Maintenance` pass begins while at
+/// least one window holds an active `SamplingLease`.
+pub(crate) fn note_maintenance_begin(now: Instant) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+            return;
+        }
+        ingest_outside_lock();
+        let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+        if st.feed.active_leases() > 0
+            && let Some(before) = st.fresh_before_sample(now)
+        {
+            let _ = step_maintenance_reclaim(
+                &mut st.maintenance_reclaim,
+                MaintenanceReclaimEvent::SweepBegin { before },
+            );
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = now;
+    }
+}
+
+/// Arms an asynchronous post-maintenance OS sample once the UI-thread `SweepMode::Maintenance`
+/// pass finishes (deferring until `note_compact_finished` if an off-UI Windows `SegmentHeap`
+/// compaction worker was spawned).
+pub(crate) fn note_maintenance_end(finished_at: Instant) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+            return;
+        }
+        let temp_lease = {
+            let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+            let eff = step_maintenance_reclaim(
+                &mut st.maintenance_reclaim,
+                MaintenanceReclaimEvent::SweepEnd { finished_at },
+            );
+            (eff == MaintenanceReclaimEffect::RequestSample)
+                .then(|| request_active_sample_if_leased(&st))
+                .flatten()
+        };
+        if let Some(lease) = temp_lease {
+            lease.request();
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = finished_at;
+    }
+}
+
+/// Notes that an off-UI Windows `SegmentHeap` compaction worker is starting.
+#[cfg(target_os = "windows")]
+pub(crate) fn note_compact_started(now: Instant) {
+    if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+        return;
+    }
+    ingest_outside_lock();
+    let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+    if st.feed.active_leases() > 0 {
+        let fallback_before = st.fresh_before_sample(now);
+        let _ = step_maintenance_reclaim(
+            &mut st.maintenance_reclaim,
+            MaintenanceReclaimEvent::CompactStarted { fallback_before },
+        );
+    }
+}
+
+/// Reverts `AwaitingCompact` when `compact_windows_heap_bg` was busy and did not spawn.
+#[cfg(target_os = "windows")]
+pub(crate) fn note_compact_cancelled() {
+    if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+        return;
+    }
+    let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = step_maintenance_reclaim(
+        &mut st.maintenance_reclaim,
+        MaintenanceReclaimEvent::CompactCancelled,
+    );
+}
+
+/// Arms an asynchronous post-compaction OS sample right after the off-UI Windows `SegmentHeap`
+/// compaction worker completes.
+#[cfg(target_os = "windows")]
+pub(crate) fn note_compact_finished(finished_at: Instant) {
+    if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
+        return;
+    }
+    let temp_lease = {
+        let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
+        let eff = step_maintenance_reclaim(
+            &mut st.maintenance_reclaim,
+            MaintenanceReclaimEvent::CompactFinished { finished_at },
+        );
+        (eff == MaintenanceReclaimEffect::RequestSample)
+            .then(|| request_active_sample_if_leased(&st))
+            .flatten()
+    };
+    if let Some(lease) = temp_lease {
+        lease.request();
+    }
+}
+
+fn dur_us_round(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_nanos().saturating_add(500) / 1_000).unwrap_or(u64::MAX)
+}
+
+fn signed_relative_us(at: Instant, origin: Instant) -> i128 {
+    let us = |a: Instant, b: Instant| i128::from(dur_us_round(a.saturating_duration_since(b)));
+    us(at, origin) - us(origin, at)
+}
+
+/// Projects `reclaim.at` onto a window capture's `origin` (`monitor_epoch.or(first_sample_at)`),
+/// matching `rune-perf-monitor/src/export.rs`'s `lastRestReclaim` projection.
+pub(super) fn project_maintenance_export(
+    reclaim: MaintenanceReclaim,
+    origin: Option<Instant>,
+) -> MaintenanceReclaimExport {
+    MaintenanceReclaimExport {
+        at_us_signed: origin.map_or(0, |base| signed_relative_us(reclaim.at, base)),
+        reclaim,
+    }
+}
+
+fn write_signed_us_as_ms(out: &mut Vec<u8>, us: i128) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if us < 0 {
+        out.write_all(b"-")?;
+    }
+    let abs_us = us.unsigned_abs().min(u128::from(u64::MAX)) as u64;
+    let (whole, frac) = (abs_us / 1_000, (abs_us % 1_000) as u16);
+    write!(out, "{whole}")?;
+    if frac != 0 {
+        let (mut f, mut digits) = (frac, 3usize);
+        while f.is_multiple_of(10) {
+            f /= 10;
+            digits -= 1;
+        }
+        write!(out, ".{f:0digits$}")?;
+    }
+    Ok(())
+}
+
+fn write_opt_i64_json(out: &mut Vec<u8>, val: Option<i64>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    match val {
+        Some(v) => write!(out, "{v}"),
+        None => out.write_all(b"null"),
+    }
+}
+
+/// Splices additive `"lastMaintenanceReclaim"` immediately after `"lastRestReclaim"` inside the
+/// `memory` object emitted by `CaptureExport::write_json`, preserving `lastRestReclaim` verbatim.
+pub(super) fn splice_maintenance_reclaim(
+    buf: &mut Vec<u8>,
+    export: Option<MaintenanceReclaimExport>,
+) {
+    use std::io::Write as _;
+    const KEY: &[u8] = b"\n    \"lastRestReclaim\": ";
+    const NEXT_FIELD: &[u8] = b",\n    \"";
+    let Some(start) = buf.windows(KEY.len()).position(|w| w == KEY) else { return };
+    let val_start = start + KEY.len();
+    let Some(rel_next) = buf[val_start..].windows(NEXT_FIELD.len()).position(|w| w == NEXT_FIELD)
+    else {
+        return;
+    };
+    let at = val_start + rel_next;
+    let mut extra = Vec::with_capacity(192);
+    extra.extend_from_slice(b",\n    \"lastMaintenanceReclaim\": ");
+    match export {
+        None => extra.extend_from_slice(b"null"),
+        Some(exp) => {
+            let r = exp.reclaim;
+            if extra.write_all(b"{ \"atMs\": ").is_err()
+                || write_signed_us_as_ms(&mut extra, exp.at_us_signed).is_err()
+                || write!(extra, ", \"deltaBytes\": {}, \"primaryDeltaBytes\": ", r.delta_bytes)
+                    .is_err()
+                || write_opt_i64_json(&mut extra, r.primary_delta_bytes).is_err()
+                || extra.write_all(b", \"commitDeltaBytes\": ").is_err()
+                || write_opt_i64_json(&mut extra, r.commit_delta_bytes).is_err()
+                || extra.write_all(b", \"heapLiveDeltaBytes\": ").is_err()
+                || write_opt_i64_json(&mut extra, r.heap_live_delta_bytes).is_err()
+                || write!(extra, ", \"count\": {} }}", r.count).is_err()
+            {
+                return;
+            }
+        }
+    }
+    let tail = buf.split_off(at);
+    buf.extend_from_slice(&extra);
+    buf.extend_from_slice(&tail);
 }
 
 /// Brackets an asynchronous post-rest OS memory read when `has_lease` is `true`.
@@ -454,11 +714,8 @@ pub(super) fn note_rest(has_lease: bool, now: Instant) {
         ingest_outside_lock();
         let temp_lease = {
             let mut st = shared().lock().unwrap_or_else(|e| e.into_inner());
-            let before = st.feed.history().samples().last().copied().and_then(|s| {
-                let fresh = now.saturating_duration_since(s.at) <= MAX_REST_BEFORE_AGE;
-                fresh.then_some(s.usage.resident).flatten()
-            });
-            let Some(before_rss) = before else {
+            let Some(before_rss) = st.fresh_before_sample(now).and_then(|s| s.usage.resident)
+            else {
                 return;
             };
             let _ = step_rest_reclaim(

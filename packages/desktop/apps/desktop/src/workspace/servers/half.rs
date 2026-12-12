@@ -598,6 +598,14 @@ impl Checkout {
         stamp
     }
 
+    /// Untracked check whether any parked server half has in-flight or unmerged `session_pages` work.
+    pub(crate) fn has_parked_page_work_in_flight(&self) -> bool {
+        self.slot
+            .parked
+            .iter()
+            .any(|(_, _, half)| Tracked::untracked(&half.pages).has_in_flight_work())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn compute_parked_browser_rpc_stamp(&self) -> u64 {
         #[inline]

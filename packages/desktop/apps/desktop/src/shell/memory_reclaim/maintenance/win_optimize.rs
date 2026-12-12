@@ -3,18 +3,23 @@
 //! (`HeapOptimizeResources` + `HeapCompact(GetProcessHeap(), 0)`).
 //!
 //! Mirrors `linux_purge.rs`'s baseline/overhead/sharp-drop design:
-//! - Samples `live = procwatch::alloc::live_bytes()` and (only when `live` is present)
-//!   `anon = procwatch::memory_usage().anonymous_resident` (`PrivateWorkingSetSize`) on `Active`
-//!   (30 s) and `Maintenance` (5 min) sweeps.
-//! - Anchors `baseline_overhead` (`anon.saturating_sub(live)`) on the first sampled sweep or
-//!   immediately after an off-UI compaction completes, clamping downward whenever overhead shrinks
-//!   naturally so static driver/VRAM mappings never pin the 24 MiB overhead trigger.
+//! - Samples `live = procwatch::alloc::live_bytes()` and (only when `live` is present) both
+//!   `anon = usage.anonymous_resident` (`PrivateWorkingSetSize`) and
+//!   `private_commit = usage.private_commit` (`PrivateUsage`) from a single
+//!   `procwatch::memory_usage()` (`K32GetProcessMemoryInfo`) call on `Active` (30 s) and
+//!   `Maintenance` (5 min) sweeps.
+//! - Anchors `anon_overhead` (`anon.saturating_sub(live)`) and `commit_overhead`
+//!   (`private_commit.saturating_sub(live)`) on the first sampled sweep or immediately after an
+//!   off-UI compaction completes, clamping both downward whenever overhead shrinks naturally so
+//!   static WDDM driver/VRAM mappings never pin working-set or commit triggers.
 //! - Triggers off-UI `HeapOptimizeResources + HeapCompact(GetProcessHeap(), 0)` on the
 //!   `"win-heap-compact"` worker strictly when no compaction is in-flight, the shared process-wide
 //!   90 s cooldown has elapsed (enforced across active sweeps, maintenance sweeps, and
 //!   `App::on_rest`), user input has been quiet for `>= 2.0 s`, and either:
-//!   - `Maintenance`: `(anon - live) - baseline_overhead >= 24 MiB` or `peak_live - live >= 8 MiB`,
-//!   - `Active`: sharp live-heap drop `peak_live - live >= 16 MiB`.
+//!   - `Maintenance`: `(anon - live) - anon_overhead >= 16 MiB`,
+//!     `(private_commit - live) - commit_overhead >= 48 MiB`, or `peak_live - live >= 8 MiB`,
+//!   - `Active`: `peak_live - live >= 16 MiB`, `(anon - live) - anon_overhead > 24 MiB`, or
+//!     `(private_commit - live) - commit_overhead >= 48 MiB`.
 //! - Uses only `HeapOptimizeResources` and `HeapCompact(GetProcessHeap(), 0)` (never calls
 //!   `EmptyWorkingSet` or `SetProcessWorkingSetSizeEx`, avoiding forced working-set trim faults).
 
@@ -38,17 +43,28 @@ const COMPACT_COOLDOWN: Duration = Duration::from_secs(90);
 /// do not immediately collide with the front-end optimize worker.
 const OPTIMIZE_TO_COMPACT_GAP: Duration = Duration::from_secs(2);
 
-/// Excess `SegmentHeap` overhead above `baseline_overhead` triggering `Maintenance` compaction.
-const MAINTENANCE_OVERHEAD_BYTES: u64 = 24 * 1024 * 1024;
+/// Excess `SegmentHeap` working-set overhead (`anon - live`) above baseline triggering `Maintenance` compaction.
+const MAINTENANCE_OVERHEAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Live-heap drop from `peak_live` triggering `Maintenance` compaction.
 const MAINTENANCE_DROP_BYTES: u64 = 8 * 1024 * 1024;
+/// Excess `SegmentHeap` working-set overhead (`anon - live`) above baseline triggering `Active` (30 s) compaction.
+const ACTIVE_OVERHEAD_BYTES: u64 = 24 * 1024 * 1024;
 /// Sharp live-heap drop from `peak_live` triggering immediate `Active` (30 s) compaction.
 const ACTIVE_DROP_BYTES: u64 = 16 * 1024 * 1024;
+/// Excess `PrivateUsage` commit slack (`private_commit - live`) above post-compaction baseline
+/// triggering `Active` or `Maintenance` compaction.
+const COMMIT_OVERHEAD_BYTES: u64 = 48 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SweepKind {
     Active,
     Maintenance,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct OsSample {
+    anon: Option<u64>,
+    private_commit: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +82,8 @@ impl InputQuiet {
     }
 }
 
-/// Tracked live-heap peak and post-compaction `SegmentHeap` overhead baseline (`anon - live`).
+/// Tracked live-heap peak and post-compaction `SegmentHeap` working-set (`anon - live`) and
+/// private-commit (`private_commit - live`) baselines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HeapBaseline {
     #[default]
@@ -74,9 +91,18 @@ enum HeapBaseline {
     LiveOnly {
         peak_live: u64,
     },
+    AnonOnly {
+        peak_live: u64,
+        anon_overhead: u64,
+    },
+    CommitOnly {
+        peak_live: u64,
+        commit_overhead: u64,
+    },
     Primed {
         peak_live: u64,
-        baseline_overhead: u64,
+        anon_overhead: u64,
+        commit_overhead: u64,
     },
 }
 
@@ -84,76 +110,102 @@ enum HeapBaseline {
 struct SampleEval {
     next_baseline: HeapBaseline,
     live_drop: u64,
-    excess_overhead: u64,
+    excess_anon: u64,
+    excess_commit: u64,
+}
+
+fn eval_metric(prev: Option<u64>, live: u64, sample: Option<u64>) -> (Option<u64>, u64) {
+    match (prev, sample) {
+        (Some(base), Some(cur)) => {
+            let overhead = cur.saturating_sub(live);
+            (Some(base.min(overhead)), overhead.saturating_sub(base))
+        }
+        (Some(base), None) => (Some(base), 0),
+        (None, Some(cur)) => (Some(cur.saturating_sub(live)), 0),
+        (None, None) => (None, 0),
+    }
 }
 
 impl HeapBaseline {
-    fn from_sample(live: Option<u64>, anon: Option<u64>) -> Self {
-        match (live, anon) {
-            (Some(live), Some(anon)) => Self::Primed {
-                peak_live: live,
-                baseline_overhead: anon.saturating_sub(live),
+    fn pack(peak_live: u64, anon: Option<u64>, commit: Option<u64>) -> Self {
+        match (anon, commit) {
+            (Some(anon_overhead), Some(commit_overhead)) => Self::Primed {
+                peak_live,
+                anon_overhead,
+                commit_overhead,
             },
-            (Some(live), None) => Self::LiveOnly { peak_live: live },
-            (None, _) => Self::Unprimed,
+            (Some(anon_overhead), None) => Self::AnonOnly {
+                peak_live,
+                anon_overhead,
+            },
+            (None, Some(commit_overhead)) => Self::CommitOnly {
+                peak_live,
+                commit_overhead,
+            },
+            (None, None) => Self::LiveOnly { peak_live },
         }
     }
 
-    fn evaluate(self, live: Option<u64>, anon: Option<u64>) -> SampleEval {
+    fn from_sample(live: Option<u64>, os: OsSample) -> Self {
+        let Some(live) = live else {
+            return Self::Unprimed;
+        };
+        Self::pack(
+            live,
+            os.anon.map(|a| a.saturating_sub(live)),
+            os.private_commit.map(|c| c.saturating_sub(live)),
+        )
+    }
+
+    fn has_anon(self) -> bool {
+        matches!(self, Self::AnonOnly { .. } | Self::Primed { .. })
+    }
+
+    fn has_commit(self) -> bool {
+        matches!(self, Self::CommitOnly { .. } | Self::Primed { .. })
+    }
+
+    fn evaluate(self, live: Option<u64>, os: OsSample) -> SampleEval {
         let Some(live) = live else {
             return SampleEval {
                 next_baseline: self,
                 live_drop: 0,
-                excess_overhead: 0,
+                excess_anon: 0,
+                excess_commit: 0,
             };
         };
-        match self {
-            Self::Unprimed => SampleEval {
-                next_baseline: Self::from_sample(Some(live), anon),
-                live_drop: 0,
-                excess_overhead: 0,
-            },
-            Self::LiveOnly { peak_live } => {
-                let next_peak = peak_live.max(live);
-                let next_baseline = match anon {
-                    Some(anon) => Self::Primed {
-                        peak_live: next_peak,
-                        baseline_overhead: anon.saturating_sub(live),
-                    },
-                    None => Self::LiveOnly {
-                        peak_live: next_peak,
-                    },
+        let (peak_live, prev_anon, prev_commit) = match self {
+            Self::Unprimed => {
+                return SampleEval {
+                    next_baseline: Self::from_sample(Some(live), os),
+                    live_drop: 0,
+                    excess_anon: 0,
+                    excess_commit: 0,
                 };
-                SampleEval {
-                    next_baseline,
-                    live_drop: peak_live.saturating_sub(live),
-                    excess_overhead: 0,
-                }
             }
+            Self::LiveOnly { peak_live } => (peak_live, None, None),
+            Self::AnonOnly {
+                peak_live,
+                anon_overhead,
+            } => (peak_live, Some(anon_overhead), None),
+            Self::CommitOnly {
+                peak_live,
+                commit_overhead,
+            } => (peak_live, None, Some(commit_overhead)),
             Self::Primed {
                 peak_live,
-                baseline_overhead,
-            } => {
-                let next_peak = peak_live.max(live);
-                let (next_overhead, excess_overhead) = match anon {
-                    Some(anon) => {
-                        let overhead = anon.saturating_sub(live);
-                        (
-                            baseline_overhead.min(overhead),
-                            overhead.saturating_sub(baseline_overhead),
-                        )
-                    }
-                    None => (baseline_overhead, 0),
-                };
-                SampleEval {
-                    next_baseline: Self::Primed {
-                        peak_live: next_peak,
-                        baseline_overhead: next_overhead,
-                    },
-                    live_drop: peak_live.saturating_sub(live),
-                    excess_overhead,
-                }
-            }
+                anon_overhead,
+                commit_overhead,
+            } => (peak_live, Some(anon_overhead), Some(commit_overhead)),
+        };
+        let next_peak = peak_live.max(live);
+        let (next_anon, excess_anon) = eval_metric(prev_anon, live, os.anon);
+        let (next_commit, excess_commit) = eval_metric(prev_commit, live, os.private_commit);
+        SampleEval {
+            next_baseline: Self::pack(next_peak, next_anon, next_commit),
+            live_drop: peak_live.saturating_sub(live),
+            excess_anon,
+            excess_commit,
         }
     }
 }
@@ -195,12 +247,12 @@ enum Event {
         now: Instant,
         input_quiet: bool,
         live: Option<u64>,
-        anon: Option<u64>,
+        os: OsSample,
     },
     CompactFinished {
         finished_at: Instant,
         live: Option<u64>,
-        anon: Option<u64>,
+        os: OsSample,
     },
     SpawnBusy,
     FullRest {
@@ -221,23 +273,22 @@ enum Effect {
 fn triggers_compact(kind: SweepKind, eval: SampleEval) -> bool {
     match kind {
         SweepKind::Maintenance => {
-            eval.excess_overhead >= MAINTENANCE_OVERHEAD_BYTES
+            eval.excess_anon >= MAINTENANCE_OVERHEAD_BYTES
+                || eval.excess_commit >= COMMIT_OVERHEAD_BYTES
                 || eval.live_drop >= MAINTENANCE_DROP_BYTES
         }
-        SweepKind::Active => eval.live_drop >= ACTIVE_DROP_BYTES,
+        SweepKind::Active => {
+            eval.live_drop >= ACTIVE_DROP_BYTES
+                || eval.excess_anon > ACTIVE_OVERHEAD_BYTES
+                || eval.excess_commit >= COMMIT_OVERHEAD_BYTES
+        }
     }
 }
 
-fn sample_incomplete_for(
-    kind: SweepKind,
-    baseline: HeapBaseline,
-    live: Option<u64>,
-    anon: Option<u64>,
-) -> bool {
+fn sample_incomplete_for(baseline: HeapBaseline, live: Option<u64>, os: OsSample) -> bool {
     live.is_none()
-        || (kind == SweepKind::Maintenance
-            && matches!(baseline, HeapBaseline::Primed { .. })
-            && anon.is_none())
+        || (baseline.has_anon() && os.anon.is_none())
+        || (baseline.has_commit() && os.private_commit.is_none())
 }
 
 fn step_optimize_or_arm(
@@ -272,11 +323,11 @@ fn step(state: &mut State, event: Event) -> Effect {
             Event::CompactFinished {
                 finished_at,
                 live,
-                anon,
+                os,
             },
         ) => {
             *state = State::Armed {
-                baseline: HeapBaseline::from_sample(live, anon),
+                baseline: HeapBaseline::from_sample(live, os),
                 compact_ready_at: finished_at + COMPACT_COOLDOWN,
                 optimize_ready_at: finished_at + COMPACT_COOLDOWN,
             };
@@ -301,7 +352,7 @@ fn step(state: &mut State, event: Event) -> Effect {
         (_, Event::CompactFinished { .. } | Event::SpawnBusy) => Effect::None,
         (_, Event::FullRest { now, live }) => {
             *state = State::Armed {
-                baseline: HeapBaseline::from_sample(live, None),
+                baseline: HeapBaseline::from_sample(live, OsSample::default()),
                 compact_ready_at: now + COMPACT_COOLDOWN,
                 optimize_ready_at: now + COMPACT_COOLDOWN,
             };
@@ -314,10 +365,10 @@ fn step(state: &mut State, event: Event) -> Effect {
                 now,
                 input_quiet,
                 live,
-                anon,
+                os,
             },
         ) => {
-            let baseline = HeapBaseline::from_sample(live, anon);
+            let baseline = HeapBaseline::from_sample(live, os);
             if kind == SweepKind::Maintenance && input_quiet {
                 *state = State::Armed {
                     baseline,
@@ -345,10 +396,10 @@ fn step(state: &mut State, event: Event) -> Effect {
                 now,
                 input_quiet,
                 live,
-                anon,
+                os,
             },
         ) => {
-            let eval = baseline.evaluate(live, anon);
+            let eval = baseline.evaluate(live, os);
             if now >= compact_ready_at && triggers_compact(kind, eval) {
                 if input_quiet {
                     *state = State::InFlight {
@@ -387,10 +438,10 @@ fn step(state: &mut State, event: Event) -> Effect {
                 now,
                 input_quiet,
                 live,
-                anon,
+                os,
             },
         ) => {
-            let eval = baseline.evaluate(live, anon);
+            let eval = baseline.evaluate(live, os);
             let effective_kind =
                 if deferred_kind == SweepKind::Maintenance || kind == SweepKind::Maintenance {
                     SweepKind::Maintenance
@@ -413,7 +464,7 @@ fn step(state: &mut State, event: Event) -> Effect {
                     };
                     Effect::None
                 }
-            } else if sample_incomplete_for(effective_kind, baseline, live, anon) {
+            } else if sample_incomplete_for(baseline, live, os) {
                 *state = State::DeferredCompact {
                     baseline: eval.next_baseline,
                     kind: effective_kind,
@@ -438,7 +489,7 @@ fn step(state: &mut State, event: Event) -> Effect {
 struct CompactDone {
     finished_at: Instant,
     live: Option<u64>,
-    anon: Option<u64>,
+    os: OsSample,
 }
 
 static COMPACT_DONE: Mutex<Option<CompactDone>> = Mutex::new(None);
@@ -462,8 +513,14 @@ fn sample_live_bytes() -> Option<u64> {
     procwatch::alloc::live_bytes().and_then(|b| u64::try_from(b).ok())
 }
 
-fn sample_anon_rss() -> Option<u64> {
-    procwatch::memory_usage().anonymous_resident
+/// Reads `anonymous_resident` (`PrivateWorkingSetSize`) and `private_commit` (`PrivateUsage`) in
+/// one `K32GetProcessMemoryInfo` call with zero heap allocations.
+fn sample_os_memory() -> OsSample {
+    let usage = procwatch::memory_usage();
+    OsSample {
+        anon: usage.anonymous_resident,
+        private_commit: usage.private_commit,
+    }
 }
 
 fn step_gate(ev: Event) -> Effect {
@@ -480,7 +537,7 @@ fn drain_completed() {
         let _ = step_gate(Event::CompactFinished {
             finished_at: done.finished_at,
             live: done.live,
-            anon: done.anon,
+            os: done.os,
         });
     }
 }
@@ -490,7 +547,7 @@ enum CompactOutcome {
     Aborted,
     Sampled {
         live: Option<u64>,
-        anon: Option<u64>,
+        os: OsSample,
     },
 }
 
@@ -498,26 +555,30 @@ struct FinishGuard(CompactOutcome);
 
 impl Drop for FinishGuard {
     fn drop(&mut self) {
-        let (live, anon) = match self.0 {
-            CompactOutcome::Aborted => (None, None),
-            CompactOutcome::Sampled { live, anon } => (live, anon),
+        let finished_at = rune::time::now();
+        let (live, os) = match self.0 {
+            CompactOutcome::Aborted => (None, OsSample::default()),
+            CompactOutcome::Sampled { live, os } => (live, os),
         };
         store_compact_done(CompactDone {
-            finished_at: rune::time::now(),
+            finished_at,
             live,
-            anon,
+            os,
         });
+        crate::shell::perf::process::note_compact_finished(finished_at);
     }
 }
 
-fn spawn_compact_bg() {
+fn spawn_compact_bg(now: Instant) {
+    crate::shell::perf::process::note_compact_started(now);
     if !crate::compact_windows_heap_bg(move |compact_now| {
         let mut guard = FinishGuard(CompactOutcome::Aborted);
         compact_now();
         let live = sample_live_bytes();
-        let anon = live.and_then(|_| sample_anon_rss());
-        guard.0 = CompactOutcome::Sampled { live, anon };
+        let os = live.map(|_| sample_os_memory()).unwrap_or_default();
+        guard.0 = CompactOutcome::Sampled { live, os };
     }) {
+        crate::shell::perf::process::note_compact_cancelled();
         let _ = step_gate(Event::SpawnBusy);
     }
 }
@@ -538,17 +599,17 @@ pub(super) fn on_sweep(kind: SweepKind, window_input_quiet: bool) {
     let now = rune::time::now();
     let input_quiet = window_input_quiet && INPUT_QUIET_STATE.with(|c| c.get().is_quiet_at(now));
     let live = sample_live_bytes();
-    let anon = live.and_then(|_| sample_anon_rss());
+    let os = live.map(|_| sample_os_memory()).unwrap_or_default();
     match step_gate(Event::Sweep {
         kind,
         now,
         input_quiet,
         live,
-        anon,
+        os,
     }) {
         Effect::None => {}
         Effect::Optimize => crate::optimize_windows_heaps_bg(),
-        Effect::Compact => spawn_compact_bg(),
+        Effect::Compact => spawn_compact_bg(now),
     }
 }
 

@@ -26,7 +26,7 @@ use crate::{App, Route};
 
 use super::breakdown;
 
-use super::{PERF, PanelMode, WindowPerf, process, residency};
+use super::{CapturedMaintenance, PERF, PanelMode, WindowPerf, process, residency};
 
 /// Explicit per-window export job state machine (at most one export in flight per window).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -227,11 +227,15 @@ struct ExportBundle {
     /// `memory.residency.layerPools` from the same `ResidencySample` as `memory.residency`;
     /// `None` (field left out) when that sample carried no breakdown.
     layer_pools: Option<LayerSurfacePools>,
+    /// Bracketed 5-minute `SweepMode::Maintenance` / Windows `SegmentHeap` compaction delta,
+    /// projected onto this capture's monitor/sample epoch.
+    maintenance_reclaim: Option<process::MaintenanceReclaimExport>,
 }
 
 fn write_bundle_json(bundle: &ExportBundle, out: &mut impl std::io::Write) -> std::io::Result<()> {
     let mut buf = Vec::with_capacity(4_096 + bundle.capture.frame_count().saturating_mul(96));
     bundle.capture.write_json(&mut buf)?;
+    process::splice_maintenance_reclaim(&mut buf, bundle.maintenance_reclaim);
     residency::splice_layer_pools(&mut buf, bundle.layer_pools.as_ref());
     // `CaptureExport::write_json` closes the root JSON object with `\n}\n`; splice top-level
     // `"diagnostics"` right before the closing brace without touching `memory.breakdown` sums.
@@ -283,7 +287,31 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
     let stem = filename_stem(*app.now_ms);
     let meta = build_meta(app, slot);
     let now = rune::time::now();
-    let capture = process::with_feed(|shared| slot.state.capture_export_at(now, meta, &shared.feed));
+    let freeze_limit = slot.frozen_at.get();
+    let (capture, live_maint, first_sample_at) = process::with_feed(|shared| {
+        (
+            slot.state.capture_export_at(now, meta, &shared.feed),
+            shared.latest_maintenance_reclaim(),
+            shared
+                .feed
+                .history()
+                .export_samples()
+                .find(|s| freeze_limit.is_none_or(|at| s.at <= at))
+                .map(|s| s.at),
+        )
+    });
+    let live_origin = slot.monitor_epoch.get().or(first_sample_at);
+    let maintenance_reclaim = match slot.captured_maintenance {
+        CapturedMaintenance::Frozen { reclaim, origin } => {
+            reclaim.map(|r| process::project_maintenance_export(r, origin))
+        }
+        CapturedMaintenance::Live if slot.state.is_frozen() => live_maint
+            .filter(|r| freeze_limit.is_none_or(|at| r.at <= at))
+            .map(|r| process::project_maintenance_export(r, live_origin)),
+        CapturedMaintenance::Live => {
+            live_maint.map(|r| process::project_maintenance_export(r, live_origin))
+        }
+    };
     if capture.frame_count() == 0 {
         return Err("No captured frames to export yet".to_owned());
     }
@@ -308,7 +336,13 @@ fn prepare_capture(app: &App) -> Result<(ExportResetGuard, String, ExportBundle)
     let layer_pools = sample.and_then(|s| s.layer_pools());
     let (memo_hits, renders) = super::plugin_cache_counts(app);
     let dep_stamps = crate::plugin_host::ui::dep_stamps::report(renders, memo_hits);
-    let bundle = ExportBundle { capture, diagnostics: report.diagnostics, dep_stamps, layer_pools };
+    let bundle = ExportBundle {
+        capture,
+        diagnostics: report.diagnostics,
+        dep_stamps,
+        layer_pools,
+        maintenance_reclaim,
+    };
     Ok((guard, stem, bundle))
 }
 

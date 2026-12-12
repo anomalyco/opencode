@@ -270,7 +270,6 @@ pub struct Page {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Lane { Speculative, Resident, Foreground }
 
-#[derive(Clone)]
 struct Job {
     epoch: u64,
     key: Key,
@@ -281,11 +280,15 @@ struct Job {
     one: bool,
     retry: worker::RetryState,
     preloaded: Option<(WireMessagePage, Instant, Instant)>,
+    flight: Option<shared::PageFlight>,
 }
 
 impl Job {
     fn new(key: Key, lane: Lane, had_resident: bool, cursor: Option<String>, limit: usize) -> Self {
-        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None }
+        Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None, flight: None }
+    }
+    pub(super) fn one(key: Key, cursor: String) -> Self {
+        Self { one: true, ..Self::new(key, Lane::Speculative, false, Some(cursor), 1) }
     }
     fn explicit_open(&self) -> bool { self.lane != Lane::Speculative || self.cursor.is_some() }
     fn active_key(&self) -> (u64, Key, Option<String>, bool) { (self.epoch, self.key.clone(), self.cursor.clone(), self.explicit_open()) }
@@ -372,7 +375,8 @@ pub struct FetchOpts {
 
 use shared::SharedQueue;
 type Shared = Arc<SharedQueue>;
-pub(super) type WorkerIo = (Fetch, Sender<PageResult>, Waker, Arc<rune::ImageCache>);
+pub(super) type DeliveredPage = (PageResult, Option<shared::PageFlight>);
+pub(super) type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
 pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
 pub type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
 pub type PageResult = (u64, PageOutcome);
@@ -380,8 +384,9 @@ pub type PageResult = (u64, PageOutcome);
 pub struct Pages {
     shared: Shared,
     pool: worker::PoolHandle,
-    results: Receiver<PageResult>,
-    peeked: std::cell::RefCell<Option<PageResult>>,
+    results: Receiver<DeliveredPage>,
+    fixture_results: Option<Receiver<PageResult>>,
+    peeked: std::cell::RefCell<Option<DeliveredPage>>,
     /// Untracked UI-owner mirror of `Queue::active_session` so unchanged frames skip locking
     /// `self.shared` in [`Pages::set_active`].
     last_active: std::cell::RefCell<Option<Box<str>>>,
@@ -412,10 +417,11 @@ impl Pages {
 
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
     pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
-        let (send, results) = channel();
+        let (_unused, results) = channel();
+        let (send, fixture_results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -431,7 +437,7 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     /// Updates the currently routed session (`P0`) and cancels unstarted foreground jobs for tabs
@@ -460,22 +466,6 @@ impl Pages {
                 || q.ready.iter().any(|e| matches!(e, ready::ReadyEntry::Loaded { page: p, .. } if p.epoch == q.epoch && p.key.id == id && p.explicit_open))
         })
     }
-    /// How long the open lane has gone without an answer from the server, if it has.
-    pub fn stalled_for(&self) -> Option<Duration> {
-        if !self.shared.is_stalled() { return None; }
-        self.with_queue(None, |q| q.health.stalled_for(now()))
-    }
-
-    /// Starts the silence over, as when the event stream comes back.
-    pub fn forgive(&self) {
-        {
-            let mut guard = self.shared.lock_mut();
-            guard.step(QueueEvent::Health(LaneHealthEvent::Forgiven));
-            if let QueueState::Running(q) = &mut *guard { q.bump_epoch(); }
-        }
-        self.pool.notify();
-    }
-
     pub(crate) fn clear_ready(&self) { self.with_queue_mut((), Queue::bump_epoch); }
     #[inline] pub(crate) fn epoch(&self) -> u64 { self.shared.epoch() }
     #[inline] pub(crate) fn is_stalled(&self) -> bool { self.shared.is_stalled() }
@@ -484,11 +474,16 @@ impl Pages {
     pub(crate) fn has_pending_results(&self) -> bool {
         self.peeked.borrow().is_some()
             || self.results.try_recv().ok().is_some_and(|item| { *self.peeked.borrow_mut() = Some(item); true })
+            || self.fixture_results.as_ref().and_then(|rx| rx.try_recv().ok()).is_some_and(|res| { *self.peeked.borrow_mut() = Some((res, None)); true })
     }
 
     #[inline]
-    pub(crate) fn try_recv_result(&self) -> Option<PageResult> {
-        self.peeked.borrow_mut().take().or_else(|| self.results.try_recv().ok())
+    pub(super) fn try_recv_delivered(&self) -> Option<DeliveredPage> {
+        self.peeked
+            .borrow_mut()
+            .take()
+            .or_else(|| self.results.try_recv().ok())
+            .or_else(|| self.fixture_results.as_ref().and_then(|rx| rx.try_recv().ok()).map(|r| (r, None)))
     }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
@@ -519,16 +514,20 @@ impl Pages {
         // swallow the foreground read when the reader selects its session.
         if q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
             || (!explicit && q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), false))) { return; }
+        job.flight = Some(self.shared.begin_flight());
         if job.lane == Lane::Foreground
             && job.cursor.is_none()
             && !job.one
             && let (Some(early), Some((fetch, out, wake, images))) = (&self.early, &self.io)
         {
             let path = format!("/api/session/{}/message?limit={}&order=desc", job.key.id, job.limit.max(1));
-            let (shared, fetch, out, wake, images, cb_job) = (self.shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone(), job.clone());
+            let (shared, fetch, out, wake, images) = (self.shared.clone(), fetch.clone(), out.clone(), wake.clone(), images.clone());
+            let cb_spec = (job.epoch, job.key.clone(), job.limit, job.had_resident);
             match early.claim(&path, move |asked| {
+                let mut cb_job = Job::new(cb_spec.1, Lane::Foreground, cb_spec.3, None, cb_spec.2);
+                cb_job.epoch = cb_spec.0;
+                cb_job.flight = Some(shared.begin_flight());
                 Box::new(move |answer, ended| {
-                    let mut cb_job = cb_job;
                     if let Some(value) = answer { cb_job.preloaded = Some((value, asked, ended)); }
                     let _ = worker::read(&shared, &fetch, &out, &wake, &images, true, cb_job);
                 })
@@ -712,7 +711,7 @@ impl crate::App {
                 tx.wake_after(Duration::ZERO);
                 break;
             }
-            let Some((epoch, result)) = self.pages.pool.as_ref().and_then(Pages::try_recv_result) else { break };
+            let Some(((epoch, result), _flight)) = self.pages.pool.as_ref().and_then(Pages::try_recv_delivered) else { break };
             let current_epoch = *cached_epoch.get_or_insert_with(|| self.pages.pool.as_ref().map_or(0, Pages::epoch));
             if bounded && started.is_none() { started = Some(Instant::now()); }
             seen += 1;

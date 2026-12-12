@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 
 pub(crate) use gc_state::GcSlot;
 use gc_state::{
-    AppHalfCursor, AppHalfEvent, GcDecision, GcEvent, VmActivity, VmGcAction, VmGcEvent, VmGcState,
-    step_app_half_cursor, step_gc_cursor, step_vm_gc,
+    AppHalfCursor, AppHalfEvent, GcDecision, GcEvent, OversizedCursorEvent, OversizedGcEvent,
+    OversizedGcGate, VmActivity, VmGcAction, VmGcEvent, VmGcState, step_app_half_cursor,
+    step_gc_cursor, step_oversized_cursor, step_oversized_gate, step_vm_gc,
 };
 
 /// The report as JSON: `footprint`, `footprintPeak`, `resident` and `heap`.
@@ -73,28 +74,43 @@ thread_local! {
     static APP_HALF_GC: std::cell::RefCell<AppHalfGcState> = std::cell::RefCell::new(AppHalfGcState::default());
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ActionOutcome {
+    ran: bool,
+    full: bool,
+    oversized_full: bool,
+    next: VmGcState,
+}
+
 /// Runs one `VmGcAction` on `script` without holding any external state-map borrow across JS GC.
-/// Returns `(ran_any, ran_full, updated_state)`.
 fn execute_vm_action(
     script: &rune_psychoscript::Script,
     half: &super::plugin::Half,
     prev: VmGcState,
-    turn: bool,
-) -> (bool, bool, VmGcState) {
+    turn: Option<OversizedGcGate>,
+) -> ActionOutcome {
     if script.is_entered() {
-        return (false, false, prev);
+        return ActionOutcome { ran: false, full: false, oversized_full: false, next: prev };
     }
     let activity = VmActivity::sample(script, half);
     let mut next = prev;
-    let ev = if turn { VmGcEvent::Turn { activity } } else { VmGcEvent::Observe { activity } };
+    let ev = match turn {
+        Some(oversized) => VmGcEvent::Turn { activity, oversized },
+        None => VmGcEvent::Observe { activity },
+    };
     match step_vm_gc(&mut next, ev) {
-        VmGcAction::Skip => (false, false, next),
-        VmGcAction::Step => (script.with_session(|s| s.gc_step()).is_some(), false, next),
-        VmGcAction::FullCollect => {
+        VmGcAction::Skip => ActionOutcome { ran: false, full: false, oversized_full: false, next },
+        VmGcAction::Step => ActionOutcome {
+            ran: script.with_session(|s| s.gc_step()).is_some(),
+            full: false,
+            oversized_full: false,
+            next,
+        },
+        VmGcAction::FullCollect { oversized } => {
             script.collect_garbage();
             let last_bytes = script.memory();
             step_vm_gc(&mut next, VmGcEvent::Collected { activity, last_bytes });
-            (true, true, next)
+            ActionOutcome { ran: true, full: true, oversized_full: oversized, next }
         }
     }
 }
@@ -103,7 +119,9 @@ fn turn_window_half(
     plugins: &crate::plugin_host::PluginHost,
     idx: usize,
     vms: &mut FxHashMap<u64, VmGcState>,
-    visited: &mut Vec<u64>,
+    cursor_visited: &mut Vec<u64>,
+    pre_visited: &[u64],
+    oversized_gate: &mut OversizedGcGate,
 ) -> (bool, bool, bool) {
     let Some((script, half, vm_id)) = plugins
         .list
@@ -113,34 +131,43 @@ fn turn_window_half(
     else {
         return (false, false, false);
     };
-    if visited.contains(&vm_id) {
+    if cursor_visited.contains(&vm_id) {
         return (false, false, true);
     }
-    visited.push(vm_id);
+    cursor_visited.push(vm_id);
+    if pre_visited.contains(&vm_id) {
+        return (false, false, false);
+    }
     let slot = vms.entry(vm_id).or_default();
-    let (ran, full, next) = execute_vm_action(script, half, *slot, true);
-    *slot = next;
-    (ran, full, false)
+    let out = execute_vm_action(script, half, *slot, Some(*oversized_gate));
+    *slot = out.next;
+    if out.oversized_full {
+        step_oversized_gate(oversized_gate, OversizedGcEvent::Consumed);
+    }
+    (out.ran, out.full, false)
 }
 
 fn run_app_half_vm(
     a: &super::app_half::AppHalf,
     vm_id: u64,
     now: rune::time::Instant,
-    turn: bool,
-) -> (bool, bool) {
+    turn: Option<OversizedGcGate>,
+) -> (bool, bool, bool) {
     let existing = APP_HALF_GC.with(|c| c.borrow().vms.get(&vm_id).copied());
     if let Some(entry) = existing
+        && !(turn == Some(OversizedGcGate::Available)
+            && entry.state.is_oversized_dirty()
+            && entry.state.has_deferred_budget())
         && now.saturating_duration_since(entry.last_sampled) < APP_HALF_MIN_SAMPLE_GAP
     {
-        return (false, false);
+        return (false, false, false);
     }
     let prev = existing.map_or(VmGcState::Uncollected, |e| e.state);
-    let (ran, full, next) = execute_vm_action(&a.script, &a.half, prev, turn);
+    let out = execute_vm_action(&a.script, &a.half, prev, turn);
     APP_HALF_GC.with(|c| {
-        c.borrow_mut().vms.insert(vm_id, AppHalfEntry { state: next, last_sampled: now });
+        c.borrow_mut().vms.insert(vm_id, AppHalfEntry { state: out.next, last_sampled: now });
     });
-    (ran, full)
+    (out.ran, out.full, out.oversized_full)
 }
 
 fn visit_app_half_at(target: usize, mut f: impl FnMut(&super::app_half::AppHalf, u64)) -> usize {
@@ -156,17 +183,27 @@ fn visit_app_half_at(target: usize, mut f: impl FnMut(&super::app_half::AppHalf,
     total
 }
 
-fn turn_one_app_half(visited: &mut Vec<u64>, now: rune::time::Instant) -> (bool, bool, usize, bool) {
+fn turn_one_app_half(
+    cursor_visited: &mut Vec<u64>,
+    pre_visited: &[u64],
+    now: rune::time::Instant,
+    oversized_gate: &mut OversizedGcGate,
+) -> (bool, bool, usize, bool) {
     let target = APP_HALF_GC.with(|c| c.borrow().cursor.index());
-    let mut picked: Option<(bool, bool, bool)> = None;
+    let mut picked: Option<(bool, bool, bool, bool)> = None;
+    let gate = *oversized_gate;
     let mut run_at = |a: &super::app_half::AppHalf, vm_id: u64| {
-        if visited.contains(&vm_id) {
-            picked = Some((false, false, true));
+        if cursor_visited.contains(&vm_id) {
+            picked = Some((false, false, false, true));
             return;
         }
-        visited.push(vm_id);
-        let (ran, full) = run_app_half_vm(a, vm_id, now, true);
-        picked = Some((ran, full, false));
+        cursor_visited.push(vm_id);
+        if pre_visited.contains(&vm_id) {
+            picked = Some((false, false, false, false));
+            return;
+        }
+        let (ran, full, oversized_full) = run_app_half_vm(a, vm_id, now, Some(gate));
+        picked = Some((ran, full, oversized_full, false));
     };
     let total = visit_app_half_at(target, &mut run_at);
     if total == 0 {
@@ -183,8 +220,92 @@ fn turn_one_app_half(visited: &mut Vec<u64>, now: rune::time::Instant) -> (bool,
     APP_HALF_GC.with(|c| {
         step_app_half_cursor(&mut c.borrow_mut().cursor, AppHalfEvent::Stepped { visited: at, total });
     });
-    let (ran, full, dup) = picked.unwrap_or((false, false, false));
+    let (ran, full, oversized_full, dup) = picked.unwrap_or((false, false, false, false));
+    if oversized_full {
+        step_oversized_gate(oversized_gate, OversizedGcEvent::Consumed);
+    }
     (ran, full, total, dup)
+}
+
+/// 5-minute maintenance escape hatch: rotates fairly across `[window_halves..., app_halves...]`
+/// via `GcSlot::oversized_cursor` so at most one settled (or `>= MAX_DIRTY_DEFER_SWEEPS`)
+/// oversized `Dirty` VM (`last_bytes > 8 MiB`) runs `FullCollect` per maintenance pass without
+/// 30-second active-cursor resonance or starvation behind smaller dirty VMs.
+#[allow(clippy::too_many_arguments)]
+fn run_oversized_escape_hatch(
+    plugins: &crate::plugin_host::PluginHost,
+    window_vms: usize,
+    total_vms: usize,
+    next_slot: &mut GcSlot,
+    pre_visited: &mut Vec<u64>,
+    oversized_gate: &mut OversizedGcGate,
+    started: rune::time::Instant,
+) -> (bool, usize) {
+    if *oversized_gate != OversizedGcGate::Available || total_vms == 0 {
+        return (false, 0);
+    }
+    let start_idx = next_slot.oversized_cursor.index();
+    let mut ran_any = false;
+    for offset in 0..total_vms {
+        let pos = (start_idx + offset) % total_vms;
+        if pos < window_vms {
+            let Some((script, half, vm_id)) = plugins
+                .list
+                .iter()
+                .filter_map(|p| p.script().and_then(|s| s.vm_id().map(|id| (s, &*p.half, id))))
+                .nth(pos)
+            else {
+                continue;
+            };
+            let prev = next_slot.vms.get(&vm_id).copied().unwrap_or_default();
+            if !prev.is_oversized_dirty() || pre_visited.contains(&vm_id) {
+                continue;
+            }
+            pre_visited.push(vm_id);
+            let out = execute_vm_action(script, half, prev, Some(*oversized_gate));
+            next_slot.vms.insert(vm_id, out.next);
+            ran_any |= out.ran;
+            if out.full {
+                step_oversized_gate(oversized_gate, OversizedGcEvent::Consumed);
+                step_oversized_cursor(
+                    &mut next_slot.oversized_cursor,
+                    OversizedCursorEvent::Stepped { visited: pos, total: total_vms },
+                );
+                return (ran_any, 1);
+            }
+        } else {
+            let app_idx = pos - window_vms;
+            let mut full = false;
+            let gate = *oversized_gate;
+            let _ = visit_app_half_at(app_idx, |a, vm_id| {
+                if pre_visited.contains(&vm_id) {
+                    return;
+                }
+                let is_candidate = APP_HALF_GC.with(|c| {
+                    c.borrow().vms.get(&vm_id).is_some_and(|e| e.state.is_oversized_dirty())
+                });
+                if !is_candidate {
+                    return;
+                }
+                pre_visited.push(vm_id);
+                let (ran, ran_full, _) = run_app_half_vm(a, vm_id, started, Some(gate));
+                ran_any |= ran;
+                full = ran_full;
+            });
+            if full {
+                step_oversized_gate(oversized_gate, OversizedGcEvent::Consumed);
+                step_oversized_cursor(
+                    &mut next_slot.oversized_cursor,
+                    OversizedCursorEvent::Stepped { visited: pos, total: total_vms },
+                );
+                return (ran_any, 1);
+            }
+        }
+        if ran_any && started.elapsed() >= FULL_COLLECT_BUDGET {
+            break;
+        }
+    }
+    (ran_any, 0)
 }
 
 fn store_gc_slot(app: &mut crate::App, prev: &GcSlot, next: GcSlot) {
@@ -218,6 +339,22 @@ pub(crate) static GC_CURSOR: opencode_kernel::Slot<GcSlot> = opencode_kernel::Sl
 /// remaining uncollected/dirty VMs with bounded `Session::gc_step()` while budget remains.
 /// Writes `GC_CURSOR` only when the cursor or a VM state actually changed.
 pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool {
+    collect_garbage_sweep(app, input_waiting, OversizedGcGate::Blocked)
+}
+
+/// 5-minute `SweepMode::Maintenance` PsychoScript GC pass: identical to [`collect_garbage_active`]
+/// except it permits at most **one** settled (or `>= MAX_DIRTY_DEFER_SWEEPS`) oversized `Dirty` VM
+/// (`last_bytes > 8 MiB`) to run `Script::collect_garbage()` (`GcShrinkMode::Full`) so large plugin
+/// VMs drain stranded `8k–64k`-slot arena chunks without requiring a 10-second `App::on_rest`.
+pub fn collect_garbage_maintenance(app: &mut crate::App, input_waiting: bool) -> bool {
+    collect_garbage_sweep(app, input_waiting, OversizedGcGate::Available)
+}
+
+fn collect_garbage_sweep(
+    app: &mut crate::App,
+    input_waiting: bool,
+    mut oversized_gate: OversizedGcGate,
+) -> bool {
     if input_waiting {
         return false;
     }
@@ -236,16 +373,29 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
     let mut next_slot = prev_slot.clone();
     if total_vms == 0 {
         step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
+        step_oversized_cursor(&mut next_slot.oversized_cursor, OversizedCursorEvent::FullRest);
         next_slot.vms.clear();
         store_gc_slot(app, &prev_slot, next_slot);
         return false;
     }
     next_slot.vms.retain(|id, _| live_win.contains(id));
+    step_oversized_cursor(
+        &mut next_slot.oversized_cursor,
+        OversizedCursorEvent::Clamp { total: total_vms },
+    );
 
     let started = rune::time::Instant::now();
-    let mut visited = Vec::with_capacity(total_vms);
-    let mut full_collected = 0usize;
-    let mut ran_any = false;
+    let mut pre_visited = Vec::new();
+    let (mut ran_any, mut full_collected) = run_oversized_escape_hatch(
+        plugins,
+        window_vms,
+        total_vms,
+        &mut next_slot,
+        &mut pre_visited,
+        &mut oversized_gate,
+        started,
+    );
+    let mut cursor_visited = Vec::with_capacity(total_vms);
 
     for _ in 0..total_vms {
         if full_collected >= MAX_FULL_COLLECT_PER_SWEEP
@@ -253,17 +403,40 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
         {
             break;
         }
-        let (ran, full, dup) = match step_gc_cursor(&mut next_slot.cursor, GcEvent::Sweep { window_vms }) {
-            GcDecision::None => break,
-            GcDecision::StepWindowHalf(idx) => turn_window_half(plugins, idx, &mut next_slot.vms, &mut visited),
-            GcDecision::StepAppHalf { taken } => {
-                let (ran, full, actual_app, dup) = turn_one_app_half(&mut visited, started);
-                match step_gc_cursor(&mut next_slot.cursor, GcEvent::AppHalfDone { taken, app_vms: actual_app, window_vms }) {
-                    GcDecision::StepWindowHalf(idx) => turn_window_half(plugins, idx, &mut next_slot.vms, &mut visited),
-                    GcDecision::None | GcDecision::StepAppHalf { .. } => (ran, full, dup),
+        let (ran, full, dup) =
+            match step_gc_cursor(&mut next_slot.cursor, GcEvent::Sweep { window_vms }) {
+                GcDecision::None => break,
+                GcDecision::StepWindowHalf(idx) => turn_window_half(
+                    plugins,
+                    idx,
+                    &mut next_slot.vms,
+                    &mut cursor_visited,
+                    &pre_visited,
+                    &mut oversized_gate,
+                ),
+                GcDecision::StepAppHalf { taken } => {
+                    let (ran, full, actual_app, dup) = turn_one_app_half(
+                        &mut cursor_visited,
+                        &pre_visited,
+                        started,
+                        &mut oversized_gate,
+                    );
+                    match step_gc_cursor(
+                        &mut next_slot.cursor,
+                        GcEvent::AppHalfDone { taken, app_vms: actual_app, window_vms },
+                    ) {
+                        GcDecision::StepWindowHalf(idx) => turn_window_half(
+                            plugins,
+                            idx,
+                            &mut next_slot.vms,
+                            &mut cursor_visited,
+                            &pre_visited,
+                            &mut oversized_gate,
+                        ),
+                        GcDecision::None | GcDecision::StepAppHalf { .. } => (ran, full, dup),
+                    }
                 }
-            }
-        };
+            };
         ran_any |= ran;
         if full {
             full_collected += 1;
@@ -280,21 +453,22 @@ pub fn collect_garbage_active(app: &mut crate::App, input_waiting: bool) -> bool
         }
         let Some(script) = p.script() else { continue };
         let Some(vm_id) = script.vm_id() else { continue };
-        if visited.contains(&vm_id) {
+        if pre_visited.contains(&vm_id) || cursor_visited.contains(&vm_id) {
             continue;
         }
         let slot = next_slot.vms.entry(vm_id).or_default();
-        let (ran, _, next) = execute_vm_action(script, &p.half, *slot, false);
-        *slot = next;
-        ran_any |= ran;
+        let out = execute_vm_action(script, &p.half, *slot, None);
+        *slot = out.next;
+        ran_any |= out.ran;
     }
     if started.elapsed() < FULL_COLLECT_BUDGET {
         super::app_half::each(|a| {
             if started.elapsed() < FULL_COLLECT_BUDGET
                 && let Some(vm_id) = a.script.vm_id()
-                && !visited.contains(&vm_id)
+                && !pre_visited.contains(&vm_id)
+                && !cursor_visited.contains(&vm_id)
             {
-                let (ran, _) = run_app_half_vm(a, vm_id, started, false);
+                let (ran, _, _) = run_app_half_vm(a, vm_id, started, None);
                 ran_any |= ran;
             }
             None::<()>
@@ -313,6 +487,7 @@ pub fn reset_gc_cursor(app: &mut crate::App) {
     let prev_slot = app.kernel.slots.try_untracked(&GC_CURSOR).cloned().unwrap_or_default();
     let mut next_slot = GcSlot::default();
     step_gc_cursor(&mut next_slot.cursor, GcEvent::FullRest);
+    step_oversized_cursor(&mut next_slot.oversized_cursor, OversizedCursorEvent::FullRest);
     for p in &plugins.list {
         if let Some((vm_id, st)) = p.script().and_then(|s| collected_vm_state(s, &p.half)) {
             next_slot.vms.insert(vm_id, st);

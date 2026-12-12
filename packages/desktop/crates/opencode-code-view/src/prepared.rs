@@ -27,7 +27,9 @@ fn key_store() -> &'static RwLock<Arc<[Box<str>]>> {
     BAND_KEYS.get_or_init(|| RwLock::new(Arc::from([])))
 }
 
-fn rest_band_keys() {
+/// Shrinks the shared `"cb0"..` band-key table back to [`REST_INTERNED_BANDS`] when a prior
+/// oversized document grew it; open large docs retain their own `Arc` snapshot until closed.
+pub fn rest_band_keys() {
     let Some(store) = BAND_KEYS.get() else { return };
     let Ok(mut guard) = store.try_write() else { return };
     // Reset the global table regardless of existing clones: open large docs keep their own `Arc`

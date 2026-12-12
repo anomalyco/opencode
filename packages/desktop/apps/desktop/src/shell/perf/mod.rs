@@ -103,6 +103,19 @@ enum WakeSlot { #[default] Synced, CancelPending }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SelfDrawFilter { #[default] Normal, IgnoreNextUnprompted }
 
+/// Explicit per-window capture state for `lastMaintenanceReclaim`: `Frozen` latches both `None`
+/// (when frozen before any maintenance pass) and `Some(r)` alongside the freeze-time `origin` so
+/// later live sampling on other windows never overwrites a frozen capture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CapturedMaintenance {
+    #[default]
+    Live,
+    Frozen {
+        reclaim: Option<process::MaintenanceReclaim>,
+        origin: Option<Instant>,
+    },
+}
+
 /// Per-window slot holding this window's isolated native performance monitor state.
 pub static PERF: Slot<WindowPerf> = Slot::new();
 
@@ -129,6 +142,8 @@ pub struct WindowHandle {
     drawn_seq: Rc<Cell<u64>>,
     activity_seq: Rc<Cell<u64>>,
     self_draw_filter: Rc<Cell<SelfDrawFilter>>,
+    monitor_epoch: Rc<Cell<Option<Instant>>>,
+    frozen_at: Rc<Cell<Option<Instant>>>,
 }
 
 impl WindowHandle {
@@ -141,6 +156,8 @@ impl WindowHandle {
             drawn_seq: Rc::new(Cell::new(0)),
             activity_seq: Rc::new(Cell::new(0)),
             self_draw_filter: Rc::new(Cell::new(SelfDrawFilter::Normal)),
+            monitor_epoch: Rc::new(Cell::new(None)),
+            frozen_at: Rc::new(Cell::new(None)),
         }
     }
 
@@ -151,16 +168,35 @@ impl WindowHandle {
     /// Invoked from Rune's `.on_frame_observation_when` callback on the UI thread.
     /// Zero allocations and skipped completely while hidden (`FrameGate` disabled).
     pub fn observe(&self, event: FrameObservation<'_>) {
-        if let FrameObservation::Encoded(enc) = &event
-            && enc.outcome() == FrameOutcome::Drawn
-        {
-            self.drawn_seq.set(self.drawn_seq.get().wrapping_add(1));
-            let suppressed = self.self_draw_filter.replace(SelfDrawFilter::Normal)
-                == SelfDrawFilter::IgnoreNextUnprompted
-                && enc.input_to_frame().is_none();
-            if !suppressed {
-                self.activity_seq.set(self.activity_seq.get().wrapping_add(1));
+        if let FrameObservation::Encoded(enc) = &event {
+            let at = enc.at();
+            let was_frozen = self
+                .observer
+                .window_snapshot(at)
+                .is_none_or(|s| s.snapshot().capture() == rune_perf_monitor::Capture::Frozen);
+            if !was_frozen && self.monitor_epoch.get().is_none() {
+                self.monitor_epoch.set(Some(at));
             }
+            if enc.outcome() == FrameOutcome::Drawn {
+                self.drawn_seq.set(self.drawn_seq.get().wrapping_add(1));
+                let suppressed = self.self_draw_filter.replace(SelfDrawFilter::Normal)
+                    == SelfDrawFilter::IgnoreNextUnprompted
+                    && enc.input_to_frame().is_none();
+                if !suppressed {
+                    self.activity_seq.set(self.activity_seq.get().wrapping_add(1));
+                }
+            }
+            self.observer.observe(event);
+            if !was_frozen
+                && self.frozen_at.get().is_none()
+                && self
+                    .observer
+                    .window_snapshot(at)
+                    .is_some_and(|s| s.snapshot().capture() == rune_perf_monitor::Capture::Frozen)
+            {
+                self.frozen_at.set(Some(at));
+            }
+            return;
         }
         self.observer.observe(event);
     }
@@ -179,11 +215,15 @@ pub struct WindowPerf {
     drawn_seq: Rc<Cell<u64>>,
     activity_seq: Rc<Cell<u64>>,
     self_draw_filter: Rc<Cell<SelfDrawFilter>>,
+    monitor_epoch: Rc<Cell<Option<Instant>>>,
+    frozen_at: Rc<Cell<Option<Instant>>>,
     mode: PanelMode,
     cache_baseline: CacheBaseline,
     /// Retained allocator reading captured at freeze time so frozen panels stay accurate after
     /// the last live lease drops and clears shared history.
     frozen_allocator: Option<AllocatorStats>,
+    /// Explicit live vs frozen state for `lastMaintenanceReclaim` + monitor/sample export epoch.
+    captured_maintenance: CapturedMaintenance,
     /// Freeze-time residency pair (owner totals + optional `LayerSurfaces` breakdown from one
     /// walk), kept as one unit and boxed because it is cold.
     frozen_residency: Option<Box<ResidencySample>>,
@@ -242,9 +282,12 @@ impl Default for WindowPerf {
             drawn_seq: Rc::new(Cell::new(0)),
             activity_seq: Rc::new(Cell::new(0)),
             self_draw_filter: Rc::new(Cell::new(SelfDrawFilter::Normal)),
+            monitor_epoch: Rc::new(Cell::new(None)),
+            frozen_at: Rc::new(Cell::new(None)),
             mode: PanelMode::Closed,
             cache_baseline: CacheBaseline::Unset,
             frozen_allocator: None,
+            captured_maintenance: CapturedMaintenance::Live,
             frozen_residency: None,
             detail: residency::DetailLease::Owners,
             pose_telemetry: pose::WindowPoseTelemetry::default(),
@@ -338,18 +381,37 @@ impl WindowPerf {
     }
 
     pub(super) fn clear_frozen(&mut self) {
+        self.frozen_at.set(None);
         self.frozen_allocator = None;
+        self.captured_maintenance = CapturedMaintenance::Live;
         self.frozen_residency = None;
         self.pose_telemetry.clear_frozen();
         self.timeline_veto.clear_frozen();
     }
 
-    fn fill_frozen(
-        &mut self,
-        alloc: impl FnOnce() -> Option<AllocatorStats>,
-        residency_snap: Option<ResidencySample>,
-    ) {
-        if self.frozen_allocator.is_none() { self.frozen_allocator = alloc(); }
+    pub(super) fn freeze_maintenance_if_live(&mut self, shared: &process::SharedFeed) {
+        if matches!(self.captured_maintenance, CapturedMaintenance::Live) {
+            let limit = self.frozen_at.get();
+            let origin = self.monitor_epoch.get().or_else(|| {
+                shared
+                    .feed
+                    .history()
+                    .export_samples()
+                    .find(|s| limit.is_none_or(|at| s.at <= at))
+                    .map(|s| s.at)
+            });
+            let reclaim = shared
+                .latest_maintenance_reclaim()
+                .filter(|r| limit.is_none_or(|at| r.at <= at));
+            self.captured_maintenance = CapturedMaintenance::Frozen { reclaim, origin };
+        }
+    }
+
+    fn fill_frozen(&mut self, shared: &process::SharedFeed, residency_snap: Option<ResidencySample>) {
+        if self.frozen_allocator.is_none() {
+            self.frozen_allocator = shared.latest_allocator_for_history();
+        }
+        self.freeze_maintenance_if_live(shared);
         // The pair is taken whole or not at all: never add pool detail to a frozen owner snapshot.
         if self.frozen_residency.is_none() { self.frozen_residency = residency_snap.map(Box::new); }
         self.pose_telemetry.freeze_if_unset();
@@ -420,7 +482,7 @@ impl WindowPerf {
             // If an armed trigger auto-froze before `poll()`, retain frozen process history,
             // allocator stats, and residency before `set_visible(false)` drops the final lease.
             if self.state.is_frozen() {
-                self.fill_frozen(|| shared.latest_allocator_for_history(), residency_snap);
+                self.fill_frozen(shared, residency_snap);
                 if self.state.poll_with_clock(&mut shared.feed, now, clock, false).cancel_wake {
                     self.wake_slot.set(WakeSlot::CancelPending);
                 }
@@ -480,6 +542,7 @@ impl WindowPerf {
             && !self.state.is_frozen()
             && self.state.snapshot().is_none()
             && self.frozen_allocator.is_none()
+            && matches!(self.captured_maintenance, CapturedMaintenance::Live)
             && self.frozen_residency.is_none()
             && !self.detail.is_held()
             && !self.pose_telemetry.has_frozen()
@@ -497,6 +560,28 @@ pub fn install(app: &mut App, handle: WindowHandle) {
         slot.drawn_seq = handle.drawn_seq;
         slot.activity_seq = handle.activity_seq;
         slot.self_draw_filter = handle.self_draw_filter;
+        slot.monitor_epoch = handle.monitor_epoch;
+        slot.frozen_at = handle.frozen_at;
+    }
+}
+
+/// Returns `app`'s window-scoped `MaintenanceReclaim` for `Export Logs` (`perf_v1.rs`): preserves
+/// `Frozen { reclaim: None, .. }` when frozen prior to any maintenance pass so later live sampling
+/// on another window never overwrites a frozen capture.
+pub fn maintenance_reclaim_for_window(app: &App) -> Option<process::MaintenanceReclaim> {
+    let Some(slot) = perf_slot(app) else {
+        return process::latest_maintenance_reclaim();
+    };
+    if slot.mode == PanelMode::Seeded {
+        return None;
+    }
+    match slot.captured_maintenance {
+        CapturedMaintenance::Frozen { reclaim, .. } => reclaim,
+        CapturedMaintenance::Live if slot.state.is_frozen() => {
+            let limit = slot.frozen_at.get();
+            process::latest_maintenance_reclaim().filter(|r| limit.is_none_or(|at| r.at <= at))
+        }
+        CapturedMaintenance::Live => process::latest_maintenance_reclaim(),
     }
 }
 

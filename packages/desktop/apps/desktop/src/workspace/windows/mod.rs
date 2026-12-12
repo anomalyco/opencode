@@ -155,6 +155,8 @@ struct Open {
     /// while unreported, another window's `App::rest` treats this window as showing everything so
     /// shared transcripts and user-message metadata are never evicted in the startup gap.
     reported: bool,
+    /// Whether Settings (inline or dedicated window) is open in this window.
+    settings_open: bool,
     /// Stamp of `(tabs, route)` when `shown` was last refreshed.
     shown_stamp: u64,
     /// Every `(server, session_id)` this window holds in its tabs or active route, so another
@@ -190,6 +192,7 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, life: life:
             #[cfg(target_os = "linux")]
             has_focus: false,
             reported: false,
+            settings_open: life.is_settings(),
             shown_stamp: 0,
             shown: Vec::new(),
             pages: Vec::new(),
@@ -222,6 +225,7 @@ pub fn sync_shown(s: &App) {
         let mut o = o.borrow_mut();
         let Some(w) = o.iter_mut().find(|w| w.id == s.window.id) else { return };
         w.reported = true;
+        w.settings_open = s.settings_open() || s.window.is_settings();
         if !crate::servers::runtime::same_cache_refs(s, &w.pages) {
             w.pages = crate::servers::runtime::all_cache_refs(s);
         }
@@ -239,6 +243,27 @@ pub fn sync_shown(s: &App) {
             w.shown.push((server.clone(), id.clone()));
         }
     });
+}
+
+/// True when Settings (either inline or the dedicated popped-out Settings window) is currently
+/// open in `s` or any other live window in this process.
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn any_window_settings_open(s: &App) -> bool {
+    s.settings_open() || s.window.is_settings()
+}
+
+/// True when Settings (either inline or the dedicated popped-out Settings window) is currently
+/// open in `s` or any other live window in this process.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn any_window_settings_open(s: &App) -> bool {
+    s.settings_open()
+        || s.window.is_settings()
+        || OPEN.with(|o| {
+            o.borrow()
+                .iter()
+                .any(|w| w.life != life::Life::Kept && (w.life.is_settings() || w.settings_open))
+        })
 }
 
 /// True when any other open window was registered but has not yet completed its first turn and

@@ -382,6 +382,26 @@ fn sanitize_memory(v: &Value) -> Option<Value> {
             dst.insert("lastRestReclaim".into(), Value::Object(m));
         }
     }
+    if let Some(lm) = src.get("lastMaintenanceReclaim") {
+        if lm.is_null() {
+            dst.insert("lastMaintenanceReclaim".into(), Value::Null);
+        } else if let Some(obj) = lm.as_object() {
+            let mut m = Map::new();
+            pick_opt_nums(
+                obj,
+                &[
+                    "atMs",
+                    "deltaBytes",
+                    "primaryDeltaBytes",
+                    "commitDeltaBytes",
+                    "heapLiveDeltaBytes",
+                    "count",
+                ],
+                &mut m,
+            );
+            dst.insert("lastMaintenanceReclaim".into(), Value::Object(m));
+        }
+    }
     if let Some(bd) = src.get("breakdown").and_then(|x| num_map(x, MAX_TRACE_MAP_KEYS)) {
         dst.insert("breakdown".into(), bd);
     }

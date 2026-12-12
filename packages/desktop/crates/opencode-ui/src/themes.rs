@@ -365,12 +365,14 @@ pub(crate) fn ensure_rest_hook() {
     REST_HOOK.with(|flag| {
         if !flag.get() {
             flag.set(true);
-            rune::register_thread_rest_hook(rest_prune_inactive);
+            rune::register_thread_rest_hook(prune_inactive_on_rest);
         }
     });
 }
 
-fn rest_prune_inactive() {
+/// Releases cached parsed JSON token maps and non-active [`crate::palette::Pal`], `Kit`, and
+/// current-thread `Theme` tables for all themes except this thread's active theme.
+pub fn prune_inactive_on_rest() {
     prune_except_active();
     crate::palette::prune_inactive_on_rest();
 }

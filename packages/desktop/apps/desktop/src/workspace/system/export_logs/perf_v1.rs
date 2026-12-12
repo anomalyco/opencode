@@ -395,12 +395,24 @@ fn build_memory_json(
         let delta = p.last_rest_drop_bytes.and_then(|d| i64::try_from(d).ok())?;
         Some(json!({ "atMs": finite(at), "deltaBytes": delta }))
     });
+    let last_maint = perf::maintenance_reclaim_for_window(app).and_then(|r| {
+        let at_ms = finite(r.at_ms_since(launch_origin()))?;
+        Some(json!({
+            "atMs": at_ms,
+            "deltaBytes": r.delta_bytes,
+            "primaryDeltaBytes": r.primary_delta_bytes,
+            "commitDeltaBytes": r.commit_delta_bytes,
+            "heapLiveDeltaBytes": r.heap_live_delta_bytes,
+            "count": r.count,
+        }))
+    });
 
     let mut mem = Map::new();
     mem.insert("status".into(), json!(status));
     mem.insert("primary".into(), json!(primary));
     mem.insert("slopeRssBytesPerSec".into(), json!(finite_opt(p.rss_slope_bytes_per_sec)));
     mem.insert("lastRestReclaim".into(), last_reclaim.unwrap_or(Value::Null));
+    mem.insert("lastMaintenanceReclaim".into(), last_maint.unwrap_or(Value::Null));
     if !breakdown.is_empty() {
         mem.insert("breakdown".into(), Value::Object(breakdown));
     }
