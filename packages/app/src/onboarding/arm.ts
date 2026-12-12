@@ -47,16 +47,16 @@ export function goOnboardingArm(installID: string): GoArm {
 }
 
 /**
- * The arm for this install, or nothing while `go_onboarding` is off, the app isn't Desktop, or the id hasn't loaded.
- * The experiment covers Desktop installs only: web keeps today's UI and is never bucketed or reported.
+ * The arm for this install, or nothing while the app isn't Desktop or the id hasn't loaded. The experiment covers
+ * Desktop installs only: web keeps today's UI and is never bucketed or reported.
  */
-export function goOnboardingArmFor(desktop: boolean, flag: boolean, installID: string | undefined): GoArm | undefined {
-  return desktop && flag && installID ? goOnboardingArm(installID) : undefined
+export function goOnboardingArmFor(desktop: boolean, installID: string | undefined): GoArm | undefined {
+  return desktop && installID ? goOnboardingArm(installID) : undefined
 }
 
-/** Whether the new Go onboarding surfaces appear: Desktop, the flag is on, and this install is in the treatment arm. */
-export function goOnboardingEnabled(desktop: boolean, flag: boolean, killed: boolean, installID: string | undefined) {
-  return !killed && goOnboardingArmFor(desktop, flag, installID) === "on"
+/** Whether the new Go onboarding surfaces appear: Desktop, not killed, and this install in the treatment arm. */
+export function goOnboardingEnabled(desktop: boolean, killed: boolean, installID: string | undefined) {
+  return !killed && goOnboardingArmFor(desktop, installID) === "on"
 }
 
 /**
@@ -70,15 +70,15 @@ export function goArmAnswer(arm: GoArm | undefined, form: ReadonlyArray<FormFiel
 }
 
 /**
- * This install's arm, sent with device sign-in and checkout, or undefined while `go_onboarding` is off. It is defined
- * for both arms: the control arm reports itself too, so Console sees it on signup as well as on checkout.
+ * This install's arm, sent with device sign-in and checkout, or undefined while the app isn't Desktop or the id is
+ * still loading. It is defined for both arms: the control arm reports itself too, so Console sees it on signup as
+ * well as on checkout.
  */
-export function useGoOnboardingArm(directory?: Accessor<string | undefined>): Accessor<GoArm | undefined> {
+export function useGoOnboardingArm(): Accessor<GoArm | undefined> {
   const platform = usePlatform()
-  const flag = useServerFlag("go_onboarding", directory)
   const installID = useInstallID(platform)
 
-  return () => goOnboardingArmFor(platform.platform === "desktop", flag(), installID?.())
+  return () => goOnboardingArmFor(platform.platform === "desktop", installID?.())
 }
 
 /**
@@ -87,11 +87,10 @@ export function useGoOnboardingArm(directory?: Accessor<string | undefined>): Ac
  */
 export function useGoOnboardingEnabled(directory?: Accessor<string | undefined>): Accessor<boolean> {
   const platform = usePlatform()
-  const flag = useServerFlag("go_onboarding", directory)
   const killed = useServerFlag("desktop_go_onboarding_kill", directory)
   const installID = useInstallID(platform)
 
-  return () => goOnboardingEnabled(platform.platform === "desktop", flag(), killed(), installID?.())
+  return () => goOnboardingEnabled(platform.platform === "desktop", killed(), installID?.())
 }
 
 /** Desktop only: web never mints an install id, so it stays out of the experiment entirely. */

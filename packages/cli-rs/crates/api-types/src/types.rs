@@ -14640,8 +14640,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub go_onboarding: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop_go_onboarding_kill: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,

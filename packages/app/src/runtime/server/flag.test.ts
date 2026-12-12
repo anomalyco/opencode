@@ -25,8 +25,8 @@ const server = (flags: Record<string, boolean>) =>
   })
 
 describe("createServerFlag", () => {
-  test.each([true, false])("reads go_onboarding as %s from the server", async (enabled) => {
-    const api = server({ go_onboarding: enabled })
+  test.each([true, false])("reads desktop_go_onboarding_kill as %s from the server", async (enabled) => {
+    const api = server({ desktop_go_onboarding_kill: enabled })
 
     await createRoot(async (dispose) => {
       const data = createData({
@@ -36,7 +36,7 @@ describe("createServerFlag", () => {
       })
 
       try {
-        const flag = createServerFlag(() => data, "go_onboarding")
+        const flag = createServerFlag(() => data, "desktop_go_onboarding_kill")
         expect(flag()).toBe(false)
         await until(() => data.location.flags.list() !== undefined)
         expect(flag()).toBe(enabled)
@@ -57,7 +57,7 @@ describe("createServerFlag", () => {
           const directory = url.searchParams.get("location[directory]") ?? "/project"
           directories.push(directory)
 
-          return Response.json({ location: { directory }, data: { go_onboarding: true } })
+          return Response.json({ location: { directory }, data: { desktop_go_onboarding_kill: true } })
         },
         { preconnect: () => {} },
       ),
@@ -71,7 +71,7 @@ describe("createServerFlag", () => {
       })
 
       try {
-        const flag = createServerFlag(() => data, "go_onboarding", () => "/worktree")
+        const flag = createServerFlag(() => data, "desktop_go_onboarding_kill", () => "/worktree")
         await until(() => flag())
         expect(directories).toContain("/worktree")
       } finally {

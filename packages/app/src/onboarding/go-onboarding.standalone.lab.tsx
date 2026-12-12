@@ -115,13 +115,13 @@ function DrivenLab(props: { scenario: Driven }) {
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch({ usageLimits: limits(), flags: ["go_onboarding"] })(input, init), {
+    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch({ usageLimits: limits() })(input, init), {
       preconnect: globalThis.fetch.preconnect,
     }),
   }
 
   return (
-    <DialogLabRuntime platform={platform} flags={["go_onboarding"]} arm="on">
+    <DialogLabRuntime platform={platform} arm="on">
       <DrivenPage onPay={() => setPaid(true)} opened={opened} />
     </DialogLabRuntime>
   )

@@ -54,7 +54,7 @@ export function createProviderDialogController(options: {
   const directory = () => options.directory
   const location = options.directory ? { directory: options.directory } : undefined
   // The experiment arm rides the device sign-in, where Console records it on the account, for both arms.
-  const arm = useGoOnboardingArm(directory)
+  const arm = useGoOnboardingArm()
   const providers = useProviders(directory)
   const integrations = useIntegrations(directory)
   const accountActions = useProviderAccountActions(directory)

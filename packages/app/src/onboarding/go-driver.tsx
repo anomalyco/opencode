@@ -50,7 +50,7 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
   const directory = options.directory
   const location = directory ? { directory } : undefined
   // Checkout tells Console which arm opened it; the machine sends it only when defined.
-  const experimentArm = useGoOnboardingArm(() => directory)
+  const experimentArm = useGoOnboardingArm()
   // Usage limits are read at the default Location when the dialog has no directory of its own.
   const usageRef = () => location ?? data.location.default()
   const limits = () => data.location.usage.limits(usageRef())

@@ -21680,9 +21680,6 @@
               "env_secrets": {
                 "type": "boolean"
               },
-              "go_onboarding": {
-                "type": "boolean"
-              },
               "desktop_go_onboarding_kill": {
                 "type": "boolean"
               },

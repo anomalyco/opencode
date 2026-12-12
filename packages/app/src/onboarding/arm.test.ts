@@ -33,28 +33,26 @@ describe("goOnboardingArm", () => {
 })
 
 describe("goOnboardingEnabled", () => {
-  test("needs Desktop, the flag on, and this install in the treatment arm", () => {
-    expect(goOnboardingEnabled(true, true, false, on)).toBe(true)
-    expect(goOnboardingEnabled(true, true, false, off)).toBe(false)
-    expect(goOnboardingEnabled(true, false, false, on)).toBe(false)
-    expect(goOnboardingEnabled(true, true, false, undefined)).toBe(false)
+  test("needs Desktop and this install in the treatment arm", () => {
+    expect(goOnboardingEnabled(true, false, on)).toBe(true)
+    expect(goOnboardingEnabled(true, false, off)).toBe(false)
+    expect(goOnboardingEnabled(true, false, undefined)).toBe(false)
   })
 
-  test("the remote kill switch hides every Go surface, even in the treatment arm", () => {
-    expect(goOnboardingEnabled(true, true, true, on)).toBe(false)
-    expect(goOnboardingEnabled(true, true, true, off)).toBe(false)
+  test("the remote kill switch forces the control arm's UI, even in the treatment arm", () => {
+    expect(goOnboardingEnabled(true, true, on)).toBe(false)
+    expect(goOnboardingEnabled(true, true, off)).toBe(false)
   })
 
-  test("keeps web out of the experiment even with the flag on", () => {
-    expect(goOnboardingEnabled(false, true, false, on)).toBe(false)
-    expect(goOnboardingArmFor(false, true, on)).toBeUndefined()
+  test("keeps web out of the experiment", () => {
+    expect(goOnboardingEnabled(false, false, on)).toBe(false)
   })
 
-  test("reports no arm while the app isn't Desktop, the flag is off, or the install id is still loading", () => {
-    expect(goOnboardingArmFor(true, true, on)).toBe("on")
-    expect(goOnboardingArmFor(true, true, off)).toBe("off")
-    expect(goOnboardingArmFor(true, false, on)).toBeUndefined()
-    expect(goOnboardingArmFor(true, true, undefined)).toBeUndefined()
+  test("reports no arm while the app isn't Desktop or the install id is still loading", () => {
+    expect(goOnboardingArmFor(true, on)).toBe("on")
+    expect(goOnboardingArmFor(true, off)).toBe("off")
+    expect(goOnboardingArmFor(true, undefined)).toBeUndefined()
+    expect(goOnboardingArmFor(false, on)).toBeUndefined()
   })
 })
 
@@ -71,7 +69,7 @@ describe("goArmAnswer", () => {
     expect(goArmAnswer("on", undefined)).toBeUndefined()
   })
 
-  test("sends nothing while the flag is off", () => {
+  test("sends nothing while the app has no arm", () => {
     expect(goArmAnswer(undefined, form)).toBeUndefined()
   })
 })

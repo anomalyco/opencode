@@ -1496,7 +1496,6 @@ declare module "opencode:plugin" {
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean
-      go_onboarding?: boolean
       desktop_go_onboarding_kill?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {

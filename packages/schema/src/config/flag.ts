@@ -49,8 +49,6 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
-  go_onboarding:
-    'In the desktop and web app, offer OpenCode Go natively: a first-run choice between Go, free models and your own provider; Go listed in the provider picker before it\'s connected; sign-in and browser checkout with in-app activation, automatic Go model selection and a "You\'re on Go" confirmation.',
   desktop_go_onboarding_kill: "Remote kill switch for the desktop Go onboarding A/B: forces the control arm.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
@@ -61,7 +59,6 @@ export const ui: readonly Key[] = [
   "mcp_apps",
   "env_secrets",
   "sidebar_multi_select",
-  "go_onboarding",
   "desktop_go_onboarding_kill",
 ]
 export type UiKey = (typeof ui)[number]

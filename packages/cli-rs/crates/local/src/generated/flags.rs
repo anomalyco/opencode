@@ -25,7 +25,6 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "sidebar_multi_select",
     "env_secrets",
-    "go_onboarding",
     "desktop_go_onboarding_kill",
 ];
 

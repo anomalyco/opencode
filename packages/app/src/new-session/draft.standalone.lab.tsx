@@ -30,7 +30,6 @@ type DraftArgs = {
   location: keyof typeof worktrees
   prompt: string
   firstRun: boolean
-  goOnboarding: boolean
   killed: boolean
   arm: "on" | "off"
   desktop: boolean
@@ -202,7 +201,6 @@ export default {
     location: "main",
     prompt: "",
     firstRun: false,
-    goOnboarding: false,
     killed: false,
     arm: "on",
     desktop: false,
@@ -215,7 +213,7 @@ export default {
   render: (args: DraftArgs) => (
     <DialogLabRuntime
       firstRun={args.firstRun}
-      flags={[...(args.goOnboarding ? ["go_onboarding"] : []), ...(args.killed ? ["desktop_go_onboarding_kill"] : [])]}
+      flags={args.killed ? ["desktop_go_onboarding_kill"] : []}
       arm={args.arm}
       desktop={args.desktop}
     >
@@ -238,5 +236,5 @@ export const DetachedHead = { args: { location: "detached HEAD" } }
 
 export const NoProject = { args: { location: "no project" } }
 
-/** Nothing connected yet: how to run models, offered under the composer with Go onboarding on. */
-export const FirstRunChoice = { args: { firstRun: true, goOnboarding: true, desktop: true } }
+/** Nothing connected yet: how to run models, offered under the composer when Go onboarding applies. */
+export const FirstRunChoice = { args: { firstRun: true, desktop: true } }

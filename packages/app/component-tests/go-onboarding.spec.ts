@@ -128,20 +128,9 @@ test("Go onboarding active shows each Go window's usage", async ({ mount, page }
   await expect(meters.nth(2)).toContainText("Monthly")
 })
 
-test("with go_onboarding off, Subscribe to Go keeps opening the website and the OpenCode sign-in", async ({
-  mount,
-  page,
-}) => {
-  await mount("session-free-limit--limit-reached")
-  await page.locator('[data-action="session-free-limit-subscribe"]').click()
-
-  await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
-  await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
-})
-
 test("with the treatment arm, Subscribe to Go opens the Go dialog", async ({ mount, page }) => {
   await mount("session-free-limit--limit-reached", {
-    args: { goOnboarding: true, arm: "on", desktop: true },
+    args: { arm: "on", desktop: true },
   })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 
@@ -154,7 +143,7 @@ test("with the control arm, Subscribe to Go keeps opening the website and the Op
   page,
 }) => {
   await mount("session-free-limit--limit-reached", {
-    args: { goOnboarding: true, arm: "off", desktop: true },
+    args: { arm: "off", desktop: true },
   })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 
@@ -167,7 +156,7 @@ test("with the remote kill switch on, a treatment Subscribe to Go opens the webs
   page,
 }) => {
   await mount("session-free-limit--limit-reached", {
-    args: { goOnboarding: true, killed: true, arm: "on", desktop: true },
+    args: { killed: true, arm: "on", desktop: true },
   })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 
@@ -177,7 +166,7 @@ test("with the remote kill switch on, a treatment Subscribe to Go opens the webs
 
 test("on web, Subscribe to Go keeps opening the website and never buckets", async ({ mount, page }) => {
   await mount("session-free-limit--limit-reached", {
-    args: { goOnboarding: true, desktop: false },
+    args: { desktop: false },
   })
   await page.locator('[data-action="session-free-limit-subscribe"]').click()
 

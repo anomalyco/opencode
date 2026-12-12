@@ -517,7 +517,7 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
   /** Flags the location reports as on; every flag is off by default. */
   flags?: string[]
-  /** Pins the Go onboarding experiment for a Desktop platform; `on` whenever the flag is on. */
+  /** Pins the Go onboarding experiment for a Desktop platform; Desktop defaults to `on`. */
   arm?: GoArm
   /** Runs as the Desktop app, where the Go onboarding experiment buckets installs. Web is the default. */
   desktop?: boolean
@@ -884,9 +884,9 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
           fetch: createLabFetch(props),
         })
 
-  // A Desktop page that turns Go onboarding on shows the treatment arm unless it pins the control. The id is seeded
-  // before the app reads it, so the same bucket as a real install decides the page. Web is never bucketed.
-  const arm = props.arm ?? (props.flags?.includes("go_onboarding") ? "on" : undefined)
+  // A Desktop page shows the treatment arm unless it pins the control. The id is seeded before the app reads it, so
+  // the same bucket as a real install decides the page. Web is never bucketed.
+  const arm = props.arm ?? (platform.platform === "desktop" ? "on" : undefined)
 
   if (arm && platform.platform === "desktop" && platform.storage) seedInstallID(platform.storage, arm)
 

@@ -70,7 +70,6 @@ it.live("reports full_codemode on by default in dev builds", () =>
         mcp_apps: true,
         env_secrets: false,
         sidebar_multi_select: true,
-        go_onboarding: true,
         desktop_go_onboarding_kill: false,
       },
     })
@@ -85,7 +84,6 @@ it.live("reports full_codemode off by default in releases", () =>
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
-      go_onboarding: false,
       desktop_go_onboarding_kill: false,
     })
   }),
@@ -100,7 +98,6 @@ it.live("follows the project's opencode.json", () =>
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
-      go_onboarding: false,
       desktop_go_onboarding_kill: false,
     })
     expect(off.body.data).toEqual({
@@ -108,7 +105,6 @@ it.live("follows the project's opencode.json", () =>
       mcp_apps: true,
       env_secrets: false,
       sidebar_multi_select: true,
-      go_onboarding: true,
       desktop_go_onboarding_kill: false,
     })
   }),
@@ -127,7 +123,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
-      go_onboarding: false,
       desktop_go_onboarding_kill: false,
     })
     expect(off.body.data).toEqual({
@@ -135,7 +130,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       mcp_apps: true,
       env_secrets: false,
       sidebar_multi_select: true,
-      go_onboarding: true,
       desktop_go_onboarding_kill: false,
     })
   }),
@@ -149,7 +143,6 @@ it.live("only reports allowlisted flags", () =>
       "mcp_apps",
       "env_secrets",
       "sidebar_multi_select",
-      "go_onboarding",
       "desktop_go_onboarding_kill",
     ])
   }),
@@ -163,7 +156,6 @@ it.live("reports the desktop Go onboarding kill from models.dev", () =>
       models: { url: `http://127.0.0.1:${catalog.port}`, fetch: true },
     })
     expect(result.body.data.desktop_go_onboarding_kill).toBe(true)
-    expect(result.body.data.go_onboarding).toBe(true)
   }),
 )
 
