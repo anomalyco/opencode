@@ -587,14 +587,23 @@ fn composer_popup_inner<H: 'static>(
             let is_active = active == Some(r.id.as_str());
             let (id_hover, id_press) = (r.id.clone(), r.id);
             let (hover, press) = (hover.clone(), pick.clone());
+            let label = if r.label.contains(['\n', '\r', '\x0B', '\x0C', '\u{0085}', '\u{2028}', '\u{2029}']) {
+                rune::text::collapse_whitespace(&r.label).into_owned()
+            } else {
+                r.label.clone()
+            };
+            let description = rune::text::collapse_whitespace_owned(r.description);
             let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
-            words = words.child(text(r.label.clone()).key("label").font(COMPOSER_WORDS).color(p.text));
-            if !r.description.is_empty() {
-                words = words.child(text(r.description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
+            words = words.child(text(label).key("label").font(COMPOSER_WORDS).color(p.text));
+            if !description.is_empty() {
+                words = words.child(text(description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
             }
             let trail = match r.trail {
                 ComposerRowTrail::None => None,
-                ComposerRowTrail::MutedText(keys) => Some(text(keys).key("keys").font(COMPOSER_WORDS).color(p.muted)),
+                ComposerRowTrail::MutedText(keys) => {
+                    let keys = rune::text::collapse_whitespace_owned(keys);
+                    (!keys.is_empty()).then(|| text(keys).key("keys").font(COMPOSER_WORDS).color(p.muted))
+                }
                 ComposerRowTrail::Keycaps(caps) => (!caps.is_empty()).then(|| {
                     let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
                     crate::keycap::chord(p, &caps, crate::keycap::Size::Sm, tone).key("keys")
@@ -606,7 +615,7 @@ fn composer_popup_inner<H: 'static>(
             };
             row()
                 .key(r.key).role("option").label(r.label).focus_selected(is_active).preserve_focus_on_press(true)
-                .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill)
+                .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
                 .child(words).children(trail)
                 // Pointer move highlights immediately (`onPointerMove`); not `on_hover` which animates fill.
                 .on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| hover(s, &id_hover, tx))

@@ -155,7 +155,7 @@ fn build_sessions(host: &dyn MentionsHost, key: SessionsKey) -> Sessions {
         .into_iter()
         .map(|s| Session {
             id: s.id.to_string(),
-            description: labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| host.project_label(s)).clone(),
+            description: labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| rune::text::collapse_whitespace_owned(host.project_label(s))).clone(),
             local: project.as_ref().is_none_or(|id| *id == s.project) || s.directory == key.directory,
             open: host.is_session_tab_open(&s.id),
             updated: host.session_active_ms(s),
@@ -258,7 +258,7 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>) -
         key: format!("reference:{}", r.path),
         kind: Kind::Reference,
         label: format!("@{}", r.name),
-        description: r.description.clone(),
+        description: collapse_whitespace(&r.description),
         content: format!("@{}", r.name),
         recent: false,
     });
@@ -374,17 +374,7 @@ fn attached_entries(host: &dyn MentionsHost) -> Vec<(String, String, String)> {
 }
 
 fn collapse_whitespace(s: &str) -> String {
-    let mut words = s.split_whitespace();
-    let Some(first) = words.next() else {
-        return String::new();
-    };
-    let mut out = String::with_capacity(s.len());
-    out.push_str(first);
-    for word in words {
-        out.push(' ');
-        out.push_str(word);
-    }
-    out
+    rune::text::collapse_whitespace(s).into_owned()
 }
 
 fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
@@ -392,7 +382,7 @@ fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
         key: ["attachment:", id].concat(),
         kind: Kind::Attachment,
         label: label.to_owned(),
-        description: detail.to_owned(),
+        description: collapse_whitespace(detail),
         content: ["@", label].concat(),
         recent: false,
     }
