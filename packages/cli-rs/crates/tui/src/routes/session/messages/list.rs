@@ -129,6 +129,8 @@ struct Hooks {
     layout: Option<HandlerId>,
     /// The plugin viewport.
     published: Option<opencode_plugin::behave::Publication>,
+    /// See [`Transcript::on_placed`].
+    placed: Option<Rc<dyn Fn()>>,
 }
 
 impl Drop for Inner {
@@ -548,6 +550,11 @@ impl Transcript {
             let app = tui.app.clone();
             resized.on_resize(move |_, _| opencode_plugin::behave::transcript_moved(&app));
         }
+    }
+
+    /// Calls `placed` once a row that opened or closed is laid out and the view has moved for it.
+    pub fn on_placed(&self, placed: impl Fn() + 'static) {
+        self.0.hooks.borrow_mut().placed = Some(Rc::new(placed));
     }
 
     pub fn scroll(&self) -> &ScrollBox {
@@ -1236,6 +1243,10 @@ impl Inner {
                 Transcript(inner.clone()).follow(&tui, true);
                 if inner.model.borrow().start == Start::Tail && !inner.resizing() {
                     inner.scroll.sticky(true);
+                }
+                let placed = inner.hooks.borrow().placed.clone();
+                if let Some(placed) = placed {
+                    placed();
                 }
             }),
         );

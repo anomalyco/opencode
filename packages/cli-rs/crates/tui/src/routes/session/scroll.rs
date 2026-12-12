@@ -2,7 +2,6 @@
 
 use opencode_local::cli_config::{Grouping, Info, SubmitScroll, Verbosity};
 use opentui::input::MouseEventKind;
-use opentui::widget::ScrollCause;
 
 use super::grouping::DEFAULT_VERBOSITY;
 use super::messages::list::{ScrollAnchor, Transcript};
@@ -137,7 +136,10 @@ impl Inner {
         *self.settings.borrow_mut() = Some(tui.settings.subscribe(bind!(weak, |inner, tui| {
             inner.configure(&tui.settings.info());
             inner.register(tui);
-            // A verbosity that folds more can leave the rows shorter than the view, or move the view.
+            // A verbosity that folds more can leave the rows shorter than the view. At the tail nothing is below them.
+            if inner.transcript.at_end() {
+                return;
+            }
             after_layout(
                 &tui.app,
                 bind!(inner.this, |inner| {
@@ -190,12 +192,7 @@ impl Inner {
                 inner.update_away();
             }
         }));
-        // After the layout, the view can move back to the bottom, as when a compaction there opens.
-        self.transcript.scroll().on_scroll(bind!(self.this, |inner, _, event| {
-            if event.cause == ScrollCause::Program && inner.away.get() && !inner.transcript.resizing() {
-                inner.update_away();
-            }
-        }));
+        self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
