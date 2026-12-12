@@ -512,11 +512,18 @@ const lowerToolCall = (
   metadataKey: string,
   custom: OpenAIFreeform.Custom | undefined,
   async: boolean,
+  declared: ReadonlySet<string>,
 ): InputItem => {
   const id = OpenAIFreeform.keepsItemID(part.native, metadataKey, custom !== undefined)
     ? itemID(part.native, metadataKey)
     : undefined
   const flag = async ? { async: true as const } : {}
+  // Responses routes keep native namespaces, so this lowering never sees flattenRequest: apply the same replay
+  // rule here, or a made-up name goes to the provider at full length and the session dies (#65822). A custom tool
+  // is called under its own name by definition, and a declared tool keeps its name and namespace.
+  const flat = part.namespace === undefined ? part.name : `${part.namespace}_${part.name}`
+  const replayed = custom !== undefined ? part.name : ProviderShared.replayToolName(flat, declared)
+  const renamed = replayed !== flat
   if (custom)
     return {
       type: "custom_tool_call",
@@ -531,8 +538,8 @@ const lowerToolCall = (
     type: "function_call",
     ...(id === undefined ? {} : { id }),
     call_id: part.id,
-    name: part.name,
-    namespace: part.namespace,
+    name: renamed ? replayed : part.name,
+    namespace: renamed ? undefined : part.namespace,
     arguments: ProviderShared.encodeJson(part.input === undefined ? {} : part.input),
     // Responses returns calls as completed; replaying them the same way keeps continuation prefixes matching.
     status: "completed",
@@ -688,6 +695,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
   const asyncCall = (part: ToolCallPart) => asyncTools && (part.native?.[key]?.async === true || running.has(part.id))
   const customTool = (part: ToolCallPart | ToolResultPart) =>
     part.namespace === undefined ? custom.get(part.name) : undefined
+  const declared = new Set(ProviderShared.flattenTools(request.tools).map((tool) => tool.name))
 
   for (const message of request.messages) {
     const rawMetadata = message.role === "user" || message.role === "assistant" ? message.native?.[key] : undefined
@@ -788,7 +796,7 @@ export const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, a
         if (part.type === "tool-call") {
           flushText()
           if (part.providerExecuted === true) continue
-          input.push(lowerToolCall(part, key, customTool(part), asyncCall(part)))
+          input.push(lowerToolCall(part, key, customTool(part), asyncCall(part), declared))
           calledTool = true
           continue
         }
