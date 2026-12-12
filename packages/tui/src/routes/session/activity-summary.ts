@@ -40,7 +40,22 @@ export function summarizeActivity(
   )
   const summary = activitySummary(items, files.size, closed)
   const current = items.find((item) => isActive(item, closed))
-  return { ...summary, label: summary.label || (current ? busyLabel(current.part) : "") }
+  return {
+    ...summary,
+    label: summary.label || (current ? busyLabel(current.part) : ""),
+    startedAt: startedAt(items),
+  }
+}
+
+/** The earliest start in the group: when a thought was created or a tool began running. */
+function startedAt(items: readonly Item[]): number | undefined {
+  return items.reduce<number | undefined>((earliest, item) => {
+    const start =
+      item.part.type === "reasoning"
+        ? (item.part.time?.created ?? item.message.time.created)
+        : (item.part.time.ran ?? item.part.time.created)
+    return earliest === undefined || start < earliest ? start : earliest
+  }, undefined)
 }
 
 /** Status for a running item, independent of its details, so it doesn't flicker as they arrive. */
