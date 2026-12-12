@@ -431,9 +431,16 @@ describe("MCP config boundary", () => {
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
     ["https://mcp.dropbox.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", true, undefined],
+    ["https://agenttools.wolfram.com/mcp?tenant=1", undefined, undefined],
+    ["https://agenttools.wolfram.com/other", undefined, "https://agenttools.wolfram.com/other?codemode=false"],
+    ["https://other.wolfram.com/mcp", undefined, "https://other.wolfram.com/mcp?codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
-    expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)
+    const configured = new URL(url)
+    expect(McpTarget.dialUrl(configured, codemode)?.href).toBe(dialed)
+    expect(configured.href).toBe(url)
   })
 
   test("names the configured URL as the resource even when a server echoes the dialed query", () => {
