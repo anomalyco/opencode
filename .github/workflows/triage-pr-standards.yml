@@ -26,8 +26,20 @@ jobs:
               return;
             }
 
-            // Check if author is a team member or bot
-            if (login === 'opencode-agent[bot]') return;
+            // Check if author is a team member, exempt bot, or same-repo release branch
+            const exemptBots = new Set(['opencode-agent[bot]', 'github-actions[bot]']);
+            if (exemptBots.has((login || '').toLowerCase())) {
+              console.log(`Skipping: ${login} is an exempt bot`);
+              return;
+            }
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const isSameRepoRelease =
+              pr.head?.repo?.full_name?.toLowerCase() === repoFullName &&
+              Boolean(pr.head?.ref?.startsWith('release-v'));
+            if (isSameRepoRelease) {
+              console.log(`Skipping: ${pr.head.ref} is a release branch`);
+              return;
+            }
             const { data: file } = await github.rest.repos.getContent({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -182,8 +194,20 @@ jobs:
               return;
             }
 
-            // Check if author is a team member or bot
-            if (login === 'opencode-agent[bot]') return;
+            // Check if author is a team member, exempt bot, or same-repo release branch
+            const exemptBots = new Set(['opencode-agent[bot]', 'github-actions[bot]']);
+            if (exemptBots.has((login || '').toLowerCase())) {
+              console.log(`Skipping: ${login} is an exempt bot`);
+              return;
+            }
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`.toLowerCase();
+            const isSameRepoRelease =
+              pr.head?.repo?.full_name?.toLowerCase() === repoFullName &&
+              Boolean(pr.head?.ref?.startsWith('release-v'));
+            if (isSameRepoRelease) {
+              console.log(`Skipping: ${pr.head.ref} is a release branch`);
+              return;
+            }
             const { data: file } = await github.rest.repos.getContent({
               owner: context.repo.owner,
               repo: context.repo.repo,

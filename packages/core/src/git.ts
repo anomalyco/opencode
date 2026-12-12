@@ -113,7 +113,6 @@ export interface Interface {
       remote: string
       directory: AbsolutePath
       branch?: string
-      depth?: number
     }) => Effect.Effect<Repository, OperationError>
     readonly create: (input: {
       worktree: AbsolutePath
@@ -133,14 +132,14 @@ export interface Interface {
     readonly rootCommits: (repository: Repository) => Effect.Effect<readonly string[], CommandError>
   }
   readonly sync: {
-    readonly fetchRemotes: (repository: Repository, input?: { prune?: boolean }) => Effect.Effect<void, OperationError>
+    readonly fetchRemotes: (repository: Repository) => Effect.Effect<void, OperationError>
     readonly fetchBranch: (
       repository: Repository,
-      input: { remote?: string; branch: string; force?: boolean },
+      input: { remote?: string; branch: string },
     ) => Effect.Effect<void, OperationError>
     readonly checkoutRemoteBranch: (
       repository: Repository,
-      input: { remote?: string; branch: string; reset?: boolean },
+      input: { remote?: string; branch: string },
     ) => Effect.Effect<void, OperationError>
     readonly resetHard: (repository: Repository, revision: string) => Effect.Effect<void, OperationError>
   }
@@ -158,13 +157,6 @@ export interface Interface {
     readonly list: (repository: Repository) => Effect.Effect<readonly Worktree[], WorktreeError>
   }
   readonly index: {
-    /** Refresh only the requested project-relative scope, preserving all other entries. */
-    readonly refresh: (input: {
-      repository: Repository
-      scope: RelativePath
-      ignores?: Repository
-      maximumUntrackedFileBytes?: number
-    }) => Effect.Effect<{ readonly skipped: readonly RelativePath[] }, OperationError>
     readonly ignored: (input: {
       repository: Repository
       paths: readonly RelativePath[]
@@ -172,7 +164,6 @@ export interface Interface {
   }
   readonly tree: {
     readonly capture: (input: CaptureInput) => Effect.Effect<TreeID, OperationError>
-    readonly write: (repository: Repository) => Effect.Effect<TreeID, OperationError>
     readonly files: (input: {
       repository: Repository
       from: TreeID
@@ -338,12 +329,11 @@ const layer = Layer.effect(
       remote: string
       directory: AbsolutePath
       branch?: string
-      depth?: number
     }) {
       yield* operation("clone", AbsolutePath.make(path.dirname(input.directory)), [
         "clone",
         "--depth",
-        String(input.depth ?? 100),
+        "100",
         ...(input.branch ? ["--branch", input.branch] : []),
         "--",
         input.remote,
@@ -358,30 +348,32 @@ const layer = Layer.effect(
       })
     })
 
-    const fetch = Effect.fn("Git.sync.fetchRemotes")(function* (
-      repository: Repository,
-      input: { prune?: boolean } = {},
-    ) {
-      yield* operation("fetch", repository.worktree, ["fetch", "--all", ...(input.prune === false ? [] : ["--prune"])])
+    const fetch = Effect.fn("Git.sync.fetchRemotes")(function* (repository: Repository) {
+      yield* operation("fetch", repository.worktree, ["fetch", "--all", "--prune"])
     })
 
     const fetchBranch = Effect.fn("Git.sync.fetchBranch")(function* (
       repository: Repository,
-      input: { remote?: string; branch: string; force?: boolean },
+      input: { remote?: string; branch: string },
     ) {
       const remoteName = input.remote ?? "origin"
-      const spec = `refs/heads/${input.branch}:refs/remotes/${remoteName}/${input.branch}`
-      yield* operation("fetch", repository.worktree, ["fetch", remoteName, input.force === false ? spec : `+${spec}`])
+      yield* operation("fetch", repository.worktree, [
+        "fetch",
+        remoteName,
+        `+refs/heads/${input.branch}:refs/remotes/${remoteName}/${input.branch}`,
+      ])
     })
 
     const checkout = Effect.fn("Git.sync.checkoutRemoteBranch")(function* (
       repository: Repository,
-      input: { remote?: string; branch: string; reset?: boolean },
+      input: { remote?: string; branch: string },
     ) {
       const remoteName = input.remote ?? "origin"
       yield* operation("checkout", repository.worktree, [
         "checkout",
-        ...(input.reset === false ? [input.branch] : ["-B", input.branch, `${remoteName}/${input.branch}`]),
+        "-B",
+        input.branch,
+        `${remoteName}/${input.branch}`,
       ])
     })
 
@@ -611,15 +603,6 @@ const layer = Layer.effect(
       return { skipped }
     })
 
-    const refresh = Effect.fn("Git.index.refresh")(function* (input: {
-      repository: Repository
-      scope: RelativePath
-      ignores?: Repository
-      maximumUntrackedFileBytes?: number
-    }) {
-      return yield* updateIndex({ ...input, changes: yield* listChanges(input.repository, input.scope) })
-    })
-
     const ignored = Effect.fn("Git.index.ignored")(function* (input: {
       repository: Repository
       paths: readonly RelativePath[]
@@ -641,7 +624,7 @@ const layer = Layer.effect(
       return new Set(nuls(result.stdout.toString("utf8")).map((file) => RelativePath.make(file)))
     })
 
-    const writeTree = Effect.fn("Git.tree.write")(function* (repository: Repository, index?: string) {
+    const writeTree = Effect.fn("Git.tree.write")(function* (repository: Repository, index: string) {
       const tree = (yield* retryConcurrentObjectWrite(
         repositoryOperation("write_tree", repository, ["write-tree"], { index }),
       )).text.trim()
@@ -1458,14 +1441,8 @@ const layer = Layer.effect(
       history: { head, branch, defaultRemoteBranch: remoteHead, rootCommits: roots },
       sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },
       worktree: { create: worktreeCreate, remove: worktreeRemove, list: worktreeList },
-      index: { refresh, ignored },
-      tree: {
-        capture: captureTree,
-        write: (repository) => writeTree(repository),
-        files: treeFiles,
-        diff: treeDiff,
-        restore,
-      },
+      index: { ignored },
+      tree: { capture: captureTree, files: treeFiles, diff: treeDiff, restore },
       objects: { pack: packObjects },
     })
   }),

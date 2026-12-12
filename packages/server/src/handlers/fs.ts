@@ -1,3 +1,4 @@
+import { Environment } from "@opencode/core/environment/index"
 import { FileSystem } from "@opencode/core/filesystem"
 import { FileWatch } from "@opencode/core/filesystem/file-watch"
 import { Location } from "@opencode/core/location"
@@ -8,7 +9,9 @@ import { type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import path from "path"
 import { Api } from "../api"
+import { ContentHeaders } from "../content-headers"
 import { response } from "../location"
+import { ByteRange } from "../range"
 
 export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handlers) =>
   Effect.gen(function* () {
@@ -18,27 +21,29 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         Effect.gen(function* () {
           const path = yield* decodeRequestPath(ctx.request.url)
           const fs = yield* FileSystem.Service
-          const file = yield* fs
-            .read({ path })
-            .pipe(
-              Effect.mapError(
-                (error) => new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` }),
-              ),
-            )
-          return serveFile(ctx.request, file)
+          const file = yield* fs.read({ path }).pipe(
+            Effect.catchTags({
+              "FileSystem.NotFoundError": (error) =>
+                Effect.fail(new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` })),
+              "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+            }),
+          )
+          return serveFile(ctx.request, file, ContentHeaders.download({ path, mime: file.mime }))
         }),
       )
       .handle("fs.list", (ctx) =>
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs
-              .list(ctx.query)
-              .pipe(
-                Effect.mapError(
-                  (error) => new FileNotFoundError({ path: error.path, message: `Directory not found: ${error.path}` }),
-                ),
-              )
+            return yield* fs.list(ctx.query).pipe(
+              Effect.catchTags({
+                "FileSystem.NotFoundError": (error) =>
+                  Effect.fail(
+                    new FileNotFoundError({ path: error.path, message: `Directory not found: ${error.path}` }),
+                  ),
+                "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+              }),
+            )
           }),
         ),
       )
@@ -46,7 +51,7 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs.find(ctx.query)
+            return yield* fs.find(ctx.query).pipe(Effect.mapError(serviceUnavailable))
           }),
         ),
       )
@@ -54,22 +59,30 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
         response(
           Effect.gen(function* () {
             const fs = yield* FileSystem.Service
-            return yield* fs.write({ path: ctx.query.path, data: ctx.payload })
+            return yield* fs
+              .write({ path: ctx.query.path, data: ctx.payload })
+              .pipe(Effect.mapError(serviceUnavailable))
           }),
         ),
       )
       .handle("fs.watch", (ctx) =>
         Effect.gen(function* () {
+          const environment = yield* Environment.Service
+          if (!environment.local)
+            return yield* new ServiceUnavailableError({
+              service: "filewatcher",
+              message: "File watching is not available for this location",
+            })
           const fs = yield* FileSystem.Service
           const location = yield* Location.Service
           // Same confinement as read: the file must exist inside the location.
-          yield* fs
-            .read({ path: RelativePath.make(ctx.payload.path) })
-            .pipe(
-              Effect.mapError(
-                (error) => new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` }),
-              ),
-            )
+          yield* fs.read({ path: RelativePath.make(ctx.payload.path) }).pipe(
+            Effect.catchTags({
+              "FileSystem.NotFoundError": (error) =>
+                Effect.fail(new FileNotFoundError({ path: error.path, message: `File not found: ${error.path}` })),
+              "FileSystem.UnavailableError": (error) => Effect.fail(serviceUnavailable(error)),
+            }),
+          )
           yield* fileWatch
             .watch({
               location: { directory: location.directory, workspaceID: location.workspaceID },
@@ -84,6 +97,8 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
       )
       .handle("fs.unwatch", (ctx) =>
         Effect.gen(function* () {
+          const environment = yield* Environment.Service
+          if (!environment.local) return
           const location = yield* Location.Service
           yield* fileWatch.unwatch({
             location: { directory: location.directory, workspaceID: location.workspaceID },
@@ -94,6 +109,9 @@ export const FileSystemHandler = HttpApiBuilder.group(Api, "server.fs", (handler
   }),
 )
 
+const serviceUnavailable = (error: FileSystem.UnavailableError) =>
+  new ServiceUnavailableError({ message: error.message, service: "filesystem" })
+
 function decodeRequestPath(url: string) {
   const raw = new URL(url, "http://localhost").pathname.slice(13)
   return Effect.try({
@@ -102,7 +120,11 @@ function decodeRequestPath(url: string) {
   })
 }
 
-function serveFile(request: HttpServerRequest.HttpServerRequest, file: FileSystem.File) {
+function serveFile(
+  request: HttpServerRequest.HttpServerRequest,
+  file: FileSystem.File,
+  content: ReturnType<typeof ContentHeaders.download>,
+) {
   const etag = `W/"${file.size.toString(16)}-${Option.match(file.mtime, {
     onNone: () => "0",
     onSome: (mtime) => mtime.getTime().toString(16),
@@ -114,12 +136,13 @@ function serveFile(request: HttpServerRequest.HttpServerRequest, file: FileSyste
     etag,
     ...(lastModified === undefined ? {} : { "last-modified": lastModified }),
   }
-  if (isNotModified(request, etag, lastModified)) return HttpServerResponse.empty({ status: 304, headers: validators })
+  if (isNotModified(request, etag, lastModified))
+    return HttpServerResponse.empty({ status: 304, headers: { ...validators, ...content } })
 
   const rangeHeader = request.method === "GET" ? request.headers["range"] : undefined
   const range =
     rangeHeader !== undefined && matchesIfRange(request.headers["if-range"], etag, lastModified)
-      ? parseRange(rangeHeader, file.size)
+      ? ByteRange.parse(rangeHeader, file.size)
       : undefined
   if (range === "unsatisfiable")
     return HttpServerResponse.empty({
@@ -134,8 +157,8 @@ function serveFile(request: HttpServerRequest.HttpServerRequest, file: FileSyste
     contentLength: length,
     headers: {
       ...validators,
+      ...content,
       "accept-ranges": "bytes",
-      "content-type": file.mime,
       ...(range === undefined ? {} : { "content-range": `bytes ${range.start}-${range.end}/${file.size}` }),
     },
   })
@@ -161,18 +184,4 @@ function matchesIfRange(ifRange: string | undefined, etag: string, lastModified:
 
 function stripWeak(etag: string) {
   return etag.trim().replace(/^w\//i, "")
-}
-
-function parseRange(header: string, size: number) {
-  const match = /^bytes=\s*(\d*)\s*-\s*(\d*)\s*$/i.exec(header.trim())
-  if (match === null || (match[1] === "" && match[2] === "")) return undefined
-  if (match[1] === "") {
-    const suffix = Number(match[2])
-    if (suffix === 0 || size === 0) return "unsatisfiable"
-    return { start: Math.max(size - suffix, 0), end: size - 1 }
-  }
-  const start = Number(match[1])
-  const end = match[2] === "" ? size - 1 : Number(match[2])
-  if (start > end || start >= size) return "unsatisfiable"
-  return { start, end: Math.min(end, size - 1) }
 }

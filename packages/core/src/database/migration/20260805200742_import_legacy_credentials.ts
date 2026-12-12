@@ -31,7 +31,7 @@ const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unkno
 const decodeValue = Schema.decodeUnknownOption(LegacyValue)
 const wellKnownSourcesKey = "wellknown:sources"
 
-const migration: DatabaseMigration.Migration = {
+const migration: DatabaseMigration.Imperative = {
   id: "20260805200742_import_legacy_credentials",
   up(tx) {
     return Effect.gen(function* () {
@@ -43,13 +43,13 @@ const migration: DatabaseMigration.Migration = {
 
 export default migration
 
-export function importLegacyCredentials(tx: Parameters<DatabaseMigration.Migration["up"]>[0], filepath: string) {
+export function importLegacyCredentials(tx: Parameters<DatabaseMigration.Imperative["up"]>[0], filepath: string) {
   return Effect.gen(function* () {
     const content = yield* Effect.promise(() => readFile(filepath, "utf8").catch(() => undefined))
     if (content === undefined) return
     const input = Option.getOrUndefined(decodeJson(content))
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
-      return yield* Effect.fail(new Error("Legacy credential file must contain an object"))
+      return yield* Effect.logWarning("Skipped legacy credential file that is not a JSON object", { path: filepath })
     }
 
     const origins: string[] = []

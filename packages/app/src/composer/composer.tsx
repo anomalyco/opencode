@@ -1,5 +1,7 @@
-import { Show, createEffect, createMemo, createSignal } from "solid-js"
+import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
+import { makeEventListener } from "@solid-primitives/event-listener"
 import { createMediaQuery } from "@solid-primitives/media"
+import { Badge } from "@opencode/ui/badge"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
@@ -11,8 +13,16 @@ import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/selec
 import { DialogSelectModelUnpaid } from "@/providers/models/unpaid"
 import { formatKeybind, useCommand } from "@/shell/commands/command"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useUsageFormat } from "@/usage/format"
+import type { ModelBadge } from "@/usage/limits"
 import type { ComposerModel } from "./model"
 import type { ComposerModelLabel } from "./model-label"
+import {
+  createModelChipState,
+  selectModelChipPending,
+  transitionModelChip,
+  type ModelChipEvent,
+} from "./model-chip-machine"
 
 export function Composer(props: {
   class?: string
@@ -30,7 +40,8 @@ export function Composer(props: {
 
     if (preview) return preview.model
     const selection = props.model.model.selection
-    const model = selection.current()
+    // The speed shows beside the name, so the name is the model's own.
+    const model = selection.standard?.() ?? selection.current()
 
     if (model) return model.name
     const key = selection.key()
@@ -60,6 +71,8 @@ export function Composer(props: {
         attachKeybind={command.keybindParts("file.attach")}
         attachShortcut={command.keybind("file.attach")}
         alternateKeybind={[formatKeybind("mod", language.t), "↵"]}
+        queueFirstKeybind={[formatKeybind("alt", language.t), "↵"]}
+        queueFirstLabel={language.t("session.queue.first")}
         exitShellKeybind={[formatKeybind("esc", language.t)]}
         suggestionBoundary={props.suggestionBoundary}
         modelControl={
@@ -67,6 +80,7 @@ export function Composer(props: {
             loading={props.model.model.loading}
             preview={!!props.model.model.preview}
             paid={props.model.model.paid}
+            badge={(props.model.model.preview ?? props.model.model).badge}
             title={language.t("command.model.choose")}
             keybind={command.keybindParts("model.choose")}
             model={props.model.model.selection}
@@ -84,6 +98,7 @@ function ComposerModelControl(props: {
   loading: boolean
   preview: boolean
   paid: boolean
+  badge?: ModelBadge
   title: string
   keybind: string[]
   model: ComposerModel["model"]["selection"]
@@ -95,6 +110,21 @@ function ComposerModelControl(props: {
   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
   const mobile = createMediaQuery("(max-width: 767px)")
   const dialog = useDialog()
+  const language = useLanguage()
+  const format = useUsageFormat()
+
+  const badge = () => {
+    const value = props.badge
+
+    if (!value) return
+
+    if (value.kind === "free") return { label: language.t("model.tag.free"), danger: false }
+
+    return {
+      label: language.t("usage.budget.left", { amount: format.money(value.left, "auto") }),
+      danger: value.danger,
+    }
+  }
 
   const open = (detail: number) => {
     if (!props.paid) return props.onUnpaidClick()
@@ -103,16 +133,50 @@ function ComposerModelControl(props: {
     void dialog.show(() => <DialogSelectModel model={props.model} />, detail === 0 ? undefined : props.onClose)
   }
 
-  // A previewed chip is visible before the catalog loads, so a click on it opens the dialog once loading finishes.
-  const [deferred, setDeferred] = createSignal<number>()
+  // A previewed chip is visible before the catalog loads, so a click on it opens the dialog once loading finishes,
+  // unless the user moved on first.
+  const [chip, setChip] = createSignal(createModelChipState())
+  const pending = createMemo(() => selectModelChipPending(chip()))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let trigger: HTMLButtonElement | undefined
+
+  const dispatch = (event: ModelChipEvent) => {
+    const next = transitionModelChip(chip(), event)
+    setChip(next.state)
+    next.effects.forEach((effect) => {
+      if (effect.type === "open") return open(effect.detail)
+      clearTimeout(timer)
+
+      if (effect.type === "timer.start")
+        timer = setTimeout(() => dispatch({ type: "timed-out", attempt: effect.attempt }), effect.delayMs)
+    })
+  }
 
   createEffect(() => {
-    const detail = deferred()
-
-    if (props.loading || detail === undefined) return
-    setDeferred(undefined)
-    open(detail)
+    if (!props.loading) untrack(() => dispatch({ type: "loaded", mobile: mobile(), dialogOpen: !!dialog.active }))
   })
+
+  createEffect(() => {
+    if (mobile() || dialog.active) untrack(() => dispatch({ type: "cancelled" }))
+  })
+
+  // Any other press, key or window switch means the user moved on, so the late catalog must not pop the dialog.
+  createEffect(() => {
+    if (!pending()) return
+    const cancel = () => dispatch({ type: "cancelled" })
+    makeEventListener(
+      document,
+      "pointerdown",
+      (event) => {
+        if (!(event.target instanceof Node && trigger?.contains(event.target))) cancel()
+      },
+      { capture: true },
+    )
+    makeEventListener(document, "keydown", cancel, { capture: true })
+    makeEventListener(window, "blur", cancel)
+  })
+
+  onCleanup(() => dispatch({ type: "disposed" }))
 
   const content = () => (
     <>
@@ -128,6 +192,13 @@ function ComposerModelControl(props: {
         </Show>
         <bdi class="min-w-0 truncate">{props.label.model}</bdi>
       </span>
+      <Show when={badge()}>
+        {(item) => (
+          <Badge class="shrink-0" variant={item().danger ? "danger" : "neutral"}>
+            {item().label}
+          </Badge>
+        )}
+      </Show>
       <span class="-ml-0.5 -mr-1 flex shrink-0">
         <Icon name="chevron-down" />
       </span>
@@ -151,6 +222,7 @@ function ComposerModelControl(props: {
           when={mobile() && !props.loading}
           fallback={
             <Button
+              ref={trigger}
               data-action="composer-model"
               data-control-type="dialog"
               variant="ghost-muted"
@@ -158,13 +230,17 @@ function ComposerModelControl(props: {
               class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
               classList={{ "animate-in fade-in": shouldAnimate() }}
               style={{ height: "28px" }}
+              aria-busy={pending() || undefined}
               onMouseDown={(event: MouseEvent) => event.preventDefault()}
-              onClick={(event: MouseEvent) => {
-                if (!props.loading) return open(event.detail)
-
-                // On mobile this inert chip stands in for the drawer trigger, so a click there is dropped.
-                if (!mobile()) setDeferred(event.detail)
-              }}
+              onClick={(event: MouseEvent) =>
+                dispatch({
+                  type: "clicked",
+                  detail: event.detail,
+                  loading: props.loading,
+                  mobile: mobile(),
+                  dialogOpen: !!dialog.active,
+                })
+              }
             >
               {content()}
             </Button>
