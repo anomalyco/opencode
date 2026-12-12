@@ -328,6 +328,7 @@ pub(super) fn stage_name(s: FrameStage) -> &'static str {
         FrameStage::SystemFontFallback => 16,
         FrameStage::Input => 17,
         FrameStage::Motion => 18,
+        FrameStage::A11y => 19,
         _ => STAGE_NAMES.len() - 1,
     };
     STAGE_NAMES[idx]
