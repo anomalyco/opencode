@@ -29,6 +29,33 @@ const MAX_REST_BEFORE_AGE: std::time::Duration = std::time::Duration::from_secs(
 #[cfg(not(target_arch = "wasm32"))]
 static HAS_ACTIVE_LEASE: AtomicBool = AtomicBool::new(false);
 
+/// Trigger source of a bracketed [`MaintenanceReclaim`] measurement so one-shot post-boot OS
+/// `SegmentHeap` compaction, standalone Windows heap compaction, and 5-minute
+/// `SweepMode::Maintenance` sweeps are never conflated in exported `rune.perf.v1` traces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceReclaimKind {
+    /// One-shot 15 s post-boot Windows `SegmentHeap` compaction (`win_optimize::poll_post_boot`).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    WinPostBootCompact,
+    /// Standalone Windows `SegmentHeap` compaction outside a 5-minute maintenance sweep.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    WinHeapCompact,
+    /// 5-minute `SweepMode::Maintenance` pass (including any Windows compaction spawned inside it).
+    MaintenanceSweep,
+}
+
+impl MaintenanceReclaimKind {
+    /// Stable `rune.perf.v1` wire tag serialized as `"kind"` inside `lastMaintenanceReclaim`.
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WinPostBootCompact => "win_post_boot_compact",
+            Self::WinHeapCompact => "win_heap_compact",
+            Self::MaintenanceSweep => "maintenance_sweep",
+        }
+    }
+}
+
 /// Signed before/after OS and live-heap memory deltas across the most recent bracketed 5-minute
 /// `SweepMode::Maintenance` pass (or off-UI Windows `SegmentHeap` compaction).
 ///
@@ -38,6 +65,8 @@ static HAS_ACTIVE_LEASE: AtomicBool = AtomicBool::new(false);
 pub struct MaintenanceReclaim {
     /// Monotonic acquisition timestamp (`MemorySample::at`) of the post-reclaim OS sample.
     pub at: Instant,
+    /// Trigger source distinguishing post-boot compaction, standalone heap compaction, and 5m sweeps.
+    pub kind: MaintenanceReclaimKind,
     /// Signed resident memory drop (`before_rss - after_rss`).
     pub delta_bytes: i64,
     /// Signed platform-primary memory drop (`footprint` on macOS, `Private WS` on Windows,
@@ -51,6 +80,7 @@ pub struct MaintenanceReclaim {
     pub count: u32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MaintenanceReclaim {
     /// Signed milliseconds elapsed between `origin` and `self.at` (matching
     /// `ProcessMetrics::from_history_with_origin` for `Export Logs` snapshots).
@@ -202,22 +232,26 @@ enum MaintenanceReclaimState {
     #[default]
     Idle,
     /// `SweepMode::Maintenance` is running on the UI thread with pre-sweep `before`.
-    InSweep { before: rune_perf_monitor::MemorySample },
-    /// Off-UI Windows `SegmentHeap` compaction worker is running (`from_sweep` preserves UI-sweep
-    /// fallback if `compact_windows_heap_bg` returns `SpawnBusy`).
+    InSweep { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
+    /// Off-UI Windows `SegmentHeap` compaction spawned inside `SweepMode::Maintenance` (reverts
+    /// to `InSweep` if `compact_windows_heap_bg` returns `SpawnBusy`).
     #[cfg(target_os = "windows")]
-    AwaitingCompact { before: rune_perf_monitor::MemorySample, from_sweep: bool },
+    AwaitingSweepCompact { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
+    /// Standalone off-UI Windows `SegmentHeap` compaction outside a 5-minute maintenance sweep
+    /// (post-boot or active-sweep compaction; reverts to `Idle` on `SpawnBusy`).
+    #[cfg(target_os = "windows")]
+    AwaitingStandaloneCompact { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
     /// Waiting for an asynchronous `ProcessSampler` read strictly after `ready_at`.
-    AwaitingSample { before: rune_perf_monitor::MemorySample, ready_at: Instant },
+    AwaitingSample { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind, ready_at: Instant },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 enum MaintenanceReclaimEvent {
-    SweepBegin { before: rune_perf_monitor::MemorySample },
+    SweepBegin { before: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
     SweepEnd { finished_at: Instant },
     #[cfg(target_os = "windows")]
-    CompactStarted { fallback_before: Option<rune_perf_monitor::MemorySample> },
+    CompactStarted { fallback_before: Option<rune_perf_monitor::MemorySample>, kind: MaintenanceReclaimKind },
     #[cfg(target_os = "windows")]
     CompactCancelled,
     #[cfg(target_os = "windows")]
@@ -231,7 +265,7 @@ enum MaintenanceReclaimEvent {
 enum MaintenanceReclaimEffect {
     None,
     RequestSample,
-    Record { before: rune_perf_monitor::MemorySample, after: rune_perf_monitor::MemorySample },
+    Record { before: rune_perf_monitor::MemorySample, after: rune_perf_monitor::MemorySample, kind: MaintenanceReclaimKind },
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -248,46 +282,57 @@ fn step_maintenance_reclaim(
             Eff::None
         }
         #[cfg(target_os = "windows")]
-        (St::AwaitingCompact { .. }, Ev::SweepBegin { .. }) => Eff::None,
-        (_, Ev::SweepBegin { before }) => {
-            *state = St::InSweep { before };
+        (
+            St::AwaitingSweepCompact { .. } | St::AwaitingStandaloneCompact { .. },
+            Ev::SweepBegin { .. } | Ev::CompactStarted { .. },
+        ) => Eff::None,
+        (_, Ev::SweepBegin { before, kind }) => {
+            *state = St::InSweep { before, kind };
             Eff::None
         }
         #[cfg(target_os = "windows")]
-        (St::InSweep { before }, Ev::CompactStarted { .. }) => {
-            *state = St::AwaitingCompact { before, from_sweep: true };
+        (St::InSweep { before, kind }, Ev::CompactStarted { .. }) => {
+            *state = St::AwaitingSweepCompact { before, kind };
             Eff::None
         }
         #[cfg(target_os = "windows")]
-        (St::AwaitingCompact { .. }, Ev::CompactStarted { .. }) => Eff::None,
-        #[cfg(target_os = "windows")]
-        (St::Idle | St::AwaitingSample { .. }, Ev::CompactStarted { fallback_before }) => {
+        (St::Idle | St::AwaitingSample { .. }, Ev::CompactStarted { fallback_before, kind }) => {
             *state = fallback_before
-                .map_or(St::Idle, |before| St::AwaitingCompact { before, from_sweep: false });
+                .map_or(St::Idle, |before| St::AwaitingStandaloneCompact { before, kind });
             Eff::None
         }
         #[cfg(target_os = "windows")]
-        (St::AwaitingCompact { before, from_sweep }, Ev::CompactCancelled) => {
-            *state = if from_sweep { St::InSweep { before } } else { St::Idle };
+        (St::AwaitingSweepCompact { before, kind }, Ev::CompactCancelled) => {
+            *state = St::InSweep { before, kind };
+            Eff::None
+        }
+        #[cfg(target_os = "windows")]
+        (St::AwaitingStandaloneCompact { .. }, Ev::CompactCancelled) => {
+            *state = St::Idle;
             Eff::None
         }
         #[cfg(target_os = "windows")]
         (_, Ev::CompactCancelled) => Eff::None,
-        (St::InSweep { before }, Ev::SweepEnd { finished_at }) => {
-            *state = St::AwaitingSample { before, ready_at: finished_at };
+        (St::InSweep { before, kind }, Ev::SweepEnd { finished_at }) => {
+            *state = St::AwaitingSample { before, kind, ready_at: finished_at };
             Eff::RequestSample
         }
         (_, Ev::SweepEnd { .. }) => Eff::None,
         #[cfg(target_os = "windows")]
-        (St::AwaitingCompact { before, .. }, Ev::CompactFinished { finished_at }) => {
-            *state = St::AwaitingSample { before, ready_at: finished_at };
+        (
+            St::AwaitingSweepCompact { before, kind } | St::AwaitingStandaloneCompact { before, kind },
+            Ev::CompactFinished { finished_at },
+        ) => {
+            *state = St::AwaitingSample { before, kind, ready_at: finished_at };
             Eff::RequestSample
         }
         #[cfg(target_os = "windows")]
         (_, Ev::CompactFinished { .. }) => Eff::None,
-        (St::AwaitingSample { before, ready_at }, Ev::Sample { after }) if after.at > ready_at => {
+        (St::AwaitingSample { before, kind, ready_at }, Ev::Sample { after })
+            if after.at > ready_at =>
+        {
             *state = St::Idle;
-            Eff::Record { before, after }
+            Eff::Record { before, after, kind }
         }
         (_, Ev::Sample { .. }) => Eff::None,
     }
@@ -303,6 +348,7 @@ fn signed_u64_drop(before: Option<u64>, after: Option<u64>) -> Option<i64> {
 fn build_maintenance_reclaim(
     before: rune_perf_monitor::MemorySample,
     after: rune_perf_monitor::MemorySample,
+    kind: MaintenanceReclaimKind,
     prev_count: u32,
 ) -> Option<MaintenanceReclaim> {
     let primary_of = |u: &procwatch::Usage| -> Option<u64> {
@@ -325,6 +371,7 @@ fn build_maintenance_reclaim(
         .and_then(|(b, a)| i64::try_from(i128::from(b) - i128::from(a)).ok());
     Some(MaintenanceReclaim {
         at: after.at,
+        kind,
         delta_bytes,
         primary_delta_bytes,
         commit_delta_bytes,
@@ -481,12 +528,12 @@ pub(super) fn ingest_outside_lock() {
         ) {
             st.feed.record_rest_reclaim(rest_at, before_rss, after_rss);
         }
-        if let MaintenanceReclaimEffect::Record { before, after } = step_maintenance_reclaim(
+        if let MaintenanceReclaimEffect::Record { before, after, kind } = step_maintenance_reclaim(
             &mut st.maintenance_reclaim,
             MaintenanceReclaimEvent::Sample { after: pending },
         ) {
             let prev_count = st.last_maintenance_reclaim.map_or(0, |r| r.count);
-            if let Some(rec) = build_maintenance_reclaim(before, after, prev_count) {
+            if let Some(rec) = build_maintenance_reclaim(before, after, kind, prev_count) {
                 st.last_maintenance_reclaim = Some(rec);
             }
         }
@@ -509,7 +556,7 @@ fn request_active_sample_if_leased(st: &SharedFeed) -> Option<rune_perf_monitor:
 
 /// Captures the pre-sweep OS sample when a 5-minute `SweepMode::Maintenance` pass begins while at
 /// least one window holds an active `SamplingLease`.
-pub(crate) fn note_maintenance_begin(now: Instant) {
+pub(crate) fn note_maintenance_begin(now: Instant, kind: MaintenanceReclaimKind) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
@@ -522,13 +569,13 @@ pub(crate) fn note_maintenance_begin(now: Instant) {
         {
             let _ = step_maintenance_reclaim(
                 &mut st.maintenance_reclaim,
-                MaintenanceReclaimEvent::SweepBegin { before },
+                MaintenanceReclaimEvent::SweepBegin { before, kind },
             );
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = now;
+        let _ = (now, kind);
     }
 }
 
@@ -563,7 +610,7 @@ pub(crate) fn note_maintenance_end(finished_at: Instant) {
 
 /// Notes that an off-UI Windows `SegmentHeap` compaction worker is starting.
 #[cfg(target_os = "windows")]
-pub(crate) fn note_compact_started(now: Instant) {
+pub(crate) fn note_compact_started(now: Instant, kind: MaintenanceReclaimKind) {
     if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
         return;
     }
@@ -573,12 +620,12 @@ pub(crate) fn note_compact_started(now: Instant) {
         let fallback_before = st.fresh_before_sample(now);
         let _ = step_maintenance_reclaim(
             &mut st.maintenance_reclaim,
-            MaintenanceReclaimEvent::CompactStarted { fallback_before },
+            MaintenanceReclaimEvent::CompactStarted { fallback_before, kind },
         );
     }
 }
 
-/// Reverts `AwaitingCompact` when `compact_windows_heap_bg` was busy and did not spawn.
+/// Reverts awaiting-compaction state when `compact_windows_heap_bg` was busy and did not spawn.
 #[cfg(target_os = "windows")]
 pub(crate) fn note_compact_cancelled() {
     if !HAS_ACTIVE_LEASE.load(Ordering::Acquire) {
@@ -677,7 +724,7 @@ pub(super) fn splice_maintenance_reclaim(
         return;
     };
     let at = val_start + rel_next;
-    let mut extra = Vec::with_capacity(192);
+    let mut extra = Vec::with_capacity(224);
     extra.extend_from_slice(b",\n    \"lastMaintenanceReclaim\": ");
     match export {
         None => extra.extend_from_slice(b"null"),
@@ -685,8 +732,13 @@ pub(super) fn splice_maintenance_reclaim(
             let r = exp.reclaim;
             if extra.write_all(b"{ \"atMs\": ").is_err()
                 || write_signed_us_as_ms(&mut extra, exp.at_us_signed).is_err()
-                || write!(extra, ", \"deltaBytes\": {}, \"primaryDeltaBytes\": ", r.delta_bytes)
-                    .is_err()
+                || write!(
+                    extra,
+                    ", \"kind\": \"{}\", \"deltaBytes\": {}, \"primaryDeltaBytes\": ",
+                    r.kind.as_str(),
+                    r.delta_bytes
+                )
+                .is_err()
                 || write_opt_i64_json(&mut extra, r.primary_delta_bytes).is_err()
                 || extra.write_all(b", \"commitDeltaBytes\": ").is_err()
                 || write_opt_i64_json(&mut extra, r.commit_delta_bytes).is_err()

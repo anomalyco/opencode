@@ -423,7 +423,10 @@ fn run_quiet_cleanups(s: &mut App) {
 /// single atomic load when no Perf Panel holds an active sampling lease).
 pub(super) fn begin_maintenance_reclaim(mode: SweepMode) {
     if mode == SweepMode::Maintenance {
-        crate::shell::perf::process::note_maintenance_begin(rune::time::now());
+        crate::shell::perf::process::note_maintenance_begin(
+            rune::time::now(),
+            crate::shell::perf::process::MaintenanceReclaimKind::MaintenanceSweep,
+        );
     }
 }
 

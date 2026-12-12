@@ -399,6 +399,7 @@ fn build_memory_json(
         let at_ms = finite(r.at_ms_since(launch_origin()))?;
         Some(json!({
             "atMs": at_ms,
+            "kind": r.kind.as_str(),
             "deltaBytes": r.delta_bytes,
             "primaryDeltaBytes": r.primary_delta_bytes,
             "commitDeltaBytes": r.commit_delta_bytes,

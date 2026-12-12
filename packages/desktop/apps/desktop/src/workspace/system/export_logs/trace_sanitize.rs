@@ -387,6 +387,7 @@ fn sanitize_memory(v: &Value) -> Option<Value> {
             dst.insert("lastMaintenanceReclaim".into(), Value::Null);
         } else if let Some(obj) = lm.as_object() {
             let mut m = Map::new();
+            pick_strs(obj, &["kind"], 32, &mut m);
             pick_opt_nums(
                 obj,
                 &[
