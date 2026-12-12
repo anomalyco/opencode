@@ -1233,7 +1233,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
         .unwrap();
     let job = c1
         .image()
-        .start(ImageRequest::new(model.clone(), "A lighthouse"))
+        .start(ImageRequest::new(model.clone(), "A light\0house"))
         .await
         .unwrap();
     assert_eq!(job.id, "job_1");

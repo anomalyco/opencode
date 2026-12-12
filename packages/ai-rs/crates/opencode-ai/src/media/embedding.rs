@@ -14,6 +14,7 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
@@ -293,6 +294,12 @@ async fn execute_single(
         resolved.native = effective;
     }
     resolved.http = merged_http.clone();
+    sanitize::options(&mut resolved.native, &mut resolved.http);
+    for input in &mut resolved.values {
+        if let EmbeddingValue::Text(text) = input {
+            sanitize::text(text);
+        }
+    }
 
     let body = protocol.encode_request(&resolved)?;
     let bytes = serde_json::to_vec(&body).map_err(|err| {
@@ -445,7 +452,7 @@ mod tests {
     }
 
     struct RecordingJsonTransport {
-        seen_auth: Arc<std::sync::Mutex<Option<String>>>,
+        seen: Arc<std::sync::Mutex<Option<HttpRequest>>>,
         body: &'static str,
     }
 
@@ -454,7 +461,7 @@ mod tests {
             &self,
             req: HttpRequest,
         ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
-            *self.seen_auth.lock().unwrap() = req.headers.get("authorization").cloned();
+            *self.seen.lock().unwrap() = Some(req);
             let body = Bytes::from_static(self.body.as_bytes());
             Box::pin(async move {
                 Ok(HttpResponse {
@@ -467,8 +474,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolves_async_auth_for_embeddings() {
-        let seen_auth = Arc::new(std::sync::Mutex::new(None));
+    async fn resolves_async_auth_and_strips_nuls_from_embedding_input() {
+        let seen = Arc::new(std::sync::Mutex::new(None));
         let provider = Provider::builder("async-embed")
             .base_url("https://example.test/v1")
             .auth(crate::provider::AuthSource::async_resolver(Arc::new(
@@ -479,7 +486,7 @@ mod tests {
             .unwrap();
         let client = Client::builder()
             .transport(Arc::new(RecordingJsonTransport {
-                seen_auth: seen_auth.clone(),
+                seen: seen.clone(),
                 body: r#"{"data":[{"index":0,"embedding":[0.25,0.75]}]}"#,
             }))
             .build()
@@ -487,14 +494,14 @@ mod tests {
         let res = client
             .embed(EmbeddingRequest::new(
                 provider.try_embedding("embed-1").unwrap(),
-                ["hello"],
+                ["hel\0lo"],
             ))
             .await
             .unwrap();
         assert_eq!(res.embeddings, vec![vec![0.25, 0.75]]);
-        assert_eq!(
-            seen_auth.lock().unwrap().as_deref(),
-            Some("Bearer adc-token-123")
-        );
+        let request = seen.lock().unwrap().take().unwrap();
+        assert_eq!(request.headers["authorization"], "Bearer adc-token-123");
+        let body: serde_json::Value = serde_json::from_slice(&request.body.unwrap()).unwrap();
+        assert_eq!(body["input"], serde_json::json!(["hello"]));
     }
 }

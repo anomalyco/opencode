@@ -19,8 +19,7 @@ use crate::protocols::openai_responses::{
     to_ws_response_create,
 };
 use crate::protocols::shared::{
-    encode_language_body, fold_tool_updates, join_url, mint_item_id, prompt_cache_key,
-    strip_effort_updates,
+    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
 };
 use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
 use crate::schema::media::MediaAsset;
@@ -165,7 +164,7 @@ async fn execute_endpoint_compaction(
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
 
-    let merged_http = request.model.http().merge(&request.http);
+    let merged_http = &request.http;
     let http_overlay = merged_http.body_object()?.cloned();
     if let Some(overlay) = http_overlay.clone() {
         deep_merge_json(&mut candidate, overlay);
@@ -198,7 +197,7 @@ async fn execute_endpoint_compaction(
     );
     let url = join_url(base_url, &compact_path, &query)?;
 
-    let bytes = encode_language_body(&mut final_body).map_err(|err| {
+    let bytes = serde_json::to_vec(&final_body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize compaction body: {err}"))
     })?;
 
@@ -552,7 +551,7 @@ async fn execute_trigger_compaction(
     middlewares: &[Arc<dyn HttpMiddleware>],
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
 ) -> Result<CompactionCheckpointResponse> {
-    let merged_http = request.model.http().merge(&request.http);
+    let merged_http = &request.http;
     if let Some(overlay) = merged_http.body_object()? {
         if overlay.contains_key("input")
             || overlay.contains_key("previous_response_id")
@@ -620,7 +619,7 @@ async fn execute_trigger_compaction(
     for (k, v) in &merged_http.headers {
         http_req.set_header(k.clone(), v.clone());
     }
-    let bytes = encode_language_body(&mut body).map_err(|err| {
+    let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!(
             "Failed to serialize trigger compaction body: {err}"
         ))

@@ -14,6 +14,7 @@ use crate::error::{AiError, Result};
 use crate::media::job::ProgressEvent;
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http};
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
@@ -497,6 +498,13 @@ impl<'a> SpeechClient<'a> {
         }
         let merged_http = resolved.model.http().merge(&resolved.http);
         resolved.http = merged_http.clone();
+        sanitize::options(&mut resolved.native, &mut resolved.http);
+        sanitize::text(&mut resolved.text);
+        sanitize::optional(&mut resolved.language);
+        sanitize::optional(&mut resolved.instructions);
+        if let Some(SpeechVoice::Name(s) | SpeechVoice::Id { id: s }) = &mut resolved.voice {
+            sanitize::text(s);
+        }
 
         let body = protocol.encode_request(&resolved, mode)?;
         let meta = SentBodyMeta::from_body(&body);

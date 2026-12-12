@@ -17,6 +17,7 @@ use crate::media::job::{
 };
 use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
@@ -1064,6 +1065,9 @@ fn prepare_request(
         request.native = merged;
     }
     request.http = request.model.http().merge(&request.http);
+    sanitize::options(&mut request.native, &mut request.http);
+    sanitize::optional(&mut request.language);
+    sanitize::optional(&mut request.prompt);
     Ok(request)
 }
 

@@ -14,6 +14,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::read_executed_body;
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
 use crate::secret::Secret;
@@ -428,6 +429,15 @@ pub(crate) async fn execute_extraction(
         resolved.native = effective;
     }
     resolved.http = merged_http.clone();
+    sanitize::options(&mut resolved.native, &mut resolved.http);
+    sanitize::text(&mut resolved.input);
+    sanitize::optional(&mut resolved.reference_date);
+    sanitize::keys(&mut resolved.fields);
+    for field in resolved.fields.values_mut() {
+        sanitize::text(&mut field.field_type);
+        sanitize::optional(&mut field.instructions);
+        sanitize::object(&mut field.extra);
+    }
 
     let body = protocol.encode_request(&resolved)?;
     let bytes = serde_json::to_vec(&body).map_err(|err| {

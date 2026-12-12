@@ -23,6 +23,7 @@ use crate::media::protocol::{
     not_queued_error, resolve_exchange, submit_media_body,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
@@ -539,6 +540,8 @@ impl<'a> VideoClient<'a> {
         }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
+        sanitize::text(&mut request.prompt);
+        sanitize::options(&mut request.native, &mut request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,
             protocol.base_url_for(&request.model),

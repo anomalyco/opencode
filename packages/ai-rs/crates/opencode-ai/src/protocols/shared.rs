@@ -842,31 +842,6 @@ pub fn media_reference(
     }
 }
 
-/// Strip NULs before encoding so HTTP and WebSocket requests use the same cleaned history.
-pub(crate) fn encode_language_body(body: &mut Map<String, Value>) -> serde_json::Result<Vec<u8>> {
-    strip_nuls(body);
-    serde_json::to_vec(body)
-}
-
-fn strip_nuls(object: &mut Map<String, Value>) {
-    fn clean(value: &mut Value) {
-        match value {
-            Value::String(text) if text.contains('\0') => text.retain(|c| c != '\0'),
-            Value::Array(items) => items.iter_mut().for_each(clean),
-            Value::Object(map) => strip_nuls(map),
-            _ => {}
-        }
-    }
-
-    if object.keys().any(|key| key.contains('\0')) {
-        for (mut key, value) in std::mem::take(object) {
-            key.retain(|c| c != '\0');
-            object.insert(key, value);
-        }
-    }
-    object.values_mut().for_each(clean);
-}
-
 /// Merge two JSON objects with `overlay` winning on conflicts (mirrors TS `mergeJsonRecords`).
 #[cfg(any(feature = "decision", feature = "embedding", feature = "experimental"))]
 pub fn merge_json_records(

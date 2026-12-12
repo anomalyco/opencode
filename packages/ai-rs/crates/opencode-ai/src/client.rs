@@ -20,7 +20,7 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
     tools_update,
 };
-use crate::protocols::shared::{encode_language_body, join_url, project_tool_schemas};
+use crate::protocols::shared::{join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     TextResponse,
@@ -249,14 +249,15 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                custom(request.clone())
+                let mut resolved = request.clone();
+                crate::sanitize::language(&mut resolved);
+                custom(resolved)
             }
             ApiImpl::Language(protocol) => {
                 let (resolved, mut compiled) =
                     compile_language_request(request, protocol.as_ref(), AuthResolution::Deferred)?;
-                let merged_http = resolved.model.http().merge(&resolved.http);
-                apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
-                let timeouts = merged_http.timeout.unwrap_or_default();
+                apply_request_auth(&resolved, &resolved.http, &mut compiled.http_request).await?;
+                let timeouts = resolved.http.timeout.unwrap_or_default();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -1289,6 +1290,8 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
         deep_merge_json(&mut effective_native, resolved.native);
     }
     resolved.native = effective_native;
+    resolved.http = resolved.model.http().merge(&resolved.http);
+    crate::sanitize::language(&mut resolved);
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1338,7 +1341,7 @@ fn compile_language_request(
     validate_request(&resolved)?;
 
     let mut query = resolved.model.query().clone();
-    let merged_http = resolved.model.http().merge(&resolved.http);
+    let merged_http = &resolved.http;
     query.extend(
         merged_http
             .query
@@ -1361,7 +1364,7 @@ fn compile_language_request(
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
     let url = join_url(base_url, &path, &query)?;
 
-    let bytes = encode_language_body(&mut body).map_err(|err| {
+    let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 
