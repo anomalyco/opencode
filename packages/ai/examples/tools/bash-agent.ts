@@ -33,12 +33,22 @@ const ALLOWED_BINARIES = new Set(["find", "ls", "wc", "echo", "pwd", "grep", "so
 
 function assertSafeCommand(command: string) {
   const checked = command.replaceAll("2>/dev/null", "")
-  if (/[><`$]|\.\.|(?:^|\s)-(?:exec|execdir|ok|okdir|delete)\b|(?:^|\s)\//.test(checked)) {
-    throw new Error(`Refused unsafe fixture command: ${command}`)
-  }
+  if (/[><`$]|\.\./.test(checked)) throw new Error(`Refused unsafe fixture command: ${command}`)
   for (const segment of checked.split(/[|;&\n]+/)) {
-    const bin = segment.trim().split(/\s+/)[0]
+    const words = segment.replace(/['"\\]/g, "").trim().split(/\s+/)
+    const bin = words[0]
     if (bin && !ALLOWED_BINARIES.has(bin)) throw new Error(`Refused command binary "${bin}": ${command}`)
+    if (
+      words.some(
+        (w) =>
+          /^-(exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/.test(w) ||
+          w.startsWith("/") ||
+          w.startsWith("~") ||
+          (bin === "sort" && /^(-o|--output)/.test(w)),
+      )
+    ) {
+      throw new Error(`Refused unsafe fixture command: ${command}`)
+    }
   }
 }
 
