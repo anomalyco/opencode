@@ -47,15 +47,15 @@ pub const PIXEL_BUDGET: usize = 6 << 20;
 /// departing-tab tiles (`RefSlot::Decoded -> RefSlot::Held`) while keeping compressed `ref_bytes`
 /// intact for fast switch-back and leaving destination-tab pixels pinned.
 #[cfg(not(target_arch = "wasm32"))]
-pub const TAB_SWITCH_PIXEL_BUDGET: usize = 4 << 20;
+pub const TAB_SWITCH_PIXEL_BUDGET: usize = 1 << 20;
 #[cfg(target_arch = "wasm32")]
-pub const TAB_SWITCH_PIXEL_BUDGET: usize = 2 << 20;
+pub const TAB_SWITCH_PIXEL_BUDGET: usize = 512 << 10;
 /// Tighter decoded pixel budget kept on idle rest and active-server quiet maintenance
-/// (keeps 1–2 recent 2× thumbnails warm while demoting older/background tiles to `RefSlot::Held`).
+/// (keeps recent visible thumbnails warm while demoting older/background tiles to `RefSlot::Held`).
 #[cfg(not(target_arch = "wasm32"))]
-pub const REST_PIXEL_BUDGET: usize = 4 << 20;
+pub const REST_PIXEL_BUDGET: usize = 1 << 20;
 #[cfg(target_arch = "wasm32")]
-pub const REST_PIXEL_BUDGET: usize = 2 << 20;
+pub const REST_PIXEL_BUDGET: usize = 512 << 10;
 /// Maximum encoded `media:` ref bytes kept in `MediaStore` while active.
 /// `refs` holds only server-backed `media:<hash>` blobs (inline/`data:` attachments live in
 /// `Attachment.bytes` and are never evicted here).
@@ -67,9 +67,9 @@ pub const REF_BYTES_BUDGET: usize = 6 << 20;
 /// lightbox entries pinned) and on 0-tab/parked servers (`rest_pixels`). Offscreen entries
 /// refetch on demand via `Media::get` / `full_load` when scrolled back or opened in lightbox.
 #[cfg(not(target_arch = "wasm32"))]
-pub const REST_REF_BYTES_BUDGET: usize = 4 << 20;
+pub const REST_REF_BYTES_BUDGET: usize = 1536 << 10;
 #[cfg(target_arch = "wasm32")]
-pub const REST_REF_BYTES_BUDGET: usize = 2 << 20;
+pub const REST_REF_BYTES_BUDGET: usize = 1 << 20;
 /// Cap on auxiliary metadata caches (`ref_sizes`, `shas`, and failed `Media.state` records).
 pub const MAX_META_ENTRIES: usize = 256;
 
@@ -187,18 +187,30 @@ pub(super) enum Retention {
 impl Retention {
     /// Capture this on the requesting window's thread, before handing work to a reader.
     pub(super) fn current() -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::style::render_tier().is_some_and(|tier| !tier.is_cpu()) {
+        if !crate::style::permanent_cpu_canvas()
+            && crate::style::render_tier().is_some_and(|tier| !tier.is_cpu())
+        {
             return Self::Gpu;
         }
         Self::Cpu
+    }
+
+    /// Initial retention for a freshly created cache before frame 1 settles `render_tier()`:
+    /// seeds `Retention::Gpu` on hardware-capable windows so early `prepare_images` jobs decode
+    /// with `with_gpu_only(true)`, downgrading cleanly on the first `sync()` if a window settles
+    /// on CPU software rendering.
+    pub(super) fn seeded() -> Self {
+        match crate::style::render_tier() {
+            Some(_) => Self::current(),
+            None if crate::style::permanent_cpu_canvas() => Self::Cpu,
+            None => Self::Gpu,
+        }
     }
 }
 
 // Page workers only receive &ImageCache, outside the window's render-tier scope.
 // Share the tier by cache identity, never a process-wide "last renderer": a CPU
 // and a GPU window may be opening sessions concurrently. No lock on frame hits.
-#[cfg(not(target_arch = "wasm32"))]
 static GPU_CACHES: Mutex<Vec<std::sync::Weak<ImageCache>>> = Mutex::new(Vec::new());
 
 pub(super) struct WindowCache {
@@ -208,30 +220,33 @@ pub(super) struct WindowCache {
 
 impl WindowCache {
     pub(super) fn new(waker: rune::Waker) -> Self {
-        let mut cache = Self { images: Arc::new(ImageCache::new(waker)), display: Retention::Cpu };
-        cache.sync();
+        let display = Retention::seeded();
+        let cache = Self { images: Arc::new(ImageCache::new(waker)), display };
+        if display == Retention::Gpu {
+            let mut caches = GPU_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+            caches.retain(|c| c.strong_count() != 0);
+            caches.push(Arc::downgrade(&cache.images));
+        }
         cache
     }
 
     pub(super) fn sync(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let display = Retention::current();
-            if self.display == display { return; }
-            self.display = display;
-            let mut caches = GPU_CACHES.lock().unwrap_or_else(|e| e.into_inner());
-            caches.retain(|c| c.strong_count() != 0 && c.as_ptr() != Arc::as_ptr(&self.images));
-            if display == Retention::Gpu { caches.push(Arc::downgrade(&self.images)); }
-        }
+        let display = match crate::style::render_tier() {
+            Some(_) => Retention::current(),
+            None if crate::style::permanent_cpu_canvas() => Retention::Cpu,
+            None => return,
+        };
+        if self.display == display { return; }
+        self.display = display;
+        let mut caches = GPU_CACHES.lock().unwrap_or_else(|e| e.into_inner());
+        caches.retain(|c| c.strong_count() != 0 && c.as_ptr() != Arc::as_ptr(&self.images));
+        if display == Retention::Gpu { caches.push(Arc::downgrade(&self.images)); }
     }
 
     pub(super) fn page_display(cache: &ImageCache) -> Retention {
-        #[cfg(not(target_arch = "wasm32"))]
         if GPU_CACHES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| std::ptr::eq(c.as_ptr(), cache)) {
             return Retention::Gpu;
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = cache;
         Retention::Cpu
     }
 }
@@ -499,11 +514,17 @@ pub(super) fn decode_thumb(cache: &ImageCache, bytes: &Arc<[u8]>, mime: &str, si
 
 /// Decodes an image at full source resolution for the lightbox viewer. Animated GIF/WebP/APNG
 /// payloads use `load_with_limits` with `ANIM_STREAM_LIMITS` (streaming over 4 MiB on native;
-/// capped at 8 MiB eager decode on `wasm32`); SVGs and static rasters use plain `load` to share
-/// cached `ImageCache` entries.
-pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>) -> Image {
-    if !is_svg_bytes(&bytes) && is_animated_bytes(&bytes, "") {
+/// capped at 8 MiB eager decode on `wasm32`); SVGs use plain `load`; static rasters release
+/// decoded CPU mips after GPU upload (`with_gpu_only(true)`) on hardware GPU windows.
+pub(crate) fn load_full(cache: &ImageCache, bytes: Arc<[u8]>, display: Retention) -> Image {
+    if is_svg_bytes(&bytes) {
+        return cache.load(bytes);
+    }
+    if is_animated_bytes(&bytes, "") {
         return cache.load_with_limits(bytes, ANIM_STREAM_LIMITS);
+    }
+    if display == Retention::Gpu {
+        return cache.load_with_limits(bytes, ImageLimits::new().with_gpu_only(true));
     }
     cache.load(bytes)
 }
@@ -678,7 +699,6 @@ pub(crate) fn pixel_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry>
 
 /// The tab switch fast path must use the same byte and minimum-handle charges as eviction.
 pub(super) fn reload_bytes(images: &FxHashMap<(usize, usize), super::InlineEntry>, refs: &FxHashMap<String, RefSlot>) -> usize {
-    if cfg!(target_arch = "wasm32") { return 0; }
     images.values().map(|e| e.prepared.reload_charge())
         .chain(refs.values().map(RefSlot::reload_charge)).fold(0usize, usize::saturating_add)
 }

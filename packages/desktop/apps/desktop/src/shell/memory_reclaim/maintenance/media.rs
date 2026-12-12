@@ -8,8 +8,9 @@ use super::SweepMode;
 use crate::{App, Route};
 
 /// Trims `MediaStore` after `on_tab_closed` forgets the closed tab's pages and transcripts so
-/// `prune_orphan_inline` reclaims its inline images immediately without evicting a sibling tab
-/// freshly prepared by `select_tab`.
+/// `prune_orphan_inline` reclaims its inline images immediately and closed-tab `ref_bytes` evict
+/// right away (pinning remaining visible tabs via `active_ref_hashes`) rather than waiting for
+/// the `24 MiB` active cap.
 pub(in super::super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool, dropped_any: bool) {
     if was_shown && matches!(&*s.route, Route::Home) {
         if Tracked::untracked(&s.composer_ext.attach.store).viewing.is_some() {
@@ -18,6 +19,17 @@ pub(in super::super) fn trim_media_after_tab_close(s: &mut App, was_shown: bool,
         s.composer_ext.attach.store.rest();
     } else if dropped_any || was_shown {
         s.composer_ext.attach.store.trim_active();
+        if dropped_any && Tracked::untracked(&s.composer_ext.attach.store).ref_bytes() > 0 {
+            let active_server = crate::servers::runtime::active(s);
+            let other_shown = crate::windows::other_windows_shown(
+                &Tracked::untracked(&s.window).id,
+                active_server,
+            );
+            let active_refs = collect_visible_ref_hashes(s, &other_shown);
+            let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+            Tracked::untracked(&s.composer_ext.attach.store)
+                .trim_unpinned_ref_bytes(pinned, &active_refs, false);
+        }
     }
 }
 

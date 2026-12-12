@@ -3,6 +3,7 @@
 
 pub mod bento;
 mod budget;
+mod budgets;
 mod cache;
 pub mod drag;
 pub mod markdown;
@@ -11,29 +12,27 @@ mod sniff;
 pub mod viewer;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, hash_map::Entry};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune::{Color, El, Image, ImageCache, SurfaceFit, TextStyle, Waker, col, el, row, text};
 
-use opencode_kit::model::{Attachment, Message, Transcript};
+use opencode_kit::model::{Attachment, Transcript};
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 
-use budget::{
-    GLOBAL_PIXEL_BUDGET, GLOBAL_REF_BYTES_BUDGET, PARKED_PIXEL_BUDGET, PeerScope, Pin, Residency,
-    StoreSlot, ViewingPin,
-};
+use budget::{PARKED_PIXEL_BUDGET, Pin, StoreSlot, ViewingPin};
 pub use budget::{MediaBytes, stream_sources, total_bytes};
+pub use budgets::{inline_images, prepare_images};
+use budgets::each_attachment_slice_rev;
 pub use cache::Media;
 use cache::{
     PIXEL_BUDGET, REF_BYTES_BUDGET, RefSlot, Retention, SINGLE_THUMB_MAX_PT, THUMB_MAX_PT, Thumb,
-    TileKey, assistant_max_pt, cap_map, decode_thumb, dimensions, display_scale, load_full, scaled_weight,
-    slice_max_pt, target_px,
+    TileKey, cap_map, decode_thumb, dimensions, display_scale, load_full, scaled_weight, target_px,
 };
 pub use drag::{Dragged, draggable};
 pub use viewer::{Strip, Viewing, opens, poll, shown, view_image, viewer};
@@ -133,62 +132,6 @@ impl PreparedImage {
     pub fn wait(&self) { self.image.wait().ok(); }
 }
 
-fn each_attachment_slice_rev(messages: &[Message], mut visit: impl FnMut(&[Attachment], f32)) {
-    use opencode_kit::model::{Part, user_files};
-    for m in messages.iter().rev() {
-        match m {
-            Message::User { id, .. } => {
-                let files = user_files(id);
-                visit(&files, slice_max_pt(&files));
-            }
-            Message::Assistant(a) => {
-                let max_pt = assistant_max_pt(&a.parts);
-                for p in a.parts.iter().rev() {
-                    if let Part::Tool(t) = p {
-                        visit(t.files(), max_pt);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Called only on the page worker. Newest attachments first, decoded at thumbnail scale and
-/// bounded so page prefetch never spikes CPU RAM; older history stays demand-loaded.
-pub fn prepare_images(messages: &[Message], cache: &ImageCache) -> Vec<PreparedImage> {
-    let scale = display_scale();
-    let display = cache::WindowCache::page_display(cache);
-    let mut prepared = Vec::new();
-    let mut weight = 0usize;
-    each_attachment_slice_rev(messages, |files, max_pt| {
-        let max_px = target_px(max_pt, scale);
-        for f in files.iter().rev() {
-            if !decodable(&f.mime) || f.media.is_some() || f.bytes.is_empty() || prepared.len() >= cache::PREPARE_MAX_IMAGES {
-                continue;
-            }
-            let size = dimensions(&f.bytes);
-            let w = scaled_weight(size, max_px);
-            if !prepared.is_empty() && weight + w > cache::PREPARE_PIXEL_BUDGET { continue; }
-            weight += w;
-            prepared.push(PreparedImage::with_size(cache, f.bytes.clone(), &f.mime, size, max_pt, scale, display));
-        }
-    });
-    prepared
-}
-
-/// How many decodable images a page carries inline, and their encoded bytes.
-pub fn inline_images(messages: &[Message]) -> (usize, usize) {
-    let (mut count, mut bytes) = (0, 0);
-    each_attachment_slice_rev(messages, |files, _| {
-        for f in files.iter().filter(|f| decodable(&f.mime) && f.media.is_none()) {
-            count += 1;
-            bytes += f.bytes.len();
-        }
-    });
-    (count, bytes)
-}
-
 /// Reads a `media:` ref's bytes (`Server::media` live; a stub in tests).
 pub type Fetch = Arc<dyn Fn(&str) -> Result<Vec<u8>, String> + Send + Sync>;
 
@@ -216,36 +159,6 @@ pub fn decodable(mime: &str) -> bool {
 }
 
 impl MediaStore {
-    /// Advances the render-frame epoch once per view pass so eviction never drops images touched
-    /// in the current frame, and restores `Active` residency when a parked server renders again.
-    pub fn begin_frame(&self) {
-        if let Some(cache) = self.cache.borrow_mut().as_mut() { cache.sync(); }
-        self.slot.clock.begin_frame();
-        self.markdown.begin_frame();
-    }
-
-    /// Parks a swapped-out server store: closes any open full-resolution lightbox, clears frozen
-    /// render-frame protection so background frames can yield, and trims to the parked warm floor.
-    pub fn park(&mut self) {
-        if self.slot.clock.park() {
-            self.markdown.set_residency(Residency::Parked);
-            self.clear_viewing();
-            self.slot.trim_parked(&self.media);
-        }
-    }
-
-    /// Closes any open lightbox, dropping its full-resolution image off the UI thread.
-    pub fn clear_viewing(&mut self) {
-        if let Some(viewing) = self.viewing.take() {
-            opencode_ui::drop_off_ui(viewing);
-        }
-    }
-
-    /// Whether tab-switch eviction needs pins for pixels, reload handles or encoded refs.
-    pub fn needs_tab_switch_pins(&self) -> bool {
-        self.slot.needs_tab_switch_pins(&self.media)
-    }
-
     /// Shared `rune::ImageCache` for this store and the server's page workers so identical
     /// attachment bytes decode once across prefetch and timeline (`MdStore` keeps its own cache
     /// with a version-bumping waker for markdown rows).
@@ -308,42 +221,6 @@ impl MediaStore {
     }
 
     fn viewing_pin(&self) -> ViewingPin<'_> { ViewingPin::from_viewing(self.viewing.as_ref()) }
-
-    /// Enforces active-session LRU budgets (or parked warm floor for parked background servers).
-    pub fn trim_active(&self) { self.slot.trim_active(&self.media, self.viewing_pin()); }
-
-    /// Trims decoded pixels + offscreen refetchable encoded bytes down to rest budgets.
-    pub fn rest(&self) {
-        if self.slot.clock.is_parked() { self.rest_pixels(); return; }
-        self.slot.trim_rest(&self.media, self.viewing_pin());
-    }
-
-    /// Dehydrates departing-tab pixels on tab switch while pinning `pinned` + incoming tab entries.
-    pub fn trim_on_tab_switch(&self, pinned: &[Attachment], ref_hashes: Option<&HashSet<String>>, inline_keys: Option<&HashSet<(usize, usize)>>) {
-        let pin = self.viewing_pin().set(pinned, ref_hashes, inline_keys);
-        self.slot.trim_on_tab_switch(&self.media, pin);
-    }
-
-    /// Quiet 5-minute maintenance: trim cold pixels, off-tab refs and native offscreen Markdown sources.
-    pub fn trim_maintenance(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
-        self.slot.trim_maintenance(&self.media, self.viewing_pin(), pinned, active_ref_hashes);
-    }
-
-    /// Drops all decoded CPU pixels across inline, `media:` refs, and markdown pictures.
-    pub fn rest_pixels(&self) { self.slot.rest_pixels(&self.media); }
-
-    /// `wasm32` tab-hide reclaim: demotes all decoded CPU thumbnail pixels to `0 B`
-    /// (`RefSlot::Decoded -> Held`), retains compressed `ref_bytes` only for the active session
-    /// up to `1 MiB`, and releases evicted buffers synchronously.
-    #[cfg(target_arch = "wasm32")]
-    pub fn rest_hidden(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>, keep_active_bytes: bool) {
-        self.slot.rest_hidden(&self.media, self.viewing_pin(), pinned, active_ref_hashes, keep_active_bytes);
-    }
-
-    /// Transitions `wasm32` media caches from `Hidden -> Visible` on `visibility(true)`, bumping
-    /// `media`/`markdown` versions when resuming from hidden so views re-decode cleanly.
-    #[cfg(target_arch = "wasm32")]
-    pub fn resume_visible(&self) -> bool { self.slot.resume_visible(&self.media) }
 
     /// Version fingerprint of rendered media content, unaffected by cache trims.
     pub fn content_stamp(&self) -> u64 {
@@ -417,11 +294,7 @@ impl MediaStore {
         }
         let scale = display_scale();
         let wanted_px = target_px(max_pt, scale);
-        // Opening polls run outside the view scope. Use this window's last frame tier.
-        let display = match crate::style::render_tier() {
-            Some(_) => Retention::current(),
-            None => self.cache.borrow().as_ref().map_or(Retention::Cpu, |c| c.display),
-        };
+        let display = self.display_retention();
         let now = self.slot.clock.next_tick();
         let cur_frame = self.slot.clock.protect_frame().unwrap_or(0);
 
@@ -519,26 +392,15 @@ impl MediaStore {
         if !decodable(&a.mime) {
             return FullLoad::Unavailable;
         }
+        let display = self.display_retention();
         if let Some(bytes) = self.bytes(a) {
-            return FullLoad::Image(load_full(&self.image_cache(), bytes));
+            return FullLoad::Image(load_full(&self.image_cache(), bytes, display));
         }
         match a.media.as_deref().map(|h| self.media.get(h, self.waker.as_ref())) {
-            Some(Fetched::Ready(bytes)) => FullLoad::Image(load_full(&self.image_cache(), bytes)),
+            Some(Fetched::Ready(bytes)) => FullLoad::Image(load_full(&self.image_cache(), bytes, display)),
             Some(Fetched::Loading) => FullLoad::Fetching,
             _ => FullLoad::Unavailable,
         }
-    }
-
-    fn evict_pixels(&self, budget: usize, pin: Pin<'_>) {
-        let mut garbage = MediaGarbage::default();
-        self.slot.evict_local_and_global_pixels(budget, GLOBAL_PIXEL_BUDGET, pin, true, PeerScope::ParkedThenActive, &mut garbage);
-        drop_media_garbage(garbage);
-    }
-
-    fn evict_ref_bytes(&self, local_budget: usize, pin: Pin<'_>, protect_frame: bool) {
-        let mut garbage = MediaGarbage::default();
-        self.slot.evict_local_and_global_ref_bytes(local_budget, GLOBAL_REF_BYTES_BUDGET, pin, protect_frame, &mut garbage);
-        drop_media_garbage(garbage);
     }
 
     fn inline_copy(&self, hash: &str) -> Option<PreparedImage> {

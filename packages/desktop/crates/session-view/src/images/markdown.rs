@@ -4,9 +4,9 @@
 //! a web image and an external link's favicon (`markdown.tsx`'s `markExternalLinkFavicons`)
 //! from the web. Each is fetched once on a worker thread and decoded by Rune's image cache.
 
-#[cfg(target_arch = "wasm32")]
-use std::cell::Cell;
-use std::cell::RefCell;
+mod evict;
+
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,9 +18,9 @@ use crate::media::parse::{favicon_host, has_image_suffix, percent_decode_path, p
 
 use super::FullLoad;
 #[cfg(target_arch = "wasm32")]
-use super::budget::{VisibilityEffect, VisibilityEvent, VisibilityMode, step_visibility};
-use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_MAX_FAILED_ENTRIES, MD_PIXEL_BUDGET, MD_REST_BYTES_BUDGET, MD_REST_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock, TrimOutcome};
-use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, cap_matching, decode_thumb, dimensions, display_scale, evict_lru_while, is_recent_frame, load_full, md_effective_pt, shrink_map};
+use super::budget::VisibilityMode;
+use super::budget::{self, GLOBAL_MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET, MD_BYTES_BUDGET, MD_PIXEL_BUDGET, PeerScope, Residency, ResidencyClock};
+use super::cache::{FAVICON_MAX_PT, MD_MAX_PT, Retention, Thumb, decode_thumb, dimensions, display_scale, load_full, md_effective_pt};
 /// Maximum simultaneous markdown image fetch+decode worker tasks (bounds peak RAM).
 const MAX_READERS: usize = 4;
 
@@ -156,6 +156,7 @@ type FetchedEntry = (Source, Result<Landed, String>);
 pub struct MdStore {
     id: u64,
     clock: ResidencyClock,
+    display: Cell<Retention>,
     #[cfg(target_arch = "wasm32")]
     visibility: Cell<VisibilityMode>,
     #[cfg(target_arch = "wasm32")]
@@ -176,6 +177,7 @@ impl Default for MdStore {
         Self {
             id: budget::next_store_id(),
             clock: ResidencyClock::default(),
+            display: Cell::new(Retention::seeded()),
             #[cfg(target_arch = "wasm32")]
             visibility: Cell::new(VisibilityMode::Visible),
             #[cfg(target_arch = "wasm32")]
@@ -247,7 +249,19 @@ impl MdStore {
     }
 
     pub(super) fn begin_frame(&self) {
+        match crate::style::render_tier() {
+            Some(_) => self.display.set(Retention::current()),
+            None if crate::style::permanent_cpu_canvas() => self.display.set(Retention::Cpu),
+            None => {}
+        }
         self.clock.begin_frame();
+    }
+
+    fn display_retention(&self) -> Retention {
+        match crate::style::render_tier() {
+            Some(_) => Retention::current(),
+            None => self.display.get(),
+        }
     }
 
     /// The picture for markdown image `src` in a reply of a session in `directory`, once it is
@@ -262,7 +276,8 @@ impl MdStore {
             Slot::Failed(_) => return Some(FullLoad::Unavailable),
             Slot::Decoding { bytes, .. } | Slot::Held { bytes, .. } => bytes.clone(),
         };
-        Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes))))
+        let display = self.display_retention();
+        Some(self.cache().map_or(FullLoad::Unavailable, |c| FullLoad::Image(load_full(&c, bytes, display))))
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -364,7 +379,7 @@ impl MdStore {
         self.land();
         let now = self.clock.next_tick();
         let cur_frame = self.clock.protect_frame().unwrap_or(0);
-        let display = Retention::current();
+        let display = self.display_retention();
         let held = match self.slots.borrow_mut().get_mut(&source) {
             Some(Slot::Decoding { image, thumb, last_used, last_frame, .. }) if thumb.supports(display) => {
                 *last_used = now;
@@ -391,118 +406,6 @@ impl MdStore {
             Enqueue::Failed => { self.slots.borrow_mut().insert(source, Slot::Failed("Image reader stopped".into())); }
         }
         None
-    }
-
-    /// Drops all decoded CPU pixels, keeping encoded bytes within `MD_REST_BYTES_BUDGET`.
-    pub fn rest(&self) {
-        let _ = self.land_no_trim();
-        let mut demoted = false;
-        for slot in self.slots.borrow_mut().values_mut() {
-            demoted |= slot.demote().is_some();
-        }
-        let bumped = self.trim_with_global(0, MD_REST_BYTES_BUDGET, None, GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, false, PeerScope::ParkedOnly, true);
-        if demoted && !bumped { self.version.fetch_add(1, Ordering::AcqRel); }
-        shrink_map(&mut self.slots.borrow_mut(), 0);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn step_vis(&self, ev: VisibilityEvent) -> VisibilityEffect {
-        let mut vis = self.visibility.get();
-        let eff = step_visibility(&mut vis, ev);
-        self.visibility.set(vis);
-        *self.worker_visibility.lock().unwrap_or_else(|e| e.into_inner()) = vis;
-        eff
-    }
-
-    /// `wasm32` tab-hide reclaim: suspends fetches/decodes, demotes pixels to `0 B`, caps bytes.
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn rest_hidden(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
-        let _ = self.step_vis(VisibilityEvent::Hide);
-        self.landed.store(false, Ordering::Release);
-        let pool = match &*self.fetcher.borrow() { Fetcher::Running { pool, .. } => Some(pool.clone()), _ => None };
-        if let Some(pool) = pool { pool.lock().unwrap_or_else(|e| e.into_inner()).0.clear(); }
-        let _ = self.land_no_trim();
-        let mut demoted = false;
-        { let mut slots = self.slots.borrow_mut(); slots.retain(|_, s| !matches!(s, Slot::Fetching)); for slot in slots.values_mut() { demoted |= slot.demote().is_some(); } }
-        let pin_src = pin.and_then(|(d, s)| image_source(d, s));
-        let bumped = self.trim_with_global(0, bytes_budget, pin_src.as_ref(), 0, budget::HIDDEN_MD_BYTES_BUDGET, false, PeerScope::ParkedOnly, true);
-        if demoted && !bumped { self.version.fetch_add(1, Ordering::AcqRel); }
-        shrink_map(&mut self.slots.borrow_mut(), 0);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    pub(super) fn resume_visible(&self) -> bool {
-        if self.step_vis(VisibilityEvent::Show) != VisibilityEffect::Resumed { return false; }
-        self.slots.borrow_mut().retain(|_, s| !matches!(s, Slot::Fetching));
-        self.version.fetch_add(1, Ordering::AcqRel);
-        true
-    }
-
-    /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings while preserving
-    /// recent-frame entries, mounted memoized rows (`live`), and any open lightbox image (`pin`).
-    pub(super) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
-        self.trim_with_global(MD_REST_PIXEL_BUDGET, MD_REST_BYTES_BUDGET, pin.and_then(|(d, s)| image_source(d, s)).as_ref(), GLOBAL_MD_REST_PIXEL_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET, true, PeerScope::ParkedOnly, true);
-    }
-
-    pub(super) fn trim(&self, pixel_budget: usize, bytes_budget: usize, global_pixel_budget: usize, pin: Option<(Option<&str>, &str)>, pixel_scope: PeerScope) {
-        self.trim_with_global(pixel_budget, bytes_budget, pin.and_then(|(d, s)| image_source(d, s)).as_ref(), global_pixel_budget, GLOBAL_MD_BYTES_BUDGET, true, pixel_scope, false);
-    }
-
-    /// Five-minute maintenance: on native, apply rest byte ceilings as well as
-    /// pixel limits. Source keys are pinned by recent frames, mounted rows and the viewer.
-    pub(super) fn trim_pixels(&self, pixel_budget: usize, global_px: usize, pin: Option<(Option<&str>, &str)>, protect_frame: bool, pixel_scope: PeerScope) {
-        let native = !cfg!(target_arch = "wasm32");
-        let (local, global) = if native { (MD_REST_BYTES_BUDGET, GLOBAL_MD_REST_BYTES_BUDGET) } else { (usize::MAX, usize::MAX) };
-        self.trim_with_global(pixel_budget, local, pin.and_then(|(dir, src)| image_source(dir, src)).as_ref(), global_px, global, protect_frame, pixel_scope, native);
-    }
-
-    pub(super) fn export_bytes(&self) -> (usize, usize) {
-        self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, true))
-    }
-
-    pub(super) fn drain_and_measure(&self) -> (usize, usize) {
-        let _ = self.land_no_trim();
-        self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, false))
-    }
-
-    /// Evicts up to `px_excess` pixels and (only when `Parked`) `byte_excess` encoded bytes.
-    pub(super) fn evict_as_peer(&self, px_excess: usize, byte_excess: usize) -> (usize, usize) {
-        let Ok(mut slots) = self.slots.try_borrow_mut() else { return (0, 0) };
-        let parked = self.clock.is_parked();
-        let (before_px, before_bytes) = slot_totals(&slots, false);
-        // Never drop encoded bytes from an Active peer (memoized TurnText rows skip `get()`).
-        let bytes_target = if parked { before_bytes.saturating_sub(byte_excess) } else { usize::MAX };
-        let (after_px, after_bytes, trim) = trim_slots(&mut slots, before_px.saturating_sub(px_excess), bytes_target, None, self.clock.protect_frame(), if parked { 0 } else { 16 });
-        if trim.should_bump(parked) { self.version.fetch_add(1, Ordering::AcqRel); }
-        (before_px.saturating_sub(after_px), before_bytes.saturating_sub(after_bytes))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn trim_with_global(&self, pixel_budget: usize, bytes_budget: usize, pin: Option<&Source>, global_px: usize, global_bytes: usize, protect_frame: bool, pixel_scope: PeerScope, is_rest: bool) -> bool {
-        let _ = self.land_no_trim();
-        let parked = self.clock.is_parked();
-        let cur_frame = protect_frame.then(|| self.clock.protect_frame()).flatten();
-        let floor = if parked { 0 } else { 16 };
-        let (self_px, self_bytes, mut trim) = trim_slots(&mut self.slots.borrow_mut(), pixel_budget, bytes_budget, pin, cur_frame, floor);
-        let (px_ex, byte_ex) = budget::markdown_excess(self.id, self_px, self_bytes, global_px, global_bytes, pixel_scope);
-        if px_ex > 0 || byte_ex > 0 {
-            if parked {
-                // Parked caller yields its own warm entries first, then only other Parked peers.
-                let (ap, ab, t2) = trim_slots(&mut self.slots.borrow_mut(), self_px.saturating_sub(px_ex), self_bytes.saturating_sub(byte_ex), pin, cur_frame, 0);
-                trim = trim.merge(t2);
-                let (rp, rb) = (px_ex.saturating_sub(self_px.saturating_sub(ap)), byte_ex.saturating_sub(self_bytes.saturating_sub(ab)));
-                if rp > 0 || rb > 0 { let _ = budget::trim_peer_markdown(self.id, rp, rb, PeerScope::ParkedOnly); }
-            } else {
-                let (rp, rb) = budget::trim_peer_markdown(self.id, px_ex, byte_ex, pixel_scope);
-                if rp > 0 || rb > 0 {
-                    let (_, _, t2) = trim_slots(&mut self.slots.borrow_mut(), self_px.saturating_sub(rp), self_bytes.saturating_sub(rb), pin, cur_frame, floor);
-                    trim = trim.merge(t2);
-                }
-            }
-        }
-        let bump = trim.should_bump(parked || is_rest);
-        if bump { self.version.fetch_add(1, Ordering::AcqRel); }
-        bump
     }
 
     /// Drains finished reader entries into `slots` without running LRU eviction.
@@ -642,89 +545,6 @@ impl MdStore {
             Enqueue::Queued
         }
     }
-}
-
-fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
-    let (mut pixels, mut bytes_total) = (0usize, 0usize);
-    for s in slots.values() {
-        match s {
-            Slot::Decoding { image, bytes, thumb, .. } => {
-                pixels = pixels.saturating_add(thumb.weight(image, bytes.len()));
-                // Only export excludes Rune's stream lease. LRU budgets still charge every source.
-                if !export || !thumb.owns_stream(image) { bytes_total = bytes_total.saturating_add(bytes.len()); }
-            }
-            Slot::Held { bytes, .. } => bytes_total = bytes_total.saturating_add(bytes.len()),
-            Slot::Fetching | Slot::Failed(_) => {}
-        }
-    }
-    (pixels, bytes_total)
-}
-
-fn trim_slots(
-    slots: &mut HashMap<Source, Slot>,
-    pixel_budget: usize,
-    bytes_budget: usize,
-    pin: Option<&Source>,
-    cur_frame: Option<u64>,
-    shrink_floor: usize,
-) -> (usize, usize, TrimOutcome) {
-    let (mut pixels, mut bytes_total) = slot_totals(slots, false);
-    let mut out = TrimOutcome::default();
-    let mut reload = if cfg!(target_arch = "wasm32") { 0 } else {
-        slots.values().map(Slot::reload_charge).fold(0usize, usize::saturating_add)
-    };
-    let reload_limit = if pixel_budget == 0 { 0 } else { budget::RELOAD_BYTES };
-    while pixels > pixel_budget || reload > reload_limit {
-        let victim = slots.iter().filter_map(|(k, s)| match s {
-            Slot::Decoding { last_used, last_frame, image, .. }
-                if pin != Some(k) && !is_recent_frame(*last_frame, cur_frame)
-                    && (reload > reload_limit && s.reload_charge() > 0
-                        || pixels > pixel_budget && (s.reload_charge() == 0 || !image.is_ready() || image.decoded_bytes() > 0)) => Some((k, *last_used)),
-            _ => None,
-        }).min_by_key(|(_, used)| *used).map(|(k, _)| k.clone());
-        let Some(slot) = victim.and_then(|k| slots.get_mut(&k)) else { break };
-        reload = reload.saturating_sub(slot.reload_charge());
-        let Some((cancelled, freed)) = slot.demote() else { break };
-        out.cancelled_decode |= cancelled;
-        pixels = pixels.saturating_sub(freed);
-    }
-    let protect_live = cur_frame.is_some();
-    evict_lru_while(
-        slots,
-        &mut bytes_total,
-        bytes_budget,
-        |k, s| match s {
-            Slot::Held { last_used, live, .. }
-                if pin != Some(k) && !(protect_live && Arc::strong_count(live) > 1) =>
-            {
-                Some((false, *last_used))
-            }
-            Slot::Decoding { last_used, last_frame, live, .. }
-                if pin != Some(k)
-                    && !is_recent_frame(*last_frame, cur_frame)
-                    && !(protect_live && Arc::strong_count(live) > 1) =>
-            {
-                Some((true, *last_used))
-            }
-            _ => None,
-        },
-        |map, k| match map.remove(&k) {
-            Some(Slot::Decoding { image, bytes, thumb, .. }) => {
-                out.cancelled_decode |= !image.is_ready();
-                pixels = pixels.saturating_sub(thumb.weight(&image, bytes.len()));
-                out.dropped = true;
-                bytes.len()
-            }
-            Some(Slot::Held { bytes, .. }) => {
-                out.dropped = true;
-                bytes.len()
-            }
-            _ => 0,
-        },
-    );
-    out.cleared_failed |= cap_matching(slots, MD_MAX_FAILED_ENTRIES, |s| matches!(s, Slot::Failed(_)));
-    shrink_map(slots, shrink_floor);
-    (pixels, bytes_total, out)
 }
 
 /// What image `src` reads: a public web URL as is; a verified local path (or `file:` URL)

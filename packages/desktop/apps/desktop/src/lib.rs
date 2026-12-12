@@ -33,7 +33,6 @@ fn commit_pages_on_demand() {
             mi_option_set(40, 1);
         }
     }
-    opencode_plugin_runtime::tasks::configure_on_idle(collect_thread_heap);
 }
 
 /// No-op on Windows and macOS: `std::alloc::System` runs on `SegmentHeap` (Windows, via
@@ -42,9 +41,11 @@ fn commit_pages_on_demand() {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn commit_pages_on_demand() {}
 
-/// Per-thread idle cleanup registered with `rune::task::on_idle` on all native targets: drops
-/// idle thread-local libzstd contexts (`~670 KiB+` C `malloc` per thread) across `opencode-fetch`,
-/// shared task-pool workers, and `rune::task::idle()` loops, then collects mimalloc heaps on Linux.
+/// Per-thread idle cleanup registered with both `rune::task::on_idle` and
+/// `opencode_plugin_runtime::tasks::configure_on_idle` on all native targets: drops idle
+/// thread-local libzstd contexts (`~670 KiB+` C `malloc` per thread) across `opencode-fetch`,
+/// plugin/restore task-pool workers, and `rune::task::idle()` loops, then collects mimalloc heaps
+/// on Linux.
 #[cfg(not(target_arch = "wasm32"))]
 fn on_worker_idle() {
     opencode_kit::model::release_tls_zstd_contexts();
@@ -549,9 +550,10 @@ pub fn run_native() {
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
     // Release idle TLS libzstd contexts on all native platforms (and collect Linux mimalloc heaps)
-    // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, retiring
-    // burst workers) and `rune::task::idle()` loops park idle.
+    // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, plugin/restore
+    // workers, retiring burst workers) and `rune::task::idle()` loops park idle.
     rune::task::on_idle(on_worker_idle);
+    opencode_plugin_runtime::tasks::configure_on_idle(on_worker_idle);
     // Before anything is started: what this process starts doesn't inherit the installer's layer.
     #[cfg(windows)]
     launch::compat_layer::shed();

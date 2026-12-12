@@ -456,6 +456,9 @@ fn eval_current_server(
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::shell::memory_reclaim::drop_transcripts_off_ui(dropped_transcripts);
+        if !evict.is_empty() && !immediate_idle {
+            trim_media_after_evict(s, &active_ids);
+        }
     }
     warm_ids.extend(active_ids);
     warm_ids.extend(busy_ids);
@@ -670,6 +673,64 @@ fn backfill_subagent_model(s: &mut App, sid: &str) {
         return;
     };
     s.write_session_meta_at(idx, |i| i.model = Some(model));
+}
+
+fn trim_media_after_evict(s: &App, active_ids: &FxHashSet<String>) {
+    let store = Tracked::untracked(&s.composer_ext.attach.store);
+    if store.ref_bytes() == 0 {
+        return;
+    }
+    let mut active_refs = HashSet::new();
+    let transcripts = Tracked::untracked(&s.transcripts);
+    let inboxes = Tracked::untracked(&s.inboxes);
+    let check_user_files = opencode_kit::model::has_user_files();
+    let mut record = |files: &[opencode_kit::model::Attachment]| {
+        for f in files {
+            if let Some(hash) = &f.media {
+                active_refs.insert(hash.clone());
+            }
+        }
+    };
+    for sid in active_ids {
+        if let Some(t) = transcripts.get(sid) {
+            for msg in &t.messages {
+                match msg {
+                    opencode_kit::model::Message::User { id, .. } if check_user_files => {
+                        record(&opencode_kit::model::user_files(id));
+                    }
+                    opencode_kit::model::Message::Assistant(a) => {
+                        for p in &a.parts {
+                            if let opencode_kit::model::Part::Tool(tool) = p {
+                                record(tool.files());
+                            }
+                        }
+                    }
+                    opencode_kit::model::Message::Note { step, .. } => {
+                        for p in &step.parts {
+                            if let opencode_kit::model::Part::Tool(tool) = p {
+                                record(tool.files());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if check_user_files {
+                for chunk in t.cold.chunks() {
+                    for uid in chunk.user_ids() {
+                        record(&opencode_kit::model::user_files(uid.as_ref()));
+                    }
+                }
+            }
+        }
+        if let Some(inbox) = inboxes.get(sid) {
+            for item in &inbox.items {
+                record(&item.files);
+            }
+        }
+    }
+    let pinned = &Tracked::untracked(s.composer_ext.attach.queue_tracked()).files;
+    store.trim_unpinned_ref_bytes(pinned, &active_refs, true);
 }
 
 fn min_due(a: Option<f64>, b: Option<f64>) -> Option<f64> {

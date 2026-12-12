@@ -109,8 +109,21 @@ fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
         return;
     }
     #[cfg(target_arch = "wasm32")]
-    if let Some(image) = copyable_image(s.media_store(), d) {
-        tx.copy_image(&image);
+    {
+        // GPU-only WebGPU handles release CPU pixels after upload, so transcode non-PNG rasters
+        // (JPEG/WebP/AVIF/GIF/BMP/ICO) from their retained encoded bytes directly via the
+        // Clipboard API with a synchronous `ClipboardItem({ 'image/png': promise })` call that
+        // preserves browser user activation. SVGs keep `Retention::Fixed` CPU pixels and fall
+        // through to `Tx::copy_image`.
+        if let Some((bytes, _)) = s.media_store().image_bytes(d)
+            && let Some(mime) = safe_raster_mime(&bytes)
+            && web::copy_image_bytes_as_png(&bytes, mime)
+        {
+            return;
+        }
+        if let Some(image) = copyable_image(s.media_store(), d) {
+            tx.copy_image(&image);
+        }
     }
 }
 
@@ -227,10 +240,12 @@ fn safe_raster_mime(bytes: &[u8]) -> Option<&'static str> {
 mod web {
     use wasm_bindgen::prelude::wasm_bindgen;
 
-    #[wasm_bindgen(inline_js = "export function openImageBlob(bytes, mime) {\n  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));\n  window.open(url, '_blank', 'noopener,noreferrer');\n  setTimeout(() => URL.revokeObjectURL(url), 60000);\n}\n")]
+    #[wasm_bindgen(inline_js = "export function openImageBlob(bytes, mime) {\n  const url = URL.createObjectURL(new Blob([bytes], { type: mime }));\n  window.open(url, '_blank', 'noopener,noreferrer');\n  setTimeout(() => URL.revokeObjectURL(url), 60000);\n}\nexport function copyImageBytesAsPng(bytes, mime) {\n  const clip = typeof navigator !== 'undefined' && navigator.clipboard;\n  if (!clip || typeof clip.write !== 'function' || typeof ClipboardItem !== 'function') {\n    return false;\n  }\n  const src = new Blob([bytes], { type: mime });\n  const pngPromise = (async () => {\n    const toPng = async (source, w, h) => {\n      if (!(w > 0 && h > 0 && w <= 8192 && h <= 8192)) throw new Error('invalid image dimensions');\n      if (typeof OffscreenCanvas === 'function') {\n        const canvas = new OffscreenCanvas(w, h);\n        const ctx = canvas.getContext('2d');\n        if (!ctx) throw new Error('2d context unavailable');\n        ctx.drawImage(source, 0, 0);\n        return await canvas.convertToBlob({ type: 'image/png' });\n      }\n      const canvas = document.createElement('canvas');\n      canvas.width = w;\n      canvas.height = h;\n      const ctx = canvas.getContext('2d');\n      if (!ctx) throw new Error('2d context unavailable');\n      ctx.drawImage(source, 0, 0);\n      return await new Promise((resolve, reject) =>\n        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png')\n      );\n    };\n    if (typeof createImageBitmap === 'function') {\n      const bmp = await createImageBitmap(src);\n      try {\n        return await toPng(bmp, bmp.width, bmp.height);\n      } finally {\n        bmp.close();\n      }\n    }\n    const url = URL.createObjectURL(src);\n    try {\n      const img = new Image();\n      img.src = url;\n      await img.decode();\n      return await toPng(img, img.naturalWidth, img.naturalHeight);\n    } finally {\n      URL.revokeObjectURL(url);\n    }\n  })();\n  clip.write([new ClipboardItem({ 'image/png': pngPromise })]).catch(() => {});\n  return true;\n}\n")]
     extern "C" {
         #[wasm_bindgen(js_name = openImageBlob)]
         pub fn open_image_blob(bytes: &[u8], mime: &str);
+        #[wasm_bindgen(js_name = copyImageBytesAsPng)]
+        pub fn copy_image_bytes_as_png(bytes: &[u8], mime: &str) -> bool;
     }
 }
 

@@ -28,6 +28,7 @@ use super::{
 #[derive(Clone, Copy)]
 enum MdTrim {
     Active(usize, usize, usize),
+    TabSwitch,
     Rest,
     Pixels(usize, usize),
 }
@@ -133,6 +134,7 @@ impl StoreSlot {
         media.prune_orphaned_ready(&self.refs.borrow(), pins.1, &mut garbage);
         match md {
             MdTrim::Active(mp, mb, gp) => self.markdown.trim(mp, mb, gp, md_pin, scope),
+            MdTrim::TabSwitch => self.markdown.trim_tab_switch(md_pin),
             MdTrim::Rest => self.markdown.trim_rest(md_pin),
             MdTrim::Pixels(mp, gp) => self.markdown.trim_pixels(mp, gp, md_pin, protect_frame, scope),
         }
@@ -164,7 +166,6 @@ impl StoreSlot {
     /// Whether tab-switch eviction needs pins for pixels, reload handles or encoded refs.
     pub(in crate::images) fn needs_tab_switch_pins(&self, media: &cache::Media) -> bool {
         if self.is_parked() { return false; }
-        #[cfg(not(target_arch = "wasm32"))]
         if cache::reload_bytes(&self.images.borrow(), &self.refs.borrow()) > super::RELOAD_BYTES {
             return true;
         }
@@ -182,14 +183,19 @@ impl StoreSlot {
     /// Tab-switch cleanup: drains parked peer pixels to `0` and dehydrates departing-tab decoded
     /// pixels down to `TAB_SWITCH_PIXEL_BUDGET` / `GLOBAL_TAB_SWITCH_PIXEL_BUDGET` with
     /// `protect_frame = false` while `pin` keeps the incoming tab's warm tiles untouched.
-    pub(in crate::images) fn trim_on_tab_switch(&self, media: &cache::Media, pin: Pin<'_>) {
+    pub(in crate::images) fn trim_on_tab_switch(
+        &self,
+        media: &cache::Media,
+        pin: Pin<'_>,
+        md_pin: Option<(Option<&str>, &str)>,
+    ) {
         if self.is_parked() { self.trim_parked(media); return; }
         let mut garbage = MediaGarbage::default();
         let _ = trim_metric_peers(Metric::Pixels(PeerScope::ParkedOnly), self.id, usize::MAX, &mut garbage);
         self.trim_with_budgets(
-            media, (pin, pin), None,
+            media, (pin, pin), md_pin,
             (cache::TAB_SWITCH_PIXEL_BUDGET, GLOBAL_TAB_SWITCH_PIXEL_BUDGET), (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
-            MdTrim::Active(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
+            MdTrim::TabSwitch,
             false, PeerScope::ParkedOnly, 16, garbage,
         );
     }
@@ -373,10 +379,10 @@ impl StoreSlot {
 impl MediaStore {
     /// Total retained encoded `media:` ref bytes currently held in this store (`0` if contended).
     pub fn ref_bytes(&self) -> usize { self.slot.ref_bytes() }
-    /// Whether refetchable `ref_bytes` exceed the 30 s active-sweep ceiling (`4 MiB` active / `1 MiB` parked).
+    /// Whether refetchable `ref_bytes` exceed the 30 s active-sweep ceiling (`1.5 MiB` native / `1 MiB` wasm32 or parked).
     pub fn exceeds_active_ref_ceiling(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
     /// Refs-only active-sweep trim: evicts unpinned refetchable off-tab `ref_bytes` down to
-    /// `4 MiB` (active) / `1 MiB` (parked) with `protect_frame = true`, preserving active decoded pixels & markdown.
+    /// `REST_REF_BYTES_BUDGET` (active) / `1 MiB` (parked) with `protect_frame = true`, preserving active decoded pixels & markdown.
     pub fn trim_active_ref_bytes(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>) {
         if !self.slot.can_refetch.get() { return; }
         let ref_pin = self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes);
@@ -384,6 +390,21 @@ impl MediaStore {
         self.slot.evict_local_and_global_ref_bytes(self.slot.active_ref_ceiling(), GLOBAL_REST_REF_BYTES_BUDGET, ref_pin, true, &mut garbage);
         self.media.prune_orphaned_ready(&self.slot.refs.borrow(), ref_pin, &mut garbage);
         cache::shrink_map(&mut self.slot.refs.borrow_mut(), 16);
+        drop_media_garbage(garbage);
+    }
+    /// Immediate post-close / post-evict trim: prunes orphaned inline entries and evicts unpinned
+    /// refetchable `ref_bytes` down to `0` (preserving `viewing`, composer `pinned`, and
+    /// `active_ref_hashes`) rather than waiting for the `24 MiB` active cap.
+    pub fn trim_unpinned_ref_bytes(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String>, protect_frame: bool) {
+        let mut garbage = MediaGarbage::default();
+        cache::prune_orphan_inline(&mut self.slot.images.borrow_mut(), &self.slot.refs.borrow(), &self.media.state, &mut garbage);
+        if self.slot.can_refetch.get() {
+            let ref_pin = self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes);
+            let cur_frame = protect_frame.then(|| self.slot.clock.protect_frame()).flatten();
+            let _ = self.slot.run_local_ref_bytes(0, ref_pin, cur_frame, &mut garbage);
+            self.media.prune_orphaned_ready(&self.slot.refs.borrow(), ref_pin, &mut garbage);
+            cache::shrink_map(&mut self.slot.refs.borrow_mut(), 16);
+        }
         drop_media_garbage(garbage);
     }
 }

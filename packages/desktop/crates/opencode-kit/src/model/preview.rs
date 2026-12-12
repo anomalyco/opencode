@@ -57,7 +57,7 @@ fn is_supported_codec(codec: u8) -> bool {
 pub(super) fn compress_smaller(body: &[u8]) -> Option<(u8, Vec<u8>)> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let c = zstd::bulk::compress(body, 1).ok()?;
+        let c = super::tool::ColdStr::compress_zstd_tls(body)?;
         (c.len() < body.len()).then_some((CODEC_ZSTD, c))
     }
     #[cfg(target_arch = "wasm32")]
@@ -130,6 +130,28 @@ impl RawEncoded {
     /// versioned wire bytes, bit-for-bit identical to [`encode_suffix_within`] /
     /// [`encode_prefix_within`].
     pub fn finish(self) -> Vec<u8> { finish_packed(self.raw, self.header_len) }
+
+    /// Returns the uncompressed versioned wire payload (`[VERSION, count_varint, CODEC_RAW, body...]`)
+    /// without running compression, remaining 100% backwards-compatible with [`decode`] and [`count`].
+    pub fn into_raw(self) -> Vec<u8> { self.raw }
+
+    /// Finalizes into valid `v7` wire bytes bounded by `max_bytes`:
+    /// - When `self.raw.len() <= max_bytes`, returns `CODEC_RAW` directly with zero compression cost.
+    /// - When a single oversized final message exceeds `max_bytes`, attempts compression so
+    ///   compressible giant messages stay within budget; if the compressed payload still exceeds
+    ///   `max_bytes`, returns a valid empty `v7` payload (`[VERSION, 0, CODEC_RAW]`) so persisted
+    ///   previews/copies never grow unbounded.
+    pub fn finish_raw_or_compress_within(self, max_bytes: usize) -> Vec<u8> {
+        if self.raw.len() <= max_bytes {
+            return self.raw;
+        }
+        let packed = finish_packed(self.raw, self.header_len);
+        if packed.len() <= max_bytes {
+            packed
+        } else {
+            vec![VERSION, 0, CODEC_RAW]
+        }
+    }
 }
 
 fn write_raw_header(dst: &mut [u8], mut count: usize) {

@@ -229,7 +229,19 @@ pub fn encode(messages: &[Message]) -> Vec<u8> {
     // Keep the byte budget while encoding, as the boot preview does. Serializing all 200
     // messages and retrying progressively shorter suffixes made the first visit to each
     // heavy tab do several full copies on the UI thread.
-    preview::encode_suffix_within(&messages[messages.len().saturating_sub(MESSAGES)..], BYTES)
+    // On `wasm32`, emit uncompressed `v7` `CODEC_RAW` bytes directly when `<= BYTES` so
+    // background JSPI fibers avoid `flate2` deflate stalls on the single main thread, falling back
+    // to compression (or an empty `v7` marker if still oversized) when a single final message
+    // exceeds `BYTES` (existing `CODEC_DEFLATE` rows still decode transparently).
+    let slice = &messages[messages.len().saturating_sub(MESSAGES)..];
+    #[cfg(target_arch = "wasm32")]
+    {
+        preview::encode_suffix_raw_within(slice, BYTES).finish_raw_or_compress_within(BYTES)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        preview::encode_suffix_within(slice, BYTES)
+    }
 }
 
 /// The tab of `id` on `server` opens without its transcript in memory: its copy is asked for.

@@ -159,11 +159,26 @@ fn encode_raw(messages: &[Message], turn: Option<usize>) -> preview::RawEncoded 
     preview::encode_suffix_raw_within(&messages[start..], BYTES)
 }
 
+/// Finalizes a serialized preview into `v7` wire bytes: `zstd -1` on native, or uncompressed
+/// `CODEC_RAW` on `wasm32` when within `BYTES` (compressing or capping to an empty `v7` payload
+/// if a single oversized final message exceeds `BYTES`; previously written `CODEC_DEFLATE` rows
+/// remain 100% readable by `preview::decode`).
+fn finish_preview(raw: preview::RawEncoded) -> Vec<u8> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        raw.finish_raw_or_compress_within(BYTES)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        raw.finish()
+    }
+}
+
 /// The preview's bytes: from the start of the turn before the last, trimmed from the front to fit.
 /// From `turn`, the place's, instead when that's further up: its turn and the messages after it
 /// up to [`PLACE_BYTES`] (the place's turn whole if it alone is more, up to [`BYTES`]).
 pub fn encode(messages: &[Message], turn: Option<usize>) -> Vec<u8> {
-    encode_raw(messages, turn).finish()
+    finish_preview(encode_raw(messages, turn))
 }
 
 /// Retains `id`'s boot-packet preview bytes in memory before stage B drops the boot packet.
@@ -348,7 +363,7 @@ fn write_preview_sync(host: &mut dyn RestoreHost, server: &str, id: &str, msg_st
         let raw = encode_raw(&t.messages, turn);
         // Before the preview's first message: what the transcript holds, or what its server still does.
         let older = raw.count() < t.messages.len() || host.more_above(id);
-        (raw.finish(), older)
+        (finish_preview(raw), older)
     };
     let sig = payload_sig(server, &bytes);
     let updated = host.session_updated(id).unwrap_or(0);
@@ -365,10 +380,11 @@ enum AsyncPreviewInput {
 
 /// Serializes the session's raw wire preview from borrowed `&[Message]` on the UI thread into one
 /// `Vec<u8>` (zero message-tree deep-clones) unless a candidate message holds a large payload that
-/// could decompress multi-hundred-KiB/MB blobs on the UI thread, then runs compression (`zstd -1`
-/// native, fast deflate on `wasm32`) and `payload_sig` off the UI thread on `host.run_background`
-/// (used on settled turns, scroll-place dwell, and window hide when `now == false`), releasing
-/// thread-local libzstd contexts before returning.
+/// could decompress multi-hundred-KiB/MB blobs on the UI thread, then runs finalization (`zstd -1`
+/// native reusing the worker's thread-local context, uncompressed `v7` `CODEC_RAW` on `wasm32`) and
+/// `payload_sig` off the UI thread on `host.run_background` (used on settled turns, scroll-place
+/// dwell, and window hide when `now == false`). Worker threads release their thread-local libzstd
+/// contexts when going idle or retiring rather than allocating and freeing ~670 KiB on every save.
 fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_stamp: u64, turn: Option<usize>) {
     if host.restore().previews.get(id).is_some_and(|p| p.matches(msg_stamp, turn)) {
         host.restore().previews.cancel_pending(id);
@@ -402,15 +418,14 @@ fn write_preview_async(host: &mut dyn RestoreHost, server: &str, id: &str, msg_s
     let guard = EncodeGuard { id: id_owned.clone(), seq, completed: false, outcomes, has_outcomes, wake };
     host.run_background(Box::new(move || {
         let (bytes, older) = match input {
-            AsyncPreviewInput::Raw { raw, older } => (raw.finish(), older),
+            AsyncPreviewInput::Raw { raw, older } => (finish_preview(raw), older),
             AsyncPreviewInput::Messages { messages, rel_turn, total_messages, more_above } => {
                 let raw = encode_raw(&messages, rel_turn);
                 let older = raw.count() < total_messages || more_above;
-                (raw.finish(), older)
+                (finish_preview(raw), older)
             }
         };
         let sig = payload_sig(&server_owned, &bytes);
-        opencode_kit::model::release_tls_zstd_contexts();
         guard.finish(EncodedPreview { seq, server: server_owned, id: id_owned, stamp: msg_stamp, turn, updated, bytes, sig, older });
     }));
 }

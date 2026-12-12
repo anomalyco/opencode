@@ -173,6 +173,14 @@ fn decompress_prefix(data: &[u8], max_bytes: usize) -> Option<String> {
 }
 
 impl ColdStr {
+    /// Compresses `bytes` at zstd level 1 using this thread's cached `ZSTD_COMPRESSOR` context
+    /// so repeated preview, offline-copy, and cold-chunk encodes reuse one ~670 KiB context
+    /// instead of allocating and freeing a fresh `ZSTD_CCtx` on every call.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn compress_zstd_tls(bytes: &[u8]) -> Option<Vec<u8>> {
+        compress_raw(bytes)
+    }
+
     #[inline]
     pub(crate) fn from_arc(arc: Arc<str>) -> Self {
         if arc.is_empty() { Self::Empty } else { Self::Plain(arc) }

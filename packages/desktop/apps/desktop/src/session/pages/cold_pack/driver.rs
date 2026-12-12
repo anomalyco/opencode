@@ -19,6 +19,82 @@ use super::{BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, ColdPackTiming
 use crate::App;
 use crate::tick::ParkedReadiness;
 
+/// Quiet delay after the last user input before `wasm32` starts a main-thread JSPI
+/// cold-pack compression fiber.
+#[cfg(target_arch = "wasm32")]
+const WASM_PACK_INPUT_IDLE: Duration = Duration::from_millis(750);
+/// Recheck deferral while actively scrolling, pressing, or dragging on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+const WASM_PACK_SCROLL_DEFER: Duration = Duration::from_millis(250);
+/// Hard cap on consecutive deferrals under continuous input/pointer motion so `wasm32` cold-pack
+/// compression never starves indefinitely (`10 s`).
+#[cfg(target_arch = "wasm32")]
+const WASM_PACK_MAX_DEFER: Duration = Duration::from_secs(10);
+
+/// Persistent explicit state machine governing `wasm32` cold-pack idle gating with a bounded
+/// maximum deferral so continuous input/pointer motion cannot starve memory reclamation forever.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum WasmPackGate {
+    #[default]
+    Ready,
+    /// Deferring a ready candidate since `since` (clamped to `since + WASM_PACK_MAX_DEFER`).
+    Deferred { since: Instant },
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) enum WasmPackGateEvent {
+    /// A packable candidate is ready; either defer until idle/max-defer or allow one bounded slice.
+    CandidateReady { now: Instant, last_input: Option<Instant>, interactive: bool },
+    /// No packable candidate remains or driver state was reset.
+    Reset,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WasmPackGateEffect {
+    Allow,
+    Defer { until: Instant },
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn step_wasm_pack_gate(
+    state: &mut WasmPackGate,
+    event: WasmPackGateEvent,
+) -> WasmPackGateEffect {
+    match event {
+        WasmPackGateEvent::Reset => {
+            *state = WasmPackGate::Ready;
+            WasmPackGateEffect::Allow
+        }
+        WasmPackGateEvent::CandidateReady { now, last_input, interactive } => {
+            let idle_due = last_input.map(|at| at + WASM_PACK_INPUT_IDLE).filter(|&due| due > now);
+            let scroll_due = interactive.then(|| now + WASM_PACK_SCROLL_DEFER);
+            let wanted_due = match (idle_due, scroll_due) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (Some(d), None) | (None, Some(d)) => Some(d),
+                (None, None) => None,
+            };
+            let Some(wanted) = wanted_due else {
+                *state = WasmPackGate::Ready;
+                return WasmPackGateEffect::Allow;
+            };
+            let since = match *state {
+                WasmPackGate::Ready => now,
+                WasmPackGate::Deferred { since } => since,
+            };
+            let hard_cap = since + WASM_PACK_MAX_DEFER;
+            if now >= hard_cap {
+                *state = WasmPackGate::Ready;
+                return WasmPackGateEffect::Allow;
+            }
+            let until = wanted.min(hard_cap);
+            *state = WasmPackGate::Deferred { since };
+            WasmPackGateEffect::Defer { until }
+        }
+    }
+}
+
 /// Per-session idle and post-unpack grace state tracked by [`Driver`].
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TabIdle {
@@ -305,6 +381,8 @@ pub(in crate::session::pages) struct Driver {
     pub(super) state: DriverState,
     pub(super) job: PackJobState,
     pub(super) idle: FxHashMap<String, TabIdle>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) wasm_gate: WasmPackGate,
 }
 
 impl Driver {
@@ -313,6 +391,8 @@ impl Driver {
     pub(in crate::session::pages) fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
         self.idle.retain(|id, _| keep(id));
         self.job.step(PackJobEvent::CancelIf(&|id| !keep(id)));
+        #[cfg(target_arch = "wasm32")]
+        let _ = step_wasm_pack_gate(&mut self.wasm_gate, WasmPackGateEvent::Reset);
         step_driver(&mut self.state, DriverEvent::ResetAfterRest, Instant::now());
     }
 
