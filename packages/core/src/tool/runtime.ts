@@ -2,17 +2,7 @@ import { ToolFailure, type ToolDefinition } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
-import {
-  Effect,
-  JsonPointer,
-  JsonSchema,
-  Option,
-  Result,
-  Schema,
-  SchemaAST,
-  SchemaIssue,
-  SchemaRepresentation,
-} from "effect"
+import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
 import { Permission } from "../permission.js"
 
@@ -95,30 +85,37 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
     }
   })
 
-const JsonMetadata = Schema.Record(Schema.String, Schema.Json)
+// Normalize once at the plugin boundary. Walking metadata can itself throw (e.g. an accessor), before schema
+// validation gets a chance to report it. A bad result fails its call; bad progress or failure metadata is optional.
+const decodeMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
-// Session events store result metadata as JSON. Drop `undefined` like JSON does, and settle anything else
-// non-JSON as a Tool.Error here, since a failed event encode later would leave the call running forever.
-const encodeMetadata = (metadata: Tool.Metadata) =>
-  Schema.decodeUnknownEffect(JsonMetadata)(withoutUndefined(metadata)).pipe(
-    Effect.mapError((error) => new Tool.Error({ message: `Tool returned non-JSON metadata: ${error.message}` })),
-  )
+export const jsonMetadata = (metadata: Tool.Metadata) =>
+  Result.try(() => decodeMetadata(withoutUndefined(metadata, new Set()))).pipe(Result.getOrUndefined)
 
-/**
- * Failure and progress metadata as the session events store it: `undefined` dropped like JSON does, and
- * `undefined` when anything else in it is not JSON, so a failed event encode cannot leave the call running.
- */
-export const jsonMetadata = (metadata: Tool.Metadata): Tool.Metadata | undefined =>
-  Schema.decodeUnknownOption(JsonMetadata)(withoutUndefined(metadata)).pipe(Option.getOrUndefined)
+const encodeMetadata = (metadata: Tool.Metadata) => {
+  const value = jsonMetadata(metadata)
+  return value === undefined
+    ? Effect.fail(new Tool.Error({ message: "Tool returned non-JSON metadata" }))
+    : Effect.succeed(value)
+}
 
-const withoutUndefined = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map((item) => (item === undefined ? null : withoutUndefined(item)))
-  if (!isRecord(value)) return value
-  const prototype = Object.getPrototypeOf(value)
-  if (prototype !== Object.prototype && prototype !== null) return value
-  return Object.fromEntries(
-    Object.entries(value).flatMap(([key, item]) => (item === undefined ? [] : [[key, withoutUndefined(item)]])),
-  )
+function withoutUndefined(value: unknown, parents: Set<object>): unknown {
+  if (!Array.isArray(value) && !isRecord(value)) return value
+  if (!Array.isArray(value)) {
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== null && prototype !== Object.prototype) return value
+  }
+  if (parents.has(value)) throw new TypeError("Cyclic tool metadata")
+  parents.add(value)
+  const result = Array.isArray(value)
+    ? Array.from(value, (item) => withoutUndefined(item ?? null, parents))
+    : Object.fromEntries(
+        Object.entries(value).flatMap(([key, item]) =>
+          item === undefined ? [] : [[key, withoutUndefined(item, parents)]],
+        ),
+      )
+  parents.delete(value)
+  return result
 }
 
 export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
