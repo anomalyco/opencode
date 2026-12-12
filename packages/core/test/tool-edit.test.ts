@@ -1,3 +1,4 @@
+import { writeFileSync } from "fs"
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
@@ -48,6 +49,7 @@ const makeEditFixture = () => {
     reads: number
     denyAction?: string
     readAllowed: boolean
+    editAllowed: boolean
     afterRead: () => Effect.Effect<void>
     onAssert?: (input: Permission.AssertInput) => void
     formatFile: (target: string) => Effect.Effect<boolean>
@@ -56,12 +58,14 @@ const makeEditFixture = () => {
     writes: [],
     reads: 0,
     readAllowed: true,
+    editAllowed: false,
     afterRead: () => Effect.void,
     formatFile: () => Effect.succeed(false),
   }
 
   const permission = permissionLayer({
-    allows: (input) => Effect.succeed(input.action === "read" && fixture.readAllowed),
+    allows: (input) =>
+      Effect.succeed(input.action === "read" ? fixture.readAllowed : input.action === "edit" && fixture.editAllowed),
     assert: (input) =>
       Effect.sync(() => {
         fixture.assertions.push(input)
@@ -877,9 +881,41 @@ describe("EditTool", () => {
     }),
   )
 
-  it.live("applies the edit when content changes after matching", () =>
+  it.live("refuses an edit whose file changed while its permission prompt waited", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
+      const target = path.join(tmp.path, "concurrent.txt")
+      edit.onAssert = (input) => {
+        if (input.action === "edit") writeFileSync(target, "before\nfrom the editor\n")
+      }
+      return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "concurrent.txt", oldString: "before", newString: "after" })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.gen(function* () {
+            expect(result).toEqual({
+              status: "error",
+              error: {
+                type: "tool.execution",
+                message:
+                  "concurrent.txt changed on disk while this edit waited for permission, so the edit was not applied. Read the file again and redo the edit.",
+              },
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("before\nfrom the editor\n")
+            expect(edit.writes).toEqual([])
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("applies an already allowed edit when content changes after matching", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      edit.editAllowed = true
       const target = path.join(tmp.path, "concurrent.txt")
       edit.afterRead = () => (edit.reads === 1 ? Effect.promise(() => fs.writeFile(target, "newer\n")) : Effect.void)
       return Effect.promise(() => fs.writeFile(target, "before\n")).pipe(

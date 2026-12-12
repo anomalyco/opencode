@@ -11,6 +11,7 @@ import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
+import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
@@ -347,7 +348,24 @@ export const Plugin = {
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
+              // An edit that is already allowed writes right after reading. One that asks can wait while the file changes.
+              const asks = !(yield* permission.allows({
+                action: "edit",
+                resources: [target.resource],
+                save: [FileAccess.always(target)],
+                ...Permission.invocation(context),
+              }))
               yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
+              if (asks)
+                yield* FileMutation.assertUnchanged(target.environment.files, target.absolute, original).pipe(
+                  Effect.catchTag("FileMutation.ChangedError", () =>
+                    Effect.fail(
+                      new ToolFailure({
+                        message: `${input.path} changed on disk while this edit waited for permission, so the edit was not applied. Read the file again and redo the edit.`,
+                      }),
+                    ),
+                  ),
+                )
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({

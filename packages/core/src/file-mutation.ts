@@ -61,6 +61,28 @@ export class InvalidUtf8Error extends Schema.TaggedError<InvalidUtf8Error>()("Fi
   }
 }
 
+export class ChangedError extends Schema.TaggedError<ChangedError>()("FileMutation.ChangedError", {
+  path: Schema.String,
+}) {
+  override get message() {
+    return "file changed on disk after it was read"
+  }
+}
+
+/**
+ * A change planned from a file, then held for a permission prompt, must not overwrite what the user, a formatter or a
+ * checkout wrote to that file while the prompt waited. Fails unless the file still holds what was read.
+ */
+export const assertUnchanged = Effect.fn("FileMutation.assertUnchanged")(function* (
+  files: Files,
+  target: string,
+  read: { readonly text: string; readonly bom: boolean },
+) {
+  const current = yield* readOptionalText(files, target)
+  if (current?.text === read.text && current.bom === read.bom) return
+  return yield* new ChangedError({ path: target })
+})
+
 export const readText = Effect.fn("FileMutation.readText")(function* (files: Files, target: string) {
   return Bom.decodeBytes((yield* files.read(target)).bytes)
 })
