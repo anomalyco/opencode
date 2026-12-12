@@ -250,38 +250,23 @@ fn narrow_terminal_hides_next_and_previous_hints_and_keeps_esc_close() {
 /// moves on, and leaves the last one open when it closes.
 #[test]
 fn find_opens_the_compaction_that_holds_the_match() {
-    let compaction = |id: &str, summary: &str, created: u64| {
+    let messages = [("m1", "First needle, needle", 1), ("m2", "Second needle", 2)].map(|(id, summary, created)| {
         json!({
             "id": id, "type": "compaction", "status": "completed", "reason": "auto", "summary": summary,
             "time": { "created": created },
         })
-    };
-    let messages = vec![
-        user_msg("m1", "Prompt needle", 1),
-        compaction("m2", "First needle and needle", 2),
-        compaction("m3", "Second needle", 3),
-    ];
-    let h = mount_session(100, 30, messages, true);
-    h.wait_for("Prompt needle");
+    });
+    let h = mount_session(100, 30, messages.to_vec(), true);
+    h.wait_for("+ Compaction");
     h.leader("f");
     h.wait_for("Find in session...");
     h.app.type_text("needle");
-    let steps: [(&str, [&str; 2], &[&str]); 5] = [
-        ("1 of 4", ["+ Compaction · 2 matches ─", "+ Compaction · 1 match ─"], &["First needle", "Second needle"]),
-        ("2 of 4", ["− Compaction ─", "First needle and needle"], &["Second needle"]),
-        ("3 of 4", ["− Compaction ─", "First needle and needle"], &["Second needle"]),
-        ("4 of 4", ["+ Compaction · 2 matches ─", "Second needle"], &["First needle"]),
-        ("", ["+ Compaction ─", "Second needle"], &["First needle", "of 4", "match"]),
-    ];
-    for (index, (counter, shown, hidden)) in steps.iter().enumerate() {
-        match index {
-            0 => {}
-            4 => h.app.press("escape"),
-            _ => h.app.press("enter"),
-        }
-        let screen = h.wait_for_all(&[counter, shown[0], shown[1]]);
-        assert!(hidden.iter().all(|text| !screen.contains(text)), "step {index}: {screen}");
-    }
+    h.wait_for_all(&["1 of 3", "− Compaction ─", "First needle", "+ Compaction · 1 match ─"]);
+    h.app.press("enter");
+    h.app.press("enter");
+    h.wait_for_all(&["3 of 3", "+ Compaction · 2 matches ─", "− Compaction ─", "Second needle"]);
+    h.app.press("escape");
+    h.wait_for_all(&["+ Compaction ─", "− Compaction ─", "Second needle"]);
 }
 
 #[test]

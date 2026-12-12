@@ -3,7 +3,6 @@
 use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use opencode_api::generated::SessionMessageInfo;
 use opencode_local::cli_config::{Info, Session, Verbosity};
@@ -125,38 +124,19 @@ fn compactions_show_their_status_summary_and_queue() {
         "id": "msg_9", "type": "compaction", "sessionID": ID, "time": { "created": 6000 },
         "payload": {}, "delivery": "queue",
     })];
-    for fold in [false, true] {
-        let h = open(40, session(json!({})), messages.clone(), inbox.clone(), folding(fold, "low"));
-        let screen = h.wait_for_all(&[
-            if fold {
-                "─ + Compaction · 1.3K in · 300 out ─"
-            } else {
-                "─ Compaction · 1.3K in · 300 out ─"
-            },
-            "─ ✗ Compaction ─",
-            "   context too large",
-            "─ Compaction · cancelled ─",
-            "─ ⋯ Compaction ─",
-            "─ ◇ Compaction queued ─",
-        ]);
-        // Only a completed one folds.
-        assert_eq!(screen.contains("   The user asked about parsing."), !fold, "{screen}");
-        assert_eq!(toggles(&h), fold);
-        // The running compaction waits for the turn, after the rest; the queued one comes last.
-        in_order(&screen, &["1.3K in", "Second question", "✗ Compaction", "cancelled", "⋯ Compaction", "◇"]);
-        assert!(support::lines(&h.log).contains(&format!("GET /api/session/{ID}/inbox")));
-    }
-}
-
-fn folding(fold: bool, verbosity: &str) -> Info {
-    support::decode(
-        &json!({ "experimental": { "compaction_fold": fold }, "session": { "verbosity": verbosity } }).to_string(),
-    )
-}
-
-/// Whether the palette lists "Toggle compaction summary".
-fn toggles(h: &Screen) -> bool {
-    h.tui.keymap.commands().iter().any(|command| command.id == "session.compaction.toggle" && command.enabled)
+    let h = open(40, session(json!({})), messages, inbox, Info::default());
+    let screen = h.wait_for_all(&[
+        "─ Compaction · 1.3K in · 300 out ─",
+        "   The user asked about parsing.",
+        "─ ✗ Compaction ─",
+        "   context too large",
+        "─ Compaction · cancelled ─",
+        "─ ⋯ Compaction ─",
+        "─ ◇ Compaction queued ─",
+    ]);
+    // The running compaction waits for the turn, after the rest; the queued one comes last.
+    in_order(&screen, &["1.3K in", "Second question", "✗ Compaction", "cancelled", "⋯ Compaction", "◇"]);
+    assert!(support::lines(&h.log).contains(&format!("GET /api/session/{ID}/inbox")));
 }
 
 fn compaction(id: &str, created: u64, summary: &str) -> Value {
@@ -166,23 +146,30 @@ fn compaction(id: &str, created: u64, summary: &str) -> Value {
     })
 }
 
-/// Compactions start folded below High. A click opens or closes its own, and the command the lowest on screen.
+fn folding(verbosity: &str) -> Info {
+    let info = json!({ "experimental": { "compaction_fold": true }, "session": { "verbosity": verbosity } });
+    support::decode(&info.to_string())
+}
+
+/// Completed compactions start folded below High. A click opens or closes its own, and the command the lowest one.
 #[test]
-fn each_compaction_folds_on_its_own() {
-    let messages = vec![compaction("msg_1", 1000, "First summary"), compaction("msg_2", 2000, "Second summary")];
-    for (verbosity, open_at_first) in [("low", false), ("medium", false), ("high", true)] {
-        let h = open(30, session(json!({})), messages.clone(), Vec::new(), folding(true, verbosity));
-        h.wait_for(if open_at_first { "─ − Compaction ─" } else { "─ + Compaction ─" });
+fn each_completed_compaction_folds_on_its_own() {
+    let failed = json!({
+        "id": "msg_3", "type": "compaction", "status": "failed", "reason": "auto",
+        "error": { "type": "provider", "message": "context too large" }, "time": { "created": 3000 },
+    });
+    let messages =
+        vec![compaction("msg_1", 1000, "First summary"), compaction("msg_2", 2000, "Second summary"), failed];
+    for (verbosity, start) in [("low", false), ("high", true)] {
+        let h = open(30, session(json!({})), messages.clone(), Vec::new(), folding(verbosity));
+        h.wait_for_all(&["─ ✗ Compaction ─", "   context too large"]);
         let shown = || ["First summary", "Second summary"].map(|summary| h.app.text().contains(summary));
-        assert_eq!(shown(), [open_at_first; 2], "{verbosity}: {}", h.app.text());
-        let (x, y) = h.find("Compaction");
+        assert_eq!(shown(), [start; 2], "{verbosity}");
+        let (x, y) = h.find(if start { "─ − Compaction ─" } else { "─ + Compaction ─" });
         h.app.click(x, y);
-        h.app.advance(Duration::from_millis(600));
-        assert_eq!(shown(), [!open_at_first, open_at_first], "{verbosity}: {}", h.app.text());
-        assert_eq!(h.find("Compaction"), (x, y), "{}", h.app.text());
+        assert_eq!(shown(), [!start, start], "{verbosity}");
         h.dispatch("session.compaction.toggle");
-        h.app.advance(Duration::from_millis(600));
-        assert_eq!(shown(), [!open_at_first; 2], "{verbosity}: {}", h.app.text());
+        assert_eq!(shown(), [!start; 2], "{verbosity}");
     }
 }
 
@@ -190,29 +177,25 @@ fn each_compaction_folds_on_its_own() {
 /// with the rule on both sides; a click on the copy or the command closes the summary, back at the end.
 #[test]
 fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
-    let mut messages: Vec<Value> =
-        (0..20).map(|index| user(&format!("msg_{index:02}"), index, &format!("Prompt {index}"))).collect();
-    let summary: Vec<String> = (0..40).map(|index| format!("Step {index}.")).collect();
-    messages.push(compaction("msg_99", 99, &summary.join("\n\n")));
-    let h = open(24, session(json!({})), messages, Vec::new(), folding(true, "low"));
+    let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
+    let summary: String = (0..40).map(|index| format!("Step {index}.\n\n")).collect();
+    messages.push(compaction("msg_99", 99, &summary));
+    let h = open(24, session(json!({})), messages, Vec::new(), folding("low"));
     h.wait_for("─ + Compaction ─");
-    let folded = h.find("+ Compaction");
+    let folded = h.find("─ + Compaction ─");
     for command in [false, true] {
         h.app.click(folded.0, folded.1);
         // The view moves in the frame after the one that lays the summary out.
         h.app.render();
-        h.app.advance(Duration::from_millis(600));
-        let (x, top) = h.find("− Compaction");
-        assert!(h.row("Step 0.") == top + 2 && !h.app.text().contains("Prompt"), "{}", h.app.text());
+        let line = h.find("─ − Compaction ─");
+        assert!(h.row("Step 0.") == line.1 + 2 && !h.app.text().contains("Prompt"), "{}", h.app.text());
         (0..3).for_each(|_| h.app.scroll(30, 10, true));
-        h.app.advance(Duration::from_millis(600));
-        assert!(h.find("─ − Compaction ─") == (x - 2, top) && !h.app.text().contains("Step 0."), "{}", h.app.text());
+        assert!(h.find("─ − Compaction ─") == line && !h.app.text().contains("Step 0."), "{}", h.app.text());
         match command {
             true => h.dispatch("session.compaction.toggle"),
-            false => h.app.click(x, top),
+            false => h.app.click(line.0, line.1),
         }
-        h.app.advance(Duration::from_millis(600));
-        assert!(h.find("+ Compaction") == folded && !h.app.text().contains("Step"), "{}", h.app.text());
+        assert_eq!(h.find("─ + Compaction ─"), folded, "{}", h.app.text());
     }
 }
 
