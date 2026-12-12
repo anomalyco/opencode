@@ -122,14 +122,56 @@ pub type BubbleBadges = (
     Vec<Range<usize>>,
 );
 
+/// Single-pass ASCII pre-scan of `body` for the exact byte triggers that can produce a mention
+/// badge (`@`, `ses_`) or a plain URL link (`http://`, `https://`).
+///
+/// Every recorded mention in `opencode_kit::mention::recorded_mentions` requires its slice to
+/// start with `'@'`, `@session:ses_` and `plain_session_ids` require `"ses_"`, and
+/// `crate::tools::plain::urls` requires `"http://"` or `"https://"`. Because all trigger bytes
+/// are ASCII (`< 0x80`), they never appear inside multi-byte UTF-8 sequences.
+fn scan_body_triggers(body: &str) -> (bool, bool, bool) {
+    let b = body.as_bytes();
+    let (mut has_at, mut has_ses, mut has_url) = (false, false, false);
+    for (i, &byte) in b.iter().enumerate() {
+        match byte {
+            b'@' => has_at = true,
+            b'_' if !has_ses && i >= 3 && &b[i - 3..i] == b"ses" => has_ses = true,
+            b':' if !has_url
+                && b.get(i + 1..i + 3) == Some(b"//")
+                && ((i >= 4 && &b[i - 4..i] == b"http") || (i >= 5 && &b[i - 5..i] == b"https")) =>
+            {
+                has_url = true;
+            }
+            _ => {}
+        }
+        if has_at && has_ses && has_url {
+            break;
+        }
+    }
+    (has_at, has_ses, has_url)
+}
+
 /// Message `id`'s bubble text, mention badges, and linkified plain URLs: pills styled by kind (a
 /// session's with its icon), 40%-opacity underline spans for plain http(s) URLs outside mention
 /// badges, pressable links in text order (session badges when the host can open them, plus plain
 /// URLs matching `packages/session-ui/src/message/message-content.tsx` `CurrentHighlightedText`
 /// and `packages/session-ui/src/components/message-part.css:195-213`), and LTR path ranges.
 pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges {
-    let title = |sid: &str| s.session_ref(sid).map(|r| r.title).filter(|t| !t.trim().is_empty()).or_else(|| s.session_title(sid));
-    let (text, marks) = bubble_marks(body, &mention::user_mentions(id), title);
+    let (has_at, has_ses, has_url) = scan_body_triggers(body);
+    if !has_at && !has_ses && !has_url {
+        return (body.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
+    let mentions = if has_at { Some(mention::user_mentions(id)) } else { None };
+    let mentions_slice = mentions.as_deref().unwrap_or(&[]);
+    let (text, marks) = if !mentions_slice.is_empty() || has_ses {
+        let title = |sid: &str| s.session_ref(sid).map(|r| r.title).filter(|t| !t.trim().is_empty()).or_else(|| s.session_title(sid));
+        bubble_marks(body, mentions_slice, title)
+    } else {
+        (body.to_owned(), Vec::new())
+    };
+    if marks.is_empty() && !has_url {
+        return (text, Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
     let mut links: Vec<(usize, rune::Link)> = marks
         .iter()
         .filter(|_| s.can_open_session())
@@ -140,21 +182,25 @@ pub fn bubble_badges<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str, ink:
         })
         .collect();
     let mut spans = Vec::new();
-    for r in crate::tools::plain::urls(&text) {
-        if marks.iter().any(|m| m.range.start < r.end && r.start < m.range.end) {
-            continue;
+    if has_url {
+        for r in crate::tools::plain::urls(&text) {
+            if marks.iter().any(|m| m.range.start < r.end && r.start < m.range.end) {
+                continue;
+            }
+            let url = &text[r.clone()];
+            let tip = S::reply_link_help(url).unwrap_or_else(|| url.to_owned());
+            spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
+            links.push((
+                r.start,
+                rune::Link::new(r.clone(), url)
+                    .hover(LinkPaint::new().underline(ink))
+                    .help(tip),
+            ));
         }
-        let url = &text[r.clone()];
-        let tip = S::reply_link_help(url).unwrap_or_else(|| url.to_owned());
-        spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
-        links.push((
-            r.start,
-            rune::Link::new(r.clone(), url)
-                .hover(LinkPaint::new().underline(ink))
-                .help(tip),
-        ));
     }
-    links.sort_by_key(|(start, _)| *start);
+    if links.len() > 1 {
+        links.sort_by_key(|(start, _)| *start);
+    }
     let links = links.into_iter().map(|(_, link)| link).collect();
     let paths = marks
         .iter()

@@ -89,7 +89,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         } else {
             opencode_i18n::t!("ui.promptInput.send")
         };
-        let b = submit_button(p, live).label(label).child(
+        let b = submit_button(p, live).label_static(label).child(
             glyph
                 .color(submit_ink(p, composer_fill(p), live))
                 .transition(stop_glyph_swap()),
@@ -204,6 +204,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                             // The scroll box keeps its 8 pt scroll bar's room at its end
                             // (`scrollbar-gutter: stable`, `--scrollbar-size`), on the app's side.
                             {
+                                let empty = s.composer_edit().text.is_empty();
                                 let ghost = (!s.composer_edit().is_composing() && !s.composer_shell_mode())
                                     .then(|| s.composer_ghost_text())
                                     .flatten();
@@ -211,11 +212,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                 // Rune paints a placeholder only over an empty field, so a filled prompt
                                 // skips the localized `t!` + `String` on every keystroke.
                                 let (placeholder_text, placeholder_color) = match ghost {
-                                    Some((gt, kind)) if s.composer_edit().text.is_empty() => (gt.to_owned(), ghost_color(kind)),
-                                    _ if s.composer_edit().text.is_empty() => (s.composer_placeholder(), p.faint),
+                                    Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
+                                    _ if empty => (s.composer_placeholder(), p.faint),
                                     _ => (String::new(), p.faint),
                                 };
-                                let ghost_overlay = ghost.filter(|_| !s.composer_edit().text.is_empty()).map(|(gt, kind)| {
+                                let ghost_overlay = ghost.filter(|_| !empty).map(|(gt, kind)| {
                                     el().key("composer-ghost-text")
                                         .inert()
                                         .pin(None, None, Some(12.0), Some(4.0))
@@ -224,7 +225,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                         .radius(4.0)
                                         .fill(composer_fill(p).alpha(0.92))
                                         .child(
-                                            rune::text(gt.to_owned())
+                                            rune::text(gt)
                                                 .font(TextStyle::new(12.0, 440.0).lh(18.0))
                                                 .color(ghost_color(kind))
                                                 .truncate(),

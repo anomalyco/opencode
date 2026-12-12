@@ -7,8 +7,8 @@ use std::rc::Rc;
 use rune::{El, col, el, row};
 
 use super::blocks::{
-    file_key, file_run_foot_is_flush, file_run_head_is_card, file_runs_owned, file_step_is_card,
-    thoughts_in_row,
+    file_run_foot_is_flush, file_run_head_is_card, file_runs_owned, file_step_is_card,
+    prefixed_file_key, thoughts_in_row, with_key,
 };
 use super::labels::{activity_words, used_words};
 use super::plan::{GroupPlan, Heading};
@@ -160,7 +160,9 @@ fn draw_group<S: TimelineHost>(
             // shutting from there they slide away under it.
             trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
         };
-        let (anc, tracked) = s.ends().recall.marks(session).sticky_header(&format!("{key}/trigger"), sticky, trigger);
+        let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
+            s.ends().recall.marks(session).sticky_header(hk, sticky, trigger)
+        });
         trigger_anchor = Some(anc);
         trigger = tracked;
     }
@@ -365,10 +367,10 @@ pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
             None => format!("text-{i}"),
         },
         st if grouped_read(st) => format!("reads-{}", st.tool_ref().map_or("", |t| t.id)),
-        st if file_like(st) => format!("files-{}", file_key(st)),
+        st if file_like(st) => prefixed_file_key("files-", st),
         st if named_skill(st) => format!("skills-{}", st.tool_ref().map_or("", |t| t.id)),
         st if st.tool_ref().is_some() => format!("step-{}", st.tool_ref().map_or("", |t| t.id)),
-        Step::Change { .. } => format!("files-{}", file_key(&steps[i])),
+        Step::Change { .. } => prefixed_file_key("files-", &steps[i]),
         _ => format!("step-{i}"),
     }
 }
@@ -466,38 +468,49 @@ fn step_item<S: TimelineHost>(
         // A 28 pt thought trigger has `TRIGGER_INSET` (6 pt) top overhang above its 16 pt line, so
         // subtracting it aligns the stuck trigger with its resting spot `GROUP_GAP` under the group
         // header with zero jump. Inside an open group, the nested row's key is its own `r-*` key.
-        Step::Thought { msg, index, .. } => {
-            let rkey = format!("r-{msg}-{index}");
-            thoughts_in_row(s, p, steps, &[], live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(&rkey))
-        }
+        Step::Thought { msg, index, .. } => with_key(format_args!("r-{msg}-{index}"), |rkey| {
+            thoughts_in_row(s, p, steps, &[], live, false, fade, (cx.sticky - TRIGGER_INSET).max(0.0), Some(rkey))
+        }),
         // No vertical padding on grouped notices (`timeline-next/row.tsx:1066`, `opencode#67760`).
-        Step::Notice(n) => col().key(format!("notice-{}", n.id)).w_full().child(crate::turn_errors::grouped_notice(s, p, n)),
+        Step::Notice(n) => with_key(format_args!("notice-{}", n.id), |k| {
+            col().key(k).w_full().child(crate::turn_errors::grouped_notice(s, p, n))
+        }),
         // Commentary is keyed by its place among the group's steps, as it has no id.
-        Step::Text { body } => body.with_str(|b| col().w_full().child(crate::timeline::parts::markdown_view_find_in(
-            s,
-            p,
-            cx.session,
-            &format!("{group}:{row_key}"),
-            b,
-            if live { fade } else { 0.0 },
-            false,
-            None,
-            None,
-        ))),
+        Step::Text { body } => body.with_str(|b| {
+            with_key(format_args!("{group}:{row_key}"), |k| {
+                col().w_full().child(crate::timeline::parts::markdown_view_find_in(
+                    s,
+                    p,
+                    cx.session,
+                    k,
+                    b,
+                    if live { fade } else { 0.0 },
+                    false,
+                    None,
+                    None,
+                ))
+            })
+        }),
         st if grouped_read(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
-            col().key(format!("reads-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
+            with_key(format_args!("reads-{}", calls[0].id), |k| {
+                col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
+            })
         }
         st if file_like(st) => file_runs_owned(s, p, cx, steps, output_after),
         st if named_skill(st) => {
             let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
-            col().key(format!("skills-{}", calls[0].id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::skill_group(s, p, cx, &calls)))
+            with_key(format_args!("skills-{}", calls[0].id), |k| {
+                col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::skill_group(s, p, cx, &calls)))
+            })
         }
         st if st.tool_ref().is_some() => {
             let Some(t) = st.tool_ref() else { return col() };
             let c = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
             let after_changes = after_ids.contains(t.id);
-            col().key(format!("step-{}", t.id)).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
+            with_key(format_args!("step-{}", t.id), |k| {
+                col().key(k).w_full().child(crate::tools::view_with(s, p, cx, &c, after_changes))
+            })
         }
         Step::Change { .. } => file_runs_owned(s, p, cx, steps, output_after),
         _ => col(),
@@ -506,16 +519,31 @@ fn step_item<S: TimelineHost>(
 
 /// Whether `steps` is folding shut: thought (`r-`), work (`:events:`), tool, `/output`, or `-error`.
 fn closing_step<S: TimelineHost>(s: &S, group: &str, steps: &[Step], output_after: &std::collections::HashMap<String, (String, String)>) -> bool {
+    if s.expanded().none_touched() {
+        return false;
+    }
     let tool = |id: &str| {
-        let b = crate::tools::key(id);
-        crate::disclosure::is_shutting(s, &b) || crate::disclosure::is_shutting(s, &format!("{b}/output")) || crate::disclosure::is_shutting(s, &format!("{b}-error"))
+        with_key(format_args!("tool:{id}"), |k| crate::disclosure::is_shutting(s, k))
+            || with_key(format_args!("tool:{id}/output"), |k| crate::disclosure::is_shutting(s, k))
+            || with_key(format_args!("tool:{id}-error"), |k| crate::disclosure::is_shutting(s, k))
     };
     match steps.first() {
-        Some(Step::Thought { msg, index, .. }) => crate::disclosure::is_shutting(s, &format!("r-{msg}-{index}")),
-        Some(st) if is_work(st) => crate::disclosure::is_shutting(s, &format!("{group}:events:{}", work_key(st))),
-        Some(Step::Notice(n)) => crate::disclosure::is_shutting(s, &format!("ev-{}", n.id)),
+        Some(Step::Thought { msg, index, .. }) => with_key(format_args!("r-{msg}-{index}"), |k| crate::disclosure::is_shutting(s, k)),
+        Some(st) if is_work(st) => {
+            let nid = match st {
+                Step::Notice(n) => n.id.as_str(),
+                _ => "",
+            };
+            with_key(format_args!("{group}:events:work-{nid}"), |k| crate::disclosure::is_shutting(s, k))
+        }
+        Some(Step::Notice(n)) => with_key(format_args!("ev-{}", n.id), |k| crate::disclosure::is_shutting(s, k)),
         Some(st) if file_like(st) || matches!(st, Step::Change { .. }) => steps.iter().any(|st| match st {
-            Step::Change { msg, script, index, .. } => output_after.get(&crate::tools::script::change_id(msg, script, *index)).is_some_and(|(e, _)| tool(e)),
+            Step::Change { msg, script, index, .. } => {
+                !output_after.is_empty()
+                    && with_key(format_args!("{msg}-{script}-file-{index}"), |k| {
+                        output_after.get(k).is_some_and(|(e, _)| tool(e))
+                    })
+            }
             _ => st.tool_ref().is_some_and(|t| tool(t.id) || output_after.get(t.id).is_some_and(|(e, _)| tool(e))),
         }),
         Some(st) => st.tool_ref().is_some_and(|t| tool(t.id)),

@@ -2,6 +2,8 @@
 //! `SessionReadToolGroup`, `FileGroup`, `timeline-subagent`) and shared thought/file-run
 //! layout helpers used by [`super::view::group`].
 
+use std::fmt::Write as _;
+
 use rune::{El, col};
 
 use super::view::{ROW_MIN_H, TRIGGER_INSET, group};
@@ -14,6 +16,58 @@ use crate::style::{ThoughtPart, ThoughtStreamMeta, reasoning_in_row};
 
 /// Between a script and its own file changes inside an open group: 16 (`--timeline-gap-s`).
 const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
+
+/// Fixed-capacity UTF-8 stack writer for probe-only `&str` key lookups.
+/// Falls back to a heap `String` via [`with_key`] whenever a formatted key exceeds 128 bytes,
+/// so long keys never truncate or collide.
+struct StackKey {
+    buf: [u8; 128],
+    len: usize,
+    overflow: bool,
+}
+
+impl StackKey {
+    #[inline]
+    fn new() -> Self {
+        Self { buf: [0u8; 128], len: 0, overflow: false }
+    }
+
+    #[inline]
+    fn as_str(&self) -> Option<&str> {
+        if self.overflow {
+            return None;
+        }
+        std::str::from_utf8(&self.buf[..self.len]).ok()
+    }
+}
+
+impl std::fmt::Write for StackKey {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        if self.overflow || self.len.saturating_add(bytes.len()) > self.buf.len() {
+            self.overflow = true;
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
+    }
+}
+
+/// Formats `args` into a 128-byte stack buffer for probe-only `&str` lookups, falling back to
+/// a heap `String` only when the formatted key exceeds 128 bytes.
+#[inline]
+pub(super) fn with_key<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = StackKey::new();
+    if std::fmt::write(&mut buf, args).is_ok()
+        && let Some(s) = buf.as_str()
+    {
+        return f(s);
+    }
+    let owned = std::fmt::format(args);
+    f(&owned)
+}
 
 /// Whether a `file_like` step draws a bordered file card (0 pt overhang) rather than a 28 pt
 /// pending trigger (6 pt overhang). Every script `Step::Change` (both diff accordions and 32 pt
@@ -37,10 +91,16 @@ pub fn file_run_head_is_card(steps: &[Step]) -> bool {
 
 /// Whether a run of `file_like` steps ends with a bordered card or a flat `Output` row (0 pt
 /// trigger bottom overhang).
-pub(super) fn file_run_foot_is_flush(steps: &[Step], output_after: &std::collections::HashMap<String, (&str, String)>) -> bool {
+pub(super) fn file_run_foot_is_flush<S1: AsRef<str>, S2: AsRef<str>>(
+    steps: &[Step],
+    output_after: &std::collections::HashMap<String, (S1, S2)>,
+) -> bool {
     let Some(last) = steps.last() else { return false };
     if let Step::Change { msg, script, index, .. } = last
-        && output_after.get(&crate::tools::script::change_id(msg, script, *index)).is_some_and(|(_, t)| !t.is_empty())
+        && !output_after.is_empty()
+        && with_key(format_args!("{msg}-{script}-file-{index}"), |k| {
+            output_after.get(k).is_some_and(|(_, t)| !t.as_ref().is_empty())
+        })
     {
         return true;
     }
@@ -51,19 +111,19 @@ pub(super) fn file_run_foot_is_flush(steps: &[Step], output_after: &std::collect
     }
 }
 
-fn thought_key_and_details(steps: &[Step]) -> Option<(String, bool)> {
-    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return None };
-    let has_details = steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.is_blank()));
-    Some((format!("r-{msg}-{index}"), has_details))
-}
-
 /// Whether a thought run is expanded with non-empty text (and thus shows its body and pins its
 /// sticky header).
 fn thought_is_open<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
-    let Some((key, has_details)) = thought_key_and_details(steps) else { return false };
+    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return false };
+    if !steps.iter().any(|st| matches!(st, Step::Thought { body, .. } if !body.is_blank())) {
+        return false;
+    }
     // Shutting, it still holds its open padding until the fold lands, so nothing under it jumps
     // 400 ms before it moves.
-    has_details && (crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking)) || crate::disclosure::is_shutting(s, &key))
+    with_key(format_args!("r-{msg}-{index}"), |key| {
+        crate::disclosure::is_open(s, key, s.timeline_detail().expanded(Category::Thinking))
+            || crate::disclosure::is_shutting(s, key)
+    })
 }
 
 /// Whether any run of thoughts in `steps` is expanded with non-empty text.
@@ -84,14 +144,14 @@ pub(super) fn has_open_thought<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
 }
 
 /// Visual bottom overhang of a standalone `Block::Calls` row (`rhythm` expects `TRIGGER_INSET`).
-fn calls_foot<S: TimelineHost>(
+fn calls_foot<S: TimelineHost, S1: AsRef<str>, S2: AsRef<str>>(
     s: &S,
     session: &str,
     live: bool,
     kind: Calls,
     steps: &[Step],
     after_changes: bool,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (S1, S2)>,
 ) -> f32 {
     match kind {
         Calls::Reads => TRIGGER_INSET,
@@ -108,11 +168,6 @@ fn calls_foot<S: TimelineHost>(
     }
 }
 
-/// Whether the model hasn't finished one of the thoughts in `steps`.
-fn unfinished(steps: &[Step]) -> bool {
-    steps.iter().any(|st| matches!(st, Step::Thought { took_ms: None, .. }))
-}
-
 /// Thoughts one after another (`ThoughtRow`, anomalyco/opencode#66349): "Thought" and how long
 /// they took together, opening to each in turn; one thought is the same row. Untouched, it opens
 /// wherever Timeline detail expands thinking, live and settled alike. It reads Thinking while the
@@ -125,28 +180,39 @@ pub fn thoughts<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, thi
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn thoughts_in_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], stream_meta: &[ThoughtStreamMeta], live: bool, thinking: bool, fade: f32, sticky: f32, row_key: Option<&str>) -> El {
-    let Some(Step::Thought { msg, index, .. }) = steps.first() else { return col() };
-    let key = format!("r-{msg}-{index}");
-    let thinking = thinking || (live && unfinished(steps));
-    let parts: Vec<ThoughtPart> = steps
-        .iter()
-        .filter_map(|st| match st {
-            Step::Thought { body, took_ms, .. } => Some(ThoughtPart { body, streaming: live && took_ms.is_none() }),
-            _ => None,
-        })
-        .collect();
+    let Some(Step::Thought { msg, index, body: first_body, took_ms: first_took, .. }) = steps.first() else { return col() };
+    let (single_part, many_parts);
+    let (thinking, took, parts): (bool, Option<i64>, &[ThoughtPart]) = if steps.len() == 1 {
+        single_part = [ThoughtPart { body: first_body, streaming: live && first_took.is_none() }];
+        (thinking || (live && first_took.is_none()), *first_took, &single_part)
+    } else {
+        let mut any_unfinished = false;
+        let mut sum: Option<i64> = Some(0);
+        let mut collected = Vec::with_capacity(steps.len());
+        for st in steps {
+            match st {
+                Step::Thought { body, took_ms, .. } => {
+                    if took_ms.is_none() {
+                        any_unfinished = true;
+                    }
+                    sum = sum.zip(*took_ms).map(|(acc, ms)| acc + ms);
+                    collected.push(ThoughtPart { body, streaming: live && took_ms.is_none() });
+                }
+                _ => {
+                    sum = None;
+                }
+            }
+        }
+        many_parts = collected;
+        (thinking || (live && any_unfinished), sum, &many_parts)
+    };
     // What they took together, added up before it's rounded (`thought.tsx:24-31`); sub-second
     // runs (`< 1000 ms`) omit a `"0s"` subtitle.
-    let took: Option<i64> = steps
-        .iter()
-        .map(|st| match st {
-            Step::Thought { took_ms, .. } => *took_ms,
-            _ => None,
-        })
-        .sum();
     let secs = took.filter(|&ms| !thinking && ms >= 1000).map(|ms| (ms as f64 / 1000.0).round() as i64);
-    let open = crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking));
-    reasoning_in_row::<S>(s, p, &key, row_key, &parts, stream_meta, secs, thinking, open, fade, sticky).key(key)
+    with_key(format_args!("r-{msg}-{index}"), |key| {
+        let open = crate::disclosure::is_open(s, key, s.timeline_detail().expanded(Category::Thinking));
+        reasoning_in_row::<S>(s, p, key, row_key, parts, stream_meta, secs, thinking, open, fade, sticky).key(key)
+    })
 }
 
 /// An events row on its own (`TimelineEventRow`), keyed `key`: subagents and background shells
@@ -249,11 +315,15 @@ pub fn calls<S: TimelineHost>(
     let calls: Vec<crate::tools::Call> = steps.iter().filter_map(call).collect();
     let Some(first) = calls.first() else { return col() };
     match kind {
-        Calls::Reads => col().key(format!("reads-{}", first.id)).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls))),
+        Calls::Reads => with_key(format_args!("reads-{}", first.id), |k| {
+            col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::read_group(s, p, cx, &calls)))
+        }),
         Calls::Files => col(),
         Calls::One => {
             let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
-            let gal = if s.transcript_media() && !files.is_empty() {
+            let gal = if files.is_empty() {
+                None
+            } else if s.transcript_media() {
                 let cfg = crate::media::Config::read(true, s.knobs());
                 let named = if cfg.dedupe == crate::media::Dedupe::Reply {
                     s.with_transcript(session, |t| {
@@ -270,12 +340,18 @@ pub fn calls<S: TimelineHost>(
                 } else {
                     Vec::new()
                 };
-                crate::media::tools::gallery_for_tool(s, p, &format!("step-images-{}", first.id), files, &named)
+                with_key(format_args!("step-images-{}", first.id), |k| {
+                    crate::media::tools::gallery_for_tool(s, p, k, files, &named)
+                })
             } else {
-                crate::images::gallery(s, p, &format!("step-images-{}", first.id), files, false, 0.0, None)
+                with_key(format_args!("step-images-{}", first.id), |k| {
+                    crate::images::gallery(s, p, k, files, false, 0.0, None)
+                })
             };
-            col().key(format!("step-{}", first.id)).w_full().child(crate::tools::view_with(s, p, cx, first, after_changes))
-                .children(gal.map(|g| g.pt(SCRIPT_CHANGE_GAP)))
+            with_key(format_args!("step-{}", first.id), |k| {
+                col().key(k).w_full().child(crate::tools::view_with(s, p, cx, first, after_changes))
+                    .children(gal.map(|g| g.pt(SCRIPT_CHANGE_GAP)))
+            })
         }
     }
 }
@@ -287,14 +363,40 @@ pub fn subagent<S: TimelineHost>(s: &S, p: &Pal, session: &str, step: &Step, sta
     activity::step_event(step).map_or_else(col, |e| event_row::subagent_with(s, p, session, &e, call, stagger))
 }
 
-/// What keys a row of files: its first call's id, or its first change's.
-pub(super) fn file_key(st: &Step) -> String {
+/// Formats `prefix` followed by what keys a row of files (its first call's id, or its first change's).
+pub(super) fn prefixed_file_key(prefix: &str, st: &Step) -> String {
+    let mut out = String::with_capacity(prefix.len() + 32);
+    out.push_str(prefix);
     match st {
-        Step::Change { msg, script, index, .. } => crate::tools::script::change_id(msg, script, *index),
-        st if st.tool_ref().is_some() => st.tool_ref().map_or_else(String::new, |t| t.id.to_owned()),
-        _ => String::new(),
+        Step::Change { msg, script, index, .. } => {
+            write!(out, "{msg}-{script}-file-{index}").ok();
+        }
+        st => {
+            if let Some(t) = st.tool_ref() {
+                out.push_str(t.id);
+            }
+        }
+    }
+    out
+}
+
+fn with_prefixed_file_key<R>(prefix: &str, st: &Step, f: impl FnOnce(&str) -> R) -> R {
+    match st {
+        Step::Change { msg, script, index, .. } => with_key(format_args!("{prefix}{msg}-{script}-file-{index}"), f),
+        st => {
+            let id = st.tool_ref().map_or("", |t| t.id);
+            with_key(format_args!("{prefix}{id}"), f)
+        }
     }
 }
+
+type ScriptChangeItem<'a> = (
+    &'a str,
+    &'a str,
+    usize,
+    &'a opencode_kit::model::ToolFileSummary,
+    &'a opencode_kit::model::ToolPayload,
+);
 
 /// Edits and a script's changes in one row, as runs in the order they happened
 /// (`session-ui/src/tools/file-runs.ts`'s `fileRuns`, `FileChangeRuns`): calls one after another
@@ -307,34 +409,35 @@ pub(super) fn file_runs_owned<S: TimelineHost>(
     steps: &[Step],
     output_after: &std::collections::HashMap<String, (String, String)>,
 ) -> El {
-    let borrowed: std::collections::HashMap<String, (&str, String)> =
-        output_after.iter().map(|(k, (sid, txt))| (k.clone(), (sid.as_str(), txt.clone()))).collect();
-    file_runs(s, p, cx, steps, &borrowed)
+    file_runs(s, p, cx, steps, output_after)
 }
 
-fn file_runs<S: TimelineHost>(
+fn file_runs<S: TimelineHost, Id: AsRef<str>>(
     s: &S,
     p: &Pal,
     cx: crate::tools::Ctx,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (Id, String)>,
 ) -> El {
     let Some(first) = steps.first() else { return col() };
-    let mut out = col().key(format!("files-{}", file_key(first))).w_full().gap(crate::tools::script::CARD_GAP);
+    let mut out = with_prefixed_file_key("files-", first, |k| col().key(k)).w_full().gap(crate::tools::script::CARD_GAP);
     let mut i = 0;
     while i < steps.len() {
         let changes = script_change(&steps[i]);
         let n = steps[i..].iter().take_while(|st| script_change(st) == changes).count();
         let run = &steps[i..i + n];
         out = out.child(if changes {
-            let list: Vec<(&str, &str, usize, &opencode_kit::model::ToolFileSummary, &opencode_kit::model::ToolPayload)> = run.iter().filter_map(|st| match st {
+            let list: Vec<ScriptChangeItem<'_>> = run.iter().filter_map(|st| match st {
                 Step::Change { msg, script, index, file, payload } => Some((*msg, *script, *index, *file, *payload)),
                 _ => None,
             }).collect();
-            crate::tools::script::changes(s, p, cx, &list, output_after).key(format!("run-{}", file_key(&run[0])))
+            let el = crate::tools::script::changes(s, p, cx, &list, output_after);
+            with_prefixed_file_key("run-", &run[0], |k| el.key(k))
         } else {
             let calls: Vec<crate::tools::Call> = run.iter().filter_map(call).collect();
-            col().key(format!("run-{}", file_key(&run[0]))).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::file_group(s, p, cx, &calls)))
+            with_prefixed_file_key("run-", &run[0], |k| {
+                col().key(k).w_full().child(crate::tools::cached(s, p, cx, &calls, || crate::tools::file_group(s, p, cx, &calls)))
+            })
         });
         i += n;
     }

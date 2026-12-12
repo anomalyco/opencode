@@ -463,12 +463,12 @@ fn blocks<Id>(
 /// and extracting `script_payload.file_patch(raw_index)` only when a file row opens or chains) and non-diff
 /// counts rows sorted to the bottom directly from [`ToolFileSummary`]; a non-empty script `Output`
 /// row splits blocks and sits `M - 2` below its block.
-pub fn changes<S: TimelineHost>(
+pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     s: &S,
     p: &Pal,
     cx: Ctx,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, (Id, String)>,
 ) -> El {
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
@@ -532,7 +532,7 @@ pub fn changes<S: TimelineHost>(
             last_index,
         ) {
             // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
-            out = out.child(super::execute::output_row(s, p, cx.session, script_id, text, true).mt(crate::timeline::rhythm::M - 2.0));
+            out = out.child(super::execute::output_row(s, p, cx.session, script_id.as_ref(), text, true).mt(crate::timeline::rhythm::M - 2.0));
         }
     }
     out
