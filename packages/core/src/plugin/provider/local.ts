@@ -53,12 +53,6 @@ export function createLocalProviderPlugin<Discovered>(input: {
         const source = { current: configured(yield* config.entries(), input.providerID, defaultOrigin, suffix) }
         const loaded = { models: [] as readonly Discovered[], connected: false, hash: "[]", failing: false }
 
-        yield* ctx.integration.transform((integrations) => {
-          // A key connection lives on the integration (env keys only exist while it does), so keep it then.
-          if (loaded.models.length === 0 || loaded.connected) return
-          integrations.remove(input.providerID)
-        })
-
         yield* ctx.provider.transform((providers) => {
           if (loaded.models.length === 0) return
           for (const model of providers.get(input.providerID)?.models.values() ?? []) {
@@ -130,7 +124,6 @@ export function createLocalProviderPlugin<Discovered>(input: {
           loaded.models = result.models
           loaded.connected = result.connected
           loaded.hash = hash
-          yield* ctx.integration.reload()
           yield* ctx.provider.reload()
         })
 
@@ -180,7 +173,6 @@ export function createLocalProviderPlugin<Discovered>(input: {
           loaded.connected = false
           loaded.hash = "[]"
           loaded.failing = false
-          yield* ctx.integration.reload()
           yield* ctx.provider.reload()
           if (source.current.endpoint) yield* FiberSet.run(background, attempt)
           yield* syncPolling(false)
