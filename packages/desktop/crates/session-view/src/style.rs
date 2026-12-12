@@ -399,6 +399,15 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     md: Markdown,
     extras: MarkdownExtras<H>,
 ) -> Markdown {
+    configure_markdown_offset::<S, H>(p, md, extras, 0)
+}
+
+fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+    p: &Pal,
+    md: Markdown,
+    extras: MarkdownExtras<H>,
+    code_index_offset: usize,
+) -> Markdown {
     use crate::user_parts::{session_of_link, session_of_raw_link};
     let MarkdownExtras { style, highlights, copied, tips, has_session_refs, has_fence, code_links, code_wrap, link_opts } = extras;
     let style = style.math_scale(crate::scroller::device_scale());
@@ -419,12 +428,12 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
         .wrap_anywhere(true)
         .wrap_code(wrap_default)
         .code_frame_key((
-            pal.theme, pal.generation, pal.dark, pal.forced, pal.readable,
+            (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
             opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
             &copied, wrap_default, &wrap_scope, overflow_frame.as_deref(),
-            crate::scroller::device_scale().to_bits(),
+            crate::scroller::device_scale().to_bits(), code_index_offset,
         ))
-        .code_frame(move |card, c| wrap::code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref()))
+        .code_frame(move |card, c| wrap::code_card::<S>(&pal, card, c, &copied, wrap_default, &wrap_scope, overflow_frame.as_deref(), code_index_offset))
         .on_link_key((check_can_open_session, instant_external, code_key));
     md = if code_links.is_none() && !check_can_open_session && !instant_external {
         md.on_link_tx(|s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
@@ -481,7 +490,9 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
             .filter_map(|(k, &v)| k.strip_prefix(&*scope).filter(|r| r.starts_with(':')).map(|r| (r, v)))
             .collect();
         scoped.sort_unstable_by_key(|(k, _)| *k);
-        md = md.code_wrap_key((wrap_default, &scoped)).code_wrap(move |index, _| overrides.get(&format!("{scope}:{index}")).copied().unwrap_or(wrap_default));
+        md = md.code_wrap_key((wrap_default, code_index_offset, &scoped)).code_wrap(move |index, _| {
+            overrides.get(&format!("{scope}:{}", index + code_index_offset)).copied().unwrap_or(wrap_default)
+        });
     }
     if has_session_refs { md = md.link_style(move |url| crate::session_chips::look(&pal, url)); }
     md = md.on_link_secondary_key((code_key, msg_session.as_deref(), message.as_deref()));
@@ -538,6 +549,22 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     )
 }
 
+/// Split-render options threaded from `timeline::stream_prefix` into [`markdown_styled_wrap_split`].
+#[derive(Clone, Copy)]
+pub(crate) struct SplitMarkdownOpts {
+    pub(crate) table_key: Option<crate::table_fmt::TableCacheKey>,
+    pub(crate) code_index_offset: usize,
+}
+
+#[inline]
+fn mix_table_fmt_epoch(raw_epoch: u64, edit_epoch: u64) -> u64 {
+    let mixed = raw_epoch
+        .wrapping_mul(0x517c_c1b7_2722_0a95)
+        ^ edit_epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ 0x7ab1_ef07_u64;
+    if mixed == raw_epoch { mixed ^ 1 } else { mixed }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
     p: &Pal, src: &str, fade: f32, streaming: bool, style: MarkdownStyle, highlights: Vec<H>,
@@ -545,11 +572,30 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
     chips: &[(String, String)], tentative: Option<rune::Direction>, code_links: Option<CodeLinks>,
     code_wrap: CodeWrap, hints: Option<MarkdownHints>, stream_key: Option<rune_kit::markdown::StreamSourceKey>,
 ) -> El {
+    let table_key = stream_key.map(|k| {
+        crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
+    });
+    markdown_styled_wrap_split::<S, H>(
+        p, src, fade, streaming, style, highlights, copied, message, make_media, chips,
+        tentative, code_links, code_wrap, hints, stream_key,
+        SplitMarkdownOpts { table_key, code_index_offset: 0 },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown::HighlightItem>(
+    p: &Pal, src: &str, fade: f32, streaming: bool, style: MarkdownStyle, highlights: Vec<H>,
+    copied: Vec<String>, message: Option<Rc<str>>, make_media: impl FnOnce() -> Option<MdMedia>,
+    chips: &[(String, String)], tentative: Option<rune::Direction>, code_links: Option<CodeLinks>,
+    code_wrap: CodeWrap, hints: Option<MarkdownHints>, stream_key: Option<rune_kit::markdown::StreamSourceKey>,
+    split_opts: SplitMarkdownOpts,
+) -> El {
     // Its texts join the timeline's selection group rather than forming one of their own, so
     // a drag runs on out of this reply into the rest of the timeline.
     let rewritten = S::rewrite_markdown(src);
     let raw_src = rewritten.as_deref().unwrap_or(src);
     let hints = if rewritten.is_some() { None } else { hints };
+    let table_key = if rewritten.is_some() { None } else { split_opts.table_key };
     let build = |enhanced: &crate::table_fmt::EnhancedView<'_>| -> El {
         let md_src = enhanced.text;
         let has_session_refs = !chips.is_empty() || hints.map_or_else(|| md_src.contains("session-raw:"), |h| h.has_ses_raw);
@@ -568,13 +614,25 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
             session: None,
             message: message.or_else(|| media.as_ref().and_then(|m| m.message.clone())),
         };
-        // Only attach `StreamSourceKey` on unmodified, identity-text streaming Markdown so any
-        // host rewrite or `table_fmt` in-place edit falls back cleanly to exact content checks.
-        let verified_key = stream_key.filter(|k| streaming && rewritten.is_none() && !enhanced.is_edited() && k.len == md_src.len());
+        // Keep `StreamSourceKey` active on identity streaming Markdown and on prefix-monotonic
+        // `table_fmt` streams whose edits all reside inside the immutable settled prefix; fall back
+        // cleanly to exact content checks while an open table mutates tail bytes or on host rewrites.
+        let verified_key = stream_key
+            .filter(|k| streaming && rewritten.is_none() && k.len == raw_src.len())
+            .and_then(|k| match enhanced.stream_edit_state() {
+                crate::table_fmt::StreamEditState::Identity => {
+                    Some(rune_kit::markdown::StreamSourceKey::new(k.source_id, k.epoch, md_src.len()))
+                }
+                crate::table_fmt::StreamEditState::SettledPrefixOnly { edit_epoch } => {
+                    let epoch = mix_table_fmt_epoch(k.epoch, edit_epoch);
+                    Some(rune_kit::markdown::StreamSourceKey::new(k.source_id, epoch, md_src.len()))
+                }
+                crate::table_fmt::StreamEditState::UnsettledOrUncached => None,
+            });
         let base = verified_key.map_or_else(|| Markdown::borrowed().streaming(streaming), Markdown::for_stream);
         let has_fence = hints.map_or_else(|| md_src.contains("```") || md_src.contains("~~~"), |h| h.has_fence)
             && wrap::may_have_mermaid_diagram(md_src);
-        let mut md = configure_markdown::<S, _>(
+        let mut md = configure_markdown_offset::<S, _>(
             p,
             base,
             MarkdownExtras {
@@ -588,6 +646,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
                 code_wrap,
                 link_opts,
             },
+            split_opts.code_index_offset,
         );
         // Leave `Markdown`'s `-1.0` sentinel untouched when `fade <= 0.0` so settled
         // replies never register word-reveal state (`rune-kit/src/markdown/render/inline.rs:247`).
@@ -609,7 +668,7 @@ pub(crate) fn markdown_styled_wrap_scanned<S: TimelineHost, H: rune_kit::markdow
     if hints.is_some_and(|h| !h.has_pipe) {
         build(&crate::table_fmt::EnhancedView::borrowed(raw_src))
     } else {
-        crate::table_fmt::with_enhanced_tables(raw_src, streaming, build)
+        crate::table_fmt::with_enhanced_tables(raw_src, streaming, table_key, build)
     }
 }
 

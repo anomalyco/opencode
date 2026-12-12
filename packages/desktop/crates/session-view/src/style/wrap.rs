@@ -267,6 +267,7 @@ fn code_card_overflows(
         .unwrap_or(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn code_card<S: TimelineHost>(
     p: &Pal,
     card: El,
@@ -275,8 +276,10 @@ pub(super) fn code_card<S: TimelineHost>(
     wrap_default: bool,
     scope: &str,
     overflow_frame: Option<&str>,
+    code_index_offset: usize,
 ) -> El {
-    let key = copy_key("code-copy", &(c.index, c.source));
+    let abs_index = c.index + code_index_offset;
+    let key = copy_key("code-copy", &(abs_index, c.source));
     let copy = copy_button::<S>(
         p,
         c.source,
@@ -290,7 +293,7 @@ pub(super) fn code_card<S: TimelineHost>(
         S::code_block_actions(p, c.language, c.source)
     };
     let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
-        .then(|| wrap_button::<S>(p, format!("{scope}:{}", c.index), c.wrapped, wrap_default));
+        .then(|| wrap_button::<S>(p, format!("{scope}:{abs_index}"), c.wrapped, wrap_default));
     // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
     // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside
     // the block's 0.5 pt hairline border (`inset: -3px -3px -8px -24px` around the 4 pt-inset buttons).
