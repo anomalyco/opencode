@@ -367,30 +367,6 @@ export function ProductDownload(props: { slug: PageSlug }) {
   )
 }
 
-/**
- * Copyable command rows in the site's shared download-list style (CopyRow + download-list island on
- * static pages). Put inside a `data-slot="product-download"` section's `[data-slot="body"]` so the
- * static island wires copying and aligns the Copy buttons.
- */
-export function CopyCommandList(props: {
-  items: readonly { id: string; method: string; command: string }[]
-  copies: string
-}) {
-  const state = useCopy()
-  let list!: HTMLUListElement
-  onMount(() => {
-    const body = list.closest<HTMLElement>('[data-slot="body"]') ?? list
-    alignActions(body)
-  })
-  return (
-    <ul data-component="download-list" ref={list}>
-      <For each={props.items}>
-        {(item) => <CopyRow item={item} method={item.method} copies={props.copies} state={state} />}
-      </For>
-    </ul>
-  )
-}
-
 /** The extension pages' Install section, in the product pages' Download style, at #download. */
 export function ExtensionDownload(props: {
   lead: string

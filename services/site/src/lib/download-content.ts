@@ -1,4 +1,5 @@
 import {
+  aiDocs,
   androidSoon,
   installs,
   mobileStores,
@@ -9,7 +10,7 @@ import type { Translate } from "~/i18n"
 import { v1DocsUrl } from "~/lib/docs"
 import { desktopBuilds, desktopInstall, getDownloadHref } from "~/lib/download"
 import { homeFaq } from "~/lib/faq-content"
-import { sdkInstalls } from "~/lib/install-commands"
+import { aiInstalls, sdkInstalls } from "~/lib/install-commands"
 import { blocks, codeFence, link, richToMarkdown, type MarkdownContext } from "~/lib/markdown"
 
 /** The download lists' copy (product pages and /product), for the pages and their Markdown. `route` localizes a site path. */
@@ -92,6 +93,8 @@ export function productDownloads(slug: PageSlug, route: (path: string) => string
         ? { ...none, commands: installs }
         : slug === "sdk"
           ? { ...none, commands: sdkInstalls, more: { label: "Read the SDK docs", href: route(sdkDocs) } }
+          : slug === "ai"
+            ? { ...none, commands: aiInstalls, more: { label: "Read the AI docs", href: route(aiDocs) } }
           : slug === "mini"
             ? {
                 ...none,

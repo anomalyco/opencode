@@ -59,7 +59,7 @@ const ENGLISH = {
  * languages.
  */
 export function localized(pathname: string) {
-  return !/^\/(v1|v2|console|auth|workspace|changelog|font|ai)(?=$|[/.?#])/.test(strip(pathname))
+  return !/^\/(v1|v2|console|auth|workspace|changelog|font)(?=$|[/.?#])/.test(strip(pathname))
 }
 
 export function route(locale: Locale, pathname: string) {

@@ -1,5 +1,6 @@
 import { Link } from "@solidjs/meta"
-import { createEffect, createSignal, Index, on, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createSignal, For, Index, on, onCleanup, onMount, Show } from "solid-js"
+import { aiSnippet, highlightSnippet } from "./product-data"
 import { useI18n } from "~/context/i18n"
 import {
   imageSources,
@@ -55,6 +56,29 @@ export function ProductHero(props: {
       data-empty={props.media ? undefined : ""}
     >
       {/* Only the chosen video set; until it loads the hero shows its backdrop colour. */}
+      <Show when={!props.media && props.slug === "ai"}>
+        <pre data-slot="code">
+          <code>
+            <For each={highlightSnippet(aiSnippet)}>
+              {(token) =>
+                token.slot === "c" ? (
+                  <span data-c>{token.text}</span>
+                ) : token.slot === "k" ? (
+                  <span data-k>{token.text}</span>
+                ) : token.slot === "f" ? (
+                  <span data-f>{token.text}</span>
+                ) : token.slot === "s" ? (
+                  <span data-s>{token.text}</span>
+                ) : token.slot === "o" ? (
+                  <span data-o>{token.text}</span>
+                ) : (
+                  token.text
+                )
+              }
+            </For>
+          </code>
+        </pre>
+      </Show>
       <Show when={props.media}>
         {(media) => {
           // A hero with a file per theme (videos.ts) leaves its video file out of the server's

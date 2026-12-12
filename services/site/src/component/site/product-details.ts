@@ -201,4 +201,29 @@ export const productDetails: Record<
     ],
     showcase: [],
   },
+  ai: {
+    title: "OpenCode | @opencode/ai",
+    description:
+      "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers in TypeScript or Rust.",
+    operatingSystem: "macOS, Linux, Windows",
+    intro:
+      "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers. Includes Promise and Effect APIs in TypeScript and a Rust crate.",
+    features: [
+      { title: "38 providers", body: "Text, images, video, speech, transcription, decisions, and embeddings." },
+      { title: "Promise or Effect", body: "Plain Promises from @opencode/ai or Effect and Stream from @opencode/ai/effect." },
+      { title: "Bundled catalogs", body: "OpenAI, Anthropic, and OpenCode models include models.dev limits and costs." },
+      { title: "Typed errors", body: "Every failure is an AIError with a tagged reason, isRetryable, and retryAfterMs." },
+      { title: "Tool loops", body: "Run tools with Standard Schema, Effect Schema, JSON Schema, or async tools." },
+      { title: "Pooled WebSockets", body: "Stream OpenAI Responses over one socket per session with HTTP fallback." },
+      { title: "Native pass-through", body: "Unknown native keys forward as written; build custom APIs with Api.make." },
+      { title: "Rust port", body: "Async Rust crate on crates.io with the same 38 providers and wire formats." },
+    ],
+    showcaseMedia: false,
+    showcase: [
+      { title: "One API across 38 providers", body: "Switch models and providers without rewriting your call." },
+      { title: "Media included", body: "Generate images, video, speech, transcriptions, embeddings, and decisions." },
+      { title: "Promise, Effect, and Rust", body: "Use Promises in TypeScript, Effect layers, or the Rust crate." },
+      { title: "Custom APIs", body: "Wrap any endpoint with Provider.make, Api.make, and HTTP middleware." },
+    ],
+  },
 }

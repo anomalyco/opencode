@@ -62,10 +62,7 @@ export function siteLinks(t: Translate, route: (path: string) => string, console
     columns: [
       {
         title: t("site.nav.product"),
-        links: [
-          ...deviceOrder(productPages).map((product) => ({ label: product.name, href: route(`/${product.slug}`) })),
-          { label: "@opencode/ai", href: route("/ai") },
-        ],
+        links: deviceOrder(productPages).map((product) => ({ label: product.name, href: route(`/${product.slug}`) })),
       },
       {
         title: t("site.footer.resources"),

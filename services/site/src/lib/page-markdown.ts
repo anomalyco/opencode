@@ -4,7 +4,6 @@ import type { ChangelogRelease } from "~/lib/changelog"
 import { loadChangelog } from "~/lib/changelog-releases"
 import { changelogEntryPageMarkdown, changelogMarkdown } from "~/lib/changelog-markdown"
 import { areaKeys, changelogEntryView, changelogView, type ChangelogView } from "~/lib/changelog-notes"
-import { aiContent, aiMarkdown } from "~/lib/ai-content"
 import { fontMarkdown } from "~/lib/font-content"
 import { homeMarkdown } from "~/lib/home-markdown"
 import { consoleRoute, route, type Locale } from "~/lib/language"
@@ -81,12 +80,6 @@ export const pageMarkdown: Record<string, PageMarkdown> = {
     releases: true,
   },
   "/brand": { title: "Brand", description: "Logos, wordmarks, colors and usage rules", markdown: brandMarkdown },
-  "/ai": {
-    title: aiContent.title,
-    description: aiContent.metaDescription,
-    markdown: aiMarkdown,
-    englishOnly: true,
-  },
   "/font": {
     title: "Font",
     description: "The OpenCode font, how its six letters are built, and how to download it",

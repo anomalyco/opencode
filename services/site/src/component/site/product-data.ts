@@ -1,11 +1,60 @@
 // Product copy shared by the carousel, the product pages and the Markdown versions of the pages.
 // Product order rule: copy that lists the products names them as desktop, terminal, mobile, SDK.
 
+import aiTextExample from "../../../../../packages/ai/examples/basics/text.ts?raw"
 import { docsUrl } from "~/lib/docs"
 import { isMobile, requestPlatform } from "~/lib/platform"
 
 /** Where the SDK's "Read docs" action leads: the @opencode/sdk docs (the in-process host). */
 export const sdkDocs = docsUrl("/build/sdk/")
+
+/** Where @opencode/ai's "Read docs" action leads. */
+export const aiDocs = docsUrl("/build/ai/")
+
+function extractRegion(source: string, region: string) {
+  const lines = source.split("\n")
+  const start = lines.findIndex((line) => new RegExp(`^\\s*// #region ${region}\\b`).test(line))
+  if (start === -1) throw new Error(`Region ${region} not found`)
+  const end = lines.findIndex((line, index) => index > start && /^\s*\/\/ #endregion/.test(line))
+  if (end === -1) throw new Error(`Region ${region} has no #endregion`)
+  const slice = lines.slice(start + 1, end)
+  const indent = Math.min(...slice.filter((line) => line.trim() !== "").map((line) => /^ */.exec(line)![0].length))
+  return slice.map((line) => line.slice(indent)).join("\n").trimEnd()
+}
+
+/** Exact `#region text` from packages/ai/examples/basics/text.ts, inlined at build time. */
+export const aiSnippet = extractRegion(aiTextExample, "text")
+
+const aiKeywords = new Set(["const", "let", "var", "await", "async", "import", "from", "export", "return", "new", "for"])
+const aiTokenPattern =
+  /\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:_\d+)*(?:\.\d+)?\b|\b[A-Za-z_$][\w$]*(?=\s*\()|\b[A-Za-z_$][\w$]*\b/g
+
+/** Tokenizes a TypeScript snippet into the OpenCode dark-theme syntax slots used by sdkSnippet (products.css). */
+export function highlightSnippet(source: string) {
+  const tokens: { slot?: "c" | "k" | "f" | "s" | "o"; text: string }[] = []
+  let cursor = 0
+  for (const match of source.matchAll(aiTokenPattern)) {
+    const start = match.index ?? 0
+    if (start > cursor) tokens.push({ text: source.slice(cursor, start) })
+    const value = match[0]
+    const next = source[start + value.length]
+    const slot = value.startsWith("//")
+      ? "c"
+      : value.startsWith('"') || value.startsWith("'")
+        ? "s"
+        : /^\d/.test(value)
+          ? "o"
+          : aiKeywords.has(value)
+            ? "k"
+            : next === "("
+              ? "f"
+              : undefined
+    tokens.push({ slot, text: value })
+    cursor = start + value.length
+  }
+  if (cursor < source.length) tokens.push({ text: source.slice(cursor) })
+  return tokens
+}
 
 export { installs } from "~/lib/install-commands"
 
@@ -28,7 +77,7 @@ export const sdkSnippet = [
 
 export type ProductSlug = "desktop" | "terminal" | "mobile" | "sdk"
 /** The products after the carousel's four, with pages of their own and cards on /product. */
-export type MoreSlug = "mini"
+export type MoreSlug = "mini" | "ai"
 /** Every product with a page. */
 export type PageSlug = ProductSlug | MoreSlug
 
@@ -80,6 +129,12 @@ export const moreProducts = [
     name: "Mini",
     body: "A minimal terminal interface. Replies print into your scrollback, with one prompt below.",
     action: "Install",
+  },
+  {
+    slug: "ai",
+    name: "@opencode/ai",
+    body: "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers.",
+    action: "Read docs",
   },
 ] as const satisfies readonly {
   slug: MoreSlug

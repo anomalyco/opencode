@@ -45,6 +45,9 @@ import {
   mobileStores,
   productPages,
   products,
+  aiDocs,
+  aiSnippet,
+  highlightSnippet,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -493,6 +496,29 @@ export function ProductGrid() {
               >
                 <Show when={"isNew" in product && product.isNew}>
                   <span data-slot="badge">{i18n.t("home.banner.badge")}</span>
+                </Show>
+                <Show when={!pageMedia(siteSettings.productVideos, product.slug, "portrait", language.locale()) && product.slug === "ai"}>
+                  <pre data-slot="code">
+                    <code>
+                      <For each={highlightSnippet(aiSnippet)}>
+                        {(token) =>
+                          token.slot === "c" ? (
+                            <span data-c>{token.text}</span>
+                          ) : token.slot === "k" ? (
+                            <span data-k>{token.text}</span>
+                          ) : token.slot === "f" ? (
+                            <span data-f>{token.text}</span>
+                          ) : token.slot === "s" ? (
+                            <span data-s>{token.text}</span>
+                          ) : token.slot === "o" ? (
+                            <span data-o>{token.text}</span>
+                          ) : (
+                            token.text
+                          )
+                        }
+                      </For>
+                    </code>
+                  </pre>
                 </Show>
                 <Show when={pageMedia(siteSettings.productVideos, product.slug, "portrait", language.locale())}>
                   {(media) => (
@@ -1093,9 +1119,9 @@ export function ProductAction(props: { slug: PageSlug; split?: boolean; both?: b
             </div>
           </div>
         </Match>
-        <Match when={props.slug === "sdk"}>
-          <a href={language.route(sdkDocs)} data-component="site-button">
-            {productCopy().sdk.action}
+        <Match when={props.slug === "sdk" || props.slug === "ai"}>
+          <a href={language.route(props.slug === "ai" ? aiDocs : sdkDocs)} data-component="site-button">
+            {productCopy()[props.slug].action}
           </a>
         </Match>
         <Match when={props.slug === "mobile" || props.slug === "terminal" || props.slug === "mini"}>

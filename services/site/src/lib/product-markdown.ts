@@ -6,6 +6,8 @@ import {
   productAreas,
   allProductPages,
   productPages,
+  aiDocs,
+  aiSnippet,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -129,6 +131,8 @@ export function productActionMarkdown(slug: PageSlug, context: MarkdownContext) 
       "Install with any of these:",
       codeFence("bash", installs.map((item) => `# ${item.id}\n${item.command}`).join("\n\n")),
     ).trimEnd()
+  if (slug === "ai")
+    return blocks(codeFence("ts", aiSnippet), `Docs: ${link("@opencode/ai", context.route(aiDocs))}`).trimEnd()
   return blocks(
     codeFence("ts", sdkSnippet.replace(/<[^>]+>/g, "")),
     `Docs: ${link("SDK", context.route(sdkDocs))}`,
