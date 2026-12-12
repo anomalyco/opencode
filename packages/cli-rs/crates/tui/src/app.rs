@@ -707,6 +707,16 @@ pub fn run(mut launch: Launch) -> opentui::Result<()> {
     if let Some(manifest) = crate::features::drive::manifest() {
         return crate::features::drive::run(manifest?, options, launch);
     }
+    // Older ConPTY hosts can deliver the tail of a long batch of OSC replies as typed text.
+    // Keep the full palette query for hosts that report a default foreground or background.
+    #[cfg(windows)]
+    if let Ok(Some(colors)) = opentui::term::query_colors(std::time::Duration::from_millis(250))
+        && colors.foreground.is_none()
+        && colors.background.is_none()
+    {
+        options.palette_size = 0;
+        options.light_theme = None;
+    }
     let app = App::new(options)?;
     // Before the first route mounts: OpenTUI drops a report made without the token.
     if let Some(token) = launch.resume_token.take() {
