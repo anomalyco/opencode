@@ -1843,6 +1843,7 @@ export function Session(props: {
                 terminals={props.terminals}
                 visibleTerminalID={props.visibleTerminalID}
               />
+              <Slot path="session.composer.bottom" input={{ sessionID: route.sessionID }} />
               <Switch>
                 <Match when={composerVisible()}>{null}</Match>
                 <Match when={promptedPermissions().length > 0}>
