@@ -36,6 +36,7 @@ import { Mcp } from "./mcp/index.js"
 import { Permission } from "./permission.js"
 import { Plugin } from "./plugin.js"
 import { PluginHooks } from "./plugin/hooks.js"
+import { ProviderRefresh } from "./plugin/provider/refresh.js"
 import { InstancePlugins } from "./plugin/instance.js"
 import { PluginSupervisor } from "./plugin/supervisor.js"
 import { WorktreeStrategies } from "./worktree/strategies.js"
@@ -88,6 +89,7 @@ const nodes = [
   AISDK.node,
   Plugin.node,
   PluginHooks.node,
+  ProviderRefresh.node,
   InstancePlugins.node,
   PluginSupervisor.node,
   WorktreeStrategies.node,

@@ -123,6 +123,7 @@ import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
+import { ProviderRefresh } from "./provider/refresh.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { WebSearchPlugins } from "./websearch/index.js"
@@ -180,6 +181,7 @@ const nodes = [
   Npm.node,
   Permission.node,
   Form.node,
+  ProviderRefresh.node,
   Reference.node,
   WebSearch.node,
   Ripgrep.node,
