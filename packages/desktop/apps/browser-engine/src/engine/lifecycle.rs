@@ -437,11 +437,11 @@ impl EngineManager {
         self.downloads.cancel_pending_saves_for_tab(tab_id);
         if self.downloads.has_tab_files(tab_id) {
             let gens = self.hibernated_downloads.entry(tab_id).or_default();
-            gens.extend(tab.prior_download_gens);
+            gens.extend(tab.prior_download_gens.drain(..));
             gens.push(tab.download_gen);
         } else {
             self.downloads.close_tab(tab_id, tab.download_gen);
-            for old_gen in tab.prior_download_gens {
+            for old_gen in tab.prior_download_gens.drain(..) {
                 self.downloads.close_tab(tab_id, old_gen);
             }
         }
