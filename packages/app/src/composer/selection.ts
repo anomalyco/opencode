@@ -18,7 +18,7 @@ import {
   variantSelectionFrom,
 } from "@/providers/models/variant"
 import { cycleModelSpeed } from "@/providers/models/speed"
-import type { AgentChoices } from "@/providers/models/selection-machine"
+import { selectFallbackModel, type AgentChoices } from "@/providers/models/selection-machine"
 import { useComposerState } from "./persistence"
 import { useConfiguredModel } from "@/providers/models/configured"
 import { useGlobal } from "@/runtime/server/runtime"
@@ -170,21 +170,29 @@ export function createComposerModelSelection(input: {
     return !!provider?.models[model.modelID] && connected().has(model.providerID)
   }
 
-  const recent = () => models.recent.list().find(valid)
-
-  const fallback = () =>
-    providers.connected().flatMap((provider) => {
-      const modelID = Object.values(provider.models)[0]?.id
-
-      return modelID ? [{ providerID: provider.id, modelID }] : []
-    })[0]
+  // Recent models first, then every connected provider's models, skipping models hidden from the picker.
+  const automatic = createMemo(() =>
+    selectFallbackModel(
+      [
+        ...models.recent.list(),
+        ...providers
+          .connected()
+          .flatMap((provider) =>
+            Object.values(provider.models).map((item) => ({ providerID: provider.id, modelID: item.id })),
+          ),
+      ].filter(valid),
+      models.visible,
+    ),
+  )
 
   const key = () => {
     if (!configuredModel.ready()) return
 
-    return [prompt.model.current(), input.agent()?.model, configuredModel(), recent(), fallback()].find(
+    const chosen = [prompt.model.current(), input.agent()?.model, configuredModel()].find(
       (item): item is ModelKey => !!item && valid(item),
     )
+
+    return chosen ?? automatic()
   }
 
   const current = () => {
