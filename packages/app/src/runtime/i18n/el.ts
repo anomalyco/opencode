@@ -168,6 +168,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} μοντέλα δεν είναι πλέον διαθέσιμα.",
   "model.tag.free": "Δωρεάν",
   "model.tag.latest": "Τελευταία",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "Πληρωμή ανά χρήση, χρεώνεται στο υπόλοιπό σας",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

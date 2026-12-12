@@ -172,6 +172,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} মডেল আর উপলব্ধ নেই৷",
   "model.tag.free": "বিনামূল্যে",
   "model.tag.latest": "সর্বশেষ",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "ব্যবহার অনুযায়ী পেমেন্ট, আপনার ব্যালান্স থেকে কাটা হয়",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

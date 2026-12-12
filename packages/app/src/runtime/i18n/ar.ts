@@ -172,6 +172,8 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "لم تعد نماذج {{provider}} متاحة.",
   "model.tag.free": "مجاني",
   "model.tag.latest": "الأحدث",
+  "model.tag.balance": "Balance",
+  "model.balance.description": "ادفع حسب الاستخدام، ويُخصم من رصيدك",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",
