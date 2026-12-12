@@ -101,6 +101,98 @@ const { images } = await ai.image.generate({
 await ai.write(images[0], "lighthouse.png")
 ```
 
+## Generate video
+
+`ai.video.generate` submits the job and polls until the video is ready:
+
+```ts example="media/video.ts#docs"
+import { ai } from "@opencode/ai"
+import { xai } from "@opencode/ai/providers"
+
+const { videos } = await ai.video.generate(
+  {
+    model: xai().video("grok-imagine-video-1.5"),
+    prompt: "A red balloon drifting up against a blue sky.",
+    aspect: "16:9",
+    duration: 2,
+  },
+  { poll: { interval: 5_000, timeout: 10 * 60_000 } },
+)
+await ai.write(videos[0], "balloon.mp4")
+```
+
+## Generate speech
+
+`ai.speech.generate` turns text into audio:
+
+```ts example="media/speech.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { audio } = await ai.speech.generate({
+  model: openai().speech("gpt-4o-mini-tts"),
+  text: "Hello from OpenCode.",
+  voice: "coral",
+  format: "mp3",
+})
+await ai.write(audio, "hello.mp3")
+```
+
+## Transcribe audio
+
+`ai.file` loads a file, and `ai.transcription.generate` returns its text:
+
+```ts example="media/transcription.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const audio = await ai.file("./hello.mp3")
+const { text } = await ai.transcription.generate({
+  model: openai().transcription("gpt-4o-mini-transcribe"),
+  audio,
+  language: "en",
+})
+console.log(text)
+```
+
+## Create embeddings
+
+`ai.embedding.generate` returns one vector for each value:
+
+```ts example="media/embeddings.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { embeddings } = await ai.embedding.generate({
+  model: openai().embedding("text-embedding-3-small"),
+  values: ["I was charged twice.", "Reset my password"],
+  dimensions: 256,
+})
+console.log(embeddings.map((v) => v.length))
+```
+
+## Make decisions
+
+`ai.decision.generate` answers typed questions about an input. A `predicate` is
+a yes or no question:
+
+```ts example="media/decisions.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { answers } = await ai.decision.generate({
+  model: openai().decision("gpt-6-luna"),
+  input: [{ type: "text", text: "I was charged twice." }],
+  questions: [
+    {
+      name: "refund",
+      type: "predicate",
+      instructions: "Is the customer asking for a refund?",
+    },
+  ],
+})
+console.log(answers[0])
+```
+
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
-for every provider, speech, video, transcription, embeddings, and error
-handling.
+for every provider, error handling, and the full API.
