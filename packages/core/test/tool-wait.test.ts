@@ -19,6 +19,7 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
+import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { waitUntil } from "./lib/eventually"
 import { noToolCalls } from "./lib/tool"
@@ -187,9 +188,10 @@ describe("WaitTool", () => {
       const jobs = yield* Job.Service
       const sessions = yield* Session.Service
       const { execute, notices } = yield* env.run
+      const dir = yield* tmpdirScoped()
       const parent = yield* sessions.create({
         title: "wait-parent",
-        location: { directory: AbsolutePath.make("/project") },
+        location: { directory: AbsolutePath.make(dir.path) },
       })
       const child = yield* sessions.create({ parentID: parent.id, title: "wait-child" })
 
@@ -373,6 +375,111 @@ describe("WaitTool", () => {
       expect(String(capped.output)).toContain("Still running:")
 
       yield* jobs.cancel("cm_slow", { quiet: true })
+    }),
+  )
+
+  env.it.live("claims a finished job at most once across concurrent waits", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute, notices } = yield* env.run
+      const session = yield* sessions.create({
+        title: "wait-concurrent-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      const job = yield* execute(
+        ctxFor(session.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "claimed-once" }],
+              output: "claimed-once",
+              metadata: {},
+            }),
+          ),
+        { background: true },
+      )
+      const id = String(job.metadata?.jobID)
+
+      const holding1 = yield* Deferred.make<void>()
+      const holding2 = yield* Deferred.make<void>()
+      const wait1 = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding1, undefined))),
+        { startImmediately: true },
+      )
+      const wait2 = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding2, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding1)
+      yield* Deferred.await(holding2)
+      yield* Deferred.succeed(gate, undefined)
+
+      const outputs = [String((yield* Fiber.join(wait1)).output), String((yield* Fiber.join(wait2)).output)]
+      expect(outputs.filter((output) => output.includes("claimed-once"))).toHaveLength(1)
+      expect(outputs.filter((output) => output.includes("No background jobs"))).toHaveLength(1)
+
+      yield* waitUntil(jobs.backgroundJobs.pipe(Effect.map((all) => all.every((item) => item.id !== id))))
+      expect(notices.filter((notice) => notice.metadata?.jobID === id)).toHaveLength(0)
+    }),
+  )
+
+  env.it.live("delivers the background notice when a wait is interrupted", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute, notices } = yield* env.run
+      const session = yield* sessions.create({
+        title: "wait-interrupt-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      const job = yield* execute(
+        ctxFor(session.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "delivered-after-interrupt" }],
+              output: "delivered-after-interrupt",
+              metadata: {},
+            }),
+          ),
+        { background: true },
+      )
+      const id = String(job.metadata?.jobID)
+
+      // Hold the job inside `collect` while it finishes, then interrupt the wait before it can claim.
+      const holding = yield* Deferred.make<void>()
+      const pause = yield* Deferred.make<void>()
+      const waiting = yield* Effect.forkChild(
+        waitTool!.execute({}, ctxFor(session.id)).pipe(
+          Effect.provideService(
+            WaitTool.OnHolding,
+            Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(pause))),
+          ),
+        ),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
+      yield* Deferred.succeed(gate, undefined)
+      yield* waitUntil(jobs.get(id).pipe(Effect.map((info) => info?.status === "completed")))
+      expect(notices.filter((notice) => notice.metadata?.jobID === id)).toHaveLength(0)
+
+      yield* Fiber.interrupt(waiting)
+      yield* waitUntil(jobs.backgroundJobs.pipe(Effect.map((all) => all.every((item) => item.id !== id))))
+
+      const delivered = notices.filter((notice) => notice.metadata?.jobID === id)
+      expect(delivered).toHaveLength(1)
+      expect(delivered[0]?.text).toContain("delivered-after-interrupt")
     }),
   )
 })

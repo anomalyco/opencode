@@ -55,36 +55,9 @@ const jobLabel = (item: JobList.Item): string => {
 
 const isUserInboxItem = (item: Pick<SessionInbox.Info, "type">) => item.type === "user"
 
-type PendingBackground = {
-  readonly inboxID: SessionInbox.Info["id"]
-  readonly jobID: string
-  readonly state: string
-  readonly body: string
-}
-
 const extractBackgroundBody = (text: string): string => {
   const match = /^<background-result\b[^>]*>\n?([\s\S]*?)\n?<\/background-result>$/u.exec(text.trim())
   return match ? (match[1] ?? "") : text
-}
-
-const pendingBackgroundFromInbox = (items: ReadonlyArray<SessionInbox.Info>): PendingBackground[] => {
-  const out: PendingBackground[] = []
-  for (const item of items) {
-    if (item.type !== "synthetic") continue
-    const meta = item.payload.metadata
-    // A background result names the job or child session it reports, whatever wrote it. Other synthetic messages,
-    // such as a user's shell command failing to start, name neither and are left in the inbox.
-    const jobID =
-      typeof meta?.jobID === "string" ? meta.jobID : typeof meta?.childID === "string" ? meta.childID : undefined
-    if (jobID === undefined) continue
-    out.push({
-      inboxID: item.id,
-      jobID,
-      state: typeof meta?.state === "string" ? meta.state : "completed",
-      body: extractBackgroundBody(item.payload.text),
-    })
-  }
-  return out
 }
 
 const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Interface, text: string) {
@@ -158,47 +131,64 @@ export const Plugin = {
                 const listSessionJobs = jobs.backgroundJobs.pipe(
                   Effect.map((all) => all.filter((item) => item.sessionID === sessionID)),
                 )
+                const respond = (
+                  wokeBy: "job" | "user_message" | "timeout",
+                  finished: ReadonlyArray<FinishedEntry> = [],
+                  unclaimed: ReadonlyArray<FinishedEntry> = [],
+                ) =>
+                  Effect.gen(function* () {
+                    const now = yield* Clock.currentTimeMillis
+                    const running = (yield* listSessionJobs).filter((item) => item.status === "running")
+                    return {
+                      output: yield* render({
+                        toolOutput,
+                        wokeBy,
+                        timeoutMs: capMs,
+                        finished,
+                        unclaimed,
+                        running,
+                        now,
+                      }),
+                    }
+                  })
                 const inboxItems = yield* sessions
                   .inbox(sessionID)
                   .pipe(Effect.orElseSucceed(() => [] as SessionInbox.Info[]))
 
                 // A user message already queued: wake immediately without consuming background results.
-                if (inboxItems.some(isUserInboxItem)) {
-                  const now = yield* Clock.currentTimeMillis
-                  const running = (yield* listSessionJobs).filter((item) => item.status === "running")
-                  const parts = ["Wait ended early because a user message arrived."]
-                  const runningText = formatRunningList(running, now)
-                  if (runningText) parts.push(runningText)
-                  return { output: parts.join("\n\n") }
-                }
+                if (inboxItems.some(isUserInboxItem)) return yield* respond("user_message")
 
                 // Results already queued for this session are returned here, and their queued copies cancelled, so
                 // the same result does not arrive a second time as a <background-result> message.
-                const pending = pendingBackgroundFromInbox(inboxItems)
-                const pendingIds = new Set(pending.map((item) => item.jobID))
+                const pendingIds = new Set<string>()
                 const finished: FinishedEntry[] = []
-                for (const item of pending) {
-                  const cancelled = yield* sessions.cancelInbox({ sessionID, inboxID: item.inboxID }).pipe(
+                for (const item of inboxItems) {
+                  if (item.type !== "synthetic") continue
+                  const meta = item.payload.metadata
+                  // A background result names the job or child session it reports, whatever wrote it. Other synthetic
+                  // messages, such as a user's shell command failing to start, name neither and are left in the inbox.
+                  const jobID =
+                    typeof meta?.jobID === "string"
+                      ? meta.jobID
+                      : typeof meta?.childID === "string"
+                        ? meta.childID
+                        : undefined
+                  if (jobID === undefined) continue
+                  pendingIds.add(jobID)
+                  const cancelled = yield* sessions.cancelInbox({ sessionID, inboxID: item.id }).pipe(
                     Effect.as(true),
                     Effect.catchTag("Session.InboxConflictError", () => Effect.succeed(false)),
                     Effect.catchTag("Session.NotFoundError", () => Effect.succeed(false)),
                   )
-                  if (cancelled) finished.push({ id: item.jobID, status: item.state, body: item.body })
+                  if (cancelled) {
+                    finished.push({
+                      id: jobID,
+                      status: typeof meta?.state === "string" ? meta.state : "completed",
+                      body: extractBackgroundBody(item.payload.text),
+                    })
+                  }
                 }
-                if (finished.length > 0) {
-                  const now = yield* Clock.currentTimeMillis
-                  const running = (yield* listSessionJobs).filter((item) => item.status === "running")
-                  const text = yield* render({
-                    toolOutput,
-                    wokeBy: "job",
-                    timeoutMs: capMs,
-                    finished,
-                    unclaimed: [],
-                    running,
-                    now,
-                  })
-                  return { output: text }
-                }
+                if (finished.length > 0) return yield* respond("job", finished)
 
                 const watch = (yield* listSessionJobs).filter((item) => !pendingIds.has(item.id))
                 // Only a kind whose own notice goes through `Job.deliver` can have its result claimed here.
@@ -224,17 +214,13 @@ export const Plugin = {
                   )
                 })
 
-                const collected = yield* jobs.collect(claimable, waitUntil)
-                for (const item of collected) {
-                  if (!item.info || !item.collected) continue
+                for (const info of yield* jobs.collect(claimable, waitUntil)) {
                   finished.push({
-                    id: item.info.id,
-                    status: item.info.status,
+                    id: info.id,
+                    status: info.status,
                     durationMs:
-                      item.info.completed_at !== undefined
-                        ? Math.max(0, item.info.completed_at - item.info.started_at)
-                        : undefined,
-                    body: item.info.output ?? item.info.error ?? "",
+                      info.completed_at !== undefined ? Math.max(0, info.completed_at - info.started_at) : undefined,
+                    body: info.output ?? info.error ?? "",
                   })
                 }
 
@@ -251,18 +237,7 @@ export const Plugin = {
                   })
                 }
 
-                const now = yield* Clock.currentTimeMillis
-                const running = (yield* listSessionJobs).filter((item) => item.status === "running")
-                const text = yield* render({
-                  toolOutput,
-                  wokeBy,
-                  timeoutMs: capMs,
-                  finished,
-                  unclaimed,
-                  running,
-                  now,
-                })
-                return { output: text }
+                return yield* respond(wokeBy, finished, unclaimed)
               }),
             ),
         })

@@ -849,7 +849,6 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           info: info.value,
           notificationID: background.notificationID,
-          wait: yield* fullCodemode(recovery.sessionID),
         })
       })
 
@@ -895,7 +894,7 @@ export const layer = (options?: Options) =>
             // Backgrounded but stopped before the call was settled: its job row was already reattached (and, for a
             // command that already finished, may even be done).
             if (reattached.has(info.id)) return
-            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info, wait })
+            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info })
           }),
           { discard: true },
         )

@@ -167,13 +167,8 @@ const deliver = (input: {
     // none; a caller cancel is reported here like any other outcome, while a teardown cancel stays silent so it does
     // not wake the session it interrupted.
     if (!info || (info.status === "cancelled" && !(yield* input.jobs.isCancelled(input.id)))) return
-    const closed = yield* input.closed
-    if (CodeModeAgents.isStopping(input.sessionID) || closed) {
-      yield* input.jobs.completeBackground(input.notificationID)
-      return
-    }
-    // `wait` already returned this result inline, so its notice is skipped rather than sent again.
-    if (!(yield* input.jobs.deliver(input.id))) {
+    // Teardown or `wait` already returning this result inline skips the notice.
+    if (CodeModeAgents.isStopping(input.sessionID) || (yield* input.closed) || !(yield* input.jobs.deliver(input.id))) {
       yield* input.jobs.completeBackground(input.notificationID)
       return
     }

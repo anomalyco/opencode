@@ -249,16 +249,13 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
+  // Teardown or `wait` already returning this result inline skips the notice.
   if (
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
-    (input.isClosed !== undefined && (yield* input.isClosed()))
+    (input.isClosed !== undefined && (yield* input.isClosed())) ||
+    !(yield* jobs.deliver(input.id))
   ) {
-    if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
-    return yield* input.release
-  }
-  // `wait` already returned this result inline, so its notice is skipped rather than sent again.
-  if (!(yield* jobs.deliver(input.id))) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
     return yield* input.release
   }
@@ -309,8 +306,6 @@ const startJob = Effect.fnUntraced(function* (
     readonly background?: boolean
     readonly notificationID?: SessionMessage.ID
     readonly timeout?: () => number
-    /** Whether this session is offered `wait`, which a notice points at instead of ending the turn. */
-    readonly wait: boolean
   },
 ) {
   const info = input.info
@@ -333,7 +328,7 @@ const startJob = Effect.fnUntraced(function* (
     background: input.background,
     run: finished(shell, info).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
-      Effect.map((output) => resultMessages(output, input.wait, input.timeout?.()).join("\n\n")),
+      Effect.map((output) => resultMessages(output, false, input.timeout?.()).join("\n\n")),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
       // command over: then it keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>
@@ -379,8 +374,6 @@ export const reattach = Effect.fnUntraced(function* (input: {
   readonly info: ShellSchema.Info
   // The job's existing durable row, if the previous server had backgrounded it.
   readonly notificationID?: SessionMessage.ID
-  /** Whether this session is offered `wait`, which the notice points at instead of ending the turn. */
-  readonly wait: boolean
 }) {
   const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true })
   const notifying = notify(input.sessions, input.jobs, {
@@ -677,7 +670,6 @@ export const Plugin = {
                     sessionID: context.sessionID,
                     info,
                     timeout: () => finalTimeout.value,
-                    wait: flags.current().full_codemode.enabled,
                   })
                 : undefined
             }).pipe(

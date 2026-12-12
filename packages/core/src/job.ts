@@ -124,14 +124,8 @@ type BackgroundResult = {
   backgrounded?: Deferred.Deferred<Info>
 }
 
-export type CollectedInfo = {
-  readonly info: Info | undefined
-  /** Whether this call claimed the result, so the job's own notice is skipped. */
-  readonly collected: boolean
-}
-
 type CollectResult = {
-  infos: Array<CollectedInfo>
+  claimed: Array<Info>
   released: Deferred.Deferred<void>[]
 }
 
@@ -204,10 +198,7 @@ export interface Interface {
    * Holds back the notifications of `ids` while `until` runs, then claims the results of those that finished, so
    * their notifications are skipped. An interrupted `until` claims nothing.
    */
-  readonly collect: (
-    ids: ReadonlyArray<string>,
-    until: Effect.Effect<void>,
-  ) => Effect.Effect<ReadonlyArray<CollectedInfo>>
+  readonly collect: (ids: ReadonlyArray<string>, until: Effect.Effect<void>) => Effect.Effect<ReadonlyArray<Info>>
   /**
    * Claims a finished job's notification after any `collect` holding it lets go: false when `collect` already took
    * its result.
@@ -778,7 +769,7 @@ export const make = Effect.gen(function* () {
           (jobs): readonly [CollectResult, Map<string, Active>] => {
             const next = new Map(jobs)
             const released: Deferred.Deferred<void>[] = []
-            const claimed = new Set<string>()
+            const claimed: Array<Info> = []
             for (const [id, deferred] of held) {
               const job = next.get(id)
               if (!job || job.released !== deferred) {
@@ -787,23 +778,19 @@ export const make = Effect.gen(function* () {
               }
               if (job.collectors === 1) released.push(deferred)
               const take = Exit.isSuccess(exit) && job.info.status !== "running" && !job.delivered
-              if (take) claimed.add(id)
+              if (take) claimed.push(snapshot(job))
               next.set(id, {
                 ...job,
                 collectors: job.collectors - 1,
                 delivered: job.delivered || take,
               })
             }
-            const infos: Array<CollectedInfo> = ids.map((id) => {
-              const job = next.get(id)
-              return { info: job ? snapshot(job) : undefined, collected: claimed.has(id) }
-            })
-            return [{ infos, released }, next]
+            return [{ claimed, released }, next]
           },
         )
         yield* Effect.forEach(result.released, (released) => Deferred.succeed(released, undefined), { discard: true })
         if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause)
-        return result.infos
+        return result.claimed
       }),
     )
   })
