@@ -277,6 +277,11 @@ pub(super) fn trim_turn_diffs(s: &mut App, mode: SweepMode) {
 /// Active 30-second UI-thread TLS trim: retains `session-view` timeline caches and execute-code
 /// `VIEWABLE` sets against all open tabs, kept sessions, and sibling windows (preserving 0 ms tab
 /// switches and keeping visible active tool diffs warm).
+///
+/// INVARIANT (Desktop open-tab residency): Always includes every open non-draft session tab in
+/// `App::tabs` (across BOTH active and parked servers, and across every tab-group / section / pin
+/// navigation mode) so `session_view::trim_caches_active` never drops timeline projections,
+/// settled-row stamps, group hashes, or viewable-execute indexes for any open tab.
 pub(super) fn trim_session_view_tls_active(s: &App, kept_ids: &HashSet<String>) {
     let win_id = &Tracked::untracked(&s.window).id;
     if crate::windows::any_other_window_unreported(win_id) {

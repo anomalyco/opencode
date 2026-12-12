@@ -9,7 +9,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     BUSY_RECHECK_SECS, CLICK_EVICT_DEFER_SECS, CLOCK_EPS, CoolKind, SessionKey, SweepPolicy,
-    TabWarmth, WARM_BACKGROUND_TABS, WarmthInput, WarmthOutcome, step_warmth,
+    TabWarmth, WarmthInput, WarmthOutcome, step_warmth,
 };
 use crate::{App, Route, Source, windows};
 
@@ -50,7 +50,8 @@ pub(super) fn scan_active_only(
     warmth: &mut FxHashMap<SessionKey, TabWarmth>,
     now: f64,
 ) -> Option<f64> {
-    let warm_mru = warm_mru_tabs(s, active_tab, recent, WARM_BACKGROUND_TABS);
+    let policy = SweepPolicy::Timed { apply_evict: false };
+    let warm_mru = warm_mru_tabs(s, active_tab, recent, policy.warm_budget());
     let active_key = crate::servers::runtime::active(s).clone();
     let other_unreported = windows::any_other_window_unreported(&Tracked::untracked(&s.window).id);
     let opening_from = active_opening_from(s);
@@ -62,7 +63,7 @@ pub(super) fn scan_active_only(
         &warm_mru,
         warmth,
         now,
-        SweepPolicy::Timed { apply_evict: false },
+        policy,
     );
     let mut earliest = if r.evict.is_empty() {
         r.earliest_due
@@ -80,9 +81,9 @@ pub(super) fn scan_active_only(
                 })
             }
             TabWarmth::Busy { recheck: true } => Some(now + BUSY_RECHECK_SECS),
-            TabWarmth::Active | TabWarmth::Busy { recheck: false } | TabWarmth::WarmMru { .. } => {
-                None
-            }
+            TabWarmth::Active | TabWarmth::Busy { recheck: false } => None,
+            #[cfg(target_arch = "wasm32")]
+            TabWarmth::WarmMru { .. } => None,
         };
         earliest = min_due(earliest, d);
     }
@@ -289,11 +290,14 @@ fn eval_current_server(
         .filter(|t| !t.is_draft() && t.server == *server)
         .map(|t| t.id.clone())
         .collect();
+    #[cfg(target_arch = "wasm32")]
     let mru_here: FxHashSet<&str> = warm_mru
         .iter()
         .filter(|(srv, _)| srv == server)
         .map(|(_, id)| id.as_str())
         .collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = warm_mru;
 
     let (mut earliest_due, mut evict, mut evict_subagents, mut keep_review_ids, mut warm_ids) = (
         None,
@@ -311,6 +315,22 @@ fn eval_current_server(
             warm_ids.insert(sid.clone());
             continue;
         }
+        // INVARIANT (Desktop open-tab residency): On native desktop, NEVER unload the
+        // `Transcript`, `Pages` state, or `ContextWindows` of any open session tab (`is_tab`),
+        // across BOTH the active checked-out server and all `ServerHalf::Parked` servers and
+        // across every tab-group / section / pin navigation mode. Unloading an open tab forces
+        // an `Opening` hold / Frame-0 blank flash and HTTP re-fetch when rapidly cycling open
+        // tabs. `session::pages::cold_pack` compresses completed off-screen turns off-UI into zstd
+        // cold chunks while retaining the hot tail (`BG_KEEP_TAIL = 24`), saved scroll anchors, and
+        // unfinished work; closed tabs unload immediately via `memory_reclaim::on_tab_closed`, and
+        // non-tab sessions via `ServerKeep`.
+        // Only `wasm32` (grow-only linear memory + mobile Safari `ImmediateHidden` Jetsam
+        // protection) may hibernate open background tabs.
+        if is_tab && !policy.evicts_open_tabs() {
+            warmth.insert(key, TabWarmth::Active);
+            warm_ids.insert(sid.clone());
+            continue;
+        }
         if !reloadable {
             warm_ids.insert(sid.clone());
             warmth.insert(key, TabWarmth::Active);
@@ -320,6 +340,20 @@ fn eval_current_server(
         // do not inherit ancestor active/busy/MRU holds: `event_row::subagent` renders purely from
         // the parent's tool part and `SessionInfo`. Any active/opening/other-window-routed or
         // busy/running descendant chains upward into `active_ids`/`busy_ids` in `collect_protected`.
+        #[cfg(not(target_arch = "wasm32"))]
+        let input = {
+            debug_assert!(is_subagent);
+            if active_ids.contains(sid) {
+                WarmthInput::Active
+            } else if busy_ids.contains(sid) {
+                WarmthInput::Busy {
+                    recheck: aux_busy.contains(sid),
+                }
+            } else {
+                WarmthInput::Idle(CoolKind::Subagent)
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
         let input = if is_subagent {
             if active_ids.contains(sid) {
                 WarmthInput::Active
@@ -417,6 +451,7 @@ fn eval_current_server(
     }
     warm_ids.extend(active_ids);
     warm_ids.extend(busy_ids);
+    #[cfg(target_arch = "wasm32")]
     warm_ids.extend(mru_here.into_iter().map(str::to_owned));
     let warm_dirs = if apply_evict {
         let mut seen_raw: FxHashSet<&str> = FxHashSet::default();

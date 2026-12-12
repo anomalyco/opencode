@@ -24,7 +24,7 @@ use crate::turns::Step;
 
 /// Sessions kept hot in the settled-row stamp cache (matches `projection::KEPT`).
 #[cfg(not(target_arch = "wasm32"))]
-const KEPT: usize = 16;
+const KEPT: usize = 32;
 #[cfg(target_arch = "wasm32")]
 const KEPT: usize = 8;
 /// Maximum settled rows cached per session (covers viewport + generous overscan/scrollback).

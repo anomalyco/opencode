@@ -27,9 +27,13 @@
 //!   above the visible viewport** (`ACTIVE_VIEWPORT_MARGIN = 12` messages above the first visible
 //!   turn row, keeping `>= 48` hot messages or `>= 24` when the packable prefix retains `>= 256 KiB`).
 //!
-//! Disjoint from `shell/tab_hibernate.rs` (which evicts entire untouched background tabs outside
-//! the 2-tab MRU buffer after 90 s). Uses a single per-server keyed wake (`cold_pack_wake_key`)
-//! with zero perpetual idle polling.
+//! **INVARIANT (Desktop open-tab residency):** On native desktop, `shell/tab_hibernate.rs` NEVER
+//! evicts open session tabs (it evicts only completed, non-routed, non-open-tab child subagents
+//! after 30 s; only `wasm32` hibernates background tabs for grow-only linear memory and mobile
+//! Safari Jetsam safety). `cold_pack` is the primary memory reducer for all open tabs across
+//! active and parked servers, compressing completed off-screen turns off-UI into zstd cold chunks
+//! while retaining the hot tail (`BG_KEEP_TAIL = 24`), saved scroll anchors, and unfinished work.
+//! Uses a single per-server keyed wake (`cold_pack_wake_key`) with zero perpetual idle polling.
 
 #![forbid(unsafe_code)]
 

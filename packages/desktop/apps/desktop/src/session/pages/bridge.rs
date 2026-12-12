@@ -102,6 +102,11 @@ impl App {
     /// unless an external reference remains (such as `open_page` racing an undrained `pool.results`
     /// entry or a story fixture holding `Arc<Page>`).
     pub(super) fn show_page_arc(&mut self, page: std::sync::Arc<Page>, tx: &mut rune::Tx) {
+        rune::Tracked::untracked(&self.pages).sync_protected_tabs(
+            rune::Tracked::version(&self.tabs),
+            crate::servers::runtime::active(self),
+            rune::Tracked::untracked(&self.tabs),
+        );
         if let Some(pool) = &self.pages.pool {
             pool.adopt(&page);
         }

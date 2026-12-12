@@ -165,7 +165,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
             let mut state = q.lock_mut();
             if let QueueState::Running(inner) = &mut *state {
                 if job.epoch == inner.epoch && !page.history && super::ready::should_store(&inner.ready, &page) {
-                    super::ready::insert_loaded(&mut inner.ready, page.clone(), ENTRIES, MEMORY_BYTES);
+                    super::ready::insert_loaded(&mut inner.ready, &inner.protected_tabs, page.clone(), ENTRIES, MEMORY_BYTES);
                 }
                 // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
                 inner.active.remove(&job.active_key());

@@ -7,8 +7,10 @@ use opencode_kit::model::ToolStatus;
 use crate::TimelineHost;
 use crate::tools::details::assistant_parts;
 
+/// Sessions whose viewable `execute` call-id index stays warm (matches `projection::KEPT` on
+/// native desktop).
 #[cfg(not(target_arch = "wasm32"))]
-const VIEWABLE_KEPT: usize = 16;
+const VIEWABLE_KEPT: usize = 32;
 #[cfg(target_arch = "wasm32")]
 const VIEWABLE_KEPT: usize = 4;
 /// `(source, session)`, transcript version, and the viewable `execute` call ids: frozen

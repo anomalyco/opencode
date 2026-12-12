@@ -104,12 +104,14 @@ impl State {
     fn evict_ready_and_bridges(&mut self, keep: impl Fn(&str) -> bool, clean_weak: bool, sync_drop: bool) {
         let mut dropped = Vec::new();
         if let Some(pool) = &self.pool {
+            pool.tabs_ver.set(u64::MAX);
             pool.with_queue_mut((), |q| {
                 let mut i = 0;
                 while i < q.ready.len() {
                     if keep(&q.ready[i].page().key.id) { i += 1; } else if let Some(e) = q.ready.remove(i) && e.is_loaded() { dropped.push(e); }
                 }
                 if clean_weak { q.taken_pending.retain(|w| w.strong_count() > 0); }
+                q.protected_tabs.retain(|id| keep(id));
                 q.bridge_users.retain(|id, _| keep(id));
             });
         }
@@ -320,6 +322,7 @@ struct Queue {
     jobs: VecDeque<Job>,
     active: HashSet<(u64, Key, Option<String>, bool)>,
     ready: VecDeque<ready::ReadyEntry>,
+    protected_tabs: HashSet<String>,
     taken_pending: Vec<std::sync::Weak<Page>>,
     bridge_users: HashMap<String, Vec<String>>,
     failed: HashMap<Key, Instant>,
@@ -390,6 +393,7 @@ pub struct Pages {
     /// Untracked UI-owner mirror of `Queue::active_session` so unchanged frames skip locking
     /// `self.shared` in [`Pages::set_active`].
     last_active: std::cell::RefCell<Option<Box<str>>>,
+    tabs_ver: std::cell::Cell<u64>,
     wake: Option<Waker>,
     /// The server it reads (its base URL; empty for a fixture's or a test's).
     server: String,
@@ -421,7 +425,7 @@ impl Pages {
         let (send, fixture_results) = channel();
         let mut q = Queue::default();
         q.ready.extend(ready.into_iter().map(|page| ready::ReadyEntry::Loaded { page, loaded_at: Instant::now() }));
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
@@ -437,7 +441,7 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     /// Updates the currently routed session (`P0`) and cancels unstarted foreground jobs for tabs
@@ -487,7 +491,7 @@ impl Pages {
     }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
-    pub(super) fn adopt(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::adopt_arc(&mut q.ready, page)); }
+    pub(super) fn adopt(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::adopt_arc(&mut q.ready, &q.protected_tabs, page)); }
     pub(super) fn consume_taken(&self, page: &Arc<Page>) -> bool { self.with_queue_mut(false, |q| ready::consume_taken(&mut q.taken_pending, page)) }
     pub(super) fn set_bridge_users(&self, id: String, uids: Vec<String>) {
         self.with_queue_mut((), |q| if uids.is_empty() { q.bridge_users.remove(&id); } else { q.bridge_users.insert(id, uids); });
@@ -702,6 +706,7 @@ impl crate::App {
             _ => None,
         };
         rune::Tracked::untracked(&self.pages).set_active(active_route);
+        rune::Tracked::untracked(&self.pages).sync_protected_tabs(rune::Tracked::version(&self.tabs), crate::servers::runtime::active(self), rune::Tracked::untracked(&self.tabs));
         let mut changed = false;
         let bounded = !crate::headless() || crate::harness_writes();
         let (mut started, mut cached_epoch, mut shown, mut seen) = (None, None, 0usize, 0usize);

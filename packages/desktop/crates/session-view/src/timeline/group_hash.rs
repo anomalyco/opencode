@@ -20,7 +20,7 @@ use crate::turns::{self, Step};
 
 /// Sessions kept hot in the thread-local cache (matches `projection::KEPT`).
 #[cfg(not(target_arch = "wasm32"))]
-const KEPT: usize = 16;
+const KEPT: usize = 32;
 #[cfg(target_arch = "wasm32")]
 const KEPT: usize = 8;
 /// Settled tool-part detail hashes kept per session, keyed by authoritative `Assistant::part_gen`.

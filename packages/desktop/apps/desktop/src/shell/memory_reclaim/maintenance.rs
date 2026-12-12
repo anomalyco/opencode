@@ -494,9 +494,10 @@ pub(super) fn on_windows_full_rest() {
 }
 
 /// Trims UI-thread `session-view` timeline and tool TLS caches to the active session(s) shown in
-/// this window (and any live sibling windows across all servers) so cold tabs drop out while active
-/// sessions stay 100% warm. When another live window is open, downgrades `full_rest` to bounded
-/// maintenance trimming so shared tool/estimate caches are never cleared under an active sibling.
+/// this window, any live sibling windows across all servers, and (on native desktop) every open
+/// non-draft session tab across active and parked servers so open tabs stay warm across `FullRest`
+/// and 5-minute `Maintenance` sweeps. When another live window is open, downgrades `full_rest` to
+/// bounded maintenance trimming so shared tool/estimate caches are never cleared under an active sibling.
 fn trim_session_view_tls(s: &App, full_rest: bool) {
     let win_id = &Tracked::untracked(&s.window).id;
     if crate::windows::any_other_window_unreported(win_id) {
@@ -506,6 +507,19 @@ fn trim_session_view_tls(s: &App, full_rest: bool) {
     let mut active: Vec<String> = Vec::new();
     if let Route::Session { id, .. } = Tracked::untracked(&s.route) {
         active.push(id.clone());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // INVARIANT (Desktop open-tab residency): Retain every open non-draft session tab across
+        // both active and parked servers in `session-view` TLS caches (`Projection`, `stamp_cache`,
+        // `group_hash`, `VIEWABLE`) through `FullRest` and 5-minute `Maintenance` sweeps so
+        // returning to any open tab never triggers a cold rebuild. `wasm32` keeps only active and
+        // sibling-shown sessions so mobile Safari continues reclaiming aggressively.
+        for tab in Tracked::untracked(&s.tabs) {
+            if !tab.is_draft() {
+                active.push(tab.id.clone());
+            }
+        }
     }
     active.extend(crate::windows::other_windows_all_shown(win_id));
     active.sort_unstable();

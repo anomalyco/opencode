@@ -1,11 +1,18 @@
-//! Idle background tab and completed subagent hibernation.
+//! Idle completed-subagent and (`wasm32`-only) background-tab hibernation.
 //!
 //! Evicts **only** reloadable heavy payloads (`pages`, `transcripts`, `context_windows`, cached
-//! `review` diff blobs, `turn_diffs`) for:
-//! - completed, non-routed, non-open-tab subagents (including nested completed grandchildren)
-//!   after [`SUBAGENT_IDLE_SECS`] (30 s), and
-//! - untouched background tabs outside the [`WARM_BACKGROUND_TABS`] (2) MRU buffer after
-//!   [`TAB_IDLE_SECS`] (90 s).
+//! `review` diff blobs, `turn_diffs`):
+//! - **Native desktop (`not(target_arch = "wasm32")`):** evicts ONLY completed, non-routed,
+//!   non-open-tab child subagents (including nested completed grandchildren) after
+//!   [`SUBAGENT_IDLE_SECS`] (30 s). Every open non-draft session tab in `App::tabs` across ALL
+//!   servers (both active and `ServerHalf::Parked`, across every group/section/pin mode)
+//!   permanently keeps its `Transcript`, `Pages` state, and `ContextWindows` resident so rapidly
+//!   switching open tabs stays instant with zero loading flash, while `session::pages::cold_pack`
+//!   compresses completed off-screen turns off-UI (retaining the `BG_KEEP_TAIL = 24` hot tail,
+//!   saved scroll anchors, and unfinished work).
+//! - **`wasm32`:** preserves `SweepPolicy::Timed` background-tab hibernation
+//!   (`WARM_BACKGROUND_TABS = 1`, `TAB_IDLE_SECS = 30.0`) and `SweepPolicy::ImmediateHidden`
+//!   (`0` warm tabs, `0 s` grace) for grow-only Wasm linear memory and mobile Safari Jetsam safety.
 //!
 //! Parent timeline rows (`session_view::activity::event_row::subagent`) render purely from the
 //! parent's tool part and `SessionInfo` (`TimelineHost::subagent_run` has no live UI callers),
@@ -33,18 +40,15 @@ use crate::{App, Route, Source, windows};
 use sweep::{run_all_servers, scan_active_only};
 
 const SUBAGENT_IDLE_SECS: f64 = 30.0;
-#[cfg(not(target_arch = "wasm32"))]
-const TAB_IDLE_SECS: f64 = 90.0;
 #[cfg(target_arch = "wasm32")]
 const TAB_IDLE_SECS: f64 = 30.0;
 /// Bounded re-check cadence only for rare transient auxiliary holds outside `Fingerprint`
 /// (`submit::Held`, `echoes`, `QUEUE_OPS`, `REWIND`, `FORK`, `SHELLS`, unsettled transcript).
 const BUSY_RECHECK_SECS: f64 = 60.0;
-/// Short grace when an observation finds an already-overdue session (e.g. pushed out of the
-/// MRU buffer) so tab-switch click frames never double-scan or evict synchronously.
+/// Short grace when an observation finds an already-overdue session (e.g. a newly completed
+/// subagent or, on `wasm32`, a tab pushed out of the MRU buffer) so tab-switch click frames
+/// never double-scan or evict synchronously.
 const CLICK_EVICT_DEFER_SECS: f64 = 1.0;
-#[cfg(not(target_arch = "wasm32"))]
-const WARM_BACKGROUND_TABS: usize = 2;
 #[cfg(target_arch = "wasm32")]
 const WARM_BACKGROUND_TABS: usize = 1;
 const CLOCK_EPS: f64 = 1e-6;
@@ -56,8 +60,9 @@ type SessionKey = (ServerKey, String);
 /// Eviction policy for a hibernation sweep (mutually exclusive modes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SweepPolicy {
-    /// Normal foreground sweep: preserve [`WARM_BACKGROUND_TABS`] MRU background tabs and
-    /// respect [`TAB_IDLE_SECS`] / [`SUBAGENT_IDLE_SECS`] cooling grace.
+    /// Normal foreground sweep: on native desktop, evicts only completed non-open-tab subagents
+    /// after [`SUBAGENT_IDLE_SECS`]; on `wasm32`, also preserves `WARM_BACKGROUND_TABS` MRU
+    /// background tabs and respects `TAB_IDLE_SECS` cooling grace.
     Timed { apply_evict: bool },
     /// Immediate `wasm32` hidden-tab reclaim: `0` warm background tabs and `0 s` idle grace,
     /// dropping evicted transcripts synchronously before iOS Safari suspends timers.
@@ -79,6 +84,13 @@ impl SweepPolicy {
         }
     }
 
+    /// Whether this sweep may hibernate open background session tabs.
+    /// Always `false` on native desktop (open-tab residency invariant); `true` on `wasm32`.
+    pub(super) fn evicts_open_tabs(self) -> bool {
+        let _ = self;
+        cfg!(target_arch = "wasm32")
+    }
+
     pub(super) fn warm_budget(self) -> usize {
         #[cfg(target_arch = "wasm32")]
         {
@@ -91,7 +103,7 @@ impl SweepPolicy {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let _ = self;
-            WARM_BACKGROUND_TABS
+            0
         }
     }
 
@@ -112,6 +124,7 @@ impl SweepPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CoolKind {
     Subagent,
+    #[cfg(target_arch = "wasm32")]
     BackgroundTab,
 }
 
@@ -119,6 +132,7 @@ impl CoolKind {
     fn grace_secs(self) -> f64 {
         match self {
             Self::Subagent => SUBAGENT_IDLE_SECS,
+            #[cfg(target_arch = "wasm32")]
             Self::BackgroundTab => TAB_IDLE_SECS,
         }
     }
@@ -129,6 +143,7 @@ impl CoolKind {
 pub(crate) enum TabWarmth {
     Active,
     Busy { recheck: bool },
+    #[cfg(target_arch = "wasm32")]
     WarmMru { left_at: f64 },
     Cooling { idle_since: f64, kind: CoolKind },
 }
@@ -137,6 +152,7 @@ pub(crate) enum TabWarmth {
 enum WarmthInput {
     Active,
     Busy { recheck: bool },
+    #[cfg(target_arch = "wasm32")]
     WarmMru,
     Idle(CoolKind),
 }
@@ -155,6 +171,7 @@ fn step_warmth(
 ) -> WarmthOutcome {
     let since = match prev {
         Some(TabWarmth::Cooling { idle_since, .. }) => idle_since,
+        #[cfg(target_arch = "wasm32")]
         Some(TabWarmth::WarmMru { left_at }) => left_at,
         Some(TabWarmth::Active | TabWarmth::Busy { .. }) | None => now,
     };
@@ -167,6 +184,7 @@ fn step_warmth(
             state: TabWarmth::Busy { recheck },
             due: recheck.then_some(now + BUSY_RECHECK_SECS),
         },
+        #[cfg(target_arch = "wasm32")]
         WarmthInput::WarmMru => WarmthOutcome::Keep {
             state: TabWarmth::WarmMru { left_at: since },
             due: None,

@@ -182,14 +182,15 @@ impl Session {
     }
 }
 
-/// The sessions whose projections are kept hot (matching `RecentVirtuals::RECENT_VIRTUALS_CAP` on
-/// native desktop), and the subset preserved across unhinted idle rest.
+/// The sessions whose projections are kept hot (sized on native desktop to cover large
+/// multi-project / multi-server open-tab sets without cold projection rebuilds), and the subset
+/// preserved across unhinted idle rest.
 #[cfg(not(target_arch = "wasm32"))]
-const KEPT: usize = 16;
+const KEPT: usize = 32;
 #[cfg(target_arch = "wasm32")]
 const KEPT: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
-const REST_KEPT: usize = 8;
+const REST_KEPT: usize = 16;
 #[cfg(target_arch = "wasm32")]
 const REST_KEPT: usize = 4;
 
