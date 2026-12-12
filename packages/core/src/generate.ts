@@ -22,7 +22,7 @@ import type {
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
-import { absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Sink, Stream } from "effect"
+import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Sink, Stream } from "effect"
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
@@ -213,20 +213,35 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
-      const response = yield* ai.image
-        .generate({
-          model,
-          prompt: input.prompt,
-          images: input.images?.map((file) => Media.base64(file.data, file.mime)),
-          n: input.n,
-          aspect: input.aspect,
-          resolution: input.resolution,
-        })
-        .pipe(
-          Effect.provideService(AI.Service, llm),
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(input.model, error)),
-        )
+      // Queued routes submit once and then poll; once a second HTTP request starts (status/result polling), never let
+      // `retryOneShot` resubmit the initial POST and double-bill the background job.
+      const attempt = Effect.suspend(() => {
+        let requests = 0
+        return ai.image
+          .generate({
+            model,
+            prompt: input.prompt,
+            images: input.images?.map((file) => Media.base64(file.data, file.mime)),
+            n: input.n,
+            aspect: input.aspect,
+            resolution: input.resolution,
+          })
+          .pipe(
+            AI.withMiddleware((request, next) =>
+              Effect.sync(() => {
+                requests++
+              }).pipe(Effect.andThen(next(request))),
+            ),
+            Effect.provideService(AI.Service, llm),
+            Effect.map(Result.succeed),
+            Effect.catch((error) => (requests > 1 ? Effect.succeed(Result.fail(error)) : Effect.fail(error))),
+          )
+      })
+      const response = yield* attempt.pipe(
+        ModelRetry.retryOneShot,
+        Effect.flatMap((result) => (Result.isSuccess(result) ? Effect.succeed(result.success) : Effect.fail(result.failure))),
+        Effect.mapError((error) => providerError(input.model, error)),
+      )
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
