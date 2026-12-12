@@ -23,6 +23,8 @@ export interface Entrypoints {
 }
 
 export function resolve(input: Target): Entrypoints {
+  // Bun can fetch a named package when resolving from a directory that doesn't exist.
+  if (input.name && !existsSync(input.directory)) return {}
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
   // published package; without them it uses the conventional file names at its root.
   const manifest = input.name ? undefined : packageManifest(input.directory)
