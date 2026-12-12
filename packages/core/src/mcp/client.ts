@@ -585,17 +585,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             ...target.config.environment,
           },
         }).pipe(Effect.flatMap((transport) => initialize(transport, protocol)))
-      // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does), so respawn for initialize.
-      // A shared connection (no roots) can't be legacy, so the pool opens its own private one instead.
       return yield* spawn(protocol).pipe(
-        Effect.catchIf(
-          (error) =>
-            protocol === "auto" &&
-            options.roots !== false &&
-            error instanceof SdkError &&
-            (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed),
-          () => spawn("legacy"),
-        ),
+        Effect.catch((error) => {
+          // The pool leaves a failed shared handshake to the Location's private connection.
+          if (options.roots === false || protocol === "legacy") return Effect.fail(error)
+          // A late discovery reply can leave a modern-only server rejecting the fallback initialize.
+          if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError) return spawn("auto")
+          if (!(error instanceof SdkError)) return Effect.fail(error)
+          if (protocol !== "auto")
+            return error.code === SdkErrorCode.EraNegotiationFailed ? spawn(protocol) : Effect.fail(error)
+          // Some legacy servers exit on the auto probe's unknown request (Python SDK 1.3 does).
+          if (error.code === SdkErrorCode.ConnectionClosed || error.code === SdkErrorCode.EraNegotiationFailed)
+            return spawn("legacy")
+          return Effect.fail(error)
+        }),
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
@@ -1120,6 +1123,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   if (error instanceof UnsupportedProtocolVersionError)
     return yield* new ConnectError({
       server,
+      refusal: "answered",
       message: `${error.message}; the server supports ${error.supported.join(", ")}. Set "protocol" for this server to one of those or to "legacy".`,
     })
   return yield* new ConnectError({
