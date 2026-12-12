@@ -165,8 +165,17 @@ const userAttachmentContent = (files: readonly FileAttachment[], paths?: Attachm
   })
 }
 
+/** Internal native marker recording that a hosted tool's text content is encoded JSON for verbatim replay. */
+export const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult"
+
 const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeNativeWindow = Schema.decodeUnknownSync(SessionHistory.NativeWindow)
+
+const stripHostedJsonMarker = (state: Record<string, unknown> | undefined) => {
+  if (state === undefined || !(HOSTED_JSON_RESULT_KEY in state)) return state
+  const entries = Object.entries(state).filter(([key]) => key !== HOSTED_JSON_RESULT_KEY)
+  return entries.length === 0 ? undefined : Object.fromEntries(entries)
+}
 
 const nativeMetadata = (provider: string, state: Record<string, unknown> | undefined): NativeMetadata | undefined =>
   state === undefined ? undefined : { [provider]: state }
@@ -185,18 +194,23 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
-const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined) => {
+const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
+  const single = content.length === 1 ? content[0] : undefined
+  if (single?.type !== "text") return { type: "content" as const, value: content }
+  if (jsonResult) {
+    const parsed = decodeToolInput(single.text)
+    if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
+  }
+  return { type: "text" as const, value: single.text }
+}
+
+const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
   if (tool.state.status === "completed") {
     // TODO: Materialize remote and managed URIs before provider-history lowering.
-    const content = tool.state.content
-    const single = content.length === 1 ? content[0] : undefined
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result:
-        single?.type === "text"
-          ? { type: "text" as const, value: single.text }
-          : { type: "content" as const, value: content },
+      result: completedResult(tool.state.content, jsonResult),
       providerExecuted: tool.executed,
       native,
     })
@@ -280,15 +294,17 @@ const assistant = (
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
+    const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
+    const toolNative = stripHostedJsonMarker(item.native)
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined)
+    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, item.native) : undefined)
+    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
