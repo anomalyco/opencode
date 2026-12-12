@@ -33,7 +33,7 @@ use super::{PanelMode, WindowPerf};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::App;
 
-const BLOCKER_COUNT: usize = 11;
+const BLOCKER_COUNT: usize = 12;
 
 /// Candidate blockers, one bit each in a combination mask (bit `i` is `BLOCKERS[i]`).
 const BLOCKERS: [&str; BLOCKER_COUNT] = [
@@ -48,6 +48,7 @@ const BLOCKERS: [&str; BLOCKER_COUNT] = [
     "poseScrollChainHandoff",
     "poseWheelHandler",
     "poseOtherReject",
+    "poseDeclined",
 ];
 #[cfg(not(target_arch = "wasm32"))]
 const FOLLOWING: usize = 7;
@@ -57,6 +58,8 @@ const POSE_HANDOFF: usize = 8;
 const POSE_WHEEL_HANDLER: usize = 9;
 #[cfg(not(target_arch = "wasm32"))]
 const POSE_OTHER: usize = 10;
+#[cfg(not(target_arch = "wasm32"))]
+const POSE_DECLINED: usize = 11;
 
 /// Root facts mapped onto blocker bits `0..=6`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -369,7 +372,16 @@ fn sample(probe: &mut Probe, app: &App, pose: Option<PoseTelemetry>) {
                 Some(d) if d.wheel > 0 => Route::Wheel,
                 Some(_) => Route::NoWheel,
             };
-            r.record(blocker_mask(t, pose), route, t.facts, pose);
+            let displayed = match rune::Tracked::untracked(&app.route) {
+                crate::Route::Session { id, .. } => {
+                    let _paused = rune::tracked::Paused::new();
+                    app.displayed_session(id)
+                }
+                _ => None,
+            };
+            let pose_declined = displayed
+                .is_none_or(|shown| crate::view::pose::timeline_owns_pose(app) != Some(shown));
+            r.record(blocker_mask(t, pose, pose_declined), route, t.facts, pose);
         }
         (1, Some(_)) => {
             r.moved_frames += 1;
@@ -384,7 +396,7 @@ fn sample(probe: &mut Probe, app: &App, pose: Option<PoseTelemetry>) {
 
 /// Every candidate blocker on the target this frame, at once (never first-failure order).
 #[cfg(not(target_arch = "wasm32"))]
-fn blocker_mask(t: ScrollProbe, pose: PoseDelta) -> u16 {
+fn blocker_mask(t: ScrollProbe, pose: PoseDelta, pose_declined: bool) -> u16 {
     let mut mask = 0u16;
     for (fact, bit) in FACT_BLOCKERS {
         let certified = (fact == ScrollFacts::STICK_BOTTOM
@@ -400,6 +412,7 @@ fn blocker_mask(t: ScrollProbe, pose: PoseDelta) -> u16 {
         (pose.handoff > 0, POSE_HANDOFF),
         (pose.wheel_handler > 0, POSE_WHEEL_HANDLER),
         (pose.other > 0, POSE_OTHER),
+        (pose_declined, POSE_DECLINED),
     ];
     for (on, bit) in dynamic {
         if on {

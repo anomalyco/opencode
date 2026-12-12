@@ -254,7 +254,9 @@ pub(crate) fn attention_version(app: &App) -> u64 {
 }
 
 /// Steps window focus transitions so returning after >= 1 hour away replays an unseen 3× cue.
-pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) {
+/// Returns `true` when tracked pill attention state mutated; callers without other tracked writes
+/// mark `tx.live_only()` on no-op transitions.
+pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) -> bool {
     let wall_ms = app.live().then(crate::wall_ms);
     let clock = tx.clock();
     let effect = {
@@ -271,12 +273,12 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) {
             && rt.pills.is_empty()
             && rt.observed.borrow().is_empty()
         {
-            return;
+            return false;
         }
         fx
     };
     if effect != FocusEffect::ReplayAfterAway {
-        return;
+        return false;
     }
     let scale = time_scale(app);
     let pending = {
@@ -319,6 +321,7 @@ pub fn on_window_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     if let Some(due_clock) = earliest_due {
         tx.wake_at(due_clock);
     }
+    changed
 }
 
 /// Marks `key` as hovered or pressed for its current update so it never pulses again for it.

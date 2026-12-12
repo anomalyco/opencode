@@ -2,31 +2,62 @@
 
 use crate::App;
 
-pub(super) fn running_shells_stamp(s: &App) -> (bool, u64) {
+/// Per-session stamp of running shells owned by `shown` (or its descendants) plus all
+/// followable shell console outputs (running or ended, including forked transcripts) so shell
+/// activity in Session B changes zero bits for Session A without freezing expanded consoles.
+pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let on = s.settings.timeline_tiles();
-    if !on {
-        return (false, 0);
-    }
     let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
+    let _paused = rune::tracked::Paused::new();
     let mut sum = 0u64;
-    for sh in shells.running() {
-        let mut h = DefaultHasher::new();
-        sh.id.hash(&mut h);
-        sum = sum.wrapping_add(h.finish());
+    let mut live_ids: Vec<&str> = Vec::new();
+    for sh in shells.running().iter().filter(|sh| sh.session == shown || s.descends(&sh.session, shown)) {
+        live_ids.push(sh.id.as_str());
+        if on { let mut h = DefaultHasher::new(); sh.id.hash(&mut h); sum = sum.wrapping_add(h.finish()); }
     }
-    if let Some(tracker) = shells.jobs.get(opencode_feature_subagents::SubagentsHost::server_scope(s)) {
-        for j in tracker.running() {
+    if on && let Some(tr) = shells.jobs.get(opencode_feature_subagents::SubagentsHost::server_scope(s)) {
+        for j in tr.running() {
             if let opencode_kit::model::JobKind::Shell { shell_id, .. } = &j.kind
+                && (j.session_id == shown || s.descends(&j.session_id, shown))
                 && !shells.running().iter().any(|sh| sh.id == *shell_id)
             {
+                live_ids.push(shell_id.as_str());
                 let mut h = DefaultHasher::new();
                 shell_id.hash(&mut h);
                 sum = sum.wrapping_add(h.finish());
             }
         }
     }
-    (true, sum)
+    let follow_ver = shells.follow.version();
+    let follow_hash = with_session_scan(s, shown, |e| {
+        if e.follow_overflow { return follow_ver; }
+        let extra = live_ids.iter().any(|&id| !e.follow_shells.iter().any(|x| x.as_str() == id));
+        if !extra && e.last_follow_ver == follow_ver { return e.last_follow_hash; }
+        let (mut fh, mut any) = (DefaultHasher::new(), false);
+        for sid in &e.follow_shells {
+            if let Some(out) = shells.follow.output(sid) { any = true; (sid.as_str(), out).hash(&mut fh); }
+        }
+        let base = if any { fh.finish() } else { 0 };
+        e.last_follow_ver = follow_ver;
+        e.last_follow_hash = base;
+        if !extra { return base; }
+        let mut eh = DefaultHasher::new();
+        base.hash(&mut eh);
+        for &sid in &live_ids {
+            if !e.follow_shells.iter().any(|x| x.as_str() == sid) && let Some(out) = shells.follow.output(sid) {
+                any = true;
+                (sid, out).hash(&mut eh);
+            }
+        }
+        if any { eh.finish() } else { 0 }
+    });
+    if follow_hash != 0 {
+        let mut h = DefaultHasher::new();
+        (sum, follow_hash).hash(&mut h);
+        sum = h.finish();
+    }
+    (on, sum)
 }
 
 /// Narrow structural session stamp covering everything rendered by `timeline-area`,
@@ -496,10 +527,9 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     let working = rune::Tracked::untracked(&s.timeline_fx.working).session_stamp(shown);
     let line_hold = rune::Tracked::untracked(&s.timeline_fx.line_hold).session_stamp(shown);
     let diagram_open = rune::Tracked::untracked(&s.timeline_fx.diagram).open_id();
-    let media_id = rune::Tracked::id(&s.composer_ext.attach.store);
-    let media_content = rune::Tracked::untracked(&s.composer_ext.attach.store).content_stamp();
+    let (media_id, media_content) = session_media_content_stamp(s, shown);
     let ends = rune::Tracked::untracked(&s.timeline_fx.ends);
-    let (at_end, due) = (ends.at_end(shown), ends.due(shown));
+    let due = ends.due(shown);
 
     let stops = rune::Tracked::untracked(&s.stops);
     let (stopped, stop_pending) = (stops.has(shown), stops.pending(shown));
@@ -526,6 +556,11 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             secret,
         )
     };
+    // `timeline-fade` only depends on `at_end` during unprojected tail slicing or active `Working`;
+    // gating to `live || !fully_projected` keeps 1 px bottom crossings on settled transcripts at 0
+    // invalidated `fade_inputs` bits.
+    let fully_projected = session_view::timeline::is_fully_projected(s, shown);
+    let at_end = (live || !fully_projected) && ends.at_end(shown);
 
     let inbox_stamp = match rune::Tracked::untracked(&s.inboxes).get(shown) {
         None => 0u64,
@@ -548,11 +583,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         .filter(|o| o.id == shown)
         .and_then(|o| o.partial())
         .map(str::len);
-    let code_wrap = if s.kernel.slots.untracked(&crate::app::CODE_WRAP).is_empty() {
-        0
-    } else {
-        s.kernel.slots.version(&crate::app::CODE_WRAP)
-    };
+    let code_wrap = s.kernel.slots.untracked(&crate::app::CODE_WRAP).session_stamp(shown);
     let find_ver = match &s.kernel.slots.untracked(&crate::find::FIND).state {
         crate::find::State::Open(open) if open.session == shown => s.kernel.slots.version(&crate::find::FIND),
         _ => 0,
@@ -572,17 +603,14 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
         .as_ref()
         .filter(|(sid, _)| sid == shown)
         .map(|(_, mid)| mid.as_str());
-    let quote_more = if s.kernel.slots.untracked(&crate::quote::QUOTE).more.is_empty() {
-        0
-    } else {
-        s.kernel.slots.version(&crate::quote::QUOTE)
-    };
+    let quote_more = crate::quote::more_session_stamp(s, shown);
     let agent_hover = s
         .kernel
         .slots
         .untracked(&crate::app::AGENT_HOVER)
-        .is_some()
-        .then(|| s.kernel.slots.version(&crate::app::AGENT_HOVER));
+        .as_ref()
+        .filter(|(sid, _)| sid.is_empty() || sid == shown)
+        .map(|(_, call)| call.as_str());
     let bg_hint = session_view::TimelineHost::turn_tail_extra_version(s, shown);
     let unsent = {
         let log = rune::Tracked::untracked(&s.unsent);
@@ -611,4 +639,149 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     )
         .hash(&mut h);
     h.finish()
+}
+
+const MEDIA_FILES: u8 = 1 << 0;
+const MEDIA_MD: u8 = 1 << 1;
+const MEDIA_VIDEO: u8 = 1 << 2;
+const MEDIA_GALLERY: u8 = 1 << 3;
+const FOLLOW_SHELL_CAP: usize = 64;
+
+#[derive(Default)]
+struct SessionScanEntry {
+    t_cell_id: u64, shown: String, own_ver: u64, msg_len: usize, extras_gen: u64,
+    media_flags: u8, tail_msg_id: String, tail_settled_parts: usize,
+    follow_shells: Vec<String>, follow_overflow: bool, last_follow_ver: u64, last_follow_hash: u64,
+}
+
+fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
+    if e.media_flags & MEDIA_FILES == 0 && !tool.files().is_empty() { e.media_flags |= MEDIA_FILES; }
+    if e.media_flags & MEDIA_MD == 0 && (tool.name == "websearch" || tool.name == "webfetch") { e.media_flags |= MEDIA_MD; }
+    if tool.name == "shell" && !e.follow_overflow {
+        let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
+        if let Some((sid, _)) = session_view::tools::shell_follow(&call, |_| false) && !e.follow_shells.iter().any(|x| x.as_str() == sid) {
+            if e.follow_shells.len() >= FOLLOW_SHELL_CAP { e.follow_overflow = true; } else { e.follow_shells.push(sid.to_owned()); }
+        }
+    }
+}
+
+/// Incremental per-session transcript metadata cache (media channels + followable shell IDs).
+/// Uses `transcript_changed_from` so streaming ticks inspect only newly added/updated messages and
+/// live parts without rescanning or decompressing settled history.
+fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
+    use opencode_kit::model::{Message, Part, prompt_extras_generation, user_files};
+    const CAP: usize = 8;
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::VecDeque<SessionScanEntry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let (t_cell_id, own_ver, extras_gen) = (rune::Tracked::id(&s.transcripts), s.own_transcript_version(shown), prompt_extras_generation());
+    let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
+    let msg_len = transcript.map_or(0, |t| t.messages.len());
+    CACHE.with_borrow_mut(|entries| {
+        let pos = entries.iter().position(|e| e.t_cell_id == t_cell_id && e.shown == shown);
+        let idx = match pos {
+            Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == msg_len && entries[i].extras_gen == extras_gen => {
+                return f(&mut entries[i]);
+            }
+            Some(i) => i,
+            None => {
+                if entries.len() >= CAP { entries.pop_front(); }
+                entries.push_back(SessionScanEntry { t_cell_id, shown: shown.to_owned(), last_follow_ver: u64::MAX, ..Default::default() });
+                entries.len() - 1
+            }
+        };
+        let e = &mut entries[idx];
+        let Some(t) = transcript else {
+            *e = SessionScanEntry { t_cell_id, shown: std::mem::take(&mut e.shown), own_ver, extras_gen, last_follow_ver: u64::MAX, ..Default::default() };
+            return f(e);
+        };
+        let same_len = pos.is_some() && t.messages.len() == e.msg_len;
+        let from = (pos.is_some() && t.messages.len() >= e.msg_len)
+            .then(|| s.transcript_changed_from(shown, e.own_ver)).flatten().unwrap_or(0).min(t.messages.len());
+        if from == 0 {
+            e.media_flags = 0; e.tail_msg_id.clear(); e.tail_settled_parts = 0; e.follow_shells.clear(); e.follow_overflow = false; e.last_follow_ver = u64::MAX;
+        } else if e.extras_gen != extras_gen && e.media_flags & MEDIA_FILES == 0 {
+            for m in &t.messages[..from] {
+                if let Message::User { id, .. } = m && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; break; }
+            }
+        }
+        let prev_shells = (e.follow_shells.len(), e.follow_overflow);
+        let last_mi = t.messages.len().checked_sub(1);
+        let skip_tail = if same_len && last_mi.is_some_and(|l| from == l && t.messages[l].id() == e.tail_msg_id) { e.tail_settled_parts } else { 0 };
+        if let Some(l) = last_mi { if e.tail_msg_id != t.messages[l].id() { e.tail_msg_id.clear(); e.tail_msg_id.push_str(t.messages[l].id()); e.tail_settled_parts = 0; } } else { e.tail_msg_id.clear(); e.tail_settled_parts = 0; }
+        for (off, m) in t.messages[from..].iter().enumerate() {
+            let is_last = Some(from + off) == last_mi;
+            match m {
+                Message::User { id, text } => {
+                    if e.media_flags & MEDIA_FILES == 0 && !user_files(id).is_empty() { e.media_flags |= MEDIA_FILES; }
+                    if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url() || text.with_str(|b| b.contains("www."))) {
+                        e.media_flags |= MEDIA_MD;
+                    }
+                }
+                Message::Assistant(a) => {
+                    let mut settled_prefix = if is_last { skip_tail.min(a.parts.len()) } else { 0 };
+                    for (pi, part) in a.parts.iter().enumerate().skip(settled_prefix) {
+                        match part {
+                            Part::Text { text } => {
+                                if e.media_flags & MEDIA_MD == 0 && (text.may_have_image() || text.may_have_url()) { e.media_flags |= MEDIA_MD; }
+                                if e.media_flags & MEDIA_VIDEO == 0 && text.with_str(|b| b.contains('[') && opencode_kit::path::mentions_video(b)) {
+                                    e.media_flags |= MEDIA_VIDEO;
+                                }
+                                if e.media_flags & MEDIA_GALLERY == 0 && text.may_have_tick()
+                                    && text.with_str(|b| !session_view::media::parse::media_mentions(b).is_empty())
+                                {
+                                    e.media_flags |= MEDIA_GALLERY;
+                                }
+                                if is_last && pi == settled_prefix && text.as_live_str().is_none() { settled_prefix += 1; }
+                            }
+                            Part::Tool(tool) => { scan_tool_part(tool, e); }
+                            Part::Reasoning { .. } => {}
+                        }
+                    }
+                    if is_last { e.tail_settled_parts = settled_prefix; }
+                }
+                Message::Note { step, .. } => {
+                    for part in &step.parts { if let Part::Tool(tool) = part { scan_tool_part(tool, e); } }
+                }
+                Message::Compaction(_) | Message::Notice(_) => {}
+            }
+        }
+        if (e.follow_shells.len(), e.follow_overflow) != prev_shells { e.last_follow_ver = u64::MAX; }
+        e.own_ver = own_ver; e.msg_len = t.messages.len(); e.extras_gen = extras_gen;
+        f(e)
+    })
+}
+
+/// Per-session `MediaStore` content stamp covering attachments, Markdown images/links/sources,
+/// standalone video links, inline media galleries, and pending prompt Markdown.
+fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut flags = with_session_scan(s, shown, |e| e.media_flags);
+    if let Some(ib) = rune::Tracked::untracked(&s.inboxes).get(shown) {
+        for it in &ib.items {
+            if !it.files.is_empty() { flags |= MEDIA_FILES; }
+            if it.text.contains("![") || it.text.contains("://") || it.text.contains("www.") { flags |= MEDIA_MD; }
+        }
+    }
+    let rich = (flags & MEDIA_VIDEO != 0) || (s.settings.transcript_media() && (flags & MEDIA_GALLERY != 0));
+    let eff = (flags & (MEDIA_FILES | MEDIA_MD)) | if rich { MEDIA_VIDEO } else { 0 };
+    if eff == 0 { return (0, 0); }
+    let media_id = rune::Tracked::id(&s.composer_ext.attach.store);
+    let store = rune::Tracked::untracked(&s.composer_ext.attach.store);
+    let active_self = {
+        let _paused = rune::tracked::Paused::new();
+        matches!(rune::Tracked::untracked(&s.route), crate::Route::Session { id, .. } if s.displayed_session(id).unwrap_or(id.as_str()) == shown)
+    };
+    let mut h = DefaultHasher::new();
+    eff.hash(&mut h);
+    if rich {
+        if active_self || store.viewing.is_none() { store.content_stamp().hash(&mut h); }
+        else { (store.markdown.version(), store.media.version()).hash(&mut h); }
+    } else {
+        if eff & MEDIA_FILES != 0 { store.media.version().hash(&mut h); }
+        if eff & MEDIA_MD != 0 { store.markdown.version().hash(&mut h); }
+        if active_self && store.viewing.is_some() { store.content_stamp().hash(&mut h); }
+    }
+    (media_id, h.finish())
 }

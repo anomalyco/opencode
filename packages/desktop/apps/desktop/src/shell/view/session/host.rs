@@ -2,6 +2,8 @@
 
 mod state;
 
+pub(crate) use state::CodeWrapState;
+
 use opencode_kit::client::Request;
 use opencode_kit::model::{Inbox, Transcript};
 use rune::Tx;
@@ -118,14 +120,11 @@ impl session_view::TimelineHost for App {
         state::code_wrap_overrides(self)
     }
     fn set_code_wrap_override(&mut self, key: String, value: Option<bool>) {
-        match value {
-            Some(v) => {
-                self.kernel.slots.get_mut(&CODE_WRAP).insert(key, v);
-            }
-            None => {
-                self.kernel.slots.get_mut(&CODE_WRAP).remove(&key);
-            }
+        if self.kernel.slots.untracked(&CODE_WRAP).get(&key) == value {
+            return;
         }
+        let sid = state::active_displayed_session(self).map(str::to_owned);
+        self.kernel.slots.get_mut(&CODE_WRAP).set(sid.as_deref(), key, value);
     }
     fn turn_diff(&self, session: &str, from: &str) -> session_view::turn_diff::State<'_> {
         state::turn_diff(self, session, from)
@@ -434,7 +433,10 @@ impl session_view::TimelineHost for App {
         state::subagent_hover(self)
     }
     fn set_subagent_hover(&mut self, call: Option<String>) {
-        *self.kernel.slots.get_mut(&AGENT_HOVER) = call;
+        let next = call.map(|c| (state::active_displayed_session(self).unwrap_or("").to_owned(), c));
+        if self.kernel.slots.untracked(&AGENT_HOVER) != &next {
+            *self.kernel.slots.get_mut(&AGENT_HOVER) = next;
+        }
     }
     fn open_subagent(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx) {
         self.open_child(parent, child, title, agent, tx);
@@ -505,7 +507,8 @@ impl session_view::TimelineHost for App {
         state::quote_more_open(self, id)
     }
     fn open_quote_more(&mut self, id: String) {
-        self.kernel.slots.get_mut(&crate::quote::QUOTE).more.insert(id);
+        let sid = state::active_displayed_session(self).map(str::to_owned);
+        crate::quote::open_more(self, sid.as_deref(), id);
     }
     fn user_menu(&self, p: &palette::Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();

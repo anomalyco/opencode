@@ -2,6 +2,8 @@ mod host;
 pub(crate) mod pose;
 mod stamps;
 
+pub(crate) use host::CodeWrapState;
+
 use rune_kit::ScrollBar;
 
 use super::*;
@@ -98,7 +100,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let pill_tip_ver = crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]);
     let speech_listening = crate::speech::listening(s);
     let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
-    let shells_follow_ver = shells.follow.version();
     let capsule_seen = shells.capsule_seen(id);
     let capsule_stamp = shells.capsule_stamp();
     let session_chrome_id = session_chrome_stamp(s, id);
@@ -116,7 +117,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 (files.reply_version(shown), files.reply_media_version(shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),
-            running_shells_stamp(s),
+            running_shells_stamp(s, shown),
             session_view::TimelineHost::more_above(s, shown),
             crate::plugin_host::services::timeline::highlighted_row(s, shown),
             if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
@@ -173,11 +174,12 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
         (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
-        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, shells_follow_ver, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
+        (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
     );
     let composer_hash = composer_dock_hash(s, p, composer_surfaces_ver, pill_tip_ver, Some((id, session_chrome_id)));
     let content_inputs = (timeline_area_inputs, header_page_inputs);
+    let page = rune::region_with(page_key, (header_target, content_inputs, composer_hash), || {
     let (mut content_key_buf, mut content_key_owned) = ([0u8; 160], String::new());
     let content_key = stack_region_key(&mut content_key_buf, &mut content_key_owned, "session-content-", header_target);
     let content = rune::region_with(content_key, content_inputs, || {
@@ -236,11 +238,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                             web_gen,
                             device_scale,
                             shown_extras,
-                            shells_follow_ver,
                             (has_pills, pill_lift_bits, timeline_pose),
                             (loading, opening_err),
                             session_chrome_id,
-                            (sessions_lineage, children_stamp),
+                            children_stamp,
                         ),
                     );
                     let lane = session_view::jump::lane(has_pills);
@@ -348,7 +349,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     });
     // Unconditional `.shrink().min_h(0.0)` keeps the flex spine above `scroll-{id}` definite under
     // Flexbox §4.5 so Rune's bounded `CommitKind::Remount` validates 100% of timeline scrollports.
-    let page = col()
+    col()
         .key(page_key)
         .transition(rune::Transition::none())
         .grow(1.0)
@@ -363,7 +364,8 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             tx.live_only();
         })
         .child(content)
-        .child(composer_dock_with(s, p, composer_hash));
+        .child(composer_dock_with(s, p, composer_hash))
+    });
     if *s.diag.debug {
         col()
             .key("session-debug-wrap")

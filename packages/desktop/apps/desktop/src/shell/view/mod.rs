@@ -259,20 +259,33 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
         .on_window_focus(|s: &mut App, focused, tx| {
-            let was_blurred = s.plugins.window_blurred.replace(!focused);
+            let epoch_before = rune::tracked::current_mutation_epoch();
+            let plugin_before = crate::plugin_host::epoch();
+            let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
+            let mut changed = false;
             if !focused {
-                crate::key_sequence::disarm_leader(s, tx);
+                changed |= crate::key_sequence::disarm_leader(s, tx);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]
-                s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                if {
+                    let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
+                    host.extension_popup().is_some()
+                        || host.popup_focused()
+                        || host.popup_needs_focus()
+                        || (host.engine_extensions() && !host.extension_actions().is_empty())
+                } {
+                    s.workspace_panes.browser.host.close_extension_popup_without_engine_focus();
+                }
                 s.clear_app_link_reviews();
                 s.clear_preview(tx);
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
                 crate::tabs::sections::window_left(s, tx);
-                crate::panels::release_strip_width_holds(s);
+                if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
+                    crate::panels::release_strip_width_holds(s);
+                }
             }
             if focused {
                 crate::launch::network_available(s, tx);
@@ -282,17 +295,16 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                     if tx.focused() == Some("browser-surface")
                         && let Some(id) = s.active_browser_tab_id()
                     {
-                        crate::surfaces::browser::extensions::restore_popup_owner_focus_if_pane_focused(
-                            s,
-                            id,
-                            tx.focused(),
-                        );
+                        crate::surfaces::browser::extensions::restore_popup_owner_focus_if_pane_focused(s, id, tx.focused());
                     }
                 }
             }
             // The coordinator's `tip` opens on the window's `focus`.
-            crate::tips::on_focus(s, focused);
-            crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
+            changed |= crate::tips::on_focus(s, focused);
+            changed |= crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
+            if !changed && rune::tracked::current_mutation_epoch() == epoch_before && crate::plugin_host::epoch() == plugin_before {
+                tx.live_only();
+            }
         })
         // A resize across the breakpoint reaches the drawers in the frame it lands.
         .on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {

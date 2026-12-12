@@ -49,6 +49,22 @@ pub use tls::tls_cache_bytes;
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> =
+        std::cell::RefCell::new(lru::SessionLru::new());
+}
+
+/// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).
+/// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
+/// already-projected transcript invalidates zero `fade_inputs` bits.
+pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
+    if projection::is_climbing() {
+        return false;
+    }
+    if s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true) {
+        return true;
+    }
+    let lookup = (s.transcript_source_id(), session);
+    FULLY_PROJECTED.with_borrow(|m| m.get(&lookup as &dyn lru::SessionKey).is_some())
 }
 
 /// Logical input ranges visited by reply discovery, not Markdown parser bytes.
@@ -366,6 +382,16 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     let e = crate::experiments::stream_edge_for(s.knobs(), suppress_decorative);
     let growth_spring = if suppress_decorative { rune::Spring::NONE } else { crate::knobs::growth(s.knobs()) };
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
+    if let Some(t) = t {
+        let lookup = (s.transcript_source_id(), t.session.as_str());
+        FULLY_PROJECTED.with_borrow_mut(|m| {
+            if projection::is_climbing() {
+                m.remove(&lookup as &dyn lru::SessionKey);
+            } else {
+                m.insert_or_evict(lru::OwnedSessionKey(lookup.0, t.session.clone()), ());
+            }
+        });
+    }
     // A pending prompt can end in a caption instead of a Working lane. Keep
     // the full fade clear even then, without moving the tail when pills appear.
     let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
@@ -627,6 +653,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         .key(scroll_key)
         .grow(1.0)
         .shrink()
+        .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec { stick_bottom: true })
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's

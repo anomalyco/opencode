@@ -293,8 +293,10 @@ mod imp {
             inner.staged = StagedState::Idle;
             inner.deferred_parent = DeferredParentReaction::None;
             let effects = inner.dismiss_floating();
-            let win_id = &rune::Tracked::untracked(&app.window).id;
-            let _ = inner.run_effects(win_id, effects);
+            if !effects.is_empty() {
+                let win_id = &rune::Tracked::untracked(&app.window).id;
+                let _ = inner.run_effects(win_id, effects);
+            }
         }
         if let Some(host) = inner.host.as_mut() {
             host.handle_parent_focus_changed(focused);

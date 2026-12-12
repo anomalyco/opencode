@@ -20,10 +20,67 @@ use crate::{
     send_failed, subagents, working,
 };
 
+/// Per-code-block soft-wrap overrides paired with per-session monotonic versions so toggling
+/// Wrap in Session B produces zero hash changes in Session A's `timeline_fx_stamp`.
+#[derive(Default)]
+pub(crate) struct CodeWrapState {
+    pub(super) overrides: HashMap<String, bool>,
+    session_vers: HashMap<String, u64>,
+    fallback: u64,
+}
+
+impl CodeWrapState {
+    pub(super) fn get(&self, key: &str) -> Option<bool> {
+        self.overrides.get(key).copied()
+    }
+
+    pub(super) fn set(&mut self, session: Option<&str>, key: String, value: Option<bool>) -> bool {
+        let changed = match value {
+            Some(v) => self.overrides.insert(key, v) != Some(v),
+            None => self.overrides.remove(&key).is_some(),
+        };
+        if changed {
+            match session.filter(|s| !s.is_empty()) {
+                Some(sid) => {
+                    if let Some(v) = self.session_vers.get_mut(sid) {
+                        *v = v.wrapping_add(1);
+                    } else {
+                        self.session_vers.insert(sid.to_owned(), 1);
+                    }
+                }
+                None => self.fallback = self.fallback.wrapping_add(1),
+            }
+        }
+        changed
+    }
+
+    #[inline]
+    pub(crate) fn session_stamp(&self, session: &str) -> u64 {
+        let sv = self.session_vers.get(session).copied().unwrap_or(0);
+        if self.fallback == 0 {
+            sv
+        } else {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            (sv, self.fallback).hash(&mut h);
+            h.finish()
+        }
+    }
+}
+
 #[inline]
 pub(super) fn active_session_id(app: &App) -> Option<&str> {
     match rune::Tracked::untracked(&app.route) {
         Route::Session { id, .. } => Some(id.as_str()),
+        _ => None,
+    }
+}
+
+#[inline]
+pub(super) fn active_displayed_session(app: &App) -> Option<&str> {
+    let _paused = rune::tracked::Paused::new();
+    match rune::Tracked::untracked(&app.route) {
+        Route::Session { id, .. } => Some(app.displayed_session(id).unwrap_or(id.as_str())),
         _ => None,
     }
 }
@@ -133,7 +190,7 @@ pub(super) fn ends(app: &App) -> &jump::Ends {
 
 #[inline]
 pub(super) fn code_wrap_overrides(app: &App) -> Option<&HashMap<String, bool>> {
-    Some(app.kernel.slots.untracked(&CODE_WRAP))
+    Some(&app.kernel.slots.untracked(&CODE_WRAP).overrides)
 }
 
 #[inline]
@@ -199,7 +256,13 @@ pub(super) fn shell_running(app: &App, shell: &str) -> bool {
 
 #[inline]
 pub(super) fn subagent_hover(app: &App) -> Option<&str> {
-    app.kernel.slots.untracked(&AGENT_HOVER).as_deref()
+    let active = active_displayed_session(app);
+    app.kernel
+        .slots
+        .untracked(&AGENT_HOVER)
+        .as_ref()
+        .filter(|(sid, _)| sid.is_empty() || active == Some(sid.as_str()))
+        .map(|(_, call)| call.as_str())
 }
 
 #[inline]
@@ -280,7 +343,7 @@ pub(super) fn user_menu_open_on(app: &App, id: &str) -> bool {
 
 #[inline]
 pub(super) fn quote_more_open(app: &App, id: &str) -> bool {
-    app.kernel.slots.untracked(&crate::quote::QUOTE).more.contains(id)
+    crate::quote::is_more_open(app, id)
 }
 
 #[inline]
