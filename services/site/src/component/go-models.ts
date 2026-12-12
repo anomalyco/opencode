@@ -53,7 +53,13 @@ export const goModels: GoModel[] = [
     allowance: 100,
     featured: true,
   },
-  { id: "deepseek-v4.1-flash-fast", name: "DeepSeek V4.1 Flash Fast", requests: 8670, allowance: 20 },
+  {
+    id: "deepseek-v4.1-flash-fast",
+    name: "DeepSeek V4.1 Flash Fast",
+    requests: 8670,
+    allowance: 20,
+    limitedTime: true,
+  },
   { id: "longcat-2.5", name: "LongCat 2.5", requests: 11400, allowance: 60, fresh: true },
   {
     id: "mimo-v2.6-flash",
