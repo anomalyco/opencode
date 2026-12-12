@@ -39,7 +39,6 @@ pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     if side.chat_resize.dragging()
         || side.split_resize.dragging()
         || side.bottom_resize.dragging()
-        || side.edge_flight.is_flying()
         || side.pane_flight.get() != crate::panels::state::flight::PaneFlight::Idle
         || side.closing.session().is_some()
         || side.pane_drag.active()

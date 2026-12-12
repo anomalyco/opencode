@@ -31,10 +31,11 @@ use rune_kit::diff::{DiffMode, FileDiff};
 use serde_json::Value;
 
 pub use engine::{
-    apply_reply, ensure_session, ensure_session_summary, execute_job, note_branch_updated, note_event,
-    open_for_session, poll, prefetch_vcs, refresh, refresh_on_open, rehydrate_if_reclaimed,
-    request_file_text, request_missing_file_texts, set_diff_mode, set_expand_mode, set_mode,
-    set_pane_width, set_session_mode, show, sync_narrow_wrap,
+    apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
+    note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, refresh,
+    refresh_on_open, rehydrate_if_reclaimed, request_file_text, request_missing_file_texts,
+    seed_pane_width, set_diff_mode, set_expand_mode, set_mode, set_pane_width, set_session_mode,
+    show, sync_narrow_wrap,
 };
 pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
@@ -70,14 +71,16 @@ pub enum DiffWidthMode {
 /// Events driving [`DiffWidthMode::step`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DiffWidthEvent {
-    /// The rendered review diff pane laid out at `width` logical points.
-    Measured { width: f32 },
+    /// The rendered review diff pane laid out at `width` logical points. While `flight_active` is
+    /// `true` (sidebar spring flight or active horizontal divider drag), holds the current width
+    /// band so mid-flight frames do not thrash `Split <-> Unified`.
+    Measured { width: f32, flight_active: bool },
 }
 
 /// Effects returned by [`DiffWidthMode::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffWidthEffect {
-    /// Pane width remained in the same band (or was unmeasured / non-positive).
+    /// Pane width remained in the same band (or was held mid-flight / unmeasured / non-positive).
     Unchanged,
     /// Pane width crossed the responsive threshold: sync this session's diff to effective mode.
     Crossed,
@@ -85,8 +88,8 @@ pub enum DiffWidthEffect {
 
 impl DiffWidthMode {
     pub fn step(&mut self, event: DiffWidthEvent) -> DiffWidthEffect {
-        let DiffWidthEvent::Measured { width } = event;
-        if !width.is_finite() || width <= 0.0 {
+        let DiffWidthEvent::Measured { width, flight_active } = event;
+        if flight_active || !width.is_finite() || width <= 0.0 {
             return DiffWidthEffect::Unchanged;
         }
         let next = match *self {

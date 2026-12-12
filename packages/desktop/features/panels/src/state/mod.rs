@@ -441,6 +441,13 @@ impl SideState {
             r.session_id == sid && r.strip.iter().any(|e| e.pane == pane && !e.tab.hidden)
         })
     }
+
+    /// Steps `edge_flight` while recording a non-structural `resize_only` bump so
+    /// `panels::structural_version` and `panel_tabs_stamp` stay constant across sidebar toggles.
+    pub fn step_edge_flight(&mut self, event: EdgeFlightEvent) -> Option<EdgeFlightEffect> {
+        self.resize_only.record(None);
+        self.edge_flight.step(event)
+    }
 }
 
 impl Default for SideState {

@@ -249,6 +249,25 @@ pub(crate) fn current_panel_width(app: &App) -> f32 {
     app.side_width(laid_w)
 }
 
+/// Expected logical width of Review's rendered diff pane inside a `ui.panelSidebar` panel of
+/// width `panel_w`, subtracting any open file tree sidebar (`plugins/review/panel.js`).
+/// Returns `0.0` when `panel_w` is unknown or the narrow single-pane sidebar covers the diff.
+pub(crate) fn review_diff_pane_width(app: &App, panel_w: f32) -> f32 {
+    if !panel_w.is_finite() || panel_w <= 0.0 {
+        return 0.0;
+    }
+    let st = rune::Tracked::untracked(&app.workspace_panes.panel_sidebar);
+    if PanelSidebar::is_single_pane(panel_w) {
+        return if st.is_opened(Tree::Review, panel_w) { 0.0 } else { panel_w };
+    }
+    if !st.opened(Tree::Review) {
+        return panel_w;
+    }
+    let max_w = (panel_w * 0.6).clamp(MIN_W, MAX_W);
+    let sidebar_w = st.width.unwrap_or(DEFAULT_W).clamp(MIN_W, max_w);
+    (panel_w - sidebar_w).max(0.0)
+}
+
 fn toggle(s: &mut App, tree: Tree, tx: &mut Tx) {
     let pane_w = current_panel_width(s);
     toggle_for_width(s, tree, pane_w, tx);
@@ -445,15 +464,16 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
                 Phase::Up => {
                     let was = ps_u.drag_was.take();
                     let event = if d.cancelled() { SplitDragEvent::Cancel } else { SplitDragEvent::Release };
+                    let mut commit = false;
+                    let mut width_mutated = false;
                     match ps_u.step_drag(event, &cfg).effect {
                         Some(SplitDragEffect::Cancel { .. }) => {
                             if ps_u.width.map(f32::to_bits) != was.map(f32::to_bits) {
-                                tx.instant();
                                 let ps = &mut *s.workspace_panes.panel_sidebar;
                                 ps.width = was;
                                 ps.save();
-                            } else {
-                                tx.live_only();
+                                commit = true;
+                                width_mutated = true;
                             }
                         }
                         Some(SplitDragEffect::Commit { value, changed }) => {
@@ -462,18 +482,27 @@ fn handle(width: f32, min: f32, max: f32, at: Side) -> El {
                             } else {
                                 ps_u.width
                             };
-                            if ps_u.width.map(f32::to_bits) != target.map(f32::to_bits)
-                                || target.map(f32::to_bits) != was.map(f32::to_bits)
-                            {
-                                tx.instant();
+                            let moved = ps_u.width.map(f32::to_bits) != target.map(f32::to_bits);
+                            if moved || target.map(f32::to_bits) != was.map(f32::to_bits) {
                                 let ps = &mut *s.workspace_panes.panel_sidebar;
                                 ps.width = target;
                                 ps.save();
-                            } else {
-                                tx.live_only();
+                                commit = true;
+                                width_mutated = moved;
                             }
                         }
-                        _ => tx.live_only(),
+                        _ => {}
+                    }
+                    let review_changed = if width_mutated {
+                        s.clear_deferred_review_pane_widths();
+                        false
+                    } else {
+                        s.sync_settled_review_pane_widths()
+                    };
+                    if commit || review_changed {
+                        tx.instant();
+                    } else {
+                        tx.live_only();
                     }
                 }
             }

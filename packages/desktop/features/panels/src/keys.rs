@@ -120,7 +120,8 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
     if host.side().edge_flight.is_flying() {
         let now = host.clock();
         if host.side().edge_flight.due(now)
-            && host.side_mut().edge_flight.step(EdgeFlightEvent::Tick { now }) == Some(EdgeFlightEffect::Redraw)
+            && host.side_mut().step_edge_flight(EdgeFlightEvent::Tick { now })
+                == Some(EdgeFlightEffect::Redraw)
         {
             changed = true;
         }

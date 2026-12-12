@@ -223,15 +223,29 @@ pub fn set_diff_mode(host: &mut dyn ReviewHost, mode: DiffMode) {
 /// Records the rendered review diff pane width (in logical points) for session `sid` and switches
 /// only that session's diff between [`DiffMode::Unified`] (`< 680 pt`) and the user's saved
 /// [`ReviewPane::diff_mode`] (`>= 682 pt`) without mutating `ReviewPane::diff_mode` or
-/// interfering with other sessions' panes. Returns `true` when rendered diffs changed mode and
-/// need a redraw.
-pub fn set_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool {
+/// interfering with other sessions' panes. While `flight_active` is `true`, holds the current
+/// [`DiffWidthMode`] and stashes `width` in [`SessionReview::deferred_pane_width`] (without
+/// dirtying `ReviewPane`) so it resolves cleanly once settled. Returns `true` when rendered diffs
+/// changed mode and need a redraw.
+pub fn set_pane_width(
+    host: &mut dyn ReviewHost,
+    sid: &str,
+    width: f32,
+    flight_active: bool,
+) -> bool {
     let review = host.review();
     let Some(sr) = review.sessions.get(sid) else {
         return false;
     };
+    if flight_active && width.is_finite() && width > 0.0 {
+        sr.deferred_pane_width.set(Some(width));
+    } else if !flight_active {
+        sr.deferred_pane_width.set(None);
+    }
     let mut next_width = sr.diff_width;
-    if next_width.step(DiffWidthEvent::Measured { width }) == DiffWidthEffect::Unchanged {
+    if next_width.step(DiffWidthEvent::Measured { width, flight_active })
+        == DiffWidthEffect::Unchanged
+    {
         return false;
     }
     let preferred = review.diff_mode;
@@ -247,6 +261,44 @@ pub fn set_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool 
     sr_mut.diffs.set_mode(next_effective);
     sr_mut.stamp += 1;
     true
+}
+
+/// Pre-seeds session `sid`'s [`DiffWidthMode`] from an estimated settled panel width when no
+/// deferred measured layout width is pending and the estimate changed since the last seed or
+/// authoritative measurement (never clobbering a pending or conflicting real measurement).
+pub fn seed_pane_width(host: &mut dyn ReviewHost, sid: &str, width: f32) -> bool {
+    if !width.is_finite() || width <= 0.0 {
+        return false;
+    }
+    let Some(sr) = host.review().sessions.get(sid) else {
+        return false;
+    };
+    if sr.deferred_pane_width.get().is_some() {
+        return false;
+    }
+    let bits = Some(width.to_bits());
+    if sr.seeded_pane_width.get() == bits {
+        return false;
+    }
+    sr.seeded_pane_width.set(bits);
+    set_pane_width(host, sid, width, false)
+}
+
+/// Flushes any [`SessionReview::deferred_pane_width`] measurements recorded during an active
+/// horizontal layout flight or divider drag once settled. Returns `true` when any session's
+/// rendered diff changed mode and needs a redraw.
+pub fn flush_deferred_pane_widths(host: &mut dyn ReviewHost) -> bool {
+    let pending: Vec<(String, f32)> = host
+        .review()
+        .sessions
+        .iter()
+        .filter_map(|(sid, sr)| sr.deferred_pane_width.take().map(|w| (sid.clone(), w)))
+        .collect();
+    let mut changed = false;
+    for (sid, width) in pending {
+        changed |= set_pane_width(host, &sid, width, false);
+    }
+    changed
 }
 
 /// Steps the unchanged-context expand mode across every session, requesting full file text when

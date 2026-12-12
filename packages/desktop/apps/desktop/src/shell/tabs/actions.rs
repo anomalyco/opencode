@@ -259,8 +259,7 @@ impl App {
                 .kernel
                 .slots
                 .get_mut(&crate::panels::SIDE)
-                .edge_flight
-                .step(crate::panels::EdgeFlightEvent::Started { now: *self.clock })
+                .step_edge_flight(crate::panels::EdgeFlightEvent::Started { now: *self.clock })
         {
             tx.wake_after(after);
         }

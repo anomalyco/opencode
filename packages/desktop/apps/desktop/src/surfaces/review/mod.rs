@@ -192,8 +192,113 @@ impl App {
         set_diff_mode(self, mode);
     }
 
+    /// Whether a horizontal layout flight or divider drag is moving the Review pane edge.
+    pub(crate) fn review_width_flight_active(&self) -> bool {
+        let side = self.kernel.slots.untracked(&crate::panels::SIDE);
+        side.edge_flight.is_flying()
+            || side.chat_resize.dragging()
+            || matches!(
+                rune::Tracked::untracked(&self.gestures.sidebar_drag),
+                crate::view::sidebar::Resize::Dragging(_)
+            )
+            || rune::Tracked::untracked(&self.workspace_panes.panel_sidebar).is_dragging()
+    }
+
     pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        set_pane_width(self, sid, width)
+        let flight_active = self.review_width_flight_active();
+        set_pane_width(self, sid, width, flight_active)
+    }
+
+    /// Pre-seeds session `sid`'s `DiffWidthMode` from a settled estimated width without ever
+    /// clobbering a pending real `on_layout_tx` measurement.
+    pub(crate) fn seed_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
+        if self.review_width_flight_active() {
+            return false;
+        }
+        seed_pane_width(self, sid, width)
+    }
+
+    /// Clears any deferred mid-flight measurements (used when a drag cancel or snap changes the
+    /// panel width on release so the upcoming settled pass measures the final width fresh).
+    pub(crate) fn clear_deferred_review_pane_widths(&self) {
+        if let Some(review) = self.kernel.slots.try_untracked(&REVIEW) {
+            for sr in review.sessions.values() {
+                sr.deferred_pane_width.set(None);
+            }
+        }
+    }
+
+    /// Synchronously resolves settled Review diff pane widths: flushes any deferred real
+    /// `on_layout_tx` measurements first, then falls back to the estimated panel width only when
+    /// no real measurement was pending for the active session.
+    pub(crate) fn sync_settled_review_pane_widths(&mut self) -> bool {
+        if self.review_width_flight_active() {
+            return false;
+        }
+        let mut changed = false;
+        let active_sid = self.active_session_id().map(str::to_owned);
+        let active_had_deferred = active_sid.as_deref().is_some_and(|sid| {
+            self.kernel
+                .slots
+                .try_untracked(&REVIEW)
+                .and_then(|r| r.sessions.get(sid))
+                .is_some_and(|sr| sr.deferred_pane_width.get().is_some())
+        });
+        if self
+            .kernel
+            .slots
+            .try_untracked(&REVIEW)
+            .is_some_and(|r| r.sessions.values().any(|sr| sr.deferred_pane_width.get().is_some()))
+        {
+            changed |= flush_deferred_pane_widths(self);
+        }
+        if self.builtin_review_visible()
+            && let Some(sid) = active_sid
+        {
+            let known_w = self.known_builtin_review_diff_width();
+            if known_w > 0.0 {
+                if active_had_deferred {
+                    if let Some(sr) = self
+                        .kernel
+                        .slots
+                        .try_untracked(&REVIEW)
+                        .and_then(|r| r.sessions.get(&sid))
+                    {
+                        sr.seeded_pane_width.set(Some(known_w.to_bits()));
+                    }
+                } else {
+                    changed |= seed_pane_width(self, &sid, known_w);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Known settled diff-pane width for the built-in wide Review panel, derived from the
+    /// current panel width minus any open `ui.panelSidebar` tree width. Returns `0.0` outside a
+    /// measured wide window or during storybook stage captures.
+    fn known_builtin_review_diff_width(&self) -> f32 {
+        if self.narrow() || self.fixture_run.stage.is_some() {
+            return 0.0;
+        }
+        let side = self.kernel.slots.untracked(&crate::panels::SIDE);
+        let laid_w = side.laid_w.get();
+        if !laid_w.is_finite() || laid_w <= 0.0 {
+            return 0.0;
+        }
+        let in_bottom = self
+            .panel_session_id()
+            .and_then(|sid| side.sessions.get(sid))
+            .is_some_and(|st| {
+                crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, REVIEW_KEY)
+                    == crate::panels::SessionPane::Bottom
+            });
+        let panel_w = if in_bottom {
+            (laid_w - self.sidebar_shown_w() - 16.0).max(0.0)
+        } else {
+            self.side_width(laid_w)
+        };
+        crate::plugin_host::native::sidebar::review_diff_pane_width(self, panel_w)
     }
 
     pub fn set_review_expand_mode(&mut self, mode: ExpandMode) {
@@ -282,6 +387,16 @@ fn rehydrate_check_stamp(s: &App) -> RehydrateCheckStamp {
     }
 }
 
+/// Synchronously resolves settled Review diff pane widths before `view()` / `DiffViewer::build`.
+fn sync_settled_pane_widths(s: &mut App, tx: &mut Tx) -> bool {
+    if s.sync_settled_review_pane_widths() {
+        tx.instant();
+        true
+    } else {
+        false
+    }
+}
+
 /// Kernel feature registration for the Review changes engine.
 pub struct ReviewFeature;
 
@@ -300,7 +415,12 @@ impl Feature<App> for ReviewFeature {
         // Precaution: `panels.poll` reconciles side tabs before native panel polls run.
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| {
-                let mut changed = poll(s, tx);
+                let mut changed = sync_settled_pane_widths(s, tx);
+                let polled = poll(s, tx);
+                changed |= polled;
+                if polled {
+                    changed |= sync_settled_pane_widths(s, tx);
+                }
                 let needs_rehydrate = s
                     .kernel
                     .slots

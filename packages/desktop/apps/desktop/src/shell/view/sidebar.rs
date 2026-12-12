@@ -153,10 +153,10 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         _ if !peek_shown && reduced && !open => (0.0, SIDEBAR_SPRING.into()),
         _ => (1.0, INSTANT),
     };
-    let (dim_opacity, dim_fade): (f32, rune::Anim) = match () {
-        _ if peek_shown || reduced => (0.0, INSTANT),
-        _ if open => (0.0, SIDEBAR_SPRING.into()),
-        _ => (1.0 - FADE_FLOOR, SIDEBAR_SPRING.into()),
+    let (dim_opacity, dim_fade): (f32, rune::Anim) = if peek_shown || reduced {
+        (0.0, INSTANT)
+    } else {
+        (if open { 0.0 } else { 1.0 - FADE_FLOOR }, rune::Anim::new(rune::Curve::tween(0.22, rune::Easing::EASE_OUT)))
     };
     let row_h = chrome().row_h;
     let body = contents_region(s, p, chrome().top() - row_h, peek_shown);

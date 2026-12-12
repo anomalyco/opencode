@@ -50,8 +50,18 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let stale_file = file.is_some() && file != shown && sr.is_some_and(|sr| file.as_deref().and_then(|f| sr.diffs.file_index(f)).is_some());
         if mode != review.diff_mode || expand != review.expand_mode || stale_file {
             let id = sid.clone();
+            let known_w = (!app.review_width_flight_active()
+                && cx::rendering().as_deref() == Some("review"))
+            .then(|| {
+                let panel_w = crate::plugin_host::native::sidebar::current_panel_width(app);
+                crate::plugin_host::native::sidebar::review_diff_pane_width(app, panel_w)
+            })
+            .filter(|&w| w > 0.0);
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
+                if let Some(w) = known_w {
+                    let _ = s.seed_review_pane_width(&id, w);
+                }
                 s.set_review_diff_mode(mode);
                 s.set_review_expand_mode(expand);
                 if let Some(path) = file {
