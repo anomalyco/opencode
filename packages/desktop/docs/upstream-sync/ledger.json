@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "fe70bd9483",
-  "post_1114_commit_count": 1878,
-  "post_1114_in_ledger": 579,
+  "rune_desktop_head": "4dd80d6d63",
+  "post_1114_commit_count": 1879,
+  "post_1114_in_ledger": 580,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 600,
+  "total_ledger_rows": 601,
   "status_counts": {
-    "have it": 421,
+    "have it": 422,
     "not applicable": 172,
     "differs on purpose": 1,
     "partly": 2,
@@ -16653,6 +16653,44 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3963"
+    },
+    {
+      "id": "UP-580",
+      "window": "post-1120",
+      "pr": 70468,
+      "sha": "e1a6874454",
+      "title": "feat(core): honour a remote kill switch for the Go onboarding A/B",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema",
+        "server"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/arm.ts",
+        "packages/client/src/solid/data.ts",
+        "packages/schema/src/config/flag.ts",
+        "packages/server/src/handlers/flag.ts",
+        "packages/core/src/models-dev/kill.ts"
+      ],
+      "summary": "Adds a remote kill switch (desktop_go_onboarding_kill via models.dev x-opencode-killed header and global experimental.models-dev.killed SSE event) that resyncs every live location's flags and forces the control arm's Go onboarding UI on Desktop while keeping the reported experiment arm unchanged.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/arm.rs",
+        "features/connect/src/lib.rs",
+        "apps/desktop/src/session/meta/go_arm.rs",
+        "apps/desktop/src/session/meta/flags.rs"
+      ],
+      "status_evidence": "Ported in #3968 (4dd80d6d63): adds the killed parameter to go_onboarding_enabled in features/connect/src/go_onboarding/arm.rs and reads desktop_go_onboarding_kill in apps/desktop/src/session/meta/go_arm.rs (enabled_for_dir) so all four Go onboarding UI surfaces revert to the control UI while arm_for_dir keeps reporting the install's assigned arm; handles global experimental.models-dev.killed SSE events via Event::ModelsDevKilled in apps/desktop/src/session/meta/flags.rs to refetch active non-dormant locations' flags. Server/core/schema/protocol/cli-rs kill-switch plumbing, SolidJS Components Lab previews, and JS/Playwright tests are N/A on Rune desktop.",
+      "depends_on": "UP-576",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3968"
     }
   ],
   "browser_security_review": {
