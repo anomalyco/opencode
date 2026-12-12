@@ -341,8 +341,8 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
 
     expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
     expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
-      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.wav" (this chat-completions API does not support audio input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.mp4" (this chat-completions API does not support video input). Inform the user.'),
     ])
   })
 
@@ -355,7 +355,7 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
     expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]?.content).toEqual([
-      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.mp4" (this responses API does not support video input). Inform the user.'),
     ])
   })
 })
