@@ -619,6 +619,60 @@ fn pending_calls_and_next_request_and_add_usage() {
 // =============================================================================
 
 #[test]
+fn strips_nuls_from_replayed_tool_text_and_request_keys() {
+    let nested = json!({"outer": [{"k\0ey": "va\0lue"}]});
+    let request = Request::messages(
+        model_with_updates(None),
+        [
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(call_part("c1", "shell")),
+                AssistantContentPart::ToolCall(ToolCallPart::new("c2", "lookup", nested.clone())),
+                AssistantContentPart::ToolCall(call_part("c3", "read_image")),
+                AssistantContentPart::ToolCall(call_part("c4", "shell")),
+            ])),
+            result_msg("c1", "shell", ToolResultValue::text("HEAD\0multi_ack\0\n")),
+            result_msg("c2", "lookup", ToolResultValue::json(nested)),
+            result_msg(
+                "c3",
+                "read_image",
+                ToolResultValue::content([ToolResultContentPart::File {
+                    uri: Some("https://example.org/im\0age.png".into()),
+                    data: None,
+                    mime: "im\0age/png".into(),
+                    filename: None,
+                }]),
+            ),
+            result_msg("c4", "shell", ToolResultValue::text("\0")),
+        ],
+    )
+    .system("sy\0stem")
+    .http(
+        crate::HttpOptions::default()
+            .header("x-te\0st", "o\0k")
+            .query_param("te\0st", "o\0k")
+            .body(json!({"meta": {"k\0ey": "\\u0000"}})),
+    );
+    let compiled = crate::client::compile_request_standalone(&request).unwrap();
+    assert_eq!(compiled.http_request.headers["x-test"], "ok");
+    assert!(compiled.http_request.url.ends_with("?test=ok"));
+    let messages = &compiled.body["messages"];
+    let expected = json!({"outer": [{"key": "value"}]}).to_string();
+    assert_eq!(
+        messages[1]["tool_calls"][1]["function"]["arguments"],
+        expected
+    );
+    assert_eq!(messages[3]["content"], expected);
+    assert_eq!(
+        messages[6]["content"][0]["image_url"]["url"],
+        "https://example.org/image.png"
+    );
+    assert_eq!(messages[5]["content"], "");
+    assert_eq!(messages[2]["content"], "HEADmulti_ack\n");
+    assert_eq!(messages[0]["content"], "system");
+    assert_eq!(compiled.body["meta"]["key"], "\\u0000");
+}
+
+#[test]
 fn tool_history_fills_missing_results_and_fixes_names() {
     let normalized = normalize_tool_history(vec![
         Message::assistant(AssistantMessage::new(vec![

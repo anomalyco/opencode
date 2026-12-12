@@ -164,7 +164,7 @@ async fn execute_endpoint_compaction(
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
 
-    let merged_http = request.model.http().merge(&request.http);
+    let merged_http = &request.http;
     let http_overlay = merged_http.body_object()?.cloned();
     if let Some(overlay) = http_overlay.clone() {
         deep_merge_json(&mut candidate, overlay);
@@ -551,7 +551,7 @@ async fn execute_trigger_compaction(
     middlewares: &[Arc<dyn HttpMiddleware>],
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
 ) -> Result<CompactionCheckpointResponse> {
-    let merged_http = request.model.http().merge(&request.http);
+    let merged_http = &request.http;
     if let Some(overlay) = merged_http.body_object()? {
         if overlay.contains_key("input")
             || overlay.contains_key("previous_response_id")

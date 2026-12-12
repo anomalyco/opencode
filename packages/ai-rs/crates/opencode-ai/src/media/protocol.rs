@@ -542,10 +542,8 @@ pub(crate) fn resolve_exchange(
         )
     })?;
 
-    let merged_http = match request_http {
-        Some(h) => model.http().merge(h),
-        None => model.http().clone(),
-    };
+    // Request preparation already merged and sanitized the model defaults.
+    let merged_http = request_http.unwrap_or_else(|| model.http()).clone();
 
     let mut headers = model.headers().clone();
     for (k, v) in &merged_http.headers {
