@@ -198,18 +198,32 @@ test("rolls the leading digit in and out when the count gains or loses a digit",
   const rolling = count.locator('[data-animating="true"]')
   await expect(count).toHaveText("9")
 
-  await root.getByRole("button", { name: "Add read" }).click()
-  // The tens digit rolls in from zero beside the ones digit instead of appearing.
-  await expect(rolling).toHaveCount(2)
-  expect(await count.ariaSnapshot()).toBe('- text: "10"')
-  await expect(rolling).toHaveCount(0)
+  for (const [name, value] of [
+    ["Add read", "10"],
+    ["Remove read", "9"],
+  ] as const) {
+    // The roll can finish before click() returns. Record both digits rolling together in the page.
+    const roll = await count.evaluateHandle((element) => {
+      const state = { started: false }
 
-  await root.getByRole("button", { name: "Remove read" }).click()
-  // The tens digit rolls back to zero before it leaves instead of vanishing.
-  await expect(rolling).toHaveCount(2)
-  expect(await count.ariaSnapshot()).toBe('- text: "9"')
-  await expect(rolling).toHaveCount(0)
-  await expect(count).toHaveText("9")
+      const observer = new MutationObserver(() => {
+        if (element.querySelectorAll('[data-animating="true"]').length !== 2) return
+        state.started = true
+        observer.disconnect()
+      })
+
+      observer.observe(element, { subtree: true, attributeFilter: ["data-animating"] })
+
+      return state
+    })
+
+    await root.getByRole("button", { name }).click()
+    await expect.poll(() => roll.evaluate((state) => state.started)).toBe(true)
+    await roll.dispose()
+    expect(await count.ariaSnapshot()).toBe(`- text: "${value}"`)
+    await expect(rolling).toHaveCount(0)
+    await expect(count).toHaveText(value)
+  }
 })
 
 test("rolls the count and exposes only its current value while rolling", async ({ mount }) => {
