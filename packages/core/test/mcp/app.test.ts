@@ -58,7 +58,10 @@ describe("MCP Apps", () => {
       expect(names).not.toContain("charts_refresh")
       expect(yield* call("charts_chart")).toMatchObject({
         status: "completed",
-        content: [{ type: "text", text: "chart: 3 points" }],
+        content: [
+          { type: "text", text: "chart: 3 points" },
+          { type: "text", text: '{"points":[1,2,3]}' },
+        ],
         metadata: {
           mcpApp: {
             server: "charts",
@@ -71,7 +74,9 @@ describe("MCP Apps", () => {
       })
       // The image goes to the model, but the view's copy of the blocks leaves it out.
       const imaged = yield* call("charts_chart", { image: true })
-      expect(imaged).toMatchObject({ content: [{ type: "text" }, { type: "file", mime: "image/png" }] })
+      expect(imaged).toMatchObject({
+        content: [{ type: "text" }, { type: "file", mime: "image/png" }, { type: "text", text: '{"points":[1,2,3]}' }],
+      })
       expect(imaged).toMatchObject({ metadata: { mcpApp: { content: [{ type: "text", text: "chart: 3 points" }] } } })
     }),
   )
