@@ -91,6 +91,7 @@ export async function generate(): Promise<string> {
     const specifier = `@opencode/ai${key.slice(1)}`
     const mod = (await import(path.join(aiRoot, manifest.exports[key]))) as {
       readonly model?: ProbeModel
+      readonly authKind?: AuthKind
     }
     if (typeof mod.model !== "function") continue
     const buildModel = mod.model
@@ -100,7 +101,7 @@ export async function generate(): Promise<string> {
     const modelID = initial.kind === "transcription" ? "gemini-3.5-transcribe" : "probe-model"
     const provider = String(initial.provider)
     const api = initial.api?.name ?? ""
-    const auth = await probeAuthKind(buildModel, modelID, host, probeRequest)
+    const auth = mod.authKind ?? (await probeAuthKind(buildModel, modelID, host, probeRequest))
 
     rows.push({ specifier, provider, api, auth })
   }
