@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "01a64dc780",
-  "post_1114_commit_count": 1872,
-  "post_1114_in_ledger": 573,
+  "rune_desktop_head": "1d4220b091",
+  "post_1114_commit_count": 1877,
+  "post_1114_in_ledger": 578,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 594,
+  "total_ledger_rows": 599,
   "status_counts": {
-    "have it": 413,
-    "not applicable": 174,
+    "have it": 420,
+    "not applicable": 172,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16341,12 +16341,18 @@
       ],
       "summary": "Adds the pure TypeScript Go onboarding state machine (createGoMachine, transitionGoMachine, goPollDelay, selectGoModel) and unit tests without wiring any UI callers yet, and extracts CONSOLE_URL/goURL into console-url.ts and isFreeModel into free.ts across existing callers.",
       "size": "M",
-      "status": "not applicable",
-      "rune_files": [],
-      "status_evidence": "Preparatory unwired TypeScript state machine and internal module extraction only with zero user-visible desktop UI or runtime change: packages/app/src/onboarding/go-machine.ts is imported exclusively by its own unit test (go-machine.test.ts) with zero dialog, route, controller, or deep-link callers in packages/app/src/; packages/app/src/providers/console-url.ts and packages/app/src/providers/models/free.ts only deduplicate CONSOLE_URL and re-export isFreeModel across connect/dialog.tsx, settings/providers/console-extensions.ts, session/composer/go-limit-tray.tsx (calling goURL({ workspaceID }) with identical URL output), and providers/models/models.tsx. Rune desktop already has pure Rust helpers for CONSOLE_URL (crates/opencode-kit/src/model/console_extensions.rs:15, features/connect/src/steps/mod.rs:31), legacy Go console links (legacy_go_link in crates/opencode-kit/src/model/go_refusal.rs:212-216), and free-model classification (crates/opencode-kit/src/model/catalog.rs:419, crates/session-view/src/pickers/mod.rs:692); the Go onboarding Rust state machine and UI will be ported together once upstream lands the wired Go onboarding UI PRs.",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/machine.rs",
+        "crates/opencode-kit/src/model/console_extensions.rs",
+        "crates/opencode-kit/src/model/go_refusal.rs",
+        "crates/opencode-kit/src/model/catalog.rs"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): implements the full Rust Go onboarding state machine (GoMachineState, GoMachineEvent, GoMachineEffect, go_poll_delay, select_go_model, checkout URL builder) in features/connect/src/go_onboarding/machine.rs alongside Rune's existing CONSOLE_URL, legacy_go_link, and free-model helpers in crates/opencode-kit/src/model/{console_extensions,go_refusal,catalog}.rs. Pure TypeScript module extractions and JS unit tests are N/A on Rune desktop.",
       "depends_on": "none",
       "risks": "none",
-      "workstream": "N/A"
+      "workstream": "N/A",
+      "rune_pr": "#3964"
     },
     {
       "id": "UP-571",
@@ -16397,12 +16403,20 @@
       ],
       "summary": "Adds the GoOnboardingView SolidJS dialog component covering intro, sign-in, checking, checkout, slow, stalled, activating, not-admin, failed, and active states, its standalone Components Lab preview, Playwright component tests, and 38 go.onboarding.* English copy strings without wiring any runtime callers yet.",
       "size": "M",
-      "status": "not applicable",
-      "rune_files": [],
-      "status_evidence": "Preparatory unwired SolidJS dialog view, standalone Components Lab preview, and English copy only with zero user-visible desktop UI or runtime change: packages/app/src/onboarding/go-dialog.tsx (GoOnboardingView) is imported exclusively by packages/app/src/onboarding/go-onboarding.standalone.lab.tsx (exercised by packages/app/component-tests/go-onboarding.spec.ts) with zero dialog host, route, command, composer, free-limit panel, connect dialog, settings, or deep-link callers in packages/app/src/ or packages/desktop/src/; the 38 go.onboarding.* keys added to packages/app/src/runtime/i18n/en.ts are referenced exclusively by go-dialog.tsx. Consistent with UP-570 (unwired Go onboarding state machine) and UP-571 (unwired go_onboarding flag), the Rust Go onboarding state machine, dialog UI, and i18n strings will be ported together once upstream lands the wired Go onboarding UI PRs.",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/hero.rs",
+        "features/connect/src/go_onboarding/view.rs",
+        "features/connect/src/go_onboarding/mod.rs",
+        "crates/opencode-ui/src/go_meter.rs",
+        "apps/desktop/src/dialogs/connect.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): implements the Go onboarding dialog view across intro, sign-in, checking, checkout, slow, stalled, activating, not-admin, failed, and active states with Go upsell hero and 5-hour/weekly/monthly usage meters in features/connect/src/go_onboarding/{hero,view,mod}.rs and crates/opencode-ui/src/go_meter.rs, preview scenes in apps/desktop/src/dialogs/connect.rs, and all 38 go.onboarding.* English strings in crates/opencode-i18n/locales/official/en.json. SolidJS Components Lab and Playwright component tests are N/A on Rune desktop.",
       "depends_on": "UP-570",
       "risks": "none",
-      "workstream": "N/A"
+      "workstream": "N/A",
+      "rune_pr": "#3964"
     },
     {
       "id": "UP-573",
@@ -16434,6 +16448,186 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3955"
+    },
+    {
+      "id": "UP-574",
+      "window": "post-1120",
+      "pr": 70448,
+      "sha": "f3c7736940",
+      "title": "feat(app): drive the Go onboarding dialog",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/go-driver.tsx",
+        "packages/app/src/onboarding/go-dialog.tsx",
+        "packages/app/src/session/composer/free-limit-panel.tsx",
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/runtime/server/flag.ts"
+      ],
+      "summary": "Adds the Go onboarding runtime driver (headless Console device sign-in with browser-failed copy/reopen fallback, focused/blurred checkout polling, focus and deep-link rechecks, catalog refresh, automatic Go model selection, and late activation after cancel), updates go.onboarding.failed.body, and wires Free Limit Subscribe to Go to open the dialog behind the go_onboarding flag.",
+      "size": "L",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/driver.rs",
+        "features/connect/src/go_onboarding/wire.rs",
+        "features/connect/src/go_onboarding/mod.rs",
+        "features/connect/src/go_onboarding/view.rs",
+        "features/connect/src/lib.rs",
+        "features/connect/src/run.rs",
+        "apps/desktop/src/dialogs/connect.rs",
+        "apps/desktop/src/session/composer/free_limit.rs",
+        "apps/desktop/src/session/meta/flags.rs",
+        "apps/desktop/src/workspace/system/deep_links/mod.rs",
+        "apps/desktop/src/workspace/system/deep_links/parse.rs",
+        "apps/desktop/src/workspace/windows/mod.rs",
+        "apps/desktop/src/workspace/windows/open.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): implements the Go onboarding driver, headless Console OAuth sign-in with copy/reopen browser fallback, checkout usage polling, window-focus and console/authorized + go/activated deep-link triggers, catalog refresh, automatic Go model selection, and one-shot late activation on focus after cancel in features/connect/src/go_onboarding/{driver,wire,mod,view}.rs, features/connect/src/{lib,run}.rs, apps/desktop/src/dialogs/connect.rs, apps/desktop/src/workspace/system/deep_links/{mod,parse}.rs, and apps/desktop/src/workspace/windows/{mod,open}.rs; updates go.onboarding.failed.body in crates/opencode-i18n/locales/official/en.json and wires Subscribe to Go in apps/desktop/src/session/composer/free_limit.rs behind the go_onboarding flag. SolidJS Components Lab and Playwright component tests are N/A on Rune desktop.",
+      "depends_on": "UP-570, UP-571, UP-572",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3964"
+    },
+    {
+      "id": "UP-575",
+      "window": "post-1120",
+      "pr": 70458,
+      "sha": "b4b1e53ba1",
+      "title": "feat(app): offer Go on first run and in provider lists",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/first-run.tsx",
+        "packages/app/src/new-session/view.tsx",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/settings/providers/providers.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Shows a three-option first-run model choice card (OpenCode Go, Free models, Your own provider) under the new-session composer when go_onboarding is on and no provider is connected yet (replacing the provider tip until permanently dismissed), lists OpenCode Go first under Popular with the priced tagline in Connect and Settings > Providers opening the Go onboarding dialog, and adds 12 English i18n keys.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/shell/view/home/first_run.rs",
+        "apps/desktop/src/shell/view/home.rs",
+        "apps/desktop/src/shell/view/home/tip.rs",
+        "apps/desktop/src/shell/view/draft.rs",
+        "apps/desktop/src/kernel.rs",
+        "apps/desktop/src/lib.rs",
+        "features/connect/src/catalog.rs",
+        "features/connect/src/view.rs",
+        "features/settings/src/host.rs",
+        "features/settings/src/pages/providers.rs",
+        "apps/desktop/src/dialogs/settings/mod.rs",
+        "apps/desktop/src/dialogs/settings/stories.rs",
+        "crates/opencode-i18n/locales/official/en.json"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): adds the persisted new-session.go-first-run card under the draft composer replacing the provider tip while visible in apps/desktop/src/shell/view/home/first_run.rs and draft.rs; lists OpenCode Go first under Popular with dialog.provider.opencodeGo.taglinePrice and opens the Go onboarding dialog until Go is connected in features/connect/src/{catalog,view}.rs and features/settings/src/{host,pages/providers}.rs; adds preview scenes in apps/desktop/src/dialogs/{connect,settings/stories}.rs and all 12 English keys (dialog.provider.opencodeGo.taglinePrice and 11 onboarding.start.* keys) in crates/opencode-i18n/locales/official/en.json. SolidJS Components Lab and Playwright tests are N/A on Rune desktop.",
+      "depends_on": "UP-574",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3964"
+    },
+    {
+      "id": "UP-576",
+      "window": "post-1120",
+      "pr": 70459,
+      "sha": "8f354321a5",
+      "title": "feat(app): split Go onboarding into an A/B by install",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "core"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/arm.ts",
+        "packages/app/src/onboarding/first-run.tsx",
+        "packages/app/src/onboarding/go-driver.tsx",
+        "packages/app/src/onboarding/go-machine.ts",
+        "packages/app/src/providers/connect/controller.ts",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/session/composer/free-limit-panel.tsx",
+        "packages/app/src/settings/providers/providers.tsx"
+      ],
+      "summary": "Buckets Desktop installs 50/50 into treatment (on) or control (off) using a persistent anonymous install.id hashed with desktop-go-onboarding (leaving Web unbucketed), gates all four Go onboarding UI surfaces on the treatment arm, sends the assigned arm on Console device sign-in and checkout URLs, and adds a group landmark on the first-run card.",
+      "size": "M",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/arm.rs",
+        "apps/desktop/src/session/meta/go_arm.rs",
+        "apps/desktop/src/session/meta/flags.rs",
+        "apps/desktop/src/session/meta/mod.rs",
+        "features/connect/src/go_onboarding/machine.rs",
+        "features/connect/src/go_onboarding/driver.rs",
+        "features/connect/src/go_onboarding/mod.rs",
+        "features/connect/src/go_onboarding/wire.rs",
+        "features/connect/src/lib.rs",
+        "features/connect/src/run.rs",
+        "apps/desktop/src/dialogs/connect.rs",
+        "apps/desktop/src/dialogs/settings/mod.rs",
+        "apps/desktop/src/dialogs/settings/stories.rs",
+        "apps/desktop/src/shell/view/home/first_run.rs",
+        "apps/desktop/src/session/composer/free_limit.rs"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): implements the exact FNV-1a + avalanche UTF-16 bucketing hash, go_onboarding_arm, go_arm_answer, and fixture install.id seeding in features/connect/src/go_onboarding/arm.rs and persistent Desktop-only opencode.global.dat install.id storage (wasm32 no-op) in apps/desktop/src/session/meta/go_arm.rs; gates first-run, Connect picker, Settings > Providers, and Free Limit on the treatment arm via apps/desktop/src/session/meta/flags.rs; sends arm on Console OAuth device sign-in when declared by the form and appends &arm=on|off on Go checkout links; adds role(\"group\") with title label on the first-run card in apps/desktop/src/shell/view/home/first_run.rs. Server plugin arm plumbing (packages/core/src/plugin/provider/opencode.ts) and JS/Playwright tests are N/A on Rune desktop.",
+      "depends_on": "UP-574, UP-575",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3964"
+    },
+    {
+      "id": "UP-577",
+      "window": "post-1120",
+      "pr": 70463,
+      "sha": "3d943082af",
+      "title": "feat(app): translate Go onboarding",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/*.ts"
+      ],
+      "summary": "Translates all 50 Go onboarding, first-run choice card, and priced OpenCode Go tagline strings across all 62 non-English desktop locale catalogs.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/*.json"
+      ],
+      "status_evidence": "Ported in #3960 (531f9b04ef): adds all 50 translated keys (dialog.provider.opencodeGo.taglinePrice, 11 onboarding.start.* keys, and 38 go.onboarding.* keys) in sorted order across all 62 non-English crates/opencode-i18n/locales/official/*.json catalogs, preserving every {{workspace}} placeholder.",
+      "depends_on": "UP-572, UP-574, UP-575",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3960"
+    },
+    {
+      "id": "UP-578",
+      "window": "post-1120",
+      "pr": 70467,
+      "sha": "836a8d3d93",
+      "title": "fix(app): let the Go intro hint wrap in long locales",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/go-dialog.tsx"
+      ],
+      "summary": "Lets the Go onboarding intro footer hint wrap onto its own line above the right-aligned action buttons in long locales instead of truncating it with an ellipsis.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/view.rs"
+      ],
+      "status_evidence": "Ported in #3964 (1d4220b091): replaces the truncated intro footer hint with intro_footer in features/connect/src/go_onboarding/view.rs using a wrapping flex row (.flex_wrap().center_y().justify_end().gap(8.0)), a measurable break-words hint (.key(\"go-onboarding-hint\").wrap_anywhere().grow(1.0).flex_basis(hint_w).min_w(0.0)), and a non-shrinking go-onboarding-intro-actions button pair so long locales keep the full hint readable above the buttons. Playwright component tests are N/A on Rune desktop.",
+      "depends_on": "UP-572, UP-577",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3964"
     }
   ],
   "browser_security_review": {
