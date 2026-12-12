@@ -4,6 +4,9 @@
 //! per-zone scrolling, top-right hover-reveal copy icon with soft backdrop, and passive
 //! triple-click-to-copy). Escape or a click outside closes it.
 
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
 use opencode_kit::model::{Message, Part, ToolStatus};
 use rune::{Color, Cx, Direction, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, col, el, icon, row, text};
 
@@ -45,9 +48,17 @@ pub fn key(session: &str, id: &str) -> String {
 pub fn is_open<S: TimelineHost>(s: &S) -> bool {
     let Some(session) = s.active_session_id() else { return false };
     let prefix = format!("execute-details:{session}:");
+    let source = s.transcript_source_id();
+    let version = s.transcript_version(session).filter(|_| source != 0);
     s.expanded().iter().any(|k| {
-        k.strip_prefix(&prefix)
-            .is_some_and(|id| s.with_transcript(session, |t| has_call(t, id)).unwrap_or(false))
+        k.strip_prefix(&prefix).is_some_and(|id| {
+            if let Some(ver) = version
+                && let Some(cached) = cached_has_call(source, session, ver, id)
+            {
+                return cached;
+            }
+            s.with_transcript(session, |t| has_call(t, id)).unwrap_or(false)
+        })
     })
 }
 
@@ -71,6 +82,156 @@ struct Details {
     output: String,
     error: Option<String>,
     status: ToolStatus,
+}
+
+#[derive(PartialEq, Eq)]
+struct DetailsCacheKey {
+    source: u64,
+    session: String,
+    transcript_version: u64,
+    call_id: String,
+}
+
+enum SecondLayout {
+    Normal { vis_rows: usize },
+    Oversized { first: String, last: String, bytes: usize, vis_rows: usize },
+}
+
+/// Cached per-`(source, session, transcript_version, call_id)` extraction of `find`,
+/// pretty-printed JSON output, and `line_counts` so an open details overlay never rescans
+/// `t.messages` or decompresses `ColdStr` payloads on every frame.
+struct PreparedDetails {
+    details: Details,
+    formatted_out: String,
+    json_bytes: Option<usize>,
+    code_phys: usize,
+    code_vis: usize,
+    second_phys: usize,
+    second_layout: Option<SecondLayout>,
+}
+
+impl PreparedDetails {
+    fn build(details: Details) -> Self {
+        let (formatted_out, json_bytes) = if details.error.is_none()
+            && !details.output.is_empty()
+            && details.output.len() <= MAX_JSON_FORMAT_BYTES
+        {
+            format_execute_output(&details.output)
+        } else {
+            (String::new(), None)
+        };
+        let shown_out = if formatted_out.is_empty() {
+            details.output.as_str()
+        } else {
+            formatted_out.as_str()
+        };
+        let (code_phys, code_vis) = line_counts(&details.code);
+        let (second_phys, second_layout) = match &details.error {
+            Some(e) => {
+                let (phys, vis) = line_counts(e);
+                (phys, Some(SecondLayout::Normal { vis_rows: vis }))
+            }
+            None if !shown_out.is_empty() => match Excerpt::new(shown_out) {
+                Excerpt::Whole(t) => {
+                    let (phys, vis) = line_counts(t);
+                    (phys, Some(SecondLayout::Normal { vis_rows: vis }))
+                }
+                Excerpt::Ends { first, last, bytes } => {
+                    let (_, vis_first) = line_counts(first);
+                    let (_, vis_last) = line_counts(last);
+                    (
+                        1,
+                        Some(SecondLayout::Oversized {
+                            first: first.to_owned(),
+                            last: last.to_owned(),
+                            bytes,
+                            vis_rows: vis_first + 1 + vis_last,
+                        }),
+                    )
+                }
+            },
+            None => (0, None),
+        };
+        Self { details, formatted_out, json_bytes, code_phys, code_vis, second_phys, second_layout }
+    }
+
+    fn shown_out(&self) -> &str {
+        if self.formatted_out.is_empty() { self.details.output.as_str() } else { self.formatted_out.as_str() }
+    }
+}
+
+struct DetailsCacheEntry {
+    key: DetailsCacheKey,
+    prepared: Option<Rc<PreparedDetails>>,
+}
+
+thread_local! {
+    static DETAILS_CACHE: RefCell<Option<DetailsCacheEntry>> = const { RefCell::new(None) };
+    static DETAILS_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_details_cache() {
+    let _ = DETAILS_CACHE.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = None;
+        }
+    });
+}
+
+fn ensure_details_rest_hook() {
+    DETAILS_REST_HOOK.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(clear_details_cache);
+        }
+    });
+}
+
+fn cached_has_call(source: u64, session: &str, transcript_version: u64, id: &str) -> Option<bool> {
+    DETAILS_CACHE.with(|cell| {
+        let Ok(slot) = cell.try_borrow() else { return None };
+        let entry = slot.as_ref()?;
+        let matches = entry.key.source == source
+            && entry.key.transcript_version == transcript_version
+            && entry.key.session == session
+            && entry.key.call_id == id;
+        matches.then(|| entry.prepared.is_some())
+    })
+}
+
+fn resolve_prepared<S: TimelineHost>(s: &S, session: &str, id: &str) -> Option<Rc<PreparedDetails>> {
+    ensure_details_rest_hook();
+    let source = s.transcript_source_id();
+    let Some(transcript_version) = s.transcript_version(session).filter(|_| source != 0) else {
+        return s.with_transcript(session, |t| find(t, id)).flatten().map(|d| Rc::new(PreparedDetails::build(d)));
+    };
+    let hit = DETAILS_CACHE.with(|cell| {
+        let Ok(slot) = cell.try_borrow() else { return None };
+        let entry = slot.as_ref()?;
+        let matches = entry.key.source == source
+            && entry.key.transcript_version == transcript_version
+            && entry.key.session == session
+            && entry.key.call_id == id;
+        matches.then(|| entry.prepared.clone())
+    });
+    if let Some(cached) = hit {
+        return cached;
+    }
+    let prepared = s.with_transcript(session, |t| find(t, id)).flatten().map(|d| Rc::new(PreparedDetails::build(d)));
+    DETAILS_CACHE.with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some(DetailsCacheEntry {
+                key: DetailsCacheKey {
+                    source,
+                    session: session.to_owned(),
+                    transcript_version,
+                    call_id: id.to_owned(),
+                },
+                prepared: prepared.clone(),
+            });
+        }
+    });
+    prepared
 }
 
 /// Calibrated Editor Sheet surface tokens across Default (`oc-2`) and custom themes. Every zone
@@ -159,51 +320,36 @@ fn line_counts(raw: &str) -> (usize, usize) {
 
 /// The open dialog, over the whole window: a scrim, and the Editor Sheet dialog.
 pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
-    let Some(session) = s.active_session_id() else { return Vec::new() };
+    let Some(session) = s.active_session_id() else {
+        clear_details_cache();
+        return Vec::new();
+    };
     let prefix = format!("execute-details:{session}:");
-    let Some((id, d)) = s.expanded().iter().find_map(|k| {
+    let Some((id, prep)) = s.expanded().iter().find_map(|k| {
         let id = k.strip_prefix(&prefix)?;
-        let d = s.with_transcript(session, |t| find(t, id)).flatten()?;
-        Some((id.to_owned(), d))
+        let prep = resolve_prepared(s, session, id)?;
+        Some((id.to_owned(), prep))
     }) else {
+        clear_details_cache();
         return Vec::new();
     };
     let id = id.as_str();
+    let d = &prep.details;
     let [win_w, win_h] = cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
     let size = crate::dialog::DialogSize::Large;
     let (w, max_dialog_h) = (size.width(win_w), size.height(win_h));
     let (sp, hairline) = (SheetPal::new(p), border_width(0.5));
     let close = move |s: &mut S| { let sid = s.active_session_id().map(str::to_owned); s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:")); };
 
-    let (formatted_out, json_bytes) = if d.error.is_none() && !d.output.is_empty() && d.output.len() <= MAX_JSON_FORMAT_BYTES {
-        format_execute_output(&d.output)
-    } else {
-        (String::new(), None)
-    };
-    let shown_out = if formatted_out.is_empty() { d.output.as_str() } else { formatted_out.as_str() };
-
+    let json_bytes = prep.json_bytes;
+    let shown_out = prep.shown_out();
     let natural_rows_h = |vis_rows: usize| 2.0 * PAD_Y + vis_rows as f32 * LINE_H;
-    let (code_phys, code_vis) = line_counts(&d.code);
-    let code_natural = natural_rows_h(code_vis);
-
-    let (second_phys, second_natural) = match &d.error {
-        Some(e) => {
-            let (phys, vis) = line_counts(e);
-            (phys, Some(natural_rows_h(vis)))
-        }
-        None if !shown_out.is_empty() => match Excerpt::new(shown_out) {
-            Excerpt::Whole(t) => {
-                let (phys, vis) = line_counts(t);
-                (phys, Some(natural_rows_h(vis)))
-            }
-            Excerpt::Ends { first, last, .. } => {
-                let (_, vis_first) = line_counts(first);
-                let (_, vis_last) = line_counts(last);
-                (1, Some(OVERSIZED_BANNER_H + natural_rows_h(vis_first + 1 + vis_last)))
-            }
-        },
-        None => (0, None),
-    };
+    let (code_phys, code_natural) = (prep.code_phys, natural_rows_h(prep.code_vis));
+    let second_phys = prep.second_phys;
+    let second_natural = prep.second_layout.as_ref().map(|layout| match layout {
+        SecondLayout::Normal { vis_rows } => natural_rows_h(*vis_rows),
+        SecondLayout::Oversized { vis_rows, .. } => OVERSIZED_BANNER_H + natural_rows_h(*vis_rows),
+    });
 
     // One shared gutter width across Code and Output/Error (`>= 36 pt`) so the vertical divider
     // runs in a single unbroken column from header to bottom edge.
@@ -219,7 +365,7 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .shrink()
         .min_h(0.0)
         .clip_rounded(RADIUS)
-        .child(build_header(p, &sp, &d, close))
+        .child(build_header(p, &sp, d, close))
         .child(el().key("head-rule").w_full().h(hairline).fill(p.border))
         .child(zone(
             s,
@@ -251,23 +397,23 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
             },
             ZoneContent::Ink { raw: err, color: p.danger },
         ));
-    } else if let Some(nat_h) = second_natural {
-        let content = match Excerpt::new(shown_out) {
-            Excerpt::Whole(whole) => {
+    } else if let (Some(nat_h), Some(layout)) = (second_natural, prep.second_layout.as_ref()) {
+        let content = match layout {
+            SecondLayout::Normal { .. } => {
                 if let Some(limit) = json_bytes.filter(|&n| n <= MAX_SYNTAX_BYTES) {
-                    ZoneContent::Syntax { raw: whole, lang: "json", limit }
-                } else if json_bytes.is_none() && second_phys <= 2 && whole.len() <= 64 {
-                    ZoneContent::Ink { raw: whole, color: p.term_fg }
+                    ZoneContent::Syntax { raw: shown_out, lang: "json", limit }
+                } else if json_bytes.is_none() && second_phys <= 2 && shown_out.len() <= 64 {
+                    ZoneContent::Ink { raw: shown_out, color: p.term_fg }
                 } else {
-                    ZoneContent::Plain(whole)
+                    ZoneContent::Plain(shown_out)
                 }
             }
-            Excerpt::Ends { first, last, bytes } => ZoneContent::Oversized(Box::new(OversizedZone {
+            SecondLayout::Oversized { first, last, bytes, .. } => ZoneContent::Oversized(Box::new(OversizedZone {
                 session: session.to_owned(),
                 call_id: id.to_owned(),
-                first: first.to_owned(),
-                last: last.to_owned(),
-                bytes,
+                first: first.clone(),
+                last: last.clone(),
+                bytes: *bytes,
             })),
         };
         body = body.child(el().key("zone-rule").w_full().h(hairline).fill(p.border)).child(zone(
@@ -499,14 +645,26 @@ pub(super) fn assistant_parts(t: &opencode_kit::model::Transcript) -> impl Itera
         .flatten()
 }
 
+fn assistant_parts_rev(t: &opencode_kit::model::Transcript) -> impl Iterator<Item = &Part> {
+    t.messages
+        .iter()
+        .rev()
+        .filter_map(|m| match m {
+            Message::Assistant(a) => Some(&a.parts),
+            Message::Note { step, .. } => Some(&step.parts),
+            _ => None,
+        })
+        .flat_map(|parts| parts.iter().rev())
+}
+
 fn has_call(t: &opencode_kit::model::Transcript, id: &str) -> bool {
-    assistant_parts(t).any(|part| matches!(part, Part::Tool(tool) if &*tool.id == id))
+    assistant_parts_rev(t).any(|part| matches!(part, Part::Tool(tool) if &*tool.id == id))
 }
 
 /// Call `id` of the transcript, as the dialog shows it.
 fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
     let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
-    assistant_parts(t).find_map(|part| match part {
+    assistant_parts_rev(t).find_map(|part| match part {
         Part::Tool(tool) if &*tool.id == id => {
             let (status, payload) = (&tool.status, &tool.payload);
             let c = Call::from_payload(id, &tool.name, status, payload);

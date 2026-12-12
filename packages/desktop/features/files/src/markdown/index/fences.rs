@@ -220,14 +220,64 @@ fn has_bare_cr(s: &str) -> bool {
 /// transitions to [`FenceSlot::Oversized`] and renders as plain text with zero lexer RAM).
 const MAX_FENCE_SESSIONS: usize = 16;
 const MAX_FENCE_CACHE_BYTES: usize = 1024 * 1024;
+/// Shared aggregate budget across all draining split-fence sessions in one `step_pending` poll.
+const FENCE_DRAIN_POLL_LINES: usize = 1_024;
+const FENCE_DRAIN_POLL_BYTES: usize = 256 * 1024;
 
-struct FenceSessionEntry {
-    session: SyntaxSession,
-    target_end: usize,
-    pending: bool,
-    settled_gen: u64,
-    last_used: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FencePhase {
+    SettlingViewport { target_end: usize },
+    DrainingToFreeze,
+    Done,
 }
+
+#[derive(Clone, Copy)]
+enum FenceEvent {
+    ViewportPending { target_end: usize },
+    ViewportReady { session_pending: bool, drainable: bool },
+    ViewportStep { done: bool, session_pending: bool, drainable: bool },
+    DrainStep { session_pending: bool, made_progress: bool, healthy: bool },
+}
+
+#[derive(Clone, Copy, Default)]
+struct FenceEffects { freeze: bool, bump_settled: bool, wake: bool }
+
+fn step_fence_phase(phase: &mut FencePhase, ev: FenceEvent) -> FenceEffects {
+    let mut fx = FenceEffects::default();
+    match ev {
+        FenceEvent::ViewportPending { target_end } => {
+            let next_end = match *phase {
+                FencePhase::SettlingViewport { target_end: cur } => cur.max(target_end),
+                FencePhase::DrainingToFreeze | FencePhase::Done => target_end,
+            };
+            *phase = FencePhase::SettlingViewport { target_end: next_end };
+            fx.wake = true;
+        }
+        FenceEvent::ViewportReady { session_pending, drainable }
+            if !matches!(*phase, FencePhase::SettlingViewport { .. }) =>
+        {
+            let next = if !session_pending { fx.freeze = true; FencePhase::Done } else if drainable { FencePhase::DrainingToFreeze } else { FencePhase::Done };
+            fx.wake = matches!((*phase, next), (FencePhase::Done, FencePhase::DrainingToFreeze));
+            *phase = next;
+        }
+        FenceEvent::ViewportStep { done: true, session_pending, drainable } => {
+            fx.bump_settled = true;
+            if !session_pending { fx.freeze = true; *phase = FencePhase::Done; } else { *phase = if drainable { FencePhase::DrainingToFreeze } else { FencePhase::Done }; }
+        }
+        FenceEvent::DrainStep { session_pending, made_progress, healthy } => {
+            if !session_pending { fx.freeze = true; *phase = FencePhase::Done; } else if !healthy || !made_progress { *phase = FencePhase::Done; }
+        }
+        FenceEvent::ViewportReady { .. } | FenceEvent::ViewportStep { .. } => {}
+    }
+    fx
+}
+
+#[inline]
+fn is_fence_drainable(session: &SyntaxSession) -> bool {
+    !session.is_faulted() && !session.is_evicted() && session.byte_len() <= MAX_FENCE_CACHE_BYTES
+}
+
+struct FenceSessionEntry { session: SyntaxSession, phase: FencePhase, settled_gen: u64, last_used: u64 }
 
 /// Explicit per-fence syntax cache slot: either an active incremental [`SyntaxSession`] or a
 /// zero-lexer-RAM `Oversized` marker for single fences whose lexer state exceeded `1 MiB`.
@@ -332,83 +382,79 @@ impl FenceSyntaxCache {
     }
 
     pub(in crate::markdown) fn has_pending(&self) -> bool {
-        self.entries
-            .values()
-            .any(|slot| matches!(slot, FenceSlot::Active(e) if e.pending))
+        self.entries.values().any(|slot| matches!(slot, FenceSlot::Active(e) if !matches!(e.phase, FencePhase::Done)))
     }
 
-    /// Advances any deep-jumped pending split-fence `SyntaxSession` by one bounded slice.
-    /// Returns `(settled_any, still_pending_any)`.
+    /// Advances pending split-fence `SyntaxSession`s in two priority passes: viewport settlement
+    /// first, then background `DrainingToFreeze` under one shared aggregate per-poll budget.
     pub(in crate::markdown) fn step_pending(&mut self) -> (bool, bool) {
-        let mut settled_any = false;
-        let mut ran_any = false;
+        let (mut settled_any, mut ran_viewport, mut ran_any) = (false, false, false);
         for slot in self.entries.values_mut() {
-            let FenceSlot::Active(entry) = slot else {
-                continue;
-            };
-            if !entry.pending {
-                continue;
-            }
+            let FenceSlot::Active(entry) = slot else { continue };
+            let FencePhase::SettlingViewport { target_end } = entry.phase else { continue };
+            ran_viewport = true;
             ran_any = true;
-            let end = entry.target_end.min(entry.session.line_count());
+            let end = target_end.min(entry.session.line_count());
             let res = entry.session.step(0..end, StepBudget::new(2_048, 512 * 1024));
-            let made_progress = res.lines_processed > 0 || res.bytes_processed > 0;
-            let done = end == 0
-                || entry.session.is_viewport_ready(0..end)
-                || entry.session.is_faulted()
-                || !made_progress;
-            if done {
-                entry.pending = false;
+            let prog = res.lines_processed > 0 || res.bytes_processed > 0;
+            let done = end == 0 || entry.session.is_viewport_ready(0..end) || entry.session.is_faulted() || !prog;
+            let fx = step_fence_phase(&mut entry.phase, FenceEvent::ViewportStep {
+                done,
+                session_pending: entry.session.is_pending(),
+                drainable: prog && is_fence_drainable(&entry.session),
+            });
+            if fx.freeze { let _ = entry.session.freeze_if_ready(); }
+            if fx.bump_settled {
                 entry.settled_gen = entry.settled_gen.wrapping_add(1).max(1);
-                let _ = entry.session.freeze_if_ready();
                 settled_any = true;
             }
         }
-        if ran_any {
-            settled_any |= self.enforce_cap(None);
+        if !ran_viewport {
+            let (mut rem_lines, mut rem_bytes) = (FENCE_DRAIN_POLL_LINES, FENCE_DRAIN_POLL_BYTES);
+            for slot in self.entries.values_mut() {
+                if rem_lines == 0 || rem_bytes == 0 { break; }
+                let FenceSlot::Active(entry) = slot else { continue };
+                if entry.phase != FencePhase::DrainingToFreeze { continue; }
+                ran_any = true;
+                let res = entry.session.step(0..entry.session.line_count(), StepBudget::new(rem_lines, rem_bytes));
+                rem_lines = rem_lines.saturating_sub(res.lines_processed);
+                rem_bytes = rem_bytes.saturating_sub(res.bytes_processed);
+                let fx = step_fence_phase(&mut entry.phase, FenceEvent::DrainStep {
+                    session_pending: res.pending,
+                    made_progress: res.lines_processed > 0 || res.bytes_processed > 0,
+                    healthy: !entry.session.is_faulted() && !entry.session.is_evicted(),
+                });
+                if fx.freeze { let _ = entry.session.freeze_if_ready(); }
+            }
         }
+        if ran_any { settled_any |= self.enforce_cap(None); }
         (settled_any, self.has_pending())
     }
 
-    /// Enforces [`MAX_FENCE_SESSIONS`] and [`MAX_FENCE_CACHE_BYTES`], transitioning any single
-    /// `> 1 MiB` session to [`FenceSlot::Oversized`] instead of dropping it to re-allocate.
-    /// Returns `true` if any active session was demoted to `Oversized`.
+    /// Enforces [`MAX_FENCE_SESSIONS`] and [`MAX_FENCE_CACHE_BYTES`], demoting any single `> 1 MiB`
+    /// session to [`FenceSlot::Oversized`]. Returns `true` if any active session was demoted.
     fn enforce_cap(&mut self, pin: Option<u16>) -> bool {
         let mut demoted = false;
         let overhead = Self::single_entry_overhead();
         for slot in self.entries.values_mut() {
-            let demote_tick = match slot {
-                FenceSlot::Active(entry)
-                    if overhead.saturating_add(entry.session.memory_bytes())
-                        > MAX_FENCE_CACHE_BYTES =>
-                {
-                    Some(entry.last_used)
-                }
+            let demote = match slot {
+                FenceSlot::Active(e) if overhead.saturating_add(e.session.memory_bytes()) > MAX_FENCE_CACHE_BYTES => Some(e.last_used),
                 _ => None,
             };
-            if let Some(last_used) = demote_tick {
-                *slot = FenceSlot::Oversized { last_used };
-                demoted = true;
-            }
+            if let Some(last_used) = demote { *slot = FenceSlot::Oversized { last_used }; demoted = true; }
         }
         while self.budget_bytes() > MAX_FENCE_CACHE_BYTES {
-            let victim = self
-                .entries
-                .iter()
+            let Some(k) = self.entries.iter()
                 .filter(|&(&k, slot)| Some(k) != pin && matches!(slot, FenceSlot::Active(_)))
                 .min_by_key(|(_, slot)| slot.last_used())
-                .map(|(&k, _)| k);
-            let Some(k) = victim else { break };
+                .map(|(&k, _)| k) else { break };
             self.entries.remove(&k);
         }
         while self.entries.len() > MAX_FENCE_SESSIONS {
-            let victim = self
-                .entries
-                .iter()
+            let Some(k) = self.entries.iter()
                 .filter(|&(&k, _)| Some(k) != pin)
                 .min_by_key(|(_, slot)| slot.last_used())
-                .map(|(&k, _)| k);
-            let Some(k) = victim else { break };
+                .map(|(&k, _)| k) else { break };
             self.entries.remove(&k);
         }
         if self.budget_bytes() > MAX_FENCE_CACHE_BYTES {
@@ -417,14 +463,8 @@ impl FenceSyntaxCache {
                 && let Some(p) = pin
                 && let Some(slot) = self.entries.get_mut(&p)
             {
-                let demote_tick = match slot {
-                    FenceSlot::Active(entry) => Some(entry.last_used),
-                    FenceSlot::Oversized { .. } => None,
-                };
-                if let Some(last_used) = demote_tick {
-                    *slot = FenceSlot::Oversized { last_used };
-                    demoted = true;
-                }
+                let demote = match slot { FenceSlot::Active(e) => Some(e.last_used), FenceSlot::Oversized { .. } => None };
+                if let Some(last_used) = demote { *slot = FenceSlot::Oversized { last_used }; demoted = true; }
             }
         }
         let target = self.entries.len().max(4);
@@ -460,80 +500,54 @@ impl FenceSyntaxCache {
             let _ = self.enforce_cap(Some(fence_idx));
             return (BandSpans::Empty, false, false);
         }
-        let (spans, is_pending, grew, demote_oversized) = {
+        let (spans, needs_wake, grew, demote_oversized) = {
             let mut grew = false;
             let slot = self.entries.entry(fence_idx).or_insert_with(|| {
                 grew = true;
                 FenceSlot::Active(FenceSessionEntry {
                     session: SyntaxSession::new(Some(lang), full_code),
-                    target_end: 0,
-                    pending: false,
+                    phase: FencePhase::Done,
                     settled_gen: 0,
                     last_used: tick,
                 })
             });
-            let FenceSlot::Active(entry) = slot else {
-                return (BandSpans::Empty, false, false);
-            };
+            let FenceSlot::Active(entry) = slot else { return (BandSpans::Empty, false, false) };
             entry.last_used = tick;
-            let band_lines = band_code.split('\n').count();
-            let end_line = (first_line + band_lines).min(entry.session.line_count());
-            let mut is_pending = false;
-            if first_line < end_line
-                && !entry.session.is_viewport_ready(first_line..end_line)
-                && !entry.session.is_faulted()
-            {
-                let res = entry
-                    .session
-                    .step(first_line..end_line, StepBudget::new(2_048, 512 * 1024));
+            let end_line = (first_line + band_code.split('\n').count()).min(entry.session.line_count());
+            let mut vp_pending = false;
+            if first_line < end_line && !entry.session.is_viewport_ready(first_line..end_line) && !entry.session.is_faulted() {
+                let res = entry.session.step(first_line..end_line, StepBudget::new(2_048, 512 * 1024));
                 grew |= res.lines_processed > 0 || res.bytes_processed > 0;
-                if !entry.session.is_viewport_ready(first_line..end_line)
-                    && !entry.session.is_faulted()
-                {
-                    entry.target_end = entry.target_end.max(end_line);
-                    entry.pending = true;
-                    is_pending = true;
-                }
+                vp_pending = !entry.session.is_viewport_ready(first_line..end_line) && !entry.session.is_faulted();
             }
-            if !is_pending {
-                let _ = entry.session.freeze_if_ready();
-            }
+            let fx = if vp_pending {
+                step_fence_phase(&mut entry.phase, FenceEvent::ViewportPending { target_end: end_line })
+            } else {
+                step_fence_phase(&mut entry.phase, FenceEvent::ViewportReady {
+                    session_pending: entry.session.is_pending(),
+                    drainable: is_fence_drainable(&entry.session),
+                })
+            };
+            if fx.freeze { let _ = entry.session.freeze_if_ready(); }
+            let needs_wake = fx.wake;
             if overhead.saturating_add(entry.session.memory_bytes()) > MAX_FENCE_CACHE_BYTES {
                 (BandSpans::Empty, false, grew, true)
             } else {
-                let mut color_out: Vec<ColorSpan> = Vec::new();
-                let mut full_out: Option<Vec<Span>> = None;
-                let mut hl_buf: Vec<Highlight> = Vec::new();
-                let mut rel_off = 0usize;
+                let (mut color_out, mut full_out, mut hl_buf, mut rel_off) = (Vec::<ColorSpan>::new(), None::<Vec<Span>>, Vec::<Highlight>::new(), 0usize);
                 for (i, raw_line) in band_code.split('\n').enumerate() {
                     let clean_len = raw_line.strip_suffix('\r').map_or(raw_line.len(), str::len);
-                    if clean_len > 0
-                        && entry
-                            .session
-                            .line_highlights_into(first_line + i, &mut hl_buf)
-                            .is_some()
-                    {
+                    if clean_len > 0 && entry.session.line_highlights_into(first_line + i, &mut hl_buf).is_some() {
                         for (r, paint) in &hl_buf {
-                            let a = r.start.min(clean_len);
-                            let b = r.end.min(clean_len);
-                            if a < b
-                                && let (Ok(s), Ok(e)) =
-                                    (u32::try_from(rel_off + a), u32::try_from(rel_off + b))
-                            {
-                                let color = theme.paint(*paint);
-                                let is_heading = *paint == Paint::Kind(Syntax::Heading);
+                            let (a, b) = (r.start.min(clean_len), r.end.min(clean_len));
+                            if a < b && let (Ok(s), Ok(e)) = (u32::try_from(rel_off + a), u32::try_from(rel_off + b)) {
+                                let (color, is_heading) = (theme.paint(*paint), *paint == Paint::Kind(Syntax::Heading));
                                 if is_heading && full_out.is_none() {
-                                    let mut promoted: Vec<Span> =
-                                        Vec::with_capacity(color_out.len() + 8);
+                                    let mut promoted = Vec::with_capacity(color_out.len() + 8);
                                     promoted.extend(color_out.drain(..).map(ColorSpan::to_span));
                                     full_out = Some(promoted);
                                 }
                                 if let Some(full) = full_out.as_mut() {
-                                    full.push(Span {
-                                        color: Some(color),
-                                        weight: is_heading.then_some(700.0),
-                                        ..Span::new(s as usize, e as usize)
-                                    });
+                                    full.push(Span { color: Some(color), weight: is_heading.then_some(700.0), ..Span::new(s as usize, e as usize) });
                                 } else {
                                     color_out.push(ColorSpan::new(s, e, color));
                                 }
@@ -542,19 +556,16 @@ impl FenceSyntaxCache {
                     }
                     rel_off = rel_off.saturating_add(raw_line.len()).saturating_add(1);
                 }
-                let spans = if let Some(full) = full_out {
-                    BandSpans::Full(full)
-                } else if color_out.is_empty() {
-                    BandSpans::Empty
-                } else {
-                    BandSpans::Color(color_out.into())
+                let spans = match full_out {
+                    Some(full) => BandSpans::Full(full),
+                    None if color_out.is_empty() => BandSpans::Empty,
+                    None => BandSpans::Color(color_out.into()),
                 };
-                (spans, is_pending, grew, false)
+                (spans, needs_wake, grew, false)
             }
         };
         if demote_oversized {
-            self.entries
-                .insert(fence_idx, FenceSlot::Oversized { last_used: tick });
+            self.entries.insert(fence_idx, FenceSlot::Oversized { last_used: tick });
             let _ = self.enforce_cap(Some(fence_idx));
             return (BandSpans::Empty, false, false);
         }
@@ -564,7 +575,7 @@ impl FenceSyntaxCache {
                 return (BandSpans::Empty, false, false);
             }
         }
-        (spans, is_pending, grew)
+        (spans, needs_wake, grew)
     }
 }
 

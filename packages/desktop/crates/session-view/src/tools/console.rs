@@ -4,8 +4,9 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
-use rune::{Color, El, Span, Tx, col, el, row, text};
+use rune::{Color, El, GrowthSpec, Span, Tx, col, el, row, text};
 
 use super::plain::one_line;
 use super::log::{self, Excerpt};
@@ -117,6 +118,12 @@ const RING: f32 = 0.5;
 
 const MAX_JSON_FORMAT_BYTES: usize = 256 * 1024;
 const MAX_SYNTAX_BYTES: usize = 64 * 1024;
+/// Threshold above which console text virtualizes into bounded chunks instead of shaping as one
+/// giant `wrap_anywhere` `text` node (`4 KiB` or `120` lines).
+const VIRTUAL_CONSOLE_BYTES: usize = 4 * 1024;
+const VIRTUAL_CONSOLE_LINES: usize = 120;
+const VIRTUAL_CHUNK_BYTES: usize = 1024;
+const VIRTUAL_CHUNK_LINES: usize = 4;
 
 fn console_shell(p: &Pal, stack: El) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
@@ -172,12 +179,12 @@ struct HighlightKey {
 
 struct HighlightEntry {
     key: HighlightKey,
-    spans: Vec<Span>,
+    spans: Rc<[Span]>,
 }
 
 impl HighlightEntry {
     fn retained_bytes(&self) -> usize {
-        self.spans.capacity().saturating_mul(std::mem::size_of::<Span>())
+        self.spans.len().saturating_mul(std::mem::size_of::<Span>())
     }
 }
 
@@ -245,7 +252,7 @@ fn syntax_theme_key(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Vec<Span> {
+fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> (Rc<[Span]>, u64, u64) {
     ensure_highlight_rest_hook();
     let key = HighlightKey {
         lang,
@@ -270,17 +277,15 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Vec<Span
             let entry = cache.remove(idx);
             cache.push(entry);
         }
-        Some(cache[last].spans.clone())
+        Some(Rc::clone(&cache[last].spans))
     });
     if let Some(spans) = hit {
-        return spans;
+        return (spans, key.hash_fx, key.theme_key);
     }
     let theme = super::diff::syntax(p);
     let hl = rune_kit::syntax::Highlighter::builtin().highlight(Some(lang), prefix);
-    let spans = theme.spans(&hl, 0);
-    let mut stored = spans.clone();
-    stored.shrink_to_fit();
-    let entry = HighlightEntry { key, spans: stored };
+    let spans: Rc<[Span]> = Rc::from(theme.spans(&hl, 0));
+    let entry = HighlightEntry { key, spans: Rc::clone(&spans) };
     if entry.retained_bytes() <= HIGHLIGHT_CACHE_MAX_BYTES {
         HIGHLIGHT_CACHE.with(|cell| {
             let Ok(mut cache) = cell.try_borrow_mut() else { return };
@@ -295,16 +300,105 @@ fn cached_highlight_spans(p: &Pal, prefix: &str, lang: &'static str) -> Vec<Span
             }
         });
     }
-    spans
+    (spans, key.hash_fx, key.theme_key)
+}
+
+#[inline]
+fn chunk_key(i: usize) -> Cow<'static, str> {
+    Cow::Owned(i.to_string())
+}
+
+fn exceeds_inline_console(raw: &str) -> bool {
+    raw.len() > VIRTUAL_CONSOLE_BYTES
+        || raw
+            .strip_suffix('\n')
+            .unwrap_or(raw)
+            .lines()
+            .take(VIRTUAL_CONSOLE_LINES + 1)
+            .count()
+            > VIRTUAL_CONSOLE_LINES
+}
+
+fn chunk_ends(raw: &str) -> Vec<u32> {
+    let mut ends = Vec::new();
+    let mut start = 0usize;
+    while start < raw.len() {
+        let cut = raw.floor_char_boundary((start + VIRTUAL_CHUNK_BYTES).min(raw.len()));
+        let part = &raw[start..cut];
+        let mut lf = part.match_indices('\n').take(VIRTUAL_CHUNK_LINES).map(|(i, _)| i + 1);
+        let n = lf
+            .by_ref()
+            .nth(VIRTUAL_CHUNK_LINES - 1)
+            .or_else(|| (cut < raw.len()).then(|| part.rfind('\n').map(|i| i + 1)).flatten())
+            .unwrap_or(part.len());
+        let step = if n > 0 { n } else { raw.ceil_char_boundary(start + 1) - start };
+        start += step;
+        ends.push(start as u32);
+    }
+    ends
+}
+
+fn slice_chunk_spans(spans: &[Span], chunk_start: usize, shown_end: usize) -> Vec<Span> {
+    if spans.is_empty() || chunk_start >= shown_end {
+        return Vec::new();
+    }
+    let first = spans.partition_point(|sp| (sp.end as usize) <= chunk_start);
+    let mut out = Vec::new();
+    for sp in &spans[first..] {
+        let s = sp.start as usize;
+        if s >= shown_end {
+            break;
+        }
+        let e = (sp.end as usize).min(shown_end);
+        let a = s.max(chunk_start);
+        if a < e {
+            let mut shifted = sp.clone();
+            shifted.start = (a - chunk_start) as u32;
+            shifted.end = (e - chunk_start) as u32;
+            out.push(shifted);
+        }
+    }
+    out
 }
 
 fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, limit: usize) -> El {
     if raw.len() > MAX_SYNTAX_BYTES {
         return log::visible::<S>(p, raw, TOOL_CODE, p.text, false, 20.0);
     }
-    let prefix = &raw[..raw.floor_char_boundary(limit.min(raw.len()))];
-    let spans = cached_highlight_spans(p, prefix, lang);
-    text(raw.to_owned()).font(TOOL_CODE).color(p.text).spans(spans).wrap_anywhere()
+    let trimmed = raw.strip_suffix('\n').unwrap_or(raw);
+    let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
+    let (spans, hash_fx, theme_key) = cached_highlight_spans(p, prefix, lang);
+    if !exceeds_inline_console(trimmed) {
+        return text(trimmed.to_owned()).font(TOOL_CODE).color(p.text).spans_shared(spans).wrap_anywhere();
+    }
+    let ends: Rc<[u32]> = chunk_ends(trimmed).into();
+    let row_count = ends.len();
+    let text_rc: Rc<str> = Rc::from(trimmed);
+    let pal = *p;
+    col()
+        .w_full()
+        .key("code-rows")
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            row_count,
+            20.0 * VIRTUAL_CHUNK_LINES as f32,
+            |_: &S, i| chunk_key(i),
+            move |_: &S, i| {
+                let begin = if i == 0 { 0 } else { ends[i - 1] as usize };
+                let end = ends[i] as usize;
+                let slice = &text_rc[begin..end];
+                let shown = slice.strip_suffix('\n').unwrap_or(slice);
+                let chunk_spans = slice_chunk_spans(&spans, begin, begin + shown.len());
+                let line = text(shown.to_owned())
+                    .font(TOOL_CODE)
+                    .color(pal.text)
+                    .spans(chunk_spans)
+                    .wrap_anywhere();
+                readable(&pal, line).w_full().min_h(20.0)
+            },
+        )
+        .virtual_rows_version((trimmed.len(), row_count, hash_fx, theme_key))
+        .virtual_overscan(0.5, 0.25)
 }
 
 /// Desktop's console card (`ConsoleOutput`, `message-part.css:801-918`): the command over its
@@ -314,7 +408,11 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<&str>, out: &str) -> El {
     let mut stack = col().key("bash-body").w_full();
     if let Some(cmd) = command {
-        let words = text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        let words = if exceeds_inline_console(cmd) {
+            log::visible::<S>(p, cmd, TOOL_CODE, p.text, false, 20.0)
+        } else {
+            text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+        };
         let (sess, cid) = (session.to_owned(), id.to_owned());
         let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| c.summary().command().unwrap_or("").to_owned());
         stack = stack.child(section(s, p, id, Part { name: "command", fill: p.bg_base, label: opencode_i18n::t!("ui.message.copy"), rule: false }, words, copy));
@@ -376,9 +474,9 @@ pub(crate) fn script_console<S: TimelineHost>(
 pub fn with_call<S: TimelineHost, R>(s: &S, session: &str, id: &str, f: impl FnOnce(Call<'_>) -> R) -> Option<R> {
     use opencode_kit::model::{Message, Part};
     s.with_transcript(session, |t| {
-        for m in &t.messages {
+        for m in t.messages.iter().rev() {
             let a = match m { Message::Assistant(a) => a, Message::Note { step, .. } => step, _ => continue };
-            for part in &a.parts {
+            for part in a.parts.iter().rev() {
                 if let Part::Tool(t) = part && &*t.id == id {
                     return Some(f(Call::from_payload(&t.id, &t.name, &t.status, &t.payload)));
                 }

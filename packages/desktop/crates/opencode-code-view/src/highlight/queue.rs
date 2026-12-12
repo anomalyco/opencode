@@ -67,6 +67,13 @@ pub(super) enum WorkerPhase {
     Running,
 }
 
+/// Distinguishes user/viewport highlight requests from silent background compaction drains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JobKind {
+    Viewport,
+    BackgroundDrain,
+}
+
 pub(super) struct StepRequest {
     pub(super) key: SessionKey,
     pub(super) lang: &'static str,
@@ -79,6 +86,8 @@ pub(super) struct StepRequest {
     /// Monotonic enqueue sequence: preserved on `Requeue` so one document finishes settling
     /// instead of alternating with an older peer, while a newer scroll still preempts it.
     pub(super) seq: u64,
+    /// Explicit job classification so background drains never masquerade as viewport requests.
+    pub(super) kind: JobKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,9 +138,13 @@ impl Drop for ActiveGuard {
 
 pub(super) enum QueueEvent {
     Enqueue(StepRequest),
-    /// Non-evicting, low-priority (`seq = 0`) recovery insert for orphaned `Pending` chunks.
+    /// Non-evicting, low-priority (`seq = 0`) recovery or background-drain insert.
     EnqueueRecovery(StepRequest),
     Requeue(StepRequest),
+    /// Atomic non-evicting requeue of a low-priority `BackgroundDrain` slice from an active worker
+    /// job (`active_id`), verifying cancellation, newer content, and free capacity under one lock.
+    #[cfg(not(target_arch = "wasm32"))]
+    TryRequeueDrain { req: StepRequest, active_id: u64 },
     Cancel { filter: CancelFilter, record_removal: bool },
     PopNext,
     #[cfg(not(target_arch = "wasm32"))]
@@ -223,6 +236,40 @@ fn step_queue(state: &mut JobQueue, event: QueueEvent) -> QueueEffect {
             upsert_job(&mut state.jobs, req);
             QueueEffect::None
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        QueueEvent::TryRequeueDrain { mut req, active_id } => {
+            let cancelled = state
+                .active
+                .iter()
+                .find(|a| a.id == active_id)
+                .is_none_or(|a| a.cancelled);
+            if cancelled {
+                return QueueEffect::None;
+            }
+            let already_live = state
+                .jobs
+                .iter()
+                .any(|j| j.key == req.key && j.content_id >= req.content_id)
+                || state.active.iter().any(|a| {
+                    a.id != active_id
+                        && !a.cancelled
+                        && a.key == req.key
+                        && a.content_id >= req.content_id
+                });
+            let other_active = state
+                .active
+                .iter()
+                .filter(|a| a.id != active_id && !a.cancelled)
+                .count();
+            if already_live || state.jobs.len().saturating_add(other_active) >= MAX_PENDING_JOBS {
+                return QueueEffect::None;
+            }
+            state.jobs.retain(|j| j.key != req.key);
+            req.seq = 0;
+            req.kind = JobKind::BackgroundDrain;
+            state.jobs.push_front(req);
+            QueueEffect::None
+        }
         QueueEvent::Cancel { filter, record_removal } => {
             let before = state.jobs.len();
             state.jobs.retain(|j| !filter.matches(j.key, j.content_id));
@@ -289,6 +336,9 @@ fn upsert_job(jobs: &mut VecDeque<StepRequest>, req: StepRequest) {
         if same {
             jobs[pos].target_end = jobs[pos].target_end.max(req.target_end);
             jobs[pos].seq = jobs[pos].seq.max(req.seq);
+            if req.kind == JobKind::Viewport {
+                jobs[pos].kind = JobKind::Viewport;
+            }
             if jobs[pos].source.is_none() {
                 jobs[pos].source = req.source;
             }
@@ -342,6 +392,14 @@ pub(super) fn enqueue_recovery_raw(req: StepRequest) -> bool {
 
 pub(super) fn requeue(req: StepRequest) {
     let _ = step_queue(&mut lock_unpoison(queue()), QueueEvent::Requeue(req));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_requeue_drain(req: StepRequest, guard: &ActiveGuard) {
+    let _ = step_queue(
+        &mut lock_unpoison(queue()),
+        QueueEvent::TryRequeueDrain { req, active_id: guard.0 },
+    );
 }
 
 pub(super) fn pop_next_job() -> Option<(StepRequest, ActiveGuard)> {

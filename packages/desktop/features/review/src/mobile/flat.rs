@@ -3,16 +3,20 @@
 //! (zero nested scrollbars, O(viewport) row builds, O(log F) prefix-sum lookup).
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_code_view::diff::view::{DiffRowRenderer, row_base_height, row_count, row_key_into};
+use opencode_code_view::diff::view::{
+    DiffRowRenderer, MAX_WHOLE_ROWS, row_base_height, row_count, row_key_into,
+};
 use opencode_code_view::notes::{LineNotes, LineRange};
-use opencode_code_view::{CodeLook, DiffDocState, DiffViewer, LINE_H};
+use opencode_code_view::{CodeLook, DiffDocState, DiffViewer, EDGE_FADE, LINE_H};
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, GrowthSpec, SelectedText, Tx, col, el, memo};
+use opencode_ui::style::{INSTANT, UI_MED, UI_SMALL};
+use rune::{Color, El, GrowthSpec, SelectedText, Tx, col, el, memo, row, text};
 use rune_kit::diff::Side;
 
 use super::{list_container, summary, summary_height, trigger, trigger_height};
@@ -462,6 +466,56 @@ fn make_row_renderer<H: ReviewHost + 'static>(
     viewer.into_row_renderer(p, look, format!("nr:d:{encoded}:"))
 }
 
+thread_local! {
+    static UNWRAPPED_ROW_LIMITS: RefCell<HashMap<(String, String), usize>> = RefCell::new(HashMap::new());
+    static UNWRAPPED_LIMITS_REST: Cell<bool> = const { Cell::new(false) };
+}
+
+fn ensure_unwrapped_limits_rest_hook() {
+    UNWRAPPED_LIMITS_REST.with(|done| {
+        if !done.get() {
+            done.set(true);
+            rune::register_thread_rest_hook(|| {
+                let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+                    if let Ok(mut map) = cell.try_borrow_mut() {
+                        map.clear();
+                        map.shrink_to_fit();
+                    }
+                });
+            });
+        }
+    });
+}
+
+fn prune_unwrapped_limits(sid: &str, sr: &SessionReview) {
+    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            map.retain(|(s, p), _| s != sid || sr.narrow.is_open(p));
+        }
+    });
+}
+
+fn unwrapped_row_limit(sid: &str, path: &str) -> usize {
+    ensure_unwrapped_limits_rest_hook();
+    UNWRAPPED_ROW_LIMITS.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|map| map.get(&(sid.to_owned(), path.to_owned())).copied())
+            .unwrap_or(MAX_WHOLE_ROWS)
+            .max(MAX_WHOLE_ROWS)
+    })
+}
+
+fn expand_unwrapped_row_limit(sid: &str, path: &str, total: usize) {
+    ensure_unwrapped_limits_rest_hook();
+    let _ = UNWRAPPED_ROW_LIMITS.try_with(|cell| {
+        if let Ok(mut map) = cell.try_borrow_mut() {
+            let entry = map.entry((sid.to_owned(), path.to_owned())).or_insert(MAX_WHOLE_ROWS);
+            *entry = entry.saturating_add(MAX_WHOLE_ROWS).min(total);
+        }
+    });
+}
+
 fn list_unwrapped<H: ReviewHost + 'static>(
     s: &H,
     p: &Pal,
@@ -469,6 +523,9 @@ fn list_unwrapped<H: ReviewHost + 'static>(
     sr: &SessionReview,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
+    prune_unwrapped_limits(id, sr);
+    let scroll_key = format!("narrow-review-scroll-{id}");
+    let look = Rc::new(CodeLook::new(p));
     let touch = opencode_ui::style::touch_controls();
     let n = sr.meta.len();
     let mut order: Vec<usize> = (0..n).collect();
@@ -481,13 +538,18 @@ fn list_unwrapped<H: ReviewHost + 'static>(
             .w_full()
             .child(trigger::<H>(p, id, m, open, i + 1 == n && !open, false, touch));
         let item = if open {
-            item.child(summary::<H>(p, m, touch)).child(unwrapped_diff(s, p, id, &m.path, i + 1 == n, notes.clone()))
+            item.child(summary::<H>(p, m, touch))
+                .child(unwrapped_diff(s, p, &look, id, &m.path, i + 1 == n, touch, notes.clone()))
         } else {
             item
         };
         list.child(item)
     });
-    list_container(p, format!("narrow-review-scroll-{id}"), items)
+    let scroll = list_container(p, scroll_key, items);
+    match notes {
+        Some(n) => scroll.on_pointer_move_local(move |s: &mut H, _, tx: &mut Tx| n.pointer_moved(s, tx)),
+        None => scroll,
+    }
 }
 
 fn unwrapped_diff_container(p: &Pal, last: bool, body: Option<El>) -> El {
@@ -499,45 +561,112 @@ fn unwrapped_diff_container(p: &Pal, last: bool, body: Option<El>) -> El {
         .children(body)
 }
 
-/// An unwrapped file's unified diff, scrolling sideways at the height of its rows one under
-/// another (`Settings › Wrap lines` off).
+/// An unwrapped file's unified diff, scrolling strictly sideways (`El::scroll_x`) inside the
+/// outer vertical `narrow-review-scroll` so touch swipes never trap in a nested vertical scroller,
+/// windowed at `MAX_WHOLE_ROWS` (`256`) with progressive "Show more" / "Open file" controls so
+/// 5,000-row diffs never mount eagerly.
+#[allow(clippy::too_many_arguments)]
 fn unwrapped_diff<H: ReviewHost + 'static>(
     s: &H,
     p: &Pal,
+    look: &Rc<CodeLook>,
     id: &str,
     path: &str,
     last: bool,
+    touch: bool,
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
-    let (get_sid, get_path, mut_sid, mut_path) =
-        (id.to_owned(), path.to_owned(), id.to_owned(), path.to_owned());
     let doc = s.review().sessions.get(id).and_then(|sr| sr.narrow.diff(path));
     let body = doc.map(|d| {
-        let mut viewer = DiffViewer::new(
-            format!("narrow-review-diff-{}", path.replace(['/', '\\', ':'], "_")),
-            move |s: &H| {
-                let review = s.review();
-                review
-                    .sessions
-                    .get(&get_sid)
-                    .and_then(|sr| sr.narrow.diff(&get_path))
-                    .unwrap_or(&review.empty_diffs)
-            },
-            move |s: &mut H| {
-                let review = s.review_mut();
-                match review.sessions.get_mut(&mut_sid).and_then(|sr| sr.narrow.diff_mut(&mut_path)) {
-                    Some(d) => d,
-                    None => &mut review.empty_diffs,
-                }
-            },
-        )
-        .sticky_headers(false)
-        .whole(true);
-        if let Some(notes) = notes {
-            viewer = viewer.notes(notes);
+        let total = row_count(d);
+        let shown = unwrapped_row_limit(id, path).min(total);
+        let encoded = encode_file_key(path);
+        let renderer = make_row_renderer::<H>(p, Rc::clone(look), id, path, &encoded, notes.clone());
+        let rows = col()
+            .key("rows")
+            .w_full()
+            .selection_group(true)
+            .role("list")
+            .label_static(opencode_i18n::t!("rune.diff.label"))
+            .children((0..shown).map(|i| renderer.row(s, i)));
+        let rows = match notes {
+            Some(n) => observe_narrow_selection(rows, format!("narrow-review-scroll-{id}"), n),
+            None => rows,
+        };
+        let content = if d.wrap() {
+            rows
+        } else {
+            // Horizontal-only viewport (`ScrollAxes::X`): vertical touch/trackpad gestures pass
+            // straight through to the outer `narrow-review-scroll` without trapping.
+            el().key(format!("narrow-review-diff-x-{}", path.replace(['/', '\\', ':'], "_")))
+                .w_full()
+                .scroll_x()
+                .scroll_edge_fade(EDGE_FADE)
+                .child(rows)
+        };
+        let remaining = total.saturating_sub(shown);
+        if remaining == 0 {
+            return content;
         }
-        let view = viewer.build(s, p);
-        if d.wrap() { view } else { view.h(d.rows_height()) }
+        let step = remaining.min(MAX_WHOLE_ROWS);
+        let (sid_more, path_more, path_open) = (id.to_owned(), path.to_owned(), path.to_owned());
+        let btn_h = if touch { 44.0 } else { 26.0 };
+        let more_label = opencode_i18n::t!("rune.diff.showBelow", count = step);
+        let open_label = opencode_i18n::t!("ui.sessionReview.openFile");
+        let more_btn = row()
+            .key("show-more")
+            .role("button")
+            .label(more_label.clone())
+            .focusable(true)
+            .focus_default(p)
+            .min_h(btn_h)
+            .px(10.0)
+            .center()
+            .radius(5.0)
+            .fill(p.layer2)
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                expand_unwrapped_row_limit(&sid_more, &path_more, total);
+                if let Some(sr) = s.review_mut().sessions.get_mut(&sid_more) {
+                    sr.stamp = sr.stamp.wrapping_add(1);
+                }
+                s.on_review_changed(&sid_more);
+                tx.instant();
+            })
+            .child(text(more_label).font(UI_MED).color(p.text));
+        let open_btn = row()
+            .key("open-full-diff")
+            .role("button")
+            .label_static(open_label)
+            .focusable(true)
+            .focus_default(p)
+            .min_h(btn_h)
+            .px(10.0)
+            .center()
+            .radius(5.0)
+            .fill(p.layer2)
+            .hover(p.hover)
+            .press(p.pressed)
+            .hover_motion(INSTANT, INSTANT)
+            .on_press(move |s: &mut H, tx: &mut Tx| super::open_file(s, &path_open, tx))
+            .child(text(open_label).font(UI_MED).color(p.text));
+        let footer = row()
+            .key("window-footer")
+            .w_full()
+            .px(12.0)
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .fill(p.bg_base)
+            .border_sides([0.5, 0.0, 0.0, 0.0], p.border)
+            .border_layout()
+            .child(text(opencode_i18n::t!("rune.terminal.paste.more", count = remaining)).font(UI_SMALL).color(p.muted))
+            .child(el().grow(1.0))
+            .child(more_btn)
+            .child(open_btn);
+        col().w_full().child(content).child(footer)
     });
     unwrapped_diff_container(p, last, body)
 }
