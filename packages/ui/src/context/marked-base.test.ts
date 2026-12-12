@@ -73,3 +73,36 @@ test("keeps code blocks, math, and large messages on the worker path", () => {
   expect(parseSmallMarkdown("$$x + y$$")).toBeUndefined()
   expect(parseSmallMarkdown("a".repeat(1025))).toBeUndefined()
 })
+
+test.each([
+  ["**这是重点。**后面接文字", "<strong>这是重点。</strong>后面接文字"],
+  [
+    "前面**重点！**后面，**再说一句。**然后结束",
+    "前面<strong>重点！</strong>后面，<strong>再说一句。</strong>然后结束",
+  ],
+  ["**警告：**不可撤销**，请确认。**", "<strong>警告：<strong>不可撤销</strong>，请确认。</strong>"],
+  ["**提示：**必填**。**然后", "<strong>提示：<strong>必填</strong>。</strong>然后"],
+  ["**注意：**打开**设置**，然后继续。", "<strong>注意：</strong>打开<strong>设置</strong>，然后继续。"],
+  ["**第一。**然后**", "<strong>第一。</strong>然后**"],
+  ["**第一。**然后**第二。**继续", "<strong>第一。</strong>然后<strong>第二。</strong>继续"],
+  ["**这是 *重点*。**后面", "<strong>这是 <em>重点</em>。</strong>后面"],
+  ["**他说“好。”**然后", "<strong>他说“好。”</strong>然后"],
+  ["**提示：**请**「确认」**后继续", "<strong>提示：</strong>请<strong>「确认」</strong>后继续"],
+  ["**详见（附录）**然后继续", "<strong>详见（附录）</strong>然后继续"],
+  ["**跨行\n重点。**然后", "<strong>跨行\n重点。</strong>然后"],
+  ["**注意 `a*b`。**后面接文字", "<strong>注意 <code>a*b</code>。</strong>后面接文字"],
+  ["** 不是加粗。**然后", "** 不是加粗。**然后"],
+  ["**不要跨段\n\n结束。**然后", "**不要跨段</p>\n<p>结束。**然后"],
+  ["**这是重点。** 后面接文字", "<strong>这是重点。</strong> 后面接文字"],
+  ["**这是重点。**next", "**这是重点。**next"],
+  ["*这是重点。*后面接文字", "*这是重点。*后面接文字"],
+  ["`**这是重点。**后面接文字`", "<code>**这是重点。**后面接文字</code>"],
+  ["\\*\\*这是重点。**后面接文字", "**这是重点。**后面接文字"],
+  ["**句中 `代码。**后面`", "**句中 <code>代码。**后面</code>"],
+])("limits the CJK strong delimiter exception: %s", (text, html) => {
+  expect(parseSmallMarkdown(text, "cjk-strong")).toBe(`<p>${html}</p>\n`)
+})
+
+test("uses CommonMark strong delimiters by default", () => {
+  expect(parseSmallMarkdown("**这是重点。**后面接文字")).toBe("<p>**这是重点。**后面接文字</p>\n")
+})

@@ -56,6 +56,30 @@ test("renders small completed Markdown immediately without skipping sanitization
   await expect(harness.locator("pre.highlights")).toBeVisible()
 })
 
+test("keeps Chinese punctuation inside bold when a reply finishes streaming", async ({ page }) => {
+  const text = "**这是重点。**后面接文字"
+  await page.evaluate(
+    async ({ fixture, text }) => {
+      const { mountMarkdown, preloadMarkdown } = await import(fixture)
+      await preloadMarkdown(text, "markdown-test")
+      await mountMarkdown({ text: "**这是重点。", streaming: true, cached: true, dialect: "cjk-strong" })
+    },
+    { fixture, text },
+  )
+
+  const harness = page.getByTestId("markdown-fixture")
+  const markdown = harness.locator('[data-component="markdown"]')
+  await harness.getByLabel("Markdown text").fill(text)
+  await expect(markdown.locator("strong")).toHaveText("这是重点。")
+  await expect(markdown).toHaveText("这是重点。后面接文字")
+
+  await harness.getByLabel("Streaming").uncheck()
+  await expect(markdown).not.toHaveAttribute("data-streaming", "")
+  await expect(markdown).toHaveAttribute("data-markdown-ready", "")
+  await expect(markdown.locator("strong")).toHaveText("这是重点。")
+  await expect(markdown).toHaveText("这是重点。后面接文字")
+})
+
 test("keeps Markdown text selectable inside a container that disables selection", async ({ page }) => {
   await page.evaluate(async (fixture) => {
     document.body.style.userSelect = "none"
@@ -929,6 +953,31 @@ test("keeps inline code geometry when a completed stream turns it into a file li
   await harness.getByLabel("Streaming").uncheck()
   await expect(code).toHaveAttribute("data-inline-code-kind", "path")
   expect(await geometry()).toEqual(before)
+})
+
+test("isolates in-flight and cached Markdown for the same key across dialects", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { getCachedMarkdown, renderCachedMarkdown } = await import(fixture)
+    const raw = "**这是重点。**后面接文字"
+    const block = { raw, src: raw }
+
+    const [standard, reply] = await Promise.all([
+      renderCachedMarkdown(block, "same-key"),
+      renderCachedMarkdown(block, "same-key", undefined, "cjk-strong"),
+    ])
+
+    return {
+      standard: standard.html.trim(),
+      reply: reply.html.trim(),
+      cached: getCachedMarkdown("same-key") === standard && getCachedMarkdown("same-key", "cjk-strong") === reply,
+    }
+  }, fixture)
+
+  expect(result).toEqual({
+    standard: "<p>**这是重点。**后面接文字</p>",
+    reply: "<p><strong>这是重点。</strong>后面接文字</p>",
+    cached: true,
+  })
 })
 
 test("shares in-flight Markdown rendering without overwriting a reclaimed cache entry", async ({ page }) => {

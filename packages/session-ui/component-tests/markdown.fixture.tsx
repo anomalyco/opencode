@@ -2,6 +2,7 @@ import { createSignal, Show } from "solid-js"
 import { render } from "solid-js/web"
 import { DialogProvider } from "@opencode/ui/context/dialog"
 import { I18nProvider, useI18n } from "@opencode/ui/context/i18n"
+import type { MarkdownDialect } from "@opencode/ui/context/marked-base"
 import { Markdown } from "../src/components/markdown"
 import { preloadMarkdown } from "../src/components/markdown-cache"
 import { MarkdownProvider, type MarkdownLocalFileExists } from "../src/context/markdown"
@@ -32,6 +33,7 @@ const existingFiles = new Set(["src/file.ts", "new/file.ts"])
 export async function mountMarkdown(options: {
   text: string
   streaming?: boolean
+  dialect?: MarkdownDialect
   cached?: boolean
   images?: boolean
   synchronousFiles?: boolean
@@ -52,7 +54,7 @@ export async function mountMarkdown(options: {
 
   setMediaExperimentEnabled(!!options.media)
 
-  if (options.cached) await preloadMarkdown(options.text, "markdown-test")
+  if (options.cached) await preloadMarkdown(options.text, "markdown-test", undefined, options.dialect)
   const host = document.createElement("div")
   host.dataset.testid = "markdown-fixture"
   document.body.appendChild(host)
@@ -107,6 +109,7 @@ export async function mountMarkdown(options: {
               <Markdown
                 text={text()}
                 streaming={streaming()}
+                dialect={options.dialect}
                 cacheKey={options.cached ? "markdown-test" : undefined}
                 media={!!options.media}
                 deferUntilReady
