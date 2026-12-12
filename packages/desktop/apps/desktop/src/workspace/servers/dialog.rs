@@ -281,7 +281,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
         Effect::ConnectHttp { attempt, http } => {
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run(move || {
+            crate::plugin_host::tasks::run_foreground(move || {
                 let health = match http.password.as_ref() {
                     Some(pw) => pw.expose_secret(|p| super::check(&http.url, http.username.as_deref(), Some(p), Duration::from_secs(30))),
                     None => super::check(&http.url, http.username.as_deref(), None, Duration::from_secs(30)),
@@ -308,7 +308,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
-            crate::plugin_host::tasks::run(move || {
+            crate::plugin_host::tasks::run_foreground(move || {
                 let (event, redeemed) = pair(attempt, &link, preferred, last);
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {

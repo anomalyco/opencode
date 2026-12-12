@@ -284,14 +284,14 @@ impl ProjectsHost for App {
             }
             ProjectsJob::Remote { server, request } => {
                 let deliver = self.deliverer();
-                crate::plugin_host::tasks::run(move || {
+                crate::plugin_host::tasks::run_foreground(move || {
                     let reply = execute_remote(&server, request);
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });
             }
             ProjectsJob::Local { home, start, request } => {
                 let deliver = self.deliverer();
-                crate::plugin_host::tasks::run(move || {
+                crate::plugin_host::tasks::run_foreground(move || {
                     let reply = execute_local(home, start, request);
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
                 });

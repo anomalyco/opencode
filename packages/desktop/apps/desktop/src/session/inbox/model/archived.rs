@@ -94,7 +94,7 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let archive = s.sidebar_inbox.archives.entry(here).or_default();
     match archive.fetch.step(ArchivedEvent::Poll { now, now_ms }) {
         Some(ArchivedEffect::Spawn(slot)) => {
-            if rune::task::spawn("inbox-archived", move || {
+            if rune::task::spawn_background("inbox-archived", move || {
                 let path = format!("/api/session?parentID=null&archived=true&order=desc&limit={ARCHIVED_LIMIT}");
                 let result = server.get(&path).map(|v| opencode_kit::model::parse_sessions(&v)).map_err(|_| ());
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);

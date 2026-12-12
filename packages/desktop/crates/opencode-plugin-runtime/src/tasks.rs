@@ -408,10 +408,27 @@ pub fn log(line: String) {
 }
 
 /// Runs host work `job` on a worker: in a browser, which has no threads, on `rune::task`'s
-/// fibers, where its requests wait without holding the page.
+/// background lane (`spawn_background`), where plugin and health jobs wait without holding the
+/// page or touching the foreground-reserved JSPI fibers.
 pub fn run(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
-    if rune::task::spawn("plugin-job", job).is_err() {
+    if rune::task::spawn_background("plugin-job", job).is_err() {
+        eprintln!("plugin job dropped: no worker");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Box the closure before acquiring the queue mutex so allocation never happens under lock.
+        native::run(Box::new(job));
+    }
+}
+
+/// Runs interactive, user-initiated host work `job` on a worker: natively on the same elastic
+/// worker pool as [`run`]; in a browser, on `rune::task`'s foreground lane (`spawn`) so actions
+/// like connecting a server or adding a project can claim the foreground-reserved JSPI fibers
+/// ahead of background bursts.
+pub fn run_foreground(job: impl FnOnce() + Send + 'static) {
+    #[cfg(target_arch = "wasm32")]
+    if rune::task::spawn("plugin-job-fg", job).is_err() {
         eprintln!("plugin job dropped: no worker");
     }
     #[cfg(not(target_arch = "wasm32"))]

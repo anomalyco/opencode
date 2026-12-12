@@ -349,7 +349,7 @@ impl App {
                         true,
                     );
                     let (out, rx) = std::sync::mpsc::channel();
-                    let spawned = rune::task::spawn("cold-pack", move || {
+                    let spawned = rune::task::spawn_background("cold-pack", move || {
                         let chunk = prepared.compress();
                         if out.send(chunk).is_ok() {
                             waker();

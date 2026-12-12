@@ -553,7 +553,7 @@ impl Branches {
             *slot = Branch::Loading { failures, since, skeleton };
             let (server, landed, wake) = (server.clone(), Arc::clone(&self.landed), waker.cloned());
             let (srv_spawn, dir_spawn) = (server_key.clone(), dir.clone());
-            let spawned = rune::task::spawn("inbox-branch", move || {
+            let spawned = rune::task::spawn_background("inbox-branch", move || {
                 let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir_spawn));
                 // Non-git folders answer HTTP 200 with `{ branch: {} }` and no provider: settle
                 // immediately as `Ok(None)` instead of retrying 3× (and 3× again on reconnect).
