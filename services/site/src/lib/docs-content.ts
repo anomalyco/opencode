@@ -151,7 +151,9 @@ export const docsIntro = {
       { code: "opencode" },
       " binary for your platform. The Bun and pnpm commands explicitly allow the required script; Vite+ requires no additional flag. The mise command requires mise 2026.10.9 or later; older versions install OpenCode 1.",
     ],
-    ["Windows package managers are not supported."],
+    [
+      "On Windows, the curl command needs bash and does not work in PowerShell or Command Prompt. Run it from Git Bash, or install with WinGet or npm instead. WinGet reviews each release before publishing it, so it can lag behind the latest version.",
+    ],
     ["Download a standalone CLI binary for your platform."],
   ] satisfies RichText[],
   desktop: "Download the latest OpenCode Desktop build for your platform.",
