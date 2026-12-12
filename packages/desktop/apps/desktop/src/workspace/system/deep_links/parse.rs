@@ -131,6 +131,16 @@ pub(super) fn console_return(url: &str, own: &str) -> Option<String> {
     (!id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control)).then_some(id)
 }
 
+/// Whether `url` is a `<own>://go/activated` return link from OpenCode Console checkout.
+pub(super) fn go_activated(url: &str, own: &str) -> bool {
+    let Some((scheme, rest)) = url.trim().split_once("://") else { return false };
+    if !scheme.eq_ignore_ascii_case(own) {
+        return false;
+    }
+    let path = rest.split(['?', '#']).next().unwrap_or(rest).trim_end_matches('/');
+    path.eq_ignore_ascii_case("go/activated")
+}
+
 /// A query value: `%XX` escapes and `+` for a space, as `URLSearchParams` reads it.
 fn unpercent(s: &str) -> String {
     let b = s.as_bytes();

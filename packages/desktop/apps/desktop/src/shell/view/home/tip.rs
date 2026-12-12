@@ -48,7 +48,7 @@ pub fn dismiss(s: &mut App, tx: &mut Tx) {
 /// `anyConnection`: returns `None` until `dir`'s integrations (or the default location's) have
 /// loaded (unless a non-keyless model already confirms a connection), preventing a premature flash
 /// for Console/Go users while integrations are still loading.
-fn any_connection(s: &App, dir: Option<&str>) -> Option<bool> {
+pub(super) fn any_connection(s: &App, dir: Option<&str>) -> Option<bool> {
     let models = &s.composer_ext.pickers.catalog.models;
     let beyond_free = models.iter().any(|m| m.provider() != "opencode" || !m.free());
     if beyond_free {

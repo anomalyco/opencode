@@ -134,7 +134,8 @@ pub fn format_clock(at_ms: i64, now_ms: i64) -> String {
     opencode_i18n::date::format(style, moment(LocalTime::at(at_ms)))
 }
 
-fn window_label(kind: GoWindowKind) -> &'static str {
+/// Localized label for a Go allowance window (`5-hour`, `Weekly`, `Monthly`).
+pub fn window_label(kind: GoWindowKind) -> &'static str {
     match kind {
         GoWindowKind::Rolling => opencode_i18n::t!("usage.go.window.rolling"),
         GoWindowKind::Weekly => opencode_i18n::t!("usage.go.window.weekly"),
@@ -207,6 +208,21 @@ fn bars(p: &Pal, rolling: GoWindow, weekly: GoWindow) -> El {
         el().key("fill").size(weekly_w, 2.0).fill(weekly_fill),
     );
     col().key("go-meter-bars").size(BAR_W, BAR_H).gap(2.0).child(dashes).child(week)
+}
+
+/// Responsive 8 pt progress track shared with the Go onboarding dialog (`Track`, `usage/dialog.tsx:545-555`).
+pub fn progress_track(p: &Pal, percent: f64, limited: bool) -> El {
+    let frac = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let fill = if limited { p.v2.danger.fg } else { p.v2.bg_inverse };
+    row()
+        .key("track")
+        .w_full()
+        .h(8.0)
+        .radius(2.0)
+        .fill(p.layer3)
+        .clip_soft(0.0)
+        .child(el().key("fill").h(8.0).grow(frac).fill(fill))
+        .child(el().key("rest").h(8.0).grow((1.0 - frac).max(0.0)))
 }
 
 /// Progress track shared with Usage dialog (`Track`, `usage/dialog.tsx:545-555`, `go-meter.tsx:70`).

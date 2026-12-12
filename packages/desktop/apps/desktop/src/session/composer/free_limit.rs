@@ -140,6 +140,14 @@ pub(crate) fn on_step_failed(s: &mut App, data: &Value) -> bool {
     changed
 }
 
+/// Untracked check of whether the free-limit slot holds `State::Active` (for `flags::poll`).
+pub(crate) fn is_active_untracked(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&FREE_LIMIT)
+        .is_some_and(|slot| matches!(slot.state, State::Active { .. }))
+}
+
 /// Whether the free-tier limit currently holds (unexpired and no paid provider connected).
 pub(crate) fn active(s: &App) -> bool {
     let State::Active { reset_at } = s.kernel.slots.get(&FREE_LIMIT).state else { return false };
@@ -238,6 +246,10 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
         .press(p.pressed)
         .focus_inset(p)
         .on_press(|s: &mut App, tx: &mut Tx| {
+            if crate::session::meta::flags::go_onboarding(s) {
+                s.open_go_onboarding(tx);
+                return;
+            }
             crate::open_in::open_external(tx, GO_URL);
             s.open_connect(Some("opencode"), false, tx);
         })

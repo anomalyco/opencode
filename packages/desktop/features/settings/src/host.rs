@@ -237,6 +237,12 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         Vec::new()
     }
     fn open_connect(&mut self, _provider: Option<&str>, _from_settings: bool, _tx: &mut Tx) {}
+    /// Whether the server enables the experimental `go_onboarding` flag (`opencode#70458`).
+    fn go_onboarding_enabled(&self) -> bool {
+        false
+    }
+    /// Opens the OpenCode Go onboarding dialog from Settings › Providers (`opencode#70458`).
+    fn open_go_onboarding(&mut self, _tx: &mut Tx) {}
     fn models(&self) -> &[Model] {
         &[]
     }

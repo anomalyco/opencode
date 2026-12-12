@@ -75,6 +75,17 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
         s.open_settings();
     }),
     ("settings-providers", |s| on(s, Page::Providers)),
+    ("settings-providers-go", |s| {
+        use opencode_kit::integration::Integration;
+        on(s, Page::Providers);
+        s.composer_ext.pickers.catalog.mutate_models(|models| {
+            models.retain(|m| m.provider() == "opencode" && m.free());
+        });
+        crate::session::meta::flags::set_fixture(s, None, "go_onboarding", true);
+        crate::session::meta::go_arm::set_fixture_arm(crate::connect::go_onboarding::GoArm::On);
+        let row = |id: &str, name: &str| Integration { id: id.into(), name: name.into(), ..Default::default() };
+        s.seed_catalogs(vec![row("opencode-go", "OpenCode Go"), row("opencode", "OpenCode"), row("openai", "OpenAI")], vec![]);
+    }),
     // Providers with the Console signed in (Zen, Go and a workspace share its account) and
     // Anthropic on two accounts: each row has its own account menu.
     ("settings-providers-accounts", |s| {

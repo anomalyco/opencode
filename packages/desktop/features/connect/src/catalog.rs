@@ -381,6 +381,13 @@ pub enum SyncAfter {
         attempt: u32,
         tries: Option<u32>,
     },
+    GoOnboardingRefresh {
+        session: u64,
+    },
+    GoOnboardingLateRefresh {
+        generation: u64,
+        scope: Option<String>,
+    },
 }
 
 /// The integrations at `dir` (the active server's default when none), once read.

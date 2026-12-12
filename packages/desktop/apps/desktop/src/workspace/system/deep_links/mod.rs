@@ -36,7 +36,7 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
-use parse::{Jump, console_return, jump, project, session_link};
+use parse::{Jump, console_return, go_activated, jump, project, session_link};
 
 use crate::reconnect::ServerId;
 use crate::{App, Source};
@@ -214,19 +214,35 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         crate::notifications::clicked(s, &click);
         return;
     }
-    if let Some(id) = console_return(url, crate::launch::product().scheme()) {
+    let product = crate::launch::product();
+    let scheme = product.scheme();
+    if let Some(id) = console_return(url, scheme) {
         match crate::windows::handle(&id) {
             Some(w) => w.focus(),
             None => rune_notify::bring_to_front(),
         }
+        let link = crate::connect::go_onboarding::GoDeepLink::ConsoleAuthorized { window_id: id.clone() };
+        if id == s.window.id {
+            crate::connect::go_onboarding::on_deep_link(s, link, tx);
+        } else if let Some(app) = crate::windows::app_for(&id) {
+            app.update(move |win, tx| crate::connect::go_onboarding::on_deep_link(win, link, tx));
+        }
         return;
     }
-    if let Some(jump) = jump(url, crate::launch::product().scheme()) {
+    if go_activated(url, scheme) {
+        rune_notify::bring_to_front();
+        crate::connect::go_onboarding::on_deep_link(s, crate::connect::go_onboarding::GoDeepLink::GoActivated, tx);
+        for app in crate::windows::other_main_apps(&s.window.id) {
+            app.update(|win, tx| {
+                crate::connect::go_onboarding::on_deep_link(win, crate::connect::go_onboarding::GoDeepLink::GoActivated, tx);
+            });
+        }
+        return;
+    }
+    if let Some(jump) = jump(url, scheme) {
         run_jump(s, jump, tx);
         return;
     }
-    let product = crate::launch::product();
-    let scheme = product.scheme();
     if let Some(session_id) = session_link(url, scheme) {
         let ready = ready_servers(s);
         let effects = s

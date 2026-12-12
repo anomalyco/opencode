@@ -95,8 +95,9 @@ impl Accounts {
     }
 }
 
-fn note(id: &str) -> Option<&'static str> {
+fn note(id: &str, go_onboarding: bool) -> Option<&'static str> {
     Some(match id {
+        "opencode-go" if go_onboarding => t!("dialog.provider.opencodeGo.taglinePrice"),
         "opencode-go" => t!("dialog.provider.opencodeGo.tagline"),
         "anthropic" => t!("dialog.provider.anthropic.note"),
         "claude-agent" => t!("dialog.provider.claudeAgent.note"),
@@ -150,6 +151,23 @@ fn ask_disconnect_provider(s: &mut dyn SettingsHost, id: &str, name: &str, tx: &
 
 fn open_connect_from_settings(s: &mut dyn SettingsHost, provider: Option<&str>, tx: &mut Tx) {
     s.open_connect(provider, true, tx);
+}
+
+/// With Go onboarding enabled, OpenCode Go's Popular row opens the Go dialog until Go is
+/// connected (`connectPopular`, `packages/app/src/settings/providers/providers.tsx`, `opencode#70458`).
+fn connect_popular(s: &mut dyn SettingsHost, provider: &str, tx: &mut Tx) {
+    if provider == "opencode-go" && s.go_onboarding_enabled() {
+        let go_connected = s
+            .integrations(None)
+            .unwrap_or_default()
+            .iter()
+            .any(|i| i.id == "opencode-go" && i.connections.iter().any(|c| c.credential));
+        if !go_connected {
+            s.open_go_onboarding(tx);
+            return;
+        }
+    }
+    open_connect_from_settings(s, Some(provider), tx);
 }
 
 fn add_account(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
@@ -251,13 +269,17 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     } else {
         catalog(p, "connected-providers", rows)
     };
+    let go_onboarding = s.go_onboarding_enabled();
+    let go_connected = integrations
+        .iter()
+        .any(|i| i.id == "opencode-go" && i.connections.iter().any(|c| c.credential));
     let ids: Vec<&str> = connected.iter().map(|pi| pi.id.as_str()).collect();
     let mut popular: Vec<(usize, String, String)> = integrations
         .iter()
         .filter(|i| POPULAR.contains(&i.id.as_str()))
-        // OpenCode Go connects through OpenCode, so it is listed only for someone who has saved a Go
-        // key (`providers.tsx` `popular`, opencode#65740).
-        .filter(|i| i.id != "opencode-go" || i.connections.iter().any(|c| c.credential))
+        // OpenCode Go connects through OpenCode, so without Go onboarding it is listed only for
+        // someone who has saved a Go key (`providers.tsx` `popular`, opencode#65740, opencode#70458).
+        .filter(|i| i.id != "opencode-go" || go_onboarding || go_connected)
         .filter(|i| {
             if i.id == "opencode" {
                 i.connections.iter().find(|c| c.credential).is_none_or(|c| c.method != "oauth")
@@ -298,7 +320,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     p,
                     "popular-providers-section",
                     Some(t!("settings.providers.section.popular")),
-                    catalog(p, "popular-providers", popular.iter().map(|(_, id, name)| popular_row::<H>(p, id, name)).collect()),
+                    catalog(p, "popular-providers", popular.iter().map(|(_, id, name)| popular_row::<H>(p, id, name, go_onboarding)).collect()),
                 ))
                 .child(more),
         );
@@ -519,12 +541,18 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
         .children(trailing)
 }
 
-fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
+fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str, go_onboarding: bool) -> El {
     let mut main = row().gap(8.0).center_y().child(text(name.to_owned()).font(NAME).color(p.text));
     if id == "opencode" || id == "opencode-go" {
         main = main.child(badge(p, t!("dialog.provider.tag.recommended")));
     }
-    let copy = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(main).children(note(id).map(|n| text(n).font(BODY).color(p.muted).wrap()));
+    let copy = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(6.0)
+        .child(main)
+        .children(note(id, go_onboarding).map(|n| text(n).font(BODY).color(p.muted).wrap()));
     let open = id.to_owned();
     row()
         .key(format!("settings-popular-{id}"))
@@ -544,7 +572,7 @@ fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {
         .child(
             button(t!("common.connect"), ButtonVariant::Neutral)
                 .icon(&ic::PLUS)
-                .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&open), tx))
+                .on_press(move |s: &mut H, tx: &mut Tx| connect_popular(s, &open, tx))
                 .build(&kit(p))
                 .key(format!("settings-connect-{id}")),
         )
