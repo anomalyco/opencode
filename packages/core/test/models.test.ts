@@ -376,7 +376,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("keeps non-chat models with their type, maps MIME modalities, and skips malformed models", () =>
+  it.live("keeps non-chat models, preserves audio formats, and skips malformed models", () =>
     Effect.gen(function* () {
       const cache = makeCache()
       writeCache(cache, {
