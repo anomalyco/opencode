@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "103d2e54e7",
-  "post_1114_commit_count": 1865,
-  "post_1114_in_ledger": 566,
+  "rune_desktop_head": "ce1bdbe54b",
+  "post_1114_commit_count": 1866,
+  "post_1114_in_ledger": 567,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 587,
+  "total_ledger_rows": 588,
   "status_counts": {
     "have it": 410,
-    "not applicable": 170,
+    "not applicable": 171,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16244,6 +16244,28 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3773"
+    },
+    {
+      "id": "UP-567",
+      "window": "post-1120",
+      "pr": 69924,
+      "sha": "b6f471bc44",
+      "title": "fix(app): keep the customized sidebar's scroll position when closing a tab",
+      "merged": "2026-12-12",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/sidebar-customized.tsx"
+      ],
+      "summary": "Wraps sections() in a getter inside SidebarCustomized's children render prop call so updating sections when closing a tab updates TitlebarTabStrip in place instead of remounting it and resetting its scroll position.",
+      "size": "XS",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "SolidJS render-prop reactivity fix only (packages/app/src/shell/titlebar/sidebar-customized.tsx:759-766 wraps sections() in a getter inside props.children({ get sections() { return sections() }, tabFooter, tabLabel }) so changing sections updates TitlebarTabStrip instead of re-executing the JSX child expression and remounting the scrollable DOM strip). Rune desktop has no SolidJS JSX render-prop remounting: apps/desktop/src/shell/view/sidebar/customized.rs:334-352 keeps a single stable outer scroll container keyed customize-scroll wrapping customize-sections inside customize, and Ctx::sections() (customized.rs:432-441) mounts grouped_strip with stable key cz-tabs inside cz-tabs-box (sized to cz-tabs-list's measured height so customize-scroll is the sole active scroller). Closing a tab (apps/desktop/src/shell/tabs/actions.rs:510-521, strip_motion.rs:282-290) reconciles keyed elements in place without remounting customize-scroll, and zero scroll_to or scroll_into_view calls target customize-scroll or cz-tabs-scroll.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
