@@ -106,16 +106,42 @@ fn hash_value(value: &Value, writer: &mut DigestWriter) {
             }
         }
         Value::Object(map) => {
-            // Preserve JSON object equality regardless of insertion order.
+            // Preserve JSON object equality regardless of insertion order without allocating or
+            // sorting a temporary entry Vec: fold each `(key, value)` digest through independent
+            // SplitMix64-mixed XOR and wrapping-add accumulators.
             map.len().hash(writer);
-            let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
-            for (key, value) in entries {
-                key.hash(writer);
-                hash_value(value, writer);
+            let mut xor1 = 0u64;
+            let mut sum1 = 0u64;
+            let mut xor2 = 0u64;
+            let mut sum2 = 0u64;
+            let mut len_sum = 0u64;
+            for (key, value) in map {
+                let mut entry = DigestWriter::new();
+                key.hash(&mut entry);
+                hash_value(value, &mut entry);
+                let (elen, e1, e2) = entry.digest();
+                let m1 = splitmix64(e1 ^ splitmix64((elen as u64).wrapping_add(0x9e37_79b9_7f4a_7c15)));
+                let m2 = splitmix64(e2 ^ splitmix64(e1.wrapping_add(0x517c_c1b7_2722_0a95)));
+                xor1 ^= m1;
+                sum1 = sum1.wrapping_add(m1);
+                xor2 ^= m2;
+                sum2 = sum2.wrapping_add(m2);
+                len_sum = len_sum.wrapping_add(elen as u64);
             }
+            len_sum.hash(writer);
+            xor1.hash(writer);
+            sum1.hash(writer);
+            xor2.hash(writer);
+            sum2.hash(writer);
         }
     }
+}
+
+#[inline]
+fn splitmix64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
 }
 
 impl ValueDigest for RowDigest {

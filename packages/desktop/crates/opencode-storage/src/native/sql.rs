@@ -164,27 +164,57 @@ pub fn put_window(conn: &Connection, id: &str, frame: Option<&WindowFrame>, now_
     .map(drop)
 }
 
-const OUTBOX_COLUMNS: &str = "server, id, seq, session, state, operation_json, draft_json, prompt_json, attachment_blobs_json, paths_json, inbox, why, after_check, restored, durable, legacy_json";
+macro_rules! outbox_columns {
+    () => {
+        "server, id, seq, session, state, operation_json, draft_json, prompt_json, attachment_blobs_json, paths_json, inbox, why, after_check, restored, durable, legacy_json"
+    };
+}
+
+const PUT_OUTBOX_UPSERT_SQL: &str = concat!(
+    "INSERT INTO outbox (",
+    outbox_columns!(),
+    ", updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT (server, id) \
+     DO UPDATE SET seq = excluded.seq, session = excluded.session, state = excluded.state, operation_json = excluded.operation_json, \
+     draft_json = excluded.draft_json, prompt_json = excluded.prompt_json, attachment_blobs_json = excluded.attachment_blobs_json, \
+     paths_json = excluded.paths_json, inbox = excluded.inbox, why = excluded.why, after_check = excluded.after_check, \
+     restored = excluded.restored, durable = excluded.durable, legacy_json = excluded.legacy_json, updated_at = excluded.updated_at \
+     WHERE outbox.seq IS NOT excluded.seq OR outbox.session IS NOT excluded.session OR outbox.state IS NOT excluded.state \
+        OR outbox.operation_json IS NOT excluded.operation_json OR outbox.draft_json IS NOT excluded.draft_json \
+        OR outbox.prompt_json IS NOT excluded.prompt_json OR outbox.attachment_blobs_json IS NOT excluded.attachment_blobs_json \
+        OR outbox.paths_json IS NOT excluded.paths_json OR outbox.inbox IS NOT excluded.inbox OR outbox.why IS NOT excluded.why \
+        OR outbox.after_check IS NOT excluded.after_check OR outbox.restored IS NOT excluded.restored \
+        OR outbox.durable IS NOT excluded.durable OR outbox.legacy_json IS NOT excluded.legacy_json"
+);
+
+const PUT_OUTBOX_IGNORE_SQL: &str = concat!(
+    "INSERT INTO outbox (",
+    outbox_columns!(),
+    ", updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT (server, id) DO NOTHING"
+);
+
+const READ_OUTBOX_ROW_SQL: &str = concat!(
+    "SELECT ",
+    outbox_columns!(),
+    " FROM outbox WHERE server = ?1 AND id = ?2"
+);
+
+const READ_OUTBOX_SERVER_SQL: &str = concat!(
+    "SELECT ",
+    outbox_columns!(),
+    " FROM outbox WHERE server = ?1 ORDER BY seq"
+);
+
+const READ_OUTBOX_ALL_SQL: &str = concat!(
+    "SELECT ",
+    outbox_columns!(),
+    " FROM outbox ORDER BY server, seq"
+);
 
 /// `upsert`: replace an existing row (a state change); otherwise keep it (the importer).
 pub fn put_outbox(conn: &Connection, row: &OutboxRow, now_ms: i64, upsert: bool) -> rusqlite::Result<bool> {
-    let conflict = if upsert {
-        "DO UPDATE SET seq = excluded.seq, session = excluded.session, state = excluded.state, operation_json = excluded.operation_json, \
-         draft_json = excluded.draft_json, prompt_json = excluded.prompt_json, attachment_blobs_json = excluded.attachment_blobs_json, \
-         paths_json = excluded.paths_json, inbox = excluded.inbox, why = excluded.why, after_check = excluded.after_check, \
-         restored = excluded.restored, durable = excluded.durable, legacy_json = excluded.legacy_json, updated_at = excluded.updated_at \
-         WHERE outbox.seq IS NOT excluded.seq OR outbox.session IS NOT excluded.session OR outbox.state IS NOT excluded.state \
-            OR outbox.operation_json IS NOT excluded.operation_json OR outbox.draft_json IS NOT excluded.draft_json \
-            OR outbox.prompt_json IS NOT excluded.prompt_json OR outbox.attachment_blobs_json IS NOT excluded.attachment_blobs_json \
-            OR outbox.paths_json IS NOT excluded.paths_json OR outbox.inbox IS NOT excluded.inbox OR outbox.why IS NOT excluded.why \
-            OR outbox.after_check IS NOT excluded.after_check OR outbox.restored IS NOT excluded.restored \
-            OR outbox.durable IS NOT excluded.durable OR outbox.legacy_json IS NOT excluded.legacy_json"
-    } else {
-        "DO NOTHING"
-    };
-    let sql = format!("INSERT INTO outbox ({OUTBOX_COLUMNS}, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17) ON CONFLICT (server, id) {conflict}");
+    let sql = if upsert { PUT_OUTBOX_UPSERT_SQL } else { PUT_OUTBOX_IGNORE_SQL };
     let attachments = serde_json::to_string(&row.attachments).unwrap_or_else(|_| "[]".into());
-    let n = conn.prepare_cached(&sql)?.execute(params![
+    let n = conn.prepare_cached(sql)?.execute(params![
         row.server,
         row.id,
         row.seq,
@@ -233,16 +263,16 @@ fn outbox_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
 }
 
 pub fn read_outbox_row(conn: &Connection, server: &str, id: &str) -> rusqlite::Result<Option<OutboxRow>> {
-    conn.prepare_cached(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox WHERE server = ?1 AND id = ?2"))?.query_row([server, id], outbox_from).optional()
+    conn.prepare_cached(READ_OUTBOX_ROW_SQL)?.query_row([server, id], outbox_from).optional()
 }
 
 /// One server's rows, oldest first.
 pub fn read_outbox_server(conn: &Connection, server: &str) -> rusqlite::Result<Vec<OutboxRow>> {
-    conn.prepare_cached(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox WHERE server = ?1 ORDER BY seq"))?.query_map([server], outbox_from)?.collect()
+    conn.prepare_cached(READ_OUTBOX_SERVER_SQL)?.query_map([server], outbox_from)?.collect()
 }
 
 pub fn read_outbox(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Vec<OutboxRow>>> {
-    let mut stmt = conn.prepare_cached(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox ORDER BY server, seq"))?;
+    let mut stmt = conn.prepare_cached(READ_OUTBOX_ALL_SQL)?;
     let rows = stmt.query_map([], outbox_from)?;
     let mut out: BTreeMap<String, Vec<OutboxRow>> = BTreeMap::new();
     for row in rows {
@@ -252,16 +282,29 @@ pub fn read_outbox(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Vec<O
     Ok(out)
 }
 
-/// Every blob id something stored references: document image parts and text chunk lists
-/// (Desktop's `drafts.ts:169-179`), outbox attachments and the `blob:` files of outbox prompts.
-const REFERENCED: &str = "
-    SELECT json_extract(node.value, '$.id') FROM document, json_tree(document.value) AS node
-    WHERE json_valid(document.value) AND node.key = 'blob' AND node.type = 'object' AND json_type(node.value, '$.id') = 'text'
-    UNION SELECT chunk.value FROM document, json_tree(document.value) AS node, json_each(node.value, '$.ids') AS chunk
-    WHERE json_valid(document.value) AND node.key = 'blob' AND node.type = 'object' AND json_type(node.value, '$.ids') = 'array'
-    UNION SELECT json_extract(item.value, '$.blob') FROM outbox, json_each(outbox.attachment_blobs_json) AS item
-    UNION SELECT substr(json_extract(f.value, '$.uri'), 6) FROM outbox, json_each(outbox.prompt_json, '$.files') AS f
-    WHERE json_valid(outbox.prompt_json) AND json_extract(f.value, '$.uri') LIKE 'blob:%'";
+/// Materializes every referenced blob id once into the in-memory `temp._gc_refs` B-tree:
+/// document image parts and text chunk lists (Desktop's `drafts.ts:169-179`), outbox attachments,
+/// and `blob:` files of outbox prompts, walking `json_tree(document.value)` once instead of four
+/// times per sweep.
+const POPULATE_GC_REFS_SQL: &str = "
+    WITH blob_nodes(val) AS MATERIALIZED (
+        SELECT node.value FROM document, json_tree(document.value) AS node
+        WHERE json_valid(document.value) AND node.key = 'blob' AND node.type = 'object'
+    )
+    INSERT OR IGNORE INTO temp._gc_refs (id)
+    SELECT id FROM (
+        SELECT json_extract(val, '$.id') AS id FROM blob_nodes
+        WHERE json_type(val, '$.id') = 'text'
+        UNION ALL SELECT chunk.value FROM blob_nodes, json_each(val, '$.ids') AS chunk
+        WHERE json_type(val, '$.ids') = 'array'
+        UNION ALL SELECT json_extract(item.value, '$.blob') FROM outbox, json_each(outbox.attachment_blobs_json) AS item
+        UNION ALL SELECT substr(json_extract(f.value, '$.uri'), 6) FROM outbox, json_each(outbox.prompt_json, '$.files') AS f
+        WHERE json_valid(outbox.prompt_json) AND json_extract(f.value, '$.uri') LIKE 'blob:%'
+    ) WHERE id IS NOT NULL";
+
+const DELETE_ORPHAN_BLOBS_SQL: &str = "DELETE FROM blob WHERE rowid IN (SELECT rowid FROM blob WHERE touched_at < ?1 AND id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT ?2)";
+
+const OLDEST_ORPHAN_BLOB_SQL: &str = "SELECT touched_at FROM blob WHERE id NOT IN (SELECT id FROM temp._gc_refs) ORDER BY touched_at LIMIT 1";
 
 /// How many blobs one sweep drops at most: a sweep is one writer turn, and a profile with
 /// thousands of orphans shouldn't hold the writer (or a quit behind it) for seconds.
@@ -271,18 +314,17 @@ const COLLECT_BATCH: i64 = 64;
 /// [`COLLECT_BATCH`]; returns `(oldest_orphan_ms, deleted_count)` (`collectBlobs`, `drafts.ts:183-195`).
 pub fn collect_blobs(conn: &Connection, before_ms: i64) -> rusqlite::Result<(Option<i64>, usize)> {
     let tx = conn.unchecked_transaction()?;
-    if !tx.query_row("SELECT EXISTS (SELECT 1 FROM blob)", [], |r| r.get::<_, bool>(0))? {
+    if !tx.prepare_cached("SELECT EXISTS (SELECT 1 FROM blob)")?.query_row([], |r| r.get::<_, bool>(0))? {
         return Ok((None, 0));
     }
-    // A NULL among the ids would make every `NOT IN` unknown, and nothing would go. In
-    // `touched_at` order (the `blob_by_touch` index), so a batch reads only what it drops.
-    let deleted = tx.execute(
-        &format!("WITH refs(id) AS ({REFERENCED}) DELETE FROM blob WHERE rowid IN (SELECT rowid FROM blob WHERE touched_at < ?1 AND id NOT IN (SELECT id FROM refs WHERE id IS NOT NULL) ORDER BY touched_at LIMIT {COLLECT_BATCH})"),
-        [before_ms],
-    )?;
-    let oldest = tx
-        .query_row(&format!("WITH refs(id) AS ({REFERENCED}) SELECT touched_at FROM blob WHERE id NOT IN (SELECT id FROM refs WHERE id IS NOT NULL) ORDER BY touched_at LIMIT 1"), [], |r| r.get::<_, i64>(0))
-        .optional()?;
+    // Materialize referenced ids once in `temp._gc_refs` (`PRAGMA temp_store = MEMORY`,
+    // `NOT NULL` primary key) so `DELETE` and `SELECT oldest` share one `json_tree` scan and a
+    // `NULL` id can never turn `NOT IN` into unknown. Walked in `touched_at` order (`blob_by_touch`).
+    tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS _gc_refs (id TEXT PRIMARY KEY) WITHOUT ROWID; DELETE FROM temp._gc_refs;")?;
+    tx.prepare_cached(POPULATE_GC_REFS_SQL)?.execute([])?;
+    let deleted = tx.prepare_cached(DELETE_ORPHAN_BLOBS_SQL)?.execute(params![before_ms, COLLECT_BATCH])?;
+    let oldest = tx.prepare_cached(OLDEST_ORPHAN_BLOB_SQL)?.query_row([], |r| r.get::<_, i64>(0)).optional()?;
+    tx.prepare_cached("DELETE FROM temp._gc_refs")?.execute([])?;
     tx.commit()?;
     Ok((oldest, deleted))
 }

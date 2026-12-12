@@ -15,25 +15,37 @@ use super::{set_json_owned, text, with};
 use super::text_fresh;
 
 /// Changes part of a JSON value shared by several owners (`layout`, `server`, `settings.v3`): `f`
-/// edits the stored value (an object when absent), and it's written only when it changed.
+/// edits the stored value (an object when absent). On native, mutates the loaded object in place
+/// without deep-cloning the tree and hands it directly to [`set_json_owned`] (off-UI `json_writer`
+/// serializes and `Storage::state` skips unchanged text, with zero false-negative suppression).
 /// On `wasm32`, reads `before` via [`text_fresh`] so concurrent browser tabs merge rather than
 /// clobber each other's `opencode.global.dat` keys.
 pub fn update(name: &str, key: &str, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
     #[cfg(target_arch = "wasm32")]
-    let before = text_fresh(name, key)
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()));
-    #[cfg(not(target_arch = "wasm32"))]
-    let before = super::json(name, key)
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()));
-    let mut after = before.clone();
-    if let Some(map) = after.as_object_mut() {
-        f(map);
+    {
+        let before = text_fresh(name, key)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        let mut after = before.clone();
+        if let Some(map) = after.as_object_mut() {
+            f(map);
+        }
+        if after != before {
+            set_json_owned(name, key, after);
+        }
     }
-    if after != before {
-        set_json_owned(name, key, after);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let existing = super::json(name, key).filter(Value::is_object);
+        let was_absent = existing.is_none();
+        let mut value = existing.unwrap_or_else(|| Value::Object(Default::default()));
+        if let Some(map) = value.as_object_mut() {
+            f(map);
+        }
+        if !(was_absent && value.as_object().is_some_and(serde_json::Map::is_empty)) {
+            set_json_owned(name, key, value);
+        }
     }
 }
 
