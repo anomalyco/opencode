@@ -146,7 +146,7 @@ struct ThoughtToggle {
     label: String,
 }
 
-fn wrap_tail(lane: El, thought_body: Option<El>, turn_media: Option<El>, extra: Vec<El>) -> El {
+fn wrap_tail(lane_anchor: Option<El>, lane: El, thought_body: Option<El>, turn_media: Option<El>, extra: Vec<El>) -> El {
     // Keep `lane` under a stable `col` parent and key so opening or closing the live thinking
     // body never remounts `Drum` or resets the status shimmer phase. The `-3.0` overlap lives
     // inside `reasoning_body`'s `body_slot` so a closing `h(0.0)` slot takes exact `0.0` height
@@ -154,6 +154,7 @@ fn wrap_tail(lane: El, thought_body: Option<El>, turn_media: Option<El>, extra: 
     col()
         .w_full()
         .children(turn_media)
+        .children(lane_anchor)
         .child(lane.key("lane"))
         .children(thought_body.map(|body| col().key("thought-body").w_full().child(body)))
         .children((!extra.is_empty()).then(|| col().key("plugin-message-footer").w_full().mt(4.0).gap(4.0).children(extra)))
@@ -437,9 +438,14 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
         .child(status_el);
+    let mut lane_anchor = None;
     if thought_body.is_some() {
+        let sticky = crate::style::sticky_top();
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
-        lane = lane.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
+        lane = lane.fill(p.bg_base).sticky_top(sticky).stuck_shadow(soft);
+        let (anc, tracked) = s.ends().recall.marks(session).sticky_header(&format!("{row_key}/lane"), sticky, lane);
+        lane_anchor = Some(anc);
+        lane = tracked;
     }
     let poll_clock = s.working_state().poll_clock();
     let quiet = s.reduced_motion() || s.software_decorative_reduced();
@@ -476,7 +482,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
             .child(tail)
             .pin(Some(0.0), Some(copy_y), Some(0.0), None);
         let lane = lane.child(combined);
-        return (wrap_tail(lane, None, None, plugin_footer), TailFold::Actions);
+        return (wrap_tail(lane_anchor, lane, None, None, plugin_footer), TailFold::Actions);
     }
     let lane = match fades {
         Some(_) => lane.child(faded_interrupted(interrupted_tail(p, Vec::new(), false).pin(Some(0.0), Some(copy_y), Some(0.0), None), false).inert().a11y_hidden()),
@@ -496,7 +502,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
     let wrapper = if shown { wrapper } else { wrapper.inert().a11y_hidden() };
     let turn_media = if shown { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
     let lane = lane.child(footer_row(wrapper));
-    (wrap_tail(lane, thought_body, turn_media, plugin_footer), tail_fold)
+    (wrap_tail(lane_anchor, lane, thought_body, turn_media, plugin_footer), tail_fold)
 }
 
 /// How tall the footer a run's lane holds stands: none with no reply or interruption, else Copy

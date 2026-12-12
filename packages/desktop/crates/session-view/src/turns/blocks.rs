@@ -83,14 +83,6 @@ pub(super) fn has_open_thought<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
     false
 }
 
-/// Visual bottom overhang of a thought row (`TRIGGER_INSET` while shut, prose bottom half-leading
-/// while open).
-pub(super) fn thought_foot<S: TimelineHost>(s: &S, steps: &[Step]) -> f32 {
-    let Some((key, has_details)) = thought_key_and_details(steps) else { return TRIGGER_INSET };
-    let open = has_details && crate::disclosure::is_open(s, &key, s.timeline_detail().expanded(Category::Thinking));
-    if open { crate::timeline::rhythm::prose_insets().1 } else { TRIGGER_INSET }
-}
-
 /// Visual bottom overhang of a standalone `Block::Calls` row (`rhythm` expects `TRIGGER_INSET`).
 fn calls_foot<S: TimelineHost>(
     s: &S,
@@ -216,8 +208,8 @@ pub fn thought_row<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], live: bool, 
 /// [`crate::style::reasoning_body`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn thought_row_with_stream<S: TimelineHost>(s: &S, p: &Pal, steps: &[Step], stream_meta: &[ThoughtStreamMeta], live: bool, thinking: bool, fade: f32, pt: f32) -> El {
-    let foot = thought_foot(s, steps);
-    thoughts_in_row(s, p, steps, stream_meta, live, live && thinking, fade, crate::style::sticky_top(), None).pt(pt).pb((TRIGGER_INSET - foot).max(0.0))
+    let inner = thoughts_in_row(s, p, steps, stream_meta, live, live && thinking, fade, crate::style::sticky_top(), None);
+    col().w_full().pt(pt).child(inner)
 }
 
 /// Standalone calls block with its bottom overhang trim applied (`Block::Calls`).

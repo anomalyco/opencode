@@ -406,6 +406,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
     if eager && let Some(t) = t {
+        let _marks = crate::recall::enter(std::rc::Rc::clone(&marks));
         let (vis_marks, vis_keys) = (std::rc::Rc::clone(&marks), std::rc::Rc::clone(&specs));
         stack = stack
             .on_visible_rows(move |_: &mut S, shown| {
@@ -472,6 +473,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                 move |s: &S, i| {
                     // Rows build after this returns, maybe beside another timeline's.
                     crate::style::set_sticky_top(env_row.sticky);
+                    let _marks = crate::recall::enter(std::rc::Rc::clone(&env_row.marks));
                     let _render_tier = env_row.row_ctx.table_knobs.apply();
                     let Some(r) = env_row.specs.get(i) else { return col() };
                     if matches!(r.content, RowContent::Gap { .. }) {

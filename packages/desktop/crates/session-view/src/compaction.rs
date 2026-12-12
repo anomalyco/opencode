@@ -320,6 +320,7 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
     };
     let mut bar = col().key("bar").w_full().child(divider);
     let mut out = col().w_full();
+    let mut bar_anchor = None;
     if open || shutting {
         // While open it sticks to the timeline's top until the summary scrolls past, so it shuts
         // from anywhere in it; the summary softens into its fill as a tool group's steps do.
@@ -328,12 +329,13 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
         // press against `Compacted` while unstuck and closing flow heights stay unchanged.
         const STICKY_UNDER: f32 = 12.0;
         let pad_under = STICKY_UNDER.min(summary_gap);
+        let sticky = crate::style::sticky_top();
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         bar = bar
             .pb(pad_under)
             .mb(-pad_under)
             .fill(p.bg_base)
-            .sticky_top(crate::style::sticky_top())
+            .sticky_top(sticky)
             .stuck_shadow(soft);
         // Stuck below the session header, the bar reaches up `rhythm::S` (16 pt, or the tighter
         // stacked-divider gap) into the `L` (32 pt) room held by the row above so scrolling
@@ -347,8 +349,9 @@ fn quiet_view<S: TimelineHost>(s: &S, p: &Pal, c: &Compaction, run: Run) -> El {
             bar = bar.pt(room);
             out = out.mt(-room);
         }
+        (bar_anchor, bar) = crate::recall::track_sticky_header(&format!("{}/bar", Piece::Quiet.key(&c.id)), sticky, bar);
     }
-    let mut out = out.child(bar);
+    let mut out = out.children(bar_anchor).child(bar);
     if open || shutting {
         let summary = col()
             .key("summary")

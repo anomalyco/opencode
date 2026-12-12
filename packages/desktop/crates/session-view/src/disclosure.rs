@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::machine::Effects;
-use rune::{El, Spring, Transition, Tx, el};
+use rune::{El, Spring, Transition, Tx, col};
 use rune_knobs::{Group, Knob, Knobs};
 
 use crate::TimelineHost;
@@ -461,6 +461,13 @@ fn sticky_header(row: &str, header: &str) -> bool {
     header != row && header.contains('/')
 }
 
+/// Whether `header` is a sticky header inside `row` that was genuinely stuck at its
+/// `sticky_top` inset on the last drawn frame, so pinned-end closes should hold it.
+fn sticky_header_stuck<S: TimelineHost>(s: &S, row: &str, header: &str) -> bool {
+    sticky_header(row, header)
+        && s.active_session_id().is_some_and(|id| s.ends().recall.marks(id).is_header_stuck(header))
+}
+
 /// Whether closing an open fold `row` at the timeline's pinned end would sweep rows above it by
 /// more than `End sweep cap` in one spring. `hint` is the fallback body height when `row` has not
 /// been measured yet. Bounded by how far the timeline is scrolled past its top (`scrolled_above`).
@@ -554,7 +561,7 @@ fn apply_press_in_row<S: TimelineHost>(
     hold: &str,
     hint: f32,
 ) {
-    let held = sticky_header(row, hold);
+    let held = sticky_header_stuck(s, row, hold);
     if springing(s) && (opening || held || !sweeps_end(s, row, hint)) {
         fold_to(s, key, opening, default_open);
         anchor_fold(s, tx, opening, row, hold, held);
@@ -607,7 +614,7 @@ pub fn row_key(key: &str) -> Option<String> {
 /// A disclosure's body in a wrapper that is always there: open, it lays the body out as it is,
 /// and `closing` it takes no height while the body stays painted under the row's clip.
 pub fn body_slot(body: El, closing: bool) -> El {
-    let wrap = el().key("body-wrap").w_full();
+    let wrap = col().key("body-wrap").w_full();
     let wrap = if closing { wrap.h(0.0) } else { wrap };
     wrap.child(body)
 }
@@ -702,7 +709,7 @@ pub fn flip_fold<S: TimelineHost>(s: &mut S, key: &str) -> bool {
 pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str, header: &str, hint: f32) -> bool {
     let open = s.expanded().contains(key);
     let staged_tail = open && s.expanded().opening_tail_skip(key).is_some_and(|skip| skip > 0);
-    let held = !staged_tail && sticky_header(row, header);
+    let held = !staged_tail && sticky_header_stuck(s, row, header);
     if springing(s) && !(open && !held && !staged_tail && sweeps_end(s, row, hint)) {
         let opening = flip_fold(s, key);
         anchor_fold(s, tx, opening, row, header, held);

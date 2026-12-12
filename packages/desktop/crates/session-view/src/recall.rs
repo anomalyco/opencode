@@ -26,6 +26,51 @@ pub struct Recall {
 const ROWS_KEPT: usize = 256;
 /// The row handles a timeline holds before it lets the oldest go.
 const ROWS_MAX: usize = 2 * ROWS_KEPT;
+/// Bounded sticky-header mark cache per session (only open sticky disclosures insert).
+const STICKY_KEPT: usize = 128;
+const STICKY_MAX: usize = 2 * STICKY_KEPT;
+
+thread_local! {
+    static CURRENT_MARKS: RefCell<Option<Rc<Marks>>> = const { RefCell::new(None) };
+}
+
+/// Restores the previously building timeline's [`Marks`] on drop.
+pub(crate) struct CurrentGuard(Option<Rc<Marks>>);
+
+impl Drop for CurrentGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        CURRENT_MARKS.with(|slot| *slot.borrow_mut() = prev);
+    }
+}
+
+/// Scopes `marks` as the currently building timeline's [`Marks`] so nested disclosures bind to
+/// the displayed session rather than `active_session_id()`.
+pub(crate) fn enter(marks: Rc<Marks>) -> CurrentGuard {
+    let prev = CURRENT_MARKS.with(|slot| slot.borrow_mut().replace(marks));
+    CurrentGuard(prev)
+}
+
+/// Tracks a sticky disclosure header on the currently building timeline's [`Marks`], if any.
+pub(crate) fn track_sticky_header(header_key: &str, inset: f32, header: El) -> (Option<El>, El) {
+    let marks = CURRENT_MARKS.with(|slot| slot.borrow().clone());
+    match marks {
+        Some(m) => {
+            let (anchor, tracked) = m.sticky_header(header_key, inset, header);
+            (Some(anchor), tracked)
+        }
+        None => (None, header),
+    }
+}
+
+/// Drawn rects of a sticky disclosure header and its non-sticky in-flow anchor (at the header's
+/// natural top), plus its `sticky_top` inset.
+struct StickyMark {
+    anchor: Live<[f32; 4]>,
+    header: Live<[f32; 4]>,
+    inset: Cell<f32>,
+    touched: u64,
+}
 
 /// Each row's drawn rect, and when it was last built or shown (`touched`).
 type RowMarks = FxHashMap<String, RowMark>;
@@ -67,6 +112,8 @@ pub struct Marks {
     /// Each row's drawn rect, and when it was last built or shown (`touched`), so the rows a
     /// virtual list still mounts above and below the viewport keep theirs.
     rows: RefCell<RowMarks>,
+    /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
+    sticky: RefCell<FxHashMap<String, StickyMark>>,
     touched: Cell<u64>,
     /// Monotonic counter bumped whenever any shaped row mark is rotated/cleared, changes target
     /// width/height, or is evicted from the LRU. Paired with `id` so `forget`/`retain` followed
@@ -172,6 +219,7 @@ impl Recall {
             tail_sight: RefCell::default(),
             tail_generation: Cell::new(0),
             rows: RefCell::default(),
+            sticky: RefCell::default(),
             touched: Cell::new(0),
             resting_gen: Rc::new(Cell::new(0)),
             visible: RefCell::default(),
@@ -427,6 +475,58 @@ impl Marks {
         let rows = self.rows.borrow();
         let [_, _, _, h] = rows.get(key)?.drawn.get();
         (h > 0.0).then_some(h)
+    }
+
+    /// Tracks a sticky disclosure header (`header_key`, e.g. `r-*/head`, `c-*/trigger`,
+    /// `tail-*/lane`, `cm-*/bar`) together with a zero-height in-flow anchor at its natural top
+    /// and its exact `sticky_top(inset)` value.
+    pub fn sticky_header(&self, header_key: &str, inset: f32, header: El) -> (El, El) {
+        let at = self.touch();
+        let mut map = self.sticky.borrow_mut();
+        let (anchor_live, header_live) = {
+            let mark = map.entry(header_key.to_owned()).or_insert_with(|| StickyMark {
+                anchor: Live::new([0.0; 4]),
+                header: Live::new([0.0; 4]),
+                inset: Cell::new(inset),
+                touched: at,
+            });
+            mark.inset.set(inset);
+            mark.touched = at;
+            (mark.anchor.clone(), mark.header.clone())
+        };
+        if map.len() > STICKY_MAX {
+            let mut whens: Vec<u64> = map.values().map(|m| m.touched).collect();
+            let cut = whens.len() - STICKY_KEPT;
+            let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
+            let oldest_kept = *oldest_kept;
+            map.retain(|_, m| m.touched >= oldest_kept);
+        }
+        drop(map);
+        (
+            rune::el().key("sticky-anchor").w_full().h(0.0).drawn_rect_into(&anchor_live),
+            header.drawn_rect_into(&header_live),
+        )
+    }
+
+    /// Whether sticky header `header_key` was genuinely clamped at its `sticky_top` inset on the
+    /// last drawn frame: its natural top scrolled past `view_y + inset` and Rune shifted the
+    /// presented header below that anchor (`hy - ay > 0.5`, matching `fold_hidden_above`).
+    pub fn is_header_stuck(&self, header_key: &str) -> bool {
+        let [_, vy, _, vh] = self.view.get();
+        if vh <= 0.0 {
+            return false;
+        }
+        let sticky = self.sticky.borrow();
+        let Some(mark) = sticky.get(header_key) else {
+            return false;
+        };
+        let [_, ay, aw, _] = mark.anchor.get();
+        let [_, hy, _, hh] = mark.header.get();
+        if aw <= 0.0 || hh <= 0.0 {
+            return false;
+        }
+        let clamp_top = vy + mark.inset.get();
+        ay < clamp_top - 0.5 && hy - ay > 0.5
     }
 
     pub fn row(&self, key: &str, el: El) -> El {

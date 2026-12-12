@@ -93,7 +93,7 @@ pub(crate) fn has_sticky_disclosure<S: TimelineHost>(s: &S, id: &str) -> bool {
                     || crate::disclosure::is_shutting(s, &r.key)
                     || matches!(
                         s.expanded().get_prefixed(&r.key, "-quiet"),
-                        Some(d) if d.is_open() || matches!(d, Disclosure::Shutting { .. })
+                        Some(d) if d.open() || matches!(d, Disclosure::Shutting { .. })
                     )
             }
             _ => false,

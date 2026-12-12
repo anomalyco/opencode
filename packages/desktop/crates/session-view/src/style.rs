@@ -42,6 +42,8 @@ fn thought_font() -> TextStyle {
 
 /// Between the thoughts of one row (`timeline-next.css:40-45`: `gap: 12px`).
 const THOUGHT_RUN_GAP: f32 = 12.0;
+/// Empty vertical overhang on each side of a 16 pt line inside a 28 pt disclosure trigger.
+pub(crate) const TRIGGER_INSET: f32 = 6.0;
 
 /// One thought of a row of thoughts ([`reasoning`]): its words, and whether the model is still
 /// writing it.
@@ -193,7 +195,7 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
         let edge_x = if has_details { 6.0 } else { opencode_ui::roll::EDGE_X };
         trigger = trigger.child(
             opencode_ui::drum::Drum::new(format!("heading/{key}"), secondary, UI, p.muted)
-                .label(sec_label).lead(6.0).edge_x(edge_x).shrink(true).reduced(quiet)
+                .label(sec_label).lead(6.0).pad_y(TRIGGER_INSET).edge_x(edge_x).shrink(true).reduced(quiet)
                 .face(&render_face).measure(&measure_face).build().key("heading"),
         );
     }
@@ -226,11 +228,13 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     if has_details {
         head = head.fill(p.bg_base);
     }
+    let mut head_anchor = None;
     if open || closing {
         let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
         head = head.sticky_top(sticky).stuck_shadow(soft);
+        (head_anchor, head) = crate::recall::track_sticky_header(&hold, sticky, head);
     }
-    let mut c = col().w_full().child(head);
+    let mut c = col().w_full().children(head_anchor).child(head);
     if open || closing {
         c = c.child(reasoning_body::<S>(p, key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, 0.0));
     }
@@ -297,7 +301,13 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
     let fade_in = rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())
         .springs(rune::SpringPair::new(rune::Spring::new(0.12, 0.0), rune::Spring::NONE));
     let section = nested_collapsible(p, NESTED_GAP, body, crate::disclosure::collapse_in_row::<S>(key.to_owned(), default_open, fold_row, hold, hint));
-    let section = if top_offset != 0.0 { section.mt(top_offset) } else { section };
+    let section = if top_offset != 0.0 {
+        section.mt(top_offset)
+    } else {
+        // Keep the open thought's bottom overhang trim inside `body_slot` so the row's external
+        // bottom overhang stays constant `TRIGGER_INSET` across Open, Shutting, and Shut.
+        section.pb((TRIGGER_INSET - crate::timeline::rhythm::prose_insets().1).max(0.0))
+    };
     // Opening fades the whole section in as it folds open; shutting skips the fade, so nothing
     // replays it. The section keeps one wrapper open and closing alike: only its height
     // drops on the press frame (its words stay painted under the row's clip), never its
