@@ -65,9 +65,22 @@ const ExecuteCall = Schema.Struct({
 
 type ExecuteCall = typeof ExecuteCall.Type
 
+const TOOL_CALL_TRACE_LIMIT = 128
+
+// Bound the published trace while keeping the complete call state for suspension and replay.
+function toolCallTrace(calls: ReadonlyArray<ExecuteCall>) {
+  if (calls.length <= TOOL_CALL_TRACE_LIMIT) return { toolCalls: calls.slice() }
+  const recent = new Set(calls.filter((call) => call.status !== "running").slice(-TOOL_CALL_TRACE_LIMIT))
+  const earlierError = calls.find((call) => call.status === "error" && !recent.has(call))
+  const toolCalls = calls.filter((call) => call.status === "running" || recent.has(call) || call === earlierError)
+  const omitted = calls.length - toolCalls.length
+  return { toolCalls, ...(omitted > 0 ? { toolCallsOmitted: omitted } : {}) }
+}
+
 const ExecuteOutput = Schema.Struct({
   output: Schema.String,
   toolCalls: Schema.Array(ExecuteCall),
+  toolCallsOmitted: Schema.optionalKey(Schema.Number),
   error: Schema.optionalKey(Schema.Literal(true)),
   files: Schema.Array(ExecuteFile),
 })
@@ -701,7 +714,7 @@ export const create = (options: {
         yield* Ref.set(publishedAt, yield* Clock.currentTimeMillis)
         const changed = diffs.files()
         yield* context.progress({
-          toolCalls: calls.slice(),
+          ...toolCallTrace(calls),
           ...(changed.length > 0 ? { files: changed } : {}),
         })
       })
@@ -863,14 +876,15 @@ export const create = (options: {
           Effect.provideService(CodeModeDiffs.Service, diffs),
         )
         if (executed.ok === "suspended") return undefined
-        const toolCalls = calls.slice()
+        const trace = toolCallTrace(calls)
         const collected = (yield* Ref.get(files))
           .toSorted((left, right) => left.index - right.index)
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
-          output: formatResult(executed, toolCalls),
+          output: formatResult(executed, calls),
+          ...trace,
           // A call's metadata is for the app, which reads it from the execute call's metadata.
-          toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
+          toolCalls: trace.toolCalls.map(({ metadata: _, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -885,7 +899,7 @@ export const create = (options: {
         ]
         const changed = diffs.files()
         const metadata: Metadata = {
-          toolCalls,
+          ...trace,
           ...(value.error ? { error: true } : {}),
           ...(changed.length > 0 ? { files: changed } : {}),
         }

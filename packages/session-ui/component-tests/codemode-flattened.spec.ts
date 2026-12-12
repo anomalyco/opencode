@@ -125,6 +125,22 @@ test.describe("New timeline flattened Code Mode", () => {
     await expect(card).toContainText("timeline-before.png")
   })
 
+  test("shows the complete count when a script trace is capped", async ({ mount }) => {
+    const root = await mount("codemode-flattened-scenarios--scenarios")
+    const page = root.page()
+    const origin = new URL(page.url()).origin
+
+    await page.goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=capped-trace&preset=everything`)
+    const timeline = page.locator('[data-component="session-timeline"]')
+    const script = timeline.locator('[data-component="script-tool-row"]')
+    await expect(script).toContainText("260 calls")
+    await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveCount(0)
+
+    await page.goto(`${origin}/?id=codemode-flattened-scenarios--scenarios&scenario=capped-trace&preset=compact`)
+    await expect(timeline).toContainText("260 calls")
+    await expect(timeline.locator('[data-slot="codemode-repeat-badge"]')).toHaveCount(0)
+  })
+
   test(
     "collapses polling loops with ×N badges and keeps pure JS & fan-out loops as Script rows",
     async ({ mount }) => {
