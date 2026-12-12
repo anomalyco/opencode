@@ -1,10 +1,10 @@
 //! Expandable nested calls and code-mode execution results.
 
-use opencode_api::generated::SessionMessageAssistantTool;
+use opencode_api::generated::{SessionID, SessionMessageAssistantContentItem, SessionMessageInfo};
 use opencode_ui::tool_info::{ExecuteCall, ExecuteStatus, execute_call_summary, execute_calls};
 
 use super::dispatch::{BlockTool, ICON_WIDTH, Inline, InlineTool, Props, Status, content_width};
-use super::patch::{self, File};
+use super::patch;
 use crate::dialogs::execute::{self, Live};
 use crate::prelude::*;
 use crate::routes::session::messages::list::{Context, Switch};
@@ -27,8 +27,8 @@ struct Inner {
     file_blocks: RefCell<Vec<BlockTool>>,
     shown_files: RefCell<Option<ShownFiles>>,
     paints: Paints,
-    /// The call as the row last saw it, which the dialog opens with.
-    part: RefCell<Option<SessionMessageAssistantTool>>,
+    /// The call's session, message and ID, which the dialog opens with as the store has it.
+    call: RefCell<Option<(SessionID, String, String)>>,
     /// The open dialog, which follows the call while it runs.
     dialog: RefCell<Weak<Live>>,
 }
@@ -54,13 +54,21 @@ impl Execute {
             file_blocks: RefCell::default(),
             shown_files: RefCell::default(),
             paints: Paints::default(),
-            part: RefCell::default(),
+            call: RefCell::default(),
             dialog: RefCell::default(),
         });
         let (weak, tui): (Weak<Inner>, Weak<Tui>) = (Rc::downgrade(&inner), cx.tui.weak());
         inner.inline.on_click(move || {
             let (Some(inner), Some(tui)) = (weak.upgrade(), tui.upgrade()) else { return };
-            let Some(part) = inner.part.borrow().clone() else { return };
+            let Some((session, message, id)) = inner.call.borrow().clone() else { return };
+            let part = tui.data.read(|state| match state.message(&session, &message)? {
+                SessionMessageInfo::Assistant(message) => message.content.iter().find_map(|item| match item {
+                    SessionMessageAssistantContentItem::Tool(tool) if tool.id == id => Some(tool.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            let Some(part) = part else { return };
             let weak = Rc::downgrade(&inner);
             let tui_weak = tui.weak();
             tui.app.defer(move |_| {
@@ -137,8 +145,8 @@ impl Execute {
         }
         drop(rows);
 
-        let output = strip_ansi_sequences(props.output.as_deref().unwrap_or_default().trim());
-        let preview = (failed && !output.is_empty()).then(|| {
+        let output = props.output().filter(|_| failed).map(|output| strip_ansi_sequences(output.trim()));
+        let preview = output.filter(|output| !output.is_empty()).map(|output| {
             let width = (content_width(cx) - 6).max(20) as usize;
             collapse_tool_output(&output, 4, 4 * width).0
         });
@@ -164,11 +172,11 @@ impl Execute {
         // file has no patch. Its error and permission request stay on its own row, so its changes take no part.
         let files = patch::parse_script_changes(props.metadata.get("files"));
         let (view, wrap) = patch::diff_layout(cx, content_width(cx));
-        let shown = ShownFiles { files, view, wrap, width: content_width(cx) };
+        let shown = ShownFiles { files: patch::files_fingerprint(&files), view, wrap, width: content_width(cx) };
         if inner.shown_files.borrow().as_ref() != Some(&shown) {
             inner.files.clear();
             inner.paints.clear();
-            let blocks = patch::file_blocks(cx, &shown.files, view, wrap, false, shown.width, &inner.paints);
+            let blocks = patch::file_blocks(cx, &files, view, wrap, false, shown.width, &inner.paints);
             for block in &blocks {
                 inner.files.add(block.root());
             }
@@ -177,7 +185,9 @@ impl Execute {
             *inner.shown_files.borrow_mut() = Some(shown);
         }
 
-        *inner.part.borrow_mut() = Some(props.part.clone());
+        if inner.call.borrow().as_ref().is_none_or(|(_, _, id)| *id != props.part.id) {
+            *inner.call.borrow_mut() = Some((cx.session.clone(), props.message.to_owned(), props.part.id.clone()));
+        }
         if let Some(dialog) = inner.dialog.borrow().upgrade() {
             dialog.set(props.part.clone());
         }
@@ -186,7 +196,8 @@ impl Execute {
 
 #[derive(PartialEq)]
 struct ShownFiles {
-    files: Vec<File>,
+    /// The changes by [`patch::files_fingerprint`].
+    files: u64,
     view: opentui::widget::DiffView,
     wrap: WrapMode,
     width: i64,
@@ -281,7 +292,7 @@ impl CallInner {
             theme.text.feedback.error.base
         } else if self.hover.get() {
             theme.text.base
-        } else if expanded {
+        } else if expanded || call.status == ExecuteStatus::Interrupted {
             expanded_color
         } else {
             theme.text.muted

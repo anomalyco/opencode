@@ -389,9 +389,11 @@ test.describe("touch keyboard", () => {
       new URL(request.url()).pathname.endsWith(`/${sessionID}/interrupt`),
     )
 
+    // Stop shows without pressing into the editor; the bar's other actions wait for one.
     await stop.tap()
     await interrupted
 
+    await view.input.tap()
     await view.input.fill("check the logs")
     await expect(stop).toHaveCount(0)
     await view.input.press("Enter")
@@ -402,6 +404,7 @@ test.describe("touch keyboard", () => {
       .poll(() => mock.prompts.map((prompt) => [prompt.delivery, prompt.text]))
       .toEqual([["queue", "check the logs\nthen the tests"]])
 
+    await view.input.tap()
     await view.input.fill("use the staging database")
     await bar.getByRole("button", { name: "Steer", exact: true }).tap()
     await expect
@@ -415,6 +418,7 @@ test.describe("touch keyboard", () => {
     // Editing a queued prompt: the primary action puts it back in the queue, the other steers it.
     await view.rows.filter({ hasText: "check the logs" }).locator('[data-action="session-queue-edit"]').tap()
     await expect(view.input).toHaveText(/check the logs/)
+    await expect(view.input).toBeFocused()
     await expect(bar.locator('[data-action="composer-alternate-delivery"]')).toHaveText("Steer")
     await expect(bar.locator('[data-action="composer-submit"]')).toHaveText("Queue")
   })

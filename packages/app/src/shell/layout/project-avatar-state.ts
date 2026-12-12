@@ -1,13 +1,23 @@
 import { createMemo, type Accessor } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
-import { useGlobal, useServerCtx, type ServerCtx } from "@/runtime/server/runtime"
+import type { Data } from "@opencode/client/solid"
+import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
 import { sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
 import { needsUser } from "@/session/requests/auto-approve-machine"
-import { ServerConnection } from "@/runtime/server/registry"
+import type { ServerConnection } from "@/runtime/server/registry"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { useTabs } from "@/shell/tabs/tabs"
 
-type ServerData = ServerCtx["data"]
+type ServerData = Data
+
+type SessionRequestCtx = {
+  data: ServerData
+  autoApprove: Pick<ServerCtx["autoApprove"], "state">
+}
+
+type SessionStatusCtx = SessionRequestCtx & {
+  notification: { session: Pick<ServerCtx["notification"]["session"], "unread"> }
+}
 
 // Without a server (no session in view) the session reads as idle and read.
 export function useSessionTabAvatarState(
@@ -18,8 +28,12 @@ export function useSessionTabAvatarState(
 ) {
   const global = useGlobal()
   const settings = useSettings()
-  const connection = createMemo(() => global.servers.list().find((item) => ServerConnection.key(item) === server()))
-  const serverCtx = useServerCtx(connection)
+
+  const serverCtx = createMemo(() => {
+    const key = server()
+
+    return key ? global.serverCtx(key) : undefined
+  })
 
   const needsAttention = createMemo(() => {
     const ctx = serverCtx()
@@ -28,7 +42,7 @@ export function useSessionTabAvatarState(
 
     const project = projectSettingsKey(ctx.sdk.scope, ctx.data.session.get(sessionId())?.projectID)
 
-    return attention(ctx, sessionId(), !!root?.(), settings.permissions.autoApproves(project))
+    return attention(ctx, sessionId(), settings.permissions.autoApproves(project))
   })
 
   const unread = createMemo(
@@ -48,18 +62,17 @@ export function useSessionTabAvatarState(
   return { unread, loading, attention: needsAttention }
 }
 
-// The pending permission and form request that waits on the user anywhere in the session (or its family, for roots).
+// The pending permission and form request that waits on the user anywhere in the session or its descendants.
 // A permission counts by the same rule as the dock, so one auto-approve gave up on still marks the session.
-export function sessionRequests(ctx: ServerCtx, sessionId: string, root: boolean, autoApprove: boolean) {
+export function sessionRequests(ctx: SessionRequestCtx, sessionId: string, autoApprove: boolean) {
   const data = ctx.data
 
-  const sessions = root
-    ? [...new Set([sessionId, ...data.session.family(sessionId)])].flatMap((id) => {
-        const info = data.session.get(id)
+  // Every descendant of sessionId lives in its family, so reading the family avoids scanning unrelated sessions.
+  const sessions = [...new Set([sessionId, ...data.session.family(sessionId)])].flatMap((id) => {
+    const info = data.session.get(id)
 
-        return info ? [info] : []
-      })
-    : data.session.list()
+    return info ? [info] : []
+  })
 
   return {
     permission: sessionPermissionRequest(sessions, data.session.permission.list, sessionId, (item) =>
@@ -73,11 +86,11 @@ export type SessionSidebarStatus = "input" | "failed" | "unread" | "running" | "
 
 // The same status the session tab avatar shows, readable for many sessions at once (to filter and sort the sidebar).
 export function sessionStatus(
-  ctx: ServerCtx,
+  ctx: SessionStatusCtx,
   sessionId: string,
   input: { root: boolean; autoApprove: boolean; snapshot?: SessionInfo },
 ): SessionSidebarStatus {
-  if (attention(ctx, sessionId, input.root, input.autoApprove)) return "input"
+  if (attention(ctx, sessionId, input.autoApprove)) return "input"
 
   if (running(ctx.data, sessionId, input.root)) return "running"
 
@@ -88,20 +101,19 @@ export function sessionStatus(
   return "idle"
 }
 
-function attention(ctx: ServerCtx, sessionId: string, root: boolean, autoApprove: boolean) {
-  const requests = sessionRequests(ctx, sessionId, root, autoApprove)
+function attention(ctx: SessionRequestCtx, sessionId: string, autoApprove: boolean) {
+  const requests = sessionRequests(ctx, sessionId, autoApprove)
 
   return !!requests.permission || !!requests.form
 }
 
 // A root runs while any session in its family is busy.
 function running(data: ServerData, sessionId: string, root: boolean) {
-  if (root)
-    return data.session
-      .list()
-      .some((session) => data.session.root(session.id) === sessionId && sessionBusy(data, session.id))
+  if (!root) return sessionBusy(data, sessionId)
 
-  return sessionBusy(data, sessionId)
+  if (sessionBusy(data, sessionId)) return true
+
+  return data.session.family(sessionId).some((id) => id !== sessionId && sessionBusy(data, id))
 }
 
 export type SessionRequests = ReturnType<typeof sessionRequests>
@@ -120,31 +132,41 @@ export function useWindowTabActivity(): Accessor<WindowTabActivity> {
   const global = useGlobal()
   const settings = useSettings()
 
-  return createMemo(() =>
-    tabs.visible
-      .filter((tab) => tab.type === "session")
-      .reduce<WindowTabActivity>(
-        (summary, tab) => {
-          const ctx = global.serverCtx(tab.server)
+  return createMemo(
+    () =>
+      tabs.visible
+        .filter((tab) => tab.type === "session")
+        .reduce<WindowTabActivity>(
+          (summary, tab) => {
+            const ctx = global.serverCtx(tab.server)
 
-          if (!ctx) return summary
-          const session = ctx.data.session.get(tab.sessionId)
-          const muted = global.sessionPreferences.muted(tab.server, tab.sessionId)
-          const autoApprove = settings.permissions.autoApproves(projectSettingsKey(ctx.sdk.scope, session?.projectID))
-          const isWaiting = !muted && attention(ctx, tab.sessionId, true, autoApprove)
-          const isBusy = running(ctx.data, tab.sessionId, true)
-          const isUnread = !muted && !isWaiting && !isBusy && ctx.notification.session.unread(tab.sessionId)
-          const isFailed = isUnread && session?.outcome === "failed"
+            if (!ctx) return summary
+            const session = ctx.data.session.get(tab.sessionId)
+            const muted = global.sessionPreferences.muted(tab.server, tab.sessionId)
 
-          return {
-            waiting: summary.waiting + (isWaiting ? 1 : 0),
-            needsYou: summary.needsYou + (isWaiting || isUnread ? 1 : 0),
-            failed: summary.failed || isFailed,
-            busy: summary.busy || isBusy,
-          }
-        },
-        { waiting: 0, needsYou: 0, failed: false, busy: false },
-      ),
+            const autoApprove = settings.permissions.autoApproves(
+              projectSettingsKey(ctx.sdk.scope, session?.projectID),
+            )
+
+            const isWaiting = !muted && attention(ctx, tab.sessionId, autoApprove)
+            const isBusy = running(ctx.data, tab.sessionId, true)
+            const isUnread = !muted && !isWaiting && !isBusy && ctx.notification.session.unread(tab.sessionId)
+            const isFailed = isUnread && session?.outcome === "failed"
+
+            return {
+              waiting: summary.waiting + (isWaiting ? 1 : 0),
+              needsYou: summary.needsYou + (isWaiting || isUnread ? 1 : 0),
+              failed: summary.failed || isFailed,
+              busy: summary.busy || isBusy,
+            }
+          },
+          { waiting: 0, needsYou: 0, failed: false, busy: false },
+        ),
+    undefined,
+    {
+      equals: (a, b) =>
+        a.waiting === b.waiting && a.needsYou === b.needsYou && a.failed === b.failed && a.busy === b.busy,
+    },
   )
 }
 

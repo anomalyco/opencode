@@ -210,15 +210,20 @@ fn key(model: &ModelInfo) -> String {
 }
 
 fn rows(local: &Local) -> Vec<Row> {
-    let mut rows: Vec<Row> = local.models(|models| {
-        models
-            .iter()
-            .filter_map(|model| {
-                let usage = local.model_usage(model)?;
-                let level = level(&usage, model);
-                Some(Row { model: model.clone(), usage, level })
-            })
-            .collect()
+    // The limits and providers are read once for the catalog, not copied for each model.
+    let Some(Some(info)) = local.usage() else { return Vec::new() };
+    let mut rows: Vec<Row> = local.providers(|providers| {
+        local.models(|models| {
+            models
+                .iter()
+                .filter_map(|model| {
+                    let provider = providers.iter().find(|provider| provider.id.0 == model.provider_id.0);
+                    let usage = model_usage(&info, model, provider)?;
+                    let level = level(&usage, model);
+                    Some(Row { model: model.clone(), usage, level })
+                })
+                .collect()
+        })
     });
     rows.sort_by(|a, b| locale_compare(&a.model.name, &b.model.name));
     rows
@@ -227,26 +232,32 @@ fn rows(local: &Local) -> Vec<Row> {
 fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     let error = cx.theme.text.feedback.error.base;
     let state = local.usage();
-    // Reopen on a state change because signed-out, loading, and ready states use different layouts.
-    let shown = state.as_ref().map(Option::is_some);
+    // Reopen on a state change because signed-out, loading, and ready states use different layouts, and the header
+    // reads differently with a Go allowance.
+    let layout = |local: &Local| local.usage().map(|info| info.map(|info| info.go.is_some()));
+    let shown = layout(local);
     let weak = Rc::downgrade(local);
     let reopened = Rc::new(Cell::new(false));
     let handle: Rc<RefCell<Option<Select<String>>>> = Rc::default();
     let refresh = handle.clone();
     let active: Rc<RefCell<Option<String>>> = Rc::default();
     let selected = active.clone();
+    // The rows change with the catalog and the limits, not with the selection, so a move only redraws their footers.
+    let listed = Rc::new(RefCell::new(rows(local)));
+    let relisted = listed.clone();
     cx.on_close(local.subscribe(bind!(weak, |local| {
         if reopened.get() {
             return;
         }
-        if local.usage().as_ref().map(Option::is_some) != shown {
+        if layout(&local) != shown {
             reopened.set(true);
             let again = local.clone();
             local.app.defer(move |_| show(&again));
             return;
         }
+        *relisted.borrow_mut() = rows(&local);
         if let Some(handle) = refresh.borrow().as_ref() {
-            handle.set_options(options(&local, &selected.borrow(), error));
+            handle.set_options(options(&local, &relisted.borrow(), &selected.borrow(), error));
         }
     })));
     let Some(info) = state else { return message(cx, "Usage", "Loading…", false) };
@@ -258,17 +269,19 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             true,
         );
     };
-    let current = rows(local);
-    let resets = current.iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
+    let resets = listed.borrow().iter().map(|row| row.usage.resets_at).fold(f64::INFINITY, f64::min);
     let description = [
         info.workspace.name.as_ref().map(|name| format!("Workspace: {name}")),
-        (!current.is_empty()).then(|| format!("Resets {}", format_reset(resets))),
+        (!listed.borrow().is_empty()).then(|| {
+            let label = if info.go.is_some() { "Console limits reset" } else { "Resets" };
+            format!("{label} {}", format_reset(resets))
+        }),
     ]
     .into_iter()
     .flatten()
     .collect::<Vec<_>>()
     .join(" · ");
-    let mut props = SelectProps::new("Usage", options(local, &None, error));
+    let mut props = SelectProps::new("Usage", options(local, &listed.borrow(), &None, error));
     props.description = Some(description);
     props.placeholder = Some("Search models".into());
     let (app, muted) = (cx.app.clone(), cx.theme.text.muted);
@@ -286,8 +299,10 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
             .as_any()
     }));
     let weak = Rc::downgrade(local);
+    let chosen = listed.clone();
     props.on_select = Some(Rc::new(bind!(weak, |local, option: &SelectOption<String>| {
-        if let Some(row) = rows(&local).into_iter().find(|row| key(&row.model) == option.value) {
+        let row = chosen.borrow().iter().find(|row| key(&row.model) == option.value).cloned();
+        if let Some(row) = row {
             crate::dialogs::usage_model::show(&local, row.model);
         }
     })));
@@ -302,30 +317,48 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
         let active = active.clone();
         let app = local.app.clone();
         // The footer follows the selection; set the rows after the move finishes.
-        app.defer(move |_| handle.set_options(options(&local, &active.borrow(), error)));
+        let listed = listed.clone();
+        app.defer(move |_| handle.set_options(options(&local, &listed.borrow(), &active.borrow(), error)));
     }));
     let (view, select) = select::select(cx, props);
     *handle.borrow_mut() = Some(select);
+    // `on_move` holds `handle`; closing takes the select out, which ends the cycle.
+    cx.on_close(opentui::keymap::Disposer::new(move || drop(handle.take())));
     view
 }
 
-// Spend shared between models would look counted twice on every row, so only the selected one shows it.
-fn options(local: &Local, active: &Option<String>, error: Color) -> Vec<SelectOption<String>> {
-    let rows = rows(local);
-    let selected = active.clone().or_else(|| rows.first().map(|row| key(&row.model)));
-    rows.into_iter()
-        .map(|row| {
-            let value = key(&row.model);
-            let mut option = SelectOption::new(row.model.name.clone(), value.clone());
-            if selected.as_ref() == Some(&value) {
-                option.footer = Some(format!("{} left", format_dollars(row.usage.left)));
-            }
-            if matches!(row.level, Level::Out | Level::Reached) {
-                option.footer_color = Some(error);
-            }
-            option
-        })
-        .collect()
+/// The workspace's Go allowance, then what the Console limits leave each model.
+fn options(local: &Local, rows: &[Row], active: &Option<String>, error: Color) -> Vec<SelectOption<String>> {
+    let go = local.usage().flatten().and_then(|info| info.go.clone());
+    let category = go.is_some().then(|| "Console limits".to_owned());
+    let mut options = go.map_or_else(Vec::new, |go| {
+        [("5-hour", go.rolling), ("Weekly", go.weekly), ("Monthly", go.monthly)]
+            .map(|(title, meter)| {
+                let mut option = SelectOption::new(title, format!("go:{title}"))
+                    .category("OpenCode Go")
+                    .description(format!("resets {}", format_reset(meter.resets_at)))
+                    .footer(format!("{}% used", (meter.percent + 0.5).floor()));
+                option.footer_color = meter.limited.then_some(error);
+                option
+            })
+            .into()
+    });
+    // Spend shared between models would look counted twice on every row, so only the selected one shows it.
+    let first = options.first().map(|option| option.value.clone()).or_else(|| rows.first().map(|row| key(&row.model)));
+    let selected = active.clone().or(first);
+    options.extend(rows.iter().map(|row| {
+        let value = key(&row.model);
+        let mut option = SelectOption::new(row.model.name.clone(), value.clone());
+        option.category = category.clone();
+        if selected.as_ref() == Some(&value) {
+            option.footer = Some(format!("{} left", format_dollars(row.usage.left)));
+        }
+        if matches!(row.level, Level::Out | Level::Reached) {
+            option.footer_color = Some(error);
+        }
+        option
+    }));
+    options
 }
 
 pub(crate) fn message(cx: &DialogCx, title: &str, text: &str, wrap: bool) -> View {

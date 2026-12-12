@@ -1,6 +1,6 @@
 import type { SessionDocument } from "../document"
 import { File } from "../components/file"
-import { DataProvider, type ReadMediaUrlFn, type TurnDiffSource } from "../context/data"
+import { DataProvider, type McpAppSource, type ReadMediaUrlFn, type TurnDiffSource } from "../context/data"
 import type { SessionUserActions } from "../message/current-message"
 import type { SessionUserPresentation } from "../timeline/session-timeline"
 import { SessionTimeline } from "../timeline/session-timeline"
@@ -17,6 +17,7 @@ export function CurrentSessionProviders(props: {
   flags?: Readonly<Record<string, boolean>>
   readMedia?: ReadMediaUrlFn
   turnDiff?: TurnDiffSource
+  mcpApp?: McpAppSource
   children: JSX.Element
 }) {
   return (
@@ -25,6 +26,7 @@ export function CurrentSessionProviders(props: {
       sessionID={props.document.sessionID}
       flags={props.flags}
       readMedia={props.readMedia}
+      mcpApp={props.mcpApp}
       data={{
         agent: [
           { name: "build", color: "blue" },

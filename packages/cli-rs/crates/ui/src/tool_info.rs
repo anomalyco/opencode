@@ -68,6 +68,7 @@ pub enum ExecuteStatus {
     Running,
     Completed,
     Error,
+    Interrupted,
 }
 
 /// One nested call of a code-mode `execute` tool, from its `toolCalls` metadata.
@@ -88,6 +89,7 @@ pub fn execute_calls(value: &Value) -> Vec<ExecuteCall> {
                 "running" => ExecuteStatus::Running,
                 "completed" => ExecuteStatus::Completed,
                 "error" => ExecuteStatus::Error,
+                "interrupted" => ExecuteStatus::Interrupted,
                 _ => return None,
             };
             Some(ExecuteCall {
@@ -131,21 +133,23 @@ pub fn web_search_provider_label(provider: &Value) -> String {
 
 /// The tool's metadata, or an empty map while it streams or when it has none.
 pub fn tool_display_metadata(state: &SessionMessageAssistantToolState) -> Map<String, Value> {
+    tool_metadata(state).iter().map(|(key, value)| (key.clone(), value.clone())).collect()
+}
+
+/// [`tool_display_metadata`], borrowed from the part: only a state this client does not know is copied.
+pub fn tool_metadata(state: &SessionMessageAssistantToolState) -> std::borrow::Cow<'_, IndexMap<String, Value>> {
     let metadata = match state {
-        SessionMessageAssistantToolState::Streaming(_) => return Map::new(),
+        SessionMessageAssistantToolState::Streaming(_) => None,
         SessionMessageAssistantToolState::Running(state) => Some(&state.metadata),
         SessionMessageAssistantToolState::Completed(state) => state.metadata.as_ref(),
         SessionMessageAssistantToolState::Error(state) => state.metadata.as_ref(),
         SessionMessageAssistantToolState::Unknown(state) => {
-            if state.get("status").is_none() {
-                return Map::new();
-            }
-            return state.get("metadata").and_then(Value::as_object).cloned().unwrap_or_default();
+            let metadata = state.get("status").and(state.get("metadata")).and_then(Value::as_object);
+            let copy = metadata.into_iter().flatten().map(|(key, value)| (key.clone(), value.clone()));
+            return std::borrow::Cow::Owned(copy.collect());
         }
     };
-    metadata
-        .map(|metadata| metadata.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
-        .unwrap_or_default()
+    metadata.map_or_else(Default::default, std::borrow::Cow::Borrowed)
 }
 
 /// The tool's content items, empty until it finishes.

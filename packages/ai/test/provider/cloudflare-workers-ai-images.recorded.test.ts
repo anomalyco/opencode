@@ -35,7 +35,7 @@ describe("Cloudflare Workers AI Images recorded", () => {
 
       // The Run API labels this response image/png, but the bytes are JPEG.
       expect(response.images[0].mediaType).toBe("image/jpeg")
-      expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 256, height: 256 })
+      expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 256, height: 256 })
     }),
   )
 
@@ -50,7 +50,7 @@ describe("Cloudflare Workers AI Images recorded", () => {
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 64, height: 64 })
+        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 64, height: 64 })
       }),
     { timeout: 60_000 },
   )

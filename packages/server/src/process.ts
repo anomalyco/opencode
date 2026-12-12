@@ -23,6 +23,7 @@ import { isAllowedCorsOrigin } from "./cors"
 import { machinesEnabled } from "./handlers/machine"
 import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
 import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
+import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
 import { createRoutes } from "./routes"
 import { ServerInfo } from "./server-info"
@@ -151,6 +152,8 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     return {
       address: bound.http.address,
       shutdown: shutdown.await,
+      /** Why managed policy turns off remote access, if it does. */
+      remoteAccessDenied: yield* RemoteAccess.make.pipe(Effect.provide(context)),
       updateAvailable: (version: string) =>
         bus.publish(InstallationEvent.UpdateAvailable, { version }).pipe(Effect.asVoid),
       updated: (version: string) => bus.publish(InstallationEvent.Updated, { version }).pipe(Effect.asVoid),

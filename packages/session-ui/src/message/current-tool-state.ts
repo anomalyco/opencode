@@ -77,7 +77,7 @@ function executeToolFailed(metadata: Schema.JsonObject) {
 const decodeExecuteCall = Schema.decodeUnknownOption(
   Schema.Struct({
     tool: Schema.String,
-    status: Schema.Literals(["running", "completed", "error"]),
+    status: Schema.Literals(["running", "completed", "error", "interrupted"]),
     input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   }),
 )

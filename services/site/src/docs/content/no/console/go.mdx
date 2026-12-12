@@ -3,23 +3,25 @@ title: "Go"
 description: "Pålitelig tilgang til åpne modeller for koding, med tre abonnementer for én person eller et helt team."
 ---
 
-OpenCode Go gir deg pålitelig tilgang til populære åpne modeller for koding. Du kan velge mellom tre månedsabonnementer:
+OpenCode Go gir deg pålitelig tilgang til populære åpne modeller for koding. Du kan velge mellom tre abonnementer:
 
-| Plan         | Pris                                   | Inkludert bruk                                                             |
-| ------------ | -------------------------------------- | -------------------------------------------------------------------------- |
-| **Go**       | **$10/måned**                          | Rimeligere tilgang til modellene nedenfor                                  |
-| **Go Plus**  | **$40/måned**                          | Høyere bruksgrenser for modellene nedenfor                                 |
-| **Go Teams** | **$20/medlem/måned**, minst 2 medlemmer | Hvert medlem får egne bruksgrenser som er $5/måned høyere enn i Go for hver modell |
+| Plan         | Pris                 | Inkludert bruk                                                                     |
+| ------------ | -------------------- | ---------------------------------------------------------------------------------- |
+| **Go**       | **$10/måned**        | Rimeligere tilgang til modellene nedenfor                                          |
+| **Go Plus**  | **$40/måned**        | Høyere bruksgrenser for modellene nedenfor                                         |
+| **Go Teams** | **$20/medlem/måned** | Hvert medlem får egne bruksgrenser som er $5/måned høyere enn i Go for hver modell |
 
-Go fungerer som enhver annen leverandør i OpenCode. Når du abonnerer på OpenCode Go, får du en API-nøkkel.
-Abonnementet er **helt valgfritt**. Du trenger det ikke for å bruke OpenCode.
+Go og Go Plus finnes også med 3-, 6- og 12-måneders bindingstid, opptil 10 % rimeligere per måned. Se
+[Faktureringsperioder](#billing-cycles).
+
+Go fungerer som enhver annen leverandør i OpenCode. Abonnementet er **helt valgfritt**, og du trenger det ikke for å bruke OpenCode.
 
 Tjenesten er først og fremst laget for internasjonale brukere og gir stabil global tilgang.
 
 ## Slik fungerer det
 
-1. Logg inn på [OpenCode Console](https://opencode.ai/console), abonner på Go, Go Plus eller Go Teams, oppgi faktureringsopplysningene dine og kopier API-nøkkelen.
-2. Kjør `/connect` i TUI-en, velg **OpenCode Go** og lim inn API-nøkkelen.
+1. Logg inn på [OpenCode Console](https://opencode.ai/console), abonner på Go, Go Plus eller Go Teams, og oppgi faktureringsopplysningene dine.
+2. Kjør `/connect` i TUI-en, velg **OpenCode**, og logg inn med OpenCode-kontoen din.
 
    ```text
    /connect
@@ -32,11 +34,11 @@ Tjenesten er først og fremst laget for internasjonale brukere og gir stabil glo
    ```
 
 <Callout>
-  Go og Go Plus dekker medlemmet som abonnerer, og arbeidsområdets API-nøkler. Andre medlemmer du inviterer, bruker gratis modeller
-  eller betaler fra arbeidsområdets saldo. Du kan når som helst oppgradere fra Go eller Go Plus til Go Teams og få godskrevet den ubrukte delen
-  av månedskvoten. Go Teams dekker alle i arbeidsområdet og koster $20 per medlem per måned, med minst 2 medlemmer
-  ($40/måned). Det neste medlemmet som blir med, bruker den andre plassen uten ekstra kostnad. Fra og med det tredje medlemmet
-  belastes arbeidsområdet $20 når noen blir med midt i perioden, og det nye medlemmet får full månedskvote. Tjenestekontoer dekkes ikke av Go Teams.
+  Go og Go Plus dekker medlemmet som abonnerer, og arbeidsområdets API-nøkler. Andre medlemmer du inviterer, bruker
+  gratis modeller eller arbeidsområdets saldo. Begge kan når som helst oppgradere til Go Teams. Den ubrukte delen av
+  inneværende måned og det du betalte per måned for hver ikke-påbegynt måned i perioden, godskrives. Go Teams dekker
+  alle medlemmer i arbeidsområdet for $20 per medlem per måned, fra og med ett medlem. Et medlem som blir med midt i
+  perioden, belastes $20 og får full månedskvote. Tjenestekontoer dekkes ikke av Go Teams.
 </Callout>
 
 Se den [gjeldende modellisten](https://opencode.ai/console/go#models). Den kan endres etter hvert som vi tester og legger til nye.
@@ -52,6 +54,7 @@ I **Settings › Privacy** kan en eier eller administrator slå på:
 - **DeepSeek V4.1 Flash og V4 Pro:** velg **Global** under **Regions**.
 - **LongCat 2.5:** velg **Global** under **Regions**.
 - **Muse Spark 1.3 Contributor og Muse Spark 1.2 Contributor:** slå på **Allow paid endpoints that train on request data**.
+- **Beam Contributor:** slå på **Allow paid endpoints that train on request data**.
 
 Se [Personvern](#privacy) for trenings- og oppbevaringsvilkårene for hver modell.
 
@@ -67,6 +70,27 @@ betalingsmåte når du abonnerer, eller senere i **Manage subscription**. Dette 
   forsøket mislykkes, avsluttes Go.
 - Arbeidsområder som [betaler med faktura](/console/billing#invoiced-billing), kan ikke betale for Go med kreditt.
 - Hvis du får refundert en Go-betaling som du betalte med kreditt, føres beløpet tilbake til kredittsaldoen, og den aktuelle Go-perioden avsluttes.
+
+## Faktureringsperioder
+
+Go Teams er bare tilgjengelig med månedlig fakturering. Go og Go Plus finnes også med 3-, 6- og 12-måneders perioder, som koster 5 %, 7,5 % og 10 % mindre
+enn å betale månedlig:
+
+| Plan        | 1 måned | 3 måneder          | 6 måneder          | 12 måneder     |
+| ----------- | ------- | ------------------ | ------------------ | -------------- |
+| **Go**      | $10     | $28.50 ($9.50/mnd) | $55.50 ($9.25/mnd) | $108 ($9/mnd)  |
+| **Go Plus** | $40     | $114 ($38/mnd)     | $222 ($37/mnd)     | $432 ($36/mnd) |
+
+- Bruksgrensene dine tilbakestilles hver måned, så en lengre periode endrer dem ikke.
+- Du kan når som helst bytte lengde på faktureringsperioden. Den nye lengden starter når din nåværende betalte periode utløper.
+- Hvis du sier opp, stoppes neste fornyelse, og du beholder tilgangen til den betalte perioden utløper.
+- Når du oppgraderer til Go Plus eller Go Teams, godskrives den ubrukte delen av inneværende måned og det du betalte per måned for hver
+  ikke-påbegynt måned i perioden.
+- I India koster en 6- eller 12-måneders Go Plus-periode mer enn UPI AutoPays grense på ₹15,000 inkludert avgifter, så du betaler én gang
+  og perioden fornyes ikke automatisk.
+- I Brasil fornyes Pix hver måned, hvert kvartal, hvert halvår eller hvert år, i tråd med perioden din.
+- Vi sender en påminnelse på e-post 3 dager før en månedlig fornyelse, 7 dager før en 3- eller 6-måneders fornyelse og 30 dager før en
+  12-måneders fornyelse.
 
 ## Hvor kan du bruke Go?
 
@@ -91,28 +115,28 @@ Se [Harnesses](/console/harnesses) for å sette opp Go i Claude Code, Codex, Her
 
 Vi har bekreftet at klientene nedenfor også fungerer med OpenCode Go. Vi kan ikke garantere at de vil fortsette å fungere.
 
-| Klient            | Støtte for økter                                                                                                                                                                                                                            |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Hermes**        | Oppdater til **v0.21.6 eller nyere**, som sender headeren på hoved- og hjelpeforespørsler til OpenCode ([PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)).                                                               |
-| **Claude Code**   | Go gjenkjenner standardheaderen for økter. Du trenger ingen wrapper som legger til en egendefinert header. |
-| **Codex**         | Go gjenkjenner standardheaderen for økter. Enkelte versjoner og proxyoppsett utelater den fortsatt. Behold øktheaderen når du videresender forespørsler. |
-| **ZCode**         | Go gjenkjenner standardheaderen for økter. Vår [forespørsel om `x-opencode-session`](https://github.com/zai-org/feedback/issues/492) er fortsatt åpen, men du trenger ikke lenger å sende akkurat den headeren. |
-| **Pi**            | Nyere versjoner sender øktinformasjon for OpenCode. Oppdater eldre installasjoner. |
-| **jcode**         | Oppdater til **v0.81.6 eller nyere**, som inneholder [rettelsen for øktheadere](https://github.com/1jehuang/jcode/issues/1167).                                                                                                  |
-| **OpenClaw**      | Nyere versjoner sender `x-opencode-session` med Go-forespørsler. Pålogging i nettleser krever **2026.11.7 eller nyere**. |
+| Klient            | Støtte for økter                                                                                                                                                                                                                         |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Hermes**        | Oppdater til **v0.21.6 eller nyere**, som sender headeren på hoved- og hjelpeforespørsler til OpenCode ([PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)).                                                         |
+| **Claude Code**   | Go gjenkjenner standardheaderen for økter. Du trenger ingen wrapper som legger til en egendefinert header.                                                                                                                               |
+| **Codex**         | Go gjenkjenner standardheaderen for økter. Enkelte versjoner og proxyoppsett utelater den fortsatt. Behold øktheaderen når du videresender forespørsler.                                                                                 |
+| **ZCode**         | Go gjenkjenner standardheaderen for økter. Vår [forespørsel om `x-opencode-session`](https://github.com/zai-org/feedback/issues/492) er fortsatt åpen, men du trenger ikke lenger å sende akkurat den headeren.                          |
+| **Pi**            | Nyere versjoner sender øktinformasjon for OpenCode. Oppdater eldre installasjoner.                                                                                                                                                       |
+| **jcode**         | Oppdater til **v0.81.6 eller nyere**, som inneholder [rettelsen for øktheadere](https://github.com/1jehuang/jcode/issues/1167).                                                                                                          |
+| **OpenClaw**      | Nyere versjoner sender `x-opencode-session` med Go-forespørsler. Pålogging i nettleser krever **2026.11.7 eller nyere**.                                                                                                                 |
 | **Kilo Code CLI** | Bygg som inneholder [PR #13752](https://github.com/Kilo-Org/kilocode/pull/13752), gjenoppretter OpenCode-øktheadere. Rettelsen gjelder CLI, ikke VS Code-utvidelsen. Se [sak #13723](https://github.com/Kilo-Org/kilocode/issues/13723). |
-| **MiMo Code**     | Oppdater til **v0.1.16 eller nyere**. Fra og med denne versjonen sender klienten `x-opencode-session` med forespørsler til Go ([PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)). |
+| **MiMo Code**     | Oppdater til **v0.1.16 eller nyere**. Fra og med denne versjonen sender klienten `x-opencode-session` med forespørsler til Go ([PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)).                                           |
 
 ### Klienter med kjente problemer
 
 Disse klientene mangler helt eller delvis støtte for økter i versjonene vi
 undersøkte. Følg lenkene for å se rettelser og midlertidige løsninger.
 
-| Klient                  | Status og oppfølging                                                                                                                                                                                                                                   |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Klient                  | Status og oppfølging                                                                                                                                                                                                                              |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **DeepSeek Harness**    | Øktinformasjon kommer fram på enkelte modellstier, men mangler på andre. Vi gjenkjenner standardheaderen. Det som gjenstår, er at alle adapterne sender den. [Diskusjon #5495](https://github.com/deepseek-ai/deepseek-harness/discussions/5495). |
-| **GitHub Copilot Chat** | Automatisk støtte for øktheadere er forespurt i [VS Code-sak #334186](https://github.com/microsoft/vscode/issues/334186).                                                                                                                          |
-| **Kimi Code**           | Forespørselen om øktheadere i [sak #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) ble lukket som ikke planlagt.                                                                                                                           |
+| **GitHub Copilot Chat** | Automatisk støtte for øktheadere er forespurt i [VS Code-sak #334186](https://github.com/microsoft/vscode/issues/334186).                                                                                                                         |
+| **Kimi Code**           | Forespørselen om øktheadere i [sak #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) ble lukket som ikke planlagt.                                                                                                                      |
 
 ## Bruksgrenser
 
@@ -120,7 +144,7 @@ De betalte modellene du bruker på Go, deler én kvote. På Go Teams har hvert m
 
 - **5-timersgrensen** er 20 % av din månedlige kvote. Vinduet starter når du først bruker kvoten, og varer i fem timer.
 - **Ukegrensen** er 50 % av din månedlige kvote. Den tilbakestilles mandag kl. 00:00 UTC.
-- Din **månedlige kvote** tilbakestilles når en ny betalt periode starter.
+- Din **månedlige kvote** tilbakestilles hver måned i faktureringsperioden din.
 
 Selv om du bytter modell, trekkes bruken fra samme kvote. Når du når en grense, kan du bruke en gratis modell eller slå på
 [Extra Usage](#usage-beyond-limits) for å bruke Console-kredittene dine til du har kvote tilgjengelig igjen.
@@ -135,7 +159,9 @@ med en grense på $60. Go oppgir i [`opencode.allowance`](/console/api/inference
 disse modellene tilsvarer abonnementsprisen: $10 på Go og $40 på Go Plus. På Go Teams er grensen $15, altså $5 høyere enn
 på Go, som for alle modeller.
 
-**Beam Free:** Gratis i en begrenset periode. Ikke tilgjengelig i Angola, Belarus, Kambodsja, Kina (inkludert Hongkong og Macao), Cuba, Den demokratiske republikken Kongo, Ekvatorial-Guinea, Iran, Irak, Laos, Libya, Nigeria, Nord-Korea, Russland, Syria, Turkmenistan, Usbekistan, Venezuela eller Krim, Donetsk og Luhansk-regionene i Ukraina.
+**Beam Contributor:** Gratis. Ikke tilgjengelig i Angola, Belarus, Kambodsja, Kina (inkludert Hongkong og Macao), Cuba, Den demokratiske republikken Kongo, Ekvatorial-Guinea, Iran, Irak, Laos, Libya, Nigeria, Nord-Korea, Russland, Syria, Turkmenistan, Usbekistan, Venezuela eller Krim, Donetsk og Luhansk-regionene i Ukraina.
+
+**SubQ Savant 1.4 Free:** Gratis i en begrenset periode.
 
 ### Anslåtte forespørsler
 
@@ -219,11 +245,11 @@ curl https://opencode.ai/inference/go/systemone/v1/systemone \
 ```
 
 | Modell                              | Modell-ID           | Inndata | Utdata | Lesing fra cache | Skriving til cache |
-| ----------------------------------- | ------------------- | ------ | ------ | ----------- | ------------ |
-| Jev 1.14                            | jev-1.14            | $0.042 | Gratis | -           | -           |
-| Gemini Decision 1                   | gemini-decision-1   | $0.10  | Gratis | -           | -           |
-| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | $0.10  | Gratis | $0.01       | $0.125      |
-| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | $0.20  | Gratis | $0.02       | $0.25       |
+| ----------------------------------- | ------------------- | ------- | ------ | ---------------- | ------------------ |
+| Jev 1.14                            | jev-1.14            | $0.042  | Gratis | -                | -                  |
+| Gemini Decision 1                   | gemini-decision-1   | $0.10   | Gratis | -                | -                  |
+| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | $0.10   | Gratis | $0.01            | $0.125             |
+| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | $0.20   | Gratis | $0.02            | $0.25              |
 
 - Prisene oppgis per million tokens.
 - Forespørsler i OpenAIs Decisions-format fungerer på `https://opencode.ai/inference/go/openai/v1/decisions`.
@@ -247,10 +273,10 @@ curl https://opencode.ai/inference/go/openai/v1/embeddings \
 ```
 
 | Modell                 | Modell-ID              | Inndata |
-| ---------------------- | ---------------------- | ----- |
-| text-embedding-3-small | text-embedding-3-small | $0.02 |
-| Qwen3 Embedding 8B     | qwen3-embedding-8b     | $0.01 |
-| Gemini Embedding 2     | gemini-embedding-2     | $0.20 |
+| ---------------------- | ---------------------- | ------- |
+| text-embedding-3-small | text-embedding-3-small | $0.02   |
+| Qwen3 Embedding 8B     | qwen3-embedding-8b     | $0.01   |
+| Gemini Embedding 2     | gemini-embedding-2     | $0.20   |
 
 - Prisene oppgis per million inndatatokens.
 - Forespørselen tar også `dimensions` og `encoding_format`. Se [Embedding-modeller](/console/models#embedding-models).
@@ -280,10 +306,10 @@ Svaret har én måler for hver grense: `rolling` for 5-timersgrensen, `weekly` o
 }
 ```
 
-| Felt       | Betydning                                                                                                  |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `status`   | `ok`, eller `rate-limited` når grensen er brukt opp.                                                         |
-| `percent`  | Hvor mye av grensen som er brukt, som et heltall fra `0` til `100`.                                        |
+| Felt       | Betydning                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------- |
+| `status`   | `ok`, eller `rate-limited` når grensen er brukt opp.                                                            |
+| `percent`  | Hvor mye av grensen som er brukt, som et heltall fra `0` til `100`.                                             |
 | `resetsAt` | Når grensen tilbakestilles, i ISO 8601. Før 5-timersvinduet starter, tilbakestilles `rolling` fem timer fra nå. |
 
 API-et svarer med HTTP `401` hvis forespørselen mangler en gyldig nøkkel. Hvis Go ikke dekker nøkkelen, svarer API-et med HTTP `403`
@@ -298,36 +324,37 @@ og forklarer hvorfor, for eksempel at arbeidsområdet ikke har et aktivt Go-abon
 Sjekk for hver modell om den [trener på dataene dine](https://opencode.ai/console/go#privacy).
 
 | Modell                     | Datalagring |
-| -------------------------- | -------------- |
-| Grok 4.7                   | 30 dager     |
-| GPT 6 Luna                 | 30 dager     |
-| GPT 5.6 Luna               | 30 dager     |
-| Claude Haiku 5.5           | 30 dager     |
-| Gemini 4 Argon             | 55 dager     |
-| GLM-5.3-Flash              | 0 dager      |
-| GLM-5.4                    | 0 dager      |
-| GLM-5.3                    | 0 dager      |
-| Kimi K3.1 Pro              | 0 dager      |
-| Kimi K3                    | 0 dager      |
-| LongCat 2.5                | 0 dager      |
-| MiMo-V2.6-Pro              | 0 dager      |
-| MiMo-V2.6-Flash            | 0 dager      |
-| Qwen4 Max                  | 0 dager      |
-| Qwen3.8 Max                | 0 dager      |
-| Qwen3.8 Flash              | 0 dager      |
-| Qwen3.7 Plus               | 0 dager      |
-| MiniMax M4                 | 0 dager      |
-| MiniMax M3.1 Flash         | 0 dager      |
-| MiniMax M3                 | 0 dager      |
-| Muse Spark 1.3 Contributor | Ikke ZDR     |
-| Muse Spark 1.2 Contributor | Ikke ZDR     |
-| DeepSeek V4.1 Flash        | 0 dager\*    |
-| DeepSeek V4 Pro            | 0 dager\*    |
-| Hy4                        | 0 dager      |
-| Step 5                     | 0 dager      |
-| Beam Free                  | 30 dager     |
-| Iceman Contributor Free    | Ikke ZDR     |
-| Hy4 flash                  | 0 dager      |
+| -------------------------- | ----------- |
+| Grok 4.7                   | 30 dager    |
+| GPT 6 Luna                 | 30 dager    |
+| GPT 5.6 Luna               | 30 dager    |
+| Claude Haiku 5.5           | 30 dager    |
+| Gemini 4 Argon             | 55 dager    |
+| GLM-5.3-Flash              | 0 dager     |
+| GLM-5.4                    | 0 dager     |
+| GLM-5.3                    | 0 dager     |
+| Kimi K3.1 Pro              | 0 dager     |
+| Kimi K3                    | 0 dager     |
+| LongCat 2.5                | 0 dager     |
+| MiMo-V2.6-Pro              | 0 dager     |
+| MiMo-V2.6-Flash            | 0 dager     |
+| Qwen4 Max                  | 0 dager     |
+| Qwen3.8 Max                | 0 dager     |
+| Qwen3.8 Flash              | 0 dager     |
+| Qwen3.7 Plus               | 0 dager     |
+| MiniMax M4                 | 0 dager     |
+| MiniMax M3.1 Flash         | 0 dager     |
+| MiniMax M3                 | 0 dager     |
+| Muse Spark 1.3 Contributor | Ikke ZDR    |
+| Muse Spark 1.2 Contributor | Ikke ZDR    |
+| DeepSeek V4.1 Flash        | 0 dager\*   |
+| DeepSeek V4 Pro            | 0 dager\*   |
+| Hy4                        | 0 dager     |
+| Step 5                     | 0 dager     |
+| Beam Contributor           | 30 dager    |
+| Iceman Contributor Free    | Ikke ZDR    |
+| SubQ Savant 1.4 Free       | Ikke ZDR    |
+| Hy4 flash                  | 0 dager     |
 
 - **Grok 4.7:** ZDR deaktiverer viktige API-funksjoner som er avhengige av lagrede data, blant annet Responses API med lagret tilstand, Files og Collections samt Batch API. [Les mer](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
 - **GPT 6 Luna / GPT 5.6 Luna:** Logger for misbruksovervåking genereres for all bruk av API-funksjoner og oppbevares i opptil 30 dager. [Les mer](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
@@ -336,6 +363,8 @@ Sjekk for hver modell om den [trener på dataene dine](https://opencode.ai/conso
 - **Muse Spark 1.3 Contributor:** Du får stor rabatt på tokenprisen hvis du lar Meta bruke promptene dine og modellsvarene til å trene fremtidige modeller. Modellen er bare tilgjengelig i regioner som Metas [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) tillater. [Les mer](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** Du får stor rabatt på tokenprisen hvis du lar Meta bruke promptene dine og modellsvarene til å trene fremtidige modeller. Modellen er bare tilgjengelig i regioner som Metas [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) tillater. [Les mer](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** Gratis i en begrenset periode hvis du lar leverandøren bruke promptene dine og modellsvarene til å forbedre modellen.
+- **SubQ Savant 1.4 Free:** Gratis i en begrenset periode. Ingen datatrening: promptene dine og modellsvarene brukes ikke til å trene modeller, men forespørslene oppbevares og kan bli gjennomgått av leverandøren for å avdekke misbruk.
+- **Beam Contributor:** Gratis hvis du lar leverandøren bruke promptene dine og modellsvarene til å trene modeller. Data oppbevares i 30 dager i samsvar med [Reflections tjenestevilkår](https://reflection.ai/legal/commercial-terms-of-service).
 - **LongCat 2.5:** Kjøres i Kina. Krever **Global** som region i arbeidsområdets personverninnstillinger.
 - **DeepSeek:** ZDR-avtalen fornyes månedlig. Dagens avtale gjelder til og med 31. desember 2026.
 

@@ -2,16 +2,17 @@ import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
-import { openaiCompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { openaiCompatible } from "../../src/providers/openai-compatible.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 
 const request = ai.request({
-  model: openaiCompatibleResponses({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model(
-    "example-model",
-  ),
+  model: openaiCompatible({ apiKey: "test-key", baseURL: "https://responses.example.test/v1" }).model("example-model", {
+    api: "responses",
+  }),
   prompt: "Respond.",
 })
 const completed = { type: "response.completed", response: { id: "resp_1" } }
@@ -89,6 +90,112 @@ describe("Open Responses completed item text", () => {
 })
 
 describe("Open Responses completed item reasoning", () => {
+  it.effect("streams raw reasoning deltas without repeating the final text", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "Think" },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "ing" },
+        { type: "response.reasoning_text.done", item_id: "rs_1", text: "Thinking" },
+        { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+        completed,
+      )
+      expect(response.events.filter((event) => event.type === "reasoning-delta").map((event) => event.text)).toEqual([
+        "Think",
+        "ing",
+      ])
+      expect(response.reasoning).toBe("Thinking")
+    }),
+  )
+  ;[
+    { name: "a corrected final", extra: [], deltas: ["Th"], text: "Thinking" },
+    {
+      name: "a corrected final and a done-only second part",
+      extra: [{ type: "response.reasoning_text.done", item_id: "rs_1", content_index: 1, text: "More" }],
+      deltas: ["Th", "More"],
+      text: "Thinking\n\nMore",
+    },
+  ].forEach((fixture) => {
+    it.effect(`saves raw reasoning with ${fixture.name} without repeating deltas`, () =>
+      Effect.gen(function* () {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { type: "response.reasoning_text.delta", item_id: "rs_1", content_index: 0, delta: "Th" },
+          { type: "response.reasoning_text.done", item_id: "rs_1", content_index: 0, text: "Thinking" },
+          ...fixture.extra,
+          { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+          completed,
+        )
+        const deltas = response.events.filter((event) => event.type === "reasoning-delta")
+        expect(deltas.map((event) => event.text)).toEqual(fixture.deltas)
+        expect(response.reasoning).toBe(fixture.text)
+      }),
+    )
+  })
+
+  it.effect("keeps raw text out of saved and replayed summary fragments", () =>
+    Effect.gen(function* () {
+      const summary = [
+        { type: "summary_text", text: "First" },
+        { type: "summary_text", text: "Second" },
+      ]
+      const response = yield* generate(
+        { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+        { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "First" },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", content_index: 0, delta: "Raw" },
+        { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 1, delta: "Second" },
+        { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1", summary } },
+        completed,
+      )
+      expect(response.reasoning).toBe("FirstSecond")
+      const replay = yield* compileRequest(ai.request({ model: request.model, messages: [response.message] }))
+      expect(replay.body.input).toMatchObject([{ type: "reasoning", id: "rs_1", summary }])
+    }),
+  )
+  ;[
+    {
+      first: { type: "response.reasoning_text.delta", delta: "Thinking" },
+      last: "response.reasoning_summary_text.done",
+    },
+    { first: { type: "response.reasoning.delta", delta: "Thinking" }, last: "response.reasoning_text.done" },
+    { first: { type: "response.reasoning_text.done", text: "" }, last: "response.reasoning_text.done" },
+  ].forEach(({ first, last }) => {
+    it.effect(`emits one delta for ${first.type} followed by ${last}`, () =>
+      Effect.gen(function* () {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { ...first, item_id: "rs_1" },
+          { type: last, item_id: "rs_1", text: "Thinking" },
+          { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+          completed,
+        )
+        const deltas = response.events.filter((event) => event.type === "reasoning-delta")
+        expect(deltas.map((event) => event.text)).toEqual(["Thinking"])
+        expect(response.reasoning).toBe("Thinking")
+      }),
+    )
+  })
+
+  it.effect("prefers completed content over part finals and part finals over streamed summaries", () =>
+    Effect.gen(function* () {
+      for (const text of ["Completed", "Thinking", ""]) {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { type: "response.reasoning_summary_text.delta", item_id: "rs_1", delta: "Draft" },
+          { type: "response.reasoning_text.delta", item_id: "rs_1", delta: "Th" },
+          { type: "response.reasoning_text.done", item_id: "rs_1", text: "Thinking" },
+          {
+            type: "response.output_item.done",
+            item: { type: "reasoning", id: "rs_1", summary: [], content: [{ type: "reasoning_text", text }] },
+          },
+          completed,
+        )
+        expect(response.reasoning).toBe(text || "Thinking")
+        const replay = yield* compileRequest(ai.request({ model: request.model, messages: [response.message] }))
+        expect(replay.body.input).toMatchObject([{ summary: [{ text: text || "Thinking" }] }])
+      }
+    }),
+  )
   ;[
     {
       name: "summary",
@@ -109,7 +216,7 @@ describe("Open Responses completed item reasoning", () => {
       text: "Raw",
     },
     {
-      name: "streamed fallback",
+      name: "part final",
       summary: [
         { type: "summary_text", text: "" },
         { type: "summary_text", text: "" },
@@ -118,7 +225,7 @@ describe("Open Responses completed item reasoning", () => {
         { type: "reasoning_text", text: "" },
         { type: "reasoning_text", text: "" },
       ],
-      text: "Draft",
+      text: "Part final",
     },
   ].forEach((fixture) => {
     it.effect(`uses ${fixture.name} at item completion`, () =>
@@ -177,7 +284,7 @@ describe("Open Responses completed item reasoning", () => {
   )
 })
 ;["response.completed", "response.incomplete"].forEach((type) => {
-  it.effect(`keeps streamed text when part finals are followed by ${type} without item completion`, () =>
+  it.effect(`keeps streamed output and reconciles reasoning finals on ${type} without item completion`, () =>
     Effect.gen(function* () {
       const response = yield* generate(
         { type: "response.output_item.added", item: { type: "message", id: "msg_1" } },
@@ -208,12 +315,12 @@ describe("Open Responses completed item reasoning", () => {
         },
       )
       expect(response.text).toBe("Helworld")
-      expect(response.reasoning).toBe("Draft")
+      expect(response.reasoning).toBe("Part final")
       expect(response.events.filter((event) => event.type === "text-end").map((event) => event.text)).toEqual([
         undefined,
       ])
       expect(response.events.filter((event) => event.type === "reasoning-end").map((event) => event.text)).toEqual([
-        undefined,
+        "Part final",
       ])
     }),
   )

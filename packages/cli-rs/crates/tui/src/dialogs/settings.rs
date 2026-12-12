@@ -255,19 +255,9 @@ pub const SETTINGS: &[Setting] = &[
         "Session cost",
         "Session",
         &["session", "footer_cost"],
-        "Whether the session's cost is shown in the footer (Quiet chrome)",
+        "Whether the session's cost is shown in the footer",
         false,
         &["spend", "cost", "price", "footer", "money"],
-    ),
-    choice(
-        "Context ring",
-        "Session",
-        &["session", "context_ring"],
-        "How the footer's context ring is drawn (Quiet chrome); slices need a Nerd Font, pixels kitty graphics",
-        S("quarters"),
-        &[S("quarters"), S("slices"), S("pixels")],
-        &[],
-        &["pie", "context", "footer", "nerd font", "graphics"],
     ),
     choice(
         "New session location",
@@ -890,7 +880,7 @@ fn install_reload(tui: &Rc<Tui>) {
     let watch = config.clone().watch(move || {
         let (config, proxy) = (config.clone(), proxy.clone());
         serial.run(move || {
-            if let Ok(info) = config.get() {
+            if let Ok(info) = config.reload() {
                 deliver(&proxy, Loaded::Reloaded(info));
             }
         });

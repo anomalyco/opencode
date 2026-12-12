@@ -96,7 +96,19 @@ export function createNavigationSource() {
     return contexts().flatMap((item) => {
       const data = item.ctx.data
 
-      const indexed = (roots.get(item.server) ?? []).map((entry) => entry.session)
+      const closed = new Set(item.ctx.projects.closed())
+
+      const route = layout.route()
+
+      const current =
+        route.type === "session" && route.server === item.server ? data.session.root(route.sessionId) : undefined
+
+      // A closed project's sessions stay out of the list until it is used again, except the one on screen.
+      const indexed = (roots.get(item.server) ?? []).flatMap((entry) =>
+        entry.session.projectID && closed.has(entry.session.projectID) && entry.session.id !== current
+          ? []
+          : [entry.session],
+      )
 
       const ids = new Set(indexed.map((session) => session.id))
 
@@ -200,6 +212,15 @@ export function createNavigationSource() {
 
 export type NavigationSource = ReturnType<typeof createNavigationSource>
 
+/** How many servers the list can group by: listed servers with a live context, as `servers` in the source counts them. */
+export function useNavigationServerCount() {
+  const global = useGlobal()
+
+  const servers = useServers()
+
+  return () => servers.visible.filter((conn) => global.serverCtx(ServerConnection.key(conn))).length
+}
+
 function navSession(
   ctx: ServerCtx,
   server: ServerConnection.Key,
@@ -220,6 +241,8 @@ function navSession(
 
   const requestSince = request && (state.requestTimes[`${server}\0${request.id}`] ?? run ?? session.time.updated)
 
+  const vcs = ctx.data.location.vcs.info(session.location)
+
   return {
     key: navigationKey(server, session.id),
     id: session.id,
@@ -231,7 +254,8 @@ function navSession(
       project && pathKey(project.worktree) !== pathKey(session.location.directory)
         ? session.location.directory
         : undefined,
-    branch: ctx.data.location.vcs.info(session.location)?.branch.current ?? undefined,
+    branch: vcs?.branch.current ?? undefined,
+    detached: vcs?.provider === "git" && !vcs.branch.current,
     parentID: session.parentID ?? undefined,
     created: session.time.created,
     activity: Math.max(session.time.idle ?? session.time.updated, run ?? 0, requestSince ?? 0),

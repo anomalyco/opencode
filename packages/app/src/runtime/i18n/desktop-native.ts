@@ -324,6 +324,8 @@ export const DESKTOP_NATIVE_ENGLISH = {
     "Your sessions, terminals and MCP servers keep going after you quit. You can change this anytime in Settings > General.",
   "desktop.backgroundNotice.quit": "Quit",
   "desktop.backgroundNotice.openSettings": "Open Settings",
+  "desktop.localNetworkUsage":
+    "OpenCode connects to devices on your local network for SSH servers you add, commands you run in its terminals, and sites you open in the browser pane.",
 } as const
 
 export type DesktopNativeKey = keyof typeof DESKTOP_NATIVE_ENGLISH

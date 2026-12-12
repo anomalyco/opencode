@@ -25,13 +25,14 @@ pub struct Registry {
 /// Makes `markdown`, a view made with `renderers`, show session links: registers the inline hook, after the inline
 /// math renderer's, and the click handler.
 pub fn attach(tui: &Tui, markdown: &Markdown, renderers: &CodeBlockRenderers) -> Rc<Links> {
-    let used: Rc<RefCell<HashMap<SessionID, Option<String>>>> = Rc::default();
-    let links = Rc::new(Links { markdown: markdown.clone(), used: used.clone(), pressed: Cell::new(None) });
-    let weak = tui.weak();
-    opencode_ui::markdown::inline_hook(markdown, renderers, move |spans, cx| match weak.upgrade() {
-        Some(tui) => link_spans(&tui, Some(&used), spans, cx),
-        None => spans,
-    });
+    let links = clicks(tui, markdown);
+    links.hook(tui, renderers);
+    links
+}
+
+/// [`attach`] without the inline hook, for text that mentions no session yet: [`Links::hook`] adds it.
+pub fn clicks(tui: &Tui, markdown: &Markdown) -> Rc<Links> {
+    let links = Rc::new(Links { markdown: markdown.clone(), used: Rc::default(), pressed: Cell::new(None) });
     let (weak, this) = (tui.weak(), Rc::downgrade(&links));
     markdown.on_mouse(move |cx, event| {
         let (Some(tui), Some(links)) = (weak.upgrade(), this.upgrade()) else { return };
@@ -88,6 +89,15 @@ pub fn transform_readonly(tui: &Tui, spans: Vec<InlineSpan>, cx: &InlineContext<
 }
 
 impl Links {
+    /// Draws the links: registers the inline hook, after the inline math renderer of `renderers`.
+    pub fn hook(&self, tui: &Tui, renderers: &CodeBlockRenderers) {
+        let (weak, used) = (tui.weak(), self.used.clone());
+        opencode_ui::markdown::inline_hook(&self.markdown, renderers, move |spans, cx| match weak.upgrade() {
+            Some(tui) => link_spans(&tui, Some(&used), spans, cx),
+            None => spans,
+        });
+    }
+
     /// Transforms inline Markdown spans to link known session IDs, using this instance's tracked IDs.
     pub fn transform(&self, tui: &Tui, spans: Vec<InlineSpan>, cx: &InlineContext<'_>) -> Vec<InlineSpan> {
         link_spans(tui, Some(&self.used), spans, cx)

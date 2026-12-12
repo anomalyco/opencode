@@ -481,6 +481,81 @@ it.live("loads a GUI-only package under its package name without running it, and
   }),
 )
 
+const allowlist = [
+  { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
+  { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://*.corp.com/*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/rep?.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "/opt/plugins/*", effect: "allow" as const },
+]
+
+for (const target of [
+  "@acme/approved@file:/tmp/evil",
+  "@acme/approved@npm:evil-pkg",
+  "@acme/approved@https://evil.example/pwn.tgz",
+  "@acme/approved@git+https://evil.example/pwn.git",
+  "pwn@@acme/approved",
+  "pwn@acme-evil.tgz",
+  "acme-evil/pwn",
+  "git+https://github.com/acme/../evil/repo.git",
+  "git+https://evil.com/.corp.com/x.git",
+  "git+https://github.com/acme/repx.git",
+  "/opt/plugins/../../tmp/evil",
+  "@acme/approved@bad tag",
+]) {
+  it.live(`does not let ${target} pass as an allowed plugin`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+for (const target of ["@acme/approved", "@acme/approved@1.2.3", "alias@npm:@acme/approved@1.2.3"]) {
+  it.live(`lets allowed package ${target} through`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ pending: true })
+    }),
+  )
+}
+
+for (const [target, resource] of [
+  ["file:/tmp/evil", path.resolve("/tmp/evil")],
+  ["pwn@./x", path.resolve("x")],
+  ["/opt/plugins/../../tmp/evil", path.resolve("/tmp/evil")],
+]) {
+  it.live(`blocks ${target} by a deny on its absolute path`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy([{ action: "plugin.use", resource, effect: "deny" }])
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+it.live("blocks a Git plugin by a deny on its URL as written", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "https://github.com/acme/repo", effect: "deny" }])
+    const operation = { type: "add" as const, target: "https://github.com/acme/repo", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
+  }),
+)
+
+it.live("blocks a denied package installed under an alias", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "opencode-acme-cli", effect: "deny" }])
+    const operation = { type: "add" as const, target: "my-alias@npm:opencode-acme-cli", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
+  }),
+)
+
 for (const target of ["policy-fixture@1.2.3", "@scope/policy-fixture@1.2.3"]) {
   it.live(`blocks versioned package ${target} before npm resolution or installation`, () =>
     Effect.gen(function* () {

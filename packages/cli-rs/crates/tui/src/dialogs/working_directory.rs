@@ -5,10 +5,14 @@ use crate::prelude::*;
 pub fn install(tui: &Rc<Tui>) {
     let command = TuiCommand::new(
         "workspace.directory",
-        bind!(tui, |tui, input: Option<&str>, _| if let Some(directory) = input {
-            show(&tui, directory);
+        bind!(tui, |tui, input: Option<&str>, _| match input {
+            Some(directory) => show(&tui, directory),
+            None => show(&tui, &crate::features::location::active(&tui).directory),
         }),
     )
+    .title("Working directory")
+    .group("Session")
+    .palette()
     .bind(Bind::Off);
     tui.keymap.install("working-directory", [KeymapLayer::global(vec![command])]);
 }

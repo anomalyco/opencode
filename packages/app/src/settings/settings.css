@@ -838,6 +838,37 @@
   border-bottom: none;
 }
 
+[data-component="settings-row"][data-nested="parent"] {
+  padding-block-end: 16px;
+  border-bottom: none;
+}
+
+[data-component="settings-row"][data-nested="child"] {
+  position: relative;
+  padding-block-start: 0;
+  padding-inline-start: 24px;
+}
+
+[data-component="settings-row"][data-nested="child"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: -10px;
+  inset-inline-start: 4px;
+  width: 12px;
+  height: 18px;
+  border-inline-start: 1px solid var(--v2-border-border-base);
+  border-block-end: 1px solid var(--v2-border-border-base);
+  border-end-start-radius: 6px;
+}
+
+[data-component="settings-row"][data-disabled] [data-slot="settings-row-title"] {
+  color: var(--v2-text-text-muted);
+}
+
+[data-component="settings-row"][data-disabled] [data-slot="settings-row-description"] {
+  color: var(--v2-text-text-faint);
+}
+
 @media (min-width: 640px) {
   [data-component="settings-row"] {
     flex-wrap: nowrap;
@@ -1640,6 +1671,8 @@
   white-space: nowrap;
 }
 
+
+
 .settings-models-preferences {
   margin-bottom: 12px;
 }
@@ -1650,12 +1683,6 @@
 
 .settings-models .settings-models-preferences [data-slot="settings-row-title"] {
   font-weight: var(--font-weight-medium);
-}
-
-.settings-models-title-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* A row toggles when pressed and when a drag from another row crosses it. */
@@ -2354,4 +2381,28 @@
   > [data-slot="tabs-v2-list"]
   [data-slot="tabs-v2-trigger"] {
   padding-inline: 8px;
+}
+
+.settings-roles [data-slot="settings-row-control"] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 640px) {
+  .settings-roles [data-slot="settings-row-control"] {
+    flex-shrink: 1;
+    max-width: 60%;
+  }
+}
+
+.settings-roles-control {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-roles-control > button {
+  min-width: 0;
 }

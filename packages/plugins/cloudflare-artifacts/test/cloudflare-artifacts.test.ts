@@ -159,6 +159,61 @@ describe("Cloudflare artifacts", () => {
     ),
   )
 
+  it.effect("refuses two bindings that map to the same resource name, without creating anything", () =>
+    withCloudflare((fake) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(fake)
+        const error = yield* artifacts
+          .create({
+            title: "Collision",
+            provider: cloudflare,
+            files: app(
+              {
+                server: "server.js",
+                bindings: [
+                  { name: "MY_DB", kind: "sqlite" },
+                  { name: "my-db", kind: "sqlite" },
+                ],
+              },
+              { "server.js": echo(1) },
+            ),
+          })
+          .pipe(Effect.flip)
+        expect(String(error)).toContain("Bindings MY_DB and my-db map to the same resource name")
+        expect(fake.calls()).toBe(0)
+      }),
+    ),
+  )
+
+  it.effect("refuses two long binding names that collide after truncation, without creating anything", () =>
+    withCloudflare((fake) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(fake)
+        const shared = "LONG_BINDING_NAME_WITH_A_SHARED_PREFIX_LONGER_THAN_SIXTY_THREE_CHARACTERS"
+        const error = yield* artifacts
+          .create({
+            title: "Truncated",
+            provider: cloudflare,
+            files: app(
+              {
+                server: "server.js",
+                bindings: [
+                  { name: `${shared}_ONE`, kind: "sqlite" },
+                  { name: `${shared}_TWO`, kind: "sqlite" },
+                ],
+              },
+              { "server.js": echo(1) },
+            ),
+          })
+          .pipe(Effect.flip)
+        expect(String(error)).toContain(`Bindings ${shared}_ONE and ${shared}_TWO map to the same resource name`)
+        expect(fake.calls()).toBe(0)
+      }),
+    ),
+  )
+
   it.effect("keeps the old Worker serving when the upload after a migration fails", () =>
     withCloudflare((fake) =>
       Effect.gen(function* () {

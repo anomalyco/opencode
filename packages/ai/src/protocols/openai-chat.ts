@@ -6,11 +6,8 @@ import { HttpTransport } from "../route/transport/http.js"
 import { Protocol } from "../route/protocol.js"
 import {
   AIError,
-  AIErrorReason,
-  InvalidProviderOutputError,
   StreamEvent,
-  ProviderInternalError,
-  UnknownProviderError,
+  withContext,
   Usage,
   type FinishDetails,
   type AssistantMessage,
@@ -23,9 +20,10 @@ import {
   type ToolMessage,
   type UserMessage,
 } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
-import { placesMarkers, requestTTL } from "../cache-policy.js"
+import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
 import * as Cache from "./utils/cache.js"
 import { resolveParallelToolCalls } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
@@ -341,6 +339,7 @@ interface LoweringOptions {
 
 type MessageLoweringOptions = LoweringOptions & {
   readonly metadataKey: string
+  readonly requireAssistantContent?: boolean
   readonly custom: ReadonlyMap<string, OpenAIFreeform.Custom>
 }
 
@@ -528,7 +527,7 @@ const lowerAssistantMessage = Effect.fnUntraced(function* (
     role: "assistant" as const,
     content: (() => {
       if (content.some((part) => part.cache_control !== undefined)) return content
-      if (content.length === 0 && toolCalls.length > 0) return null
+      if (content.length === 0 && toolCalls.length > 0) return options.requireAssistantContent ? "" : null
       return content.map((part) => part.text).join("")
     })(),
     ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
@@ -608,13 +607,14 @@ const lowerMessages = Effect.fnUntraced(function* (
     request.model.compatibility?.requireReasoning ??
     (request.model.compatibility?.reasoningField !== undefined ||
       request.model.provider === "deepseek" ||
-      ProviderShared.baseURL(request.model)?.toLowerCase().includes("deepseek.com") ||
+      request.model.api.baseURL?.toLowerCase().includes("deepseek.com") ||
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
+    requireAssistantContent: request.model.compatibility?.requireAssistantContent,
     toolCallID: (id: string) => {
       if (mistral)
         return id
@@ -679,7 +679,7 @@ const lowerMessages = Effect.fnUntraced(function* (
     }
     if (
       message.role === "assistant" &&
-      message.content.every((part) => part.type === "text" && part.text.trim() === "")
+      message.content.every((part) => part.type === "reasoning" || (part.type === "text" && part.text.trim() === ""))
     )
       continue
     if (message.role === "tool") {
@@ -706,11 +706,9 @@ const hasToolHistory = (messages: ReadonlyArray<LLMRequest["messages"][number]>)
   return false
 }
 
-// Derive `max_tokens` vs `max_completion_tokens` from provider/baseURL when
-// explicit `compatibility.maxTokensField` is not set. Aligned with
-// models.dev provider naming: DeepSeek, Moonshot AI, Together AI, ZAI
-// (Zhipu + Coding Plan variants), Nvidia, Cerebras, Chutes, etc. still
-// require `max_tokens`.
+// Fallback `max_tokens` vs `max_completion_tokens` from provider/baseURL when
+// explicit `compatibility.maxTokensField` is not set (for custom or compatible
+// routes; built-in providers set `compatibility.maxTokensField` directly).
 const detectMaxTokensField = (
   provider: string,
   baseURL: string | undefined,
@@ -787,6 +785,14 @@ const detectZaiToolStream = (provider: string, baseURL: string | undefined, mode
   return true
 }
 
+/** The typed OpenAI options: `lowerOptions` maps some, and drops Responses-only ones like `reasoningSummary` and `include`. */
+export const nativeKeys = [
+  ...Object.keys(OpenResponsesOptions.Options.fields),
+  "contextManagement",
+  "reasoningMode",
+  "reasoningContext",
+]
+
 const lowerOptions = (request: LLMRequest, supportsStore: boolean, hasActiveTools: boolean) => {
   const options = OpenResponsesOptions.resolve(request)
   // OpenAI rejects `parallel_tool_calls` unless tools are present.
@@ -824,7 +830,7 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
     )
   const definitions = ProviderShared.flattenTools(request.tools)
   const provider = request.model.provider
-  const baseURL = ProviderShared.baseURL(request.model)
+  const baseURL = request.model.api.baseURL
   const detectedMaxTokensField = detectMaxTokensField(provider, baseURL)
   const maxTokensField = request.model.compatibility?.maxTokensField ?? detectedMaxTokensField
   const supportsStore = request.model.capabilities?.store ?? detectSupportsStore(provider, baseURL)
@@ -861,9 +867,9 @@ export const fromRequest = Effect.fn("OpenAIChat.fromRequest")(function* (
   }
 })
 
-// Provider wrappers that pass their own marker writer keep it; otherwise a declared cache format adds one.
+// Provider wrappers that pass their own marker writer keep it; otherwise a model that takes markers adds one.
 const declaredCacheControl = (request: LLMRequest) =>
-  request.model.compatibility?.cacheFormat === undefined ? undefined : Cache.cacheControl()
+  explicitCache(request) === undefined ? undefined : Cache.cacheControl()
 
 // =============================================================================
 // Stream Parsing
@@ -875,16 +881,20 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
   switch (reason) {
     case "error":
       return yield* new AIError({
-        reason: new UnknownProviderError({
+        reason: new AIError.Provider({
           message: "Provider reported an error (finish_reason: error)",
           body: ProviderShared.encodeJson(event),
+          code: reportedCode(ProviderShared.encodeJson(event), undefined),
+          problem: "unknown",
         }),
       })
     case "network_error":
       return yield* new AIError({
-        reason: new ProviderInternalError({
+        reason: new AIError.Provider({
           message: "Provider reported a network error (finish_reason: network_error)",
           body: ProviderShared.encodeJson(event),
+          code: reportedCode(ProviderShared.encodeJson(event), undefined),
+          problem: "internal",
         }),
       })
     case "stop":
@@ -963,12 +973,14 @@ const reasoningDelta = (
   configuredField?: string,
 ) => {
   if (!delta) return undefined
-  const fields = new Set([configuredField, "reasoning_content", "reasoning", "reasoning_text"])
-  for (const field of fields) {
-    if (field === undefined) continue
-    const text = delta[field]
-    if (typeof text === "string" && text.length > 0) return { field, text }
-  }
+  if (configuredField !== undefined && typeof delta[configuredField] === "string" && delta[configuredField].length > 0)
+    return { field: configuredField, text: delta[configuredField] }
+  if (typeof delta.reasoning_content === "string" && delta.reasoning_content.length > 0)
+    return { field: "reasoning_content", text: delta.reasoning_content }
+  if (typeof delta.reasoning === "string" && delta.reasoning.length > 0)
+    return { field: "reasoning", text: delta.reasoning }
+  if (typeof delta.reasoning_text === "string" && delta.reasoning_text.length > 0)
+    return { field: "reasoning_text", text: delta.reasoning_text }
   return undefined
 }
 
@@ -1149,7 +1161,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // and `finishEvents` closes it once with the complete metadata.
     if (delta?.content) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.content)
 
-    if (delta?.refusal) lifecycle = Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal)
+    if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
     // Compatible providers may omit indexes. Prefer durable identity, then use
     // batch position for parallel deltas or the latest call for sparse chunks.
@@ -1201,10 +1213,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       )
       if (ToolStream.isError(result))
         return yield* new AIError({
-          reason: AIErrorReason.make({
-            ...result.reason,
-            message: result.message,
-            cause: result.reason.cause,
+          reason: withContext(result.reason, {
             body: ProviderShared.encodeJson(event),
           }),
         })
@@ -1266,10 +1275,9 @@ const finishTools = Effect.fnUntraced(function* (
 export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
   if (state.finish === undefined && state.requireFinishReason)
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.Provider({
         message: "OpenAI Chat stream ended without finish_reason",
-        classification: "incomplete-stream",
-        route: ADAPTER,
+        problem: "incomplete-stream",
       }),
     })
   const events: StreamEvent[] = []
@@ -1311,14 +1319,15 @@ export const finishEvents = Effect.fnUntraced(function* (state: ParserState) {
 /**
  * The OpenAI Chat protocol — request body construction and the
  * streaming-event state machine. Reused by every route that speaks OpenAI Chat
- * over HTTP+SSE: native OpenAI, DeepSeek, TogetherAI, Cerebras, Baseten,
- * Fireworks, DeepInfra, and (once added) Azure OpenAI Chat.
+ * over HTTP+SSE: OpenAI, Azure, DeepSeek, TogetherAI, Cerebras, Baseten,
+ * Fireworks, DeepInfra, and compatible hosts.
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
     from: fromRequest,
   },
+  nativeKeys,
   stream: {
     event: OpenAIChatStreamEvent,
     initial: (request) => ({

@@ -5,6 +5,11 @@ import { Schema } from "effect"
 import { openBinding } from "./connection"
 import { BrowserPane, PluginTabHandle, type PaneEvent } from "./ipc"
 
+// Checks again after each turn of the event loop; a state that never comes hangs until the test timeout.
+async function until(check: () => boolean) {
+  while (!check()) await new Promise((resolve) => setImmediate(resolve))
+}
+
 type Client = IpcClient<(typeof BrowserPane)["spec"]>
 
 const tabID = Browser.TabID.make("tab_aaaaaaaa-1111-1111-1111-111111111111")
@@ -97,7 +102,7 @@ test("highlights of picked elements reach the page", async () => {
   const app = fixture()
   app.registration.highlight(tabID, element)
   app.registration.highlight(tabID)
-  await Bun.sleep(0)
+  await until(() => app.highlights.length === 2)
   expect(app.highlights).toEqual([
     { binding: app.binding, tabID, ref: element },
     { binding: app.binding, tabID },
@@ -110,7 +115,8 @@ test("a closed binding stops its events and answers, and closes once with main",
   app.registration.close()
   app.registration.close()
   app.emit({ type: "focus", tabID })
-  await Bun.sleep(0)
+  await until(() => app.closed.length > 0)
+  await new Promise((resolve) => setImmediate(resolve))
   expect(app.events).toEqual([{ type: "focus", tabID }])
   expect(app.listeners.has(app.binding)).toBe(false)
   expect(app.outcomes).toEqual([])
@@ -120,7 +126,7 @@ test("a closed binding stops its events and answers, and closes once with main",
 test("main's answer to the register reaches the owner", async () => {
   const accepted = fixture()
   const rejected = fixture(new Error("browser.pane.registration.invalid"))
-  await Bun.sleep(0)
+  await until(() => accepted.outcomes.length > 0 && rejected.outcomes.length > 0)
   expect(accepted.outcomes).toEqual(["accepted"])
   expect(rejected.outcomes).toEqual(["browser.pane.registration.invalid"])
 })

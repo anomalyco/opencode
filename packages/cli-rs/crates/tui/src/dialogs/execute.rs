@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use opencode_api::generated::{SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent};
 use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer};
-use opencode_ui::tool_info::tool_display_metadata;
+use opencode_ui::tool_info::{ToolInput, tool_metadata};
 use opentui::syntax::SyntaxTheme;
 
 use opencode_ui::locale::duration;
@@ -278,13 +278,7 @@ struct Shown {
 impl Shown {
     fn new(part: &SessionMessageAssistantTool) -> Self {
         let state = &part.state;
-        let input = serde_json::to_value(state).unwrap_or_default();
-        let code = input
-            .get("input")
-            .and_then(|input| input.get("code"))
-            .and_then(Value::as_str)
-            .filter(|code| !code.is_empty())
-            .map(str::to_owned);
+        let code = ToolInput::of(state).get("code").non_empty().map(str::to_owned);
         let text = match state {
             SessionMessageAssistantToolState::Error(state) => {
                 Some(strip_ansi_sequences(&state.error.message)).filter(|text| !text.is_empty())
@@ -307,7 +301,7 @@ impl Shown {
         let failed = match state {
             SessionMessageAssistantToolState::Error(_) => true,
             SessionMessageAssistantToolState::Streaming(_) => false,
-            state => tool_display_metadata(state).get("error") == Some(&Value::Bool(true)),
+            state => tool_metadata(state).get("error") == Some(&Value::Bool(true)),
         };
         let took = part
             .time

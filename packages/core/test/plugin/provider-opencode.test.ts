@@ -1,6 +1,5 @@
 import { describe, expect } from "bun:test"
 import { AI, ai } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/internal"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { Money } from "@opencode/schema/money"
@@ -30,6 +29,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { Provider } from "@opencode/core/provider"
+import { UsageLimits } from "@opencode/core/usage-limits"
 import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { WebSearch } from "@opencode/core/websearch"
@@ -158,6 +158,7 @@ describe("OpencodePlugin", () => {
           label: "OpenCode account",
           form: [
             { key: "server", type: "string", format: "uri", hidden: true, default: "https://opencode.ai/console" },
+            { key: "arm", type: "string", pattern: "^(on|off)$", hidden: true },
           ],
         },
         { type: "key", label: "API key (service account)" },
@@ -221,6 +222,48 @@ describe("OpencodePlugin", () => {
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
   )
+
+  it.live("sends the Go onboarding arm on the device-code request when the client names one", () => {
+    const bodies: unknown[] = []
+
+    return Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            if (new URL(request.url).pathname !== "/auth/device/code") return new Response("Not found", { status: 404 })
+            bodies.push(await request.json())
+            return Response.json({
+              device_code: "device",
+              user_code: "user",
+              verification_uri_complete: "/device?user_code=user",
+              expires_in: 60,
+              interval: 0,
+            })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          yield* addPlugin()
+          const integrations = yield* Integration.Service
+          const integrationID = Integration.ID.make("opencode")
+
+          for (const arm of ["on", "off"] as const)
+            yield* integrations.oauth.connect({
+              integrationID,
+              methodID: Integration.MethodID.make("device"),
+              answer: { server: server.url.origin, arm },
+            })
+
+          expect(bodies).toEqual([
+            { client_id: "opencode-cli", supports_org_scope: true, arm: "on" },
+            { client_id: "opencode-cli", supports_org_scope: true, arm: "off" },
+          ])
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+  })
 
   it.live("rejects malformed device verification URLs", () =>
     Effect.acquireUseRelease(
@@ -1060,6 +1103,175 @@ describe("OpencodePlugin", () => {
     ),
   )
 
+  it.effect("refreshes Console's config when a free-limit refusal says the workspace has Go", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state = { requests: 0 }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            return Response.json({ providers: {} })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = (body: unknown = refusal) =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(body, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+          expect(state.requests).toBe(1)
+
+          // A config from moments ago is still stale for this refusal, so the first one refreshes anyway.
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          yield* TestClock.adjust("30 seconds")
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+
+          // Another provider's 429, and Console's plain free limit, say nothing about the workspace's Go.
+          expect(
+            yield* rejected({
+              type: "error",
+              error: { type: "FreeUsageLimitError", message: "Free usage limit reached." },
+            }),
+          ).toMatchObject({ status: 429 })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
+  it.effect("skips a Go-active config refresh while another load holds the permit", () =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const state: { requests: number; hold: boolean; release: (() => void) | undefined } = {
+          requests: 0,
+          hold: false,
+          release: undefined,
+        }
+        const server = Bun.serve({
+          port: 0,
+          fetch: () => {
+            state.requests++
+            if (!state.hold) return Response.json({ providers: {} })
+            return new Promise<Response>((resolve) => {
+              state.release = () => resolve(Response.json({ providers: {} }))
+            })
+          },
+        })
+        return { server, state }
+      }),
+      ({ server, state }) =>
+        Effect.gen(function* () {
+          const credentials = yield* Credential.Service
+          const hooks = yield* PluginHooks.Service
+          yield* credentials.create({
+            integrationID: Integration.ID.make("opencode"),
+            value: Credential.Key.make({
+              type: "key",
+              key: "secret",
+              metadata: { server: server.url.origin, orgID: "org_acme", orgName: "Acme" },
+            }),
+          })
+          yield* addPlugin().pipe(inProcess(server))
+          yield* drain
+          expect(state.requests).toBe(1)
+
+          const refusal = {
+            type: "error",
+            error: {
+              type: "FreeLimitGoActiveError",
+              message: "Free usage limit reached. This workspace has OpenCode Go.",
+            },
+            metadata: { workspace: "wrk_go", reason: "go_active" },
+          }
+          const rejected = () =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses"),
+                response: Response.json(refusal, { status: 429 }),
+              })
+              .pipe(
+                Effect.flatMap((event) =>
+                  Effect.promise(async () => ({ status: event.response.status, body: await event.response.json() })),
+                ),
+                inProcess(server),
+              )
+
+          // Walk the clock to the next poll and stop once its config request is in flight, leaving that request's own
+          // timeout pending so the permit stays held.
+          state.hold = true
+          yield* eventually(
+            TestClock.adjust("4 seconds").pipe(Effect.andThen(Effect.sync(() => state.release !== undefined))),
+            (started) => started,
+          )
+          expect(state.requests).toBe(2)
+
+          // The refusal returns without waiting for the load that holds the permit, and asks Console for nothing.
+          const hook = yield* Effect.forkChild(rejected(), { startImmediately: true })
+          yield* eventually(
+            Effect.sync(() => hook.pollUnsafe()),
+            (exit) => exit !== undefined,
+          ).pipe(Effect.mapError(() => new Error("the refusal waited for a busy config load")))
+          expect(yield* Fiber.join(hook)).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(2)
+
+          // Once the permit frees, the next refusal retries the refresh the skipped one did not do.
+          state.release!()
+          yield* drain
+          state.hold = false
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+          expect(yield* rejected()).toEqual({ status: 429, body: refusal })
+          expect(state.requests).toBe(3)
+        }),
+      ({ server }) => Effect.promise(() => server.stop(true)),
+    ),
+  )
+
   it.effect("ignores 403 responses that are not a Console SSO error", () =>
     Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -1297,6 +1509,95 @@ describe("OpencodePlugin", () => {
       expect(state.requests).toBe(2)
     }),
   )
+
+  // The Go usage body inference answers once a workspace subscribes.
+  const goUsage = {
+    usage: {
+      rolling: { status: "ok", percent: 1, resetsAt: "2026-10-24T17:00:00.000Z" },
+      weekly: { status: "ok", percent: 2, resetsAt: "2026-10-24T17:00:00.000Z" },
+      monthly: { status: "ok", percent: 3, resetsAt: "2026-10-24T17:00:00.000Z" },
+    },
+  }
+
+  /** A fake Console and inference origin whose Go usage and config the test decides, counting config fetches. */
+  const goConsole = (input: { go: boolean; config: boolean }) => {
+    const state = { ...input, configs: 0 }
+    const server = {
+      fetch: (request: Request) => {
+        const path = new URL(request.url).pathname
+        if (path === "/api/v2/config") {
+          state.configs++
+          return Response.json({ providers: state.config ? { "opencode-go": { name: "OpenCode Go" } } : {} })
+        }
+        if (path === "/zen/go/v1/usage") return state.go ? Response.json(goUsage) : new Response(null, { status: 403 })
+        if (path === "/api/policies/current-budgets") return Response.json([])
+        return new Response(null, { status: 404 })
+      },
+    }
+    return { server, state }
+  }
+
+  /** Signs a key in to the fake Console, which is also what usage limits read Go from. */
+  const signIn = Effect.fnUntraced(function* () {
+    yield* (yield* Credential.Service).create({
+      integrationID: Integration.ID.make("opencode"),
+      value: Credential.Key.make({
+        type: "key",
+        key: "secret",
+        metadata: { server: "https://console.test", orgID: "wrk_go" },
+      }),
+    })
+  })
+
+  it.effect("reloads the Console config once a minute while usage limits report Go the cached config lacks", () => {
+    const { server, state } = goConsole({ go: true, config: false })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 2,
+      )
+      expect(state.configs).toBe(2)
+
+      // Checkout polling reads again moments later; the window keeps the stale config from re-fetching every read.
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(2)
+
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* eventually(
+        Effect.sync(() => state.configs),
+        (count) => count === 3,
+      )
+      expect(state.configs).toBe(3)
+    }).pipe(inProcess(server))
+  })
+
+  it.effect("leaves the Console config alone when it already lists Go", () => {
+    const { server, state } = goConsole({ go: true, config: true })
+    return Effect.gen(function* () {
+      yield* signIn()
+      yield* addPlugin().pipe(inProcess(server))
+      expect(state.configs).toBe(1)
+
+      const limits = yield* UsageLimits.Service.pipe(Effect.provide(UsageLimits.layer))
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+
+      // Past the window the read may ask again, and the config still already lists Go.
+      yield* TestClock.adjust("1 minute")
+      yield* limits.get()
+      yield* drain
+      expect(state.configs).toBe(1)
+    }).pipe(inProcess(server))
+  })
 
   it.live("loads and executes hosted web search from the connected OpenCode server", () =>
     Effect.acquireUseRelease(
@@ -2140,7 +2441,7 @@ describe("OpencodePlugin", () => {
               const resolved = yield* ModelResolver.resolveModel(model, Model.VariantID.make(variant.id), credential)
               yield* ai
                 .stream(ai.request({ model: resolved, prompt: "Hello" }))
-                .pipe(Stream.runDrain, Effect.provide(AI.layer.pipe(Layer.provide(RequestExecutor.layer))))
+                .pipe(Stream.runDrain, Effect.provide(AI.layer))
               expect(requests).toHaveLength(index + 1)
               const request = required(requests.at(-1))
               expect(request.variant).toBe(variant.id)

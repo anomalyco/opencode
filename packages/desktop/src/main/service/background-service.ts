@@ -13,6 +13,7 @@ import { cleanStages } from "./cli-stages"
 import { keptStages, serviceVersion, shouldRetryEnsure } from "./cli-version"
 import { DesktopCli } from "./desktop-cli"
 import { getKeepServiceRunning } from "./keep-running"
+import { ServiceOptions } from "./service-options"
 import { SidecarCredentials } from "./sidecar-credentials"
 import { takeSidecarProbe } from "./sidecar-probe"
 
@@ -78,20 +79,20 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
   const setup = yield* prepare(mode)
 
   const run = (version = setup.version) =>
-    setup.client.Service.ensure({
-      file: setup.file,
-      version,
-      // A fixed port makes a second contender fail to bind and back off; port 0 never collides, so two
-      // services could boot against the same database.
-      command: [
-        ...setup.cli.command,
-        "serve",
-        "--service",
-        ...(setup.isolated ? ["--hostname", "0.0.0.0", "--port", String(0x0c0c)] : []),
-      ],
-      onStart: (reason, previousVersion) =>
-        runFork(Effect.logInfo("v2 CLI background service starting", { reason, previousVersion })),
-    })
+    setup.client.Service.ensure(
+      ServiceOptions.ensure({
+        ...setup,
+        version,
+        onStart: (reason, previousVersion) =>
+          runFork(
+            Effect.logInfo("v2 CLI background service starting", {
+              reason,
+              previousVersion,
+              env: Object.keys(setup.env ?? {}),
+            }),
+          ),
+      }),
+    )
 
   const service = yield* Effect.tryPromise(() =>
     run().catch((error) => {
@@ -142,8 +143,9 @@ const prepare = Effect.fn("BackgroundService.prepare")(function* (mode: Backgrou
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
 
   const file = serviceFile(path, reuse)
+  const env = yield* ServiceOptions.env(file ?? client.fallback())
 
-  return { cli, client, file, isolated, version }
+  return { cli, client, file, isolated, version, env }
 })
 
 function serviceFile(path: Path.Path, reuse: boolean) {

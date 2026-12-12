@@ -127,9 +127,13 @@ export function createTimelineCache(
                 flag: (key) => flags()?.[key] === true,
                 navigateToSession: data.navigateToSession,
                 sessionHref: data.sessionHref,
+                get secretRequest() {
+                  return data.secretRequest
+                },
                 readMedia: data.readMedia,
                 peekMedia: data.peekMedia,
                 toolFile: data.toolFile,
+                mcpApp: data.mcpApp,
                 shellRunning: data.shellRunning,
                 // A hidden running shell stops polling its output and resumes from its cursor once selected.
                 get shellOutput() {

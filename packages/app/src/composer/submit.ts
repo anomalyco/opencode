@@ -25,6 +25,7 @@ import { getDirectory, getFilename } from "@opencode/util/path"
 import { setCursorPosition } from "./editor/dom"
 import { blobDataUrl, resolveBlobUrl } from "@/runtime/persistence/drafts"
 import type { ModelSelection } from "@/providers/models/selection"
+import { normalizeVariant } from "@/providers/models/variant"
 import {
   composerSubmitTarget,
   createComposerSubmitState,
@@ -38,6 +39,7 @@ import {
   type SubmitSnapshot,
 } from "./machine"
 import { retryFingerprint } from "./retry"
+import type { AttachedSecret } from "@/secrets/composer-secret-state"
 import {
   SERVER_PROMPT_STATUS,
   transitionPromptStatus,
@@ -45,8 +47,16 @@ import {
   type PromptStatusState,
 } from "./prompt-status-machine"
 
+// Secrets captured synchronously at submit time, keyed by submission message ID so they never race with clear().
+const capturedSecrets = new Map<string, readonly AttachedSecret[]>()
+
 // The model each session was last switched to from this client, by session ID.
 const switched = new Map<string, string>()
+
+/** Clears the cached local switch for a session once the server reports its durable model. */
+export function clearSwitchedModel(sessionID: string) {
+  switched.delete(sessionID)
+}
 
 // The optimistic busy status of each session, by session ID. Module-wide, because a new session's first prompt and
 // the follow-ups sent from its own composer go through different submit machines. A session left out is `server`.
@@ -123,6 +133,11 @@ type ComposerSubmitInput = {
     clear: () => void
     remove: (path: string, id: string) => void
     restore: (comments: PromptHistoryComment[]) => void
+  }
+  secrets?: {
+    capture: () => AttachedSecret[]
+    clear: () => void
+    restore: (secrets: readonly AttachedSecret[]) => void
   }
 }
 
@@ -458,7 +473,14 @@ function snapshot(input: ComposerSubmitInput, alternate: boolean, first = false)
     selection: currentSelection(input),
     loading: input.adapter.controls().model.loading,
     retry: target.retry.current(),
-    id: SessionMessage.ID.create(),
+    id: (() => {
+      const id = SessionMessage.ID.create()
+      const attached = input.secrets?.capture() ?? []
+
+      if (attached.length > 0) capturedSecrets.set(id, attached)
+
+      return id
+    })(),
     commands: input.commands(),
     clientCommand: mode === "normal" ? input.clientCommand?.(text) : undefined,
     comments: input.comments.capture(),
@@ -552,6 +574,7 @@ function clearComposer(input: ComposerSubmitInput, draft: CapturedDraft, kind: S
     // Like the TUI, sent context goes with the prompt rather than riding along on the next one.
     draft.context.forEach((item) => target.context.remove(item.key))
     input.comments.clear()
+    input.secrets?.clear()
   }
 
   if (draft.initial !== target) draft.initial.reset()
@@ -610,6 +633,36 @@ function handoffMessage(
   const serialized = serializePrompt(value.prompt)
   const text = submissionText(serialized)
   const attachmentMentions = collectAttachmentMentions(serialized)
+  const attached = capturedSecrets.get(value.id)
+
+  const baseMetadata = {
+    displayText: text,
+    attachments: pathAttachmentReferences(value.prompt, attachmentMentions),
+    comments: value.context.flatMap((item): PromptComment[] => {
+      if (item.type === "quote") return [quoteComment(item)]
+
+      if (item.type === "note") return [noteComment(item, item.comment.trim())]
+      const comment = item.comment?.trim()
+
+      if (!comment) return []
+
+      return [
+        {
+          path: item.path,
+          comment,
+          selection: item.selection && { ...item.selection },
+          preview: item.preview,
+          origin: item.commentOrigin,
+        },
+      ]
+    }),
+    ...(value.selection && { agent: value.selection.agent, model: selectionModel(value.selection) }),
+  }
+
+  const metadata =
+    attached && attached.length > 0
+      ? { ...baseMetadata, secrets: attached.map((item) => ({ name: item.name, scope: item.scope })) }
+      : baseMetadata
 
   return {
     id: value.id,
@@ -629,29 +682,7 @@ function handoffMessage(
 
       return mentions.map((mention) => ({ ...base, mention }))
     }),
-    metadata: {
-      displayText: text,
-      attachments: pathAttachmentReferences(value.prompt, attachmentMentions),
-      comments: value.context.flatMap((item): PromptComment[] => {
-        if (item.type === "quote") return [quoteComment(item)]
-
-        if (item.type === "note") return [noteComment(item, item.comment.trim())]
-        const comment = item.comment?.trim()
-
-        if (!comment) return []
-
-        return [
-          {
-            path: item.path,
-            comment,
-            selection: item.selection && { ...item.selection },
-            preview: item.preview,
-            origin: item.commentOrigin,
-          },
-        ]
-      }),
-      ...(value.selection && { agent: value.selection.agent, model: selectionModel(value.selection) }),
-    },
+    metadata,
     time: { created: Date.now() },
   }
 }
@@ -758,6 +789,13 @@ function restoreSubmission(
   const value = submission.value
 
   if (!restoreDraft(input, { ...submission, mode: value.mode }, back)) return false
+
+  const failedSecrets = capturedSecrets.get(value.id)
+
+  if (failedSecrets) {
+    capturedSecrets.delete(value.id)
+    input.secrets?.restore(failedSecrets)
+  }
 
   // Only a prompt was admitted under its ID. A recovered follow-up changes the payload, so it needs a new one.
   if (submission.kind.type === "prompt" && !back.following)
@@ -927,8 +965,11 @@ async function applySelection(
 
     // Skip an unchanged model so a send never waits on that request. An agent switch or a revert can move the
     // model, and cached SSE state may lag this client's earlier switch, which must also match.
-    const model = `${selection.model.providerID}/${selection.model.modelID}/${selection.variant ?? ""}`
-    const saved = current?.model && `${current.model.providerID}/${current.model.id}/${current.model.variant ?? ""}`
+    const model = `${selection.model.providerID}/${selection.model.modelID}/${normalizeVariant(selection.variant) ?? ""}`
+
+    const saved =
+      current?.model &&
+      `${current.model.providerID}/${current.model.id}/${normalizeVariant(current.model.variant) ?? ""}`
 
     if (
       current?.agent === selection.agent &&
@@ -994,6 +1035,21 @@ async function admitPrompt(
   // A retried admission reuses the first commit rather than switching again.
   let committed: Promise<unknown> | undefined
 
+  const attached = capturedSecrets.get(value.id)
+
+  const baseMetadata = {
+    displayText: request.displayText,
+    comments: request.comments,
+    attachments: request.attachments,
+    agent: value.selection.agent,
+    model: selectionModel(value.selection),
+  }
+
+  const metadata =
+    attached && attached.length > 0
+      ? { ...baseMetadata, secrets: attached.map((item) => ({ name: item.name, scope: item.scope })) }
+      : baseMetadata
+
   const admission = {
     id: value.id,
     sessionID: session.id,
@@ -1007,13 +1063,7 @@ async function admitPrompt(
     })),
     agents: request.agents,
     skills: request.skills,
-    metadata: {
-      displayText: request.displayText,
-      comments: request.comments,
-      attachments: request.attachments,
-      agent: value.selection.agent,
-      model: selectionModel(value.selection),
-    },
+    metadata,
     // The data layer runs this in the prompt's turn of the send chain. The selection's commit follows what the
     // plugins prepare, so a send cancelled meanwhile stops here and nothing of it reaches the server.
     prepare: () => (committed ??= (gate?.open ?? Promise.resolve()).then(() => (staged ? undefined : commit()))),
@@ -1025,6 +1075,7 @@ async function admitPrompt(
   turn.joined()
   // An admission that fails is tried once more. A cancelled one is not: the person stopped it.
   await sending.catch((error) => (error === CANCELLED ? Promise.reject(error) : session.data.session.prompt(admission)))
+  capturedSecrets.delete(value.id)
   session.data.session.acceptSend(session.id)
 }
 

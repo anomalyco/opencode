@@ -31,6 +31,7 @@ import { sameFileFact, toolStopped } from "../../timeline/facts"
 import { activityLabel, activityText, usedLabel } from "./activity-label"
 import { NamespaceChip } from "./codemode-tools"
 import { FileGroup } from "./file-group"
+import { GroupMcpApps } from "../../tools/mcp-app-view"
 import { ToolResultImages } from "../../tools/tool-result-images"
 import { canViewExecuteCode, ExecuteCodeAction } from "./script"
 import { ThoughtRow } from "./thought"
@@ -376,6 +377,10 @@ export function ContextGroup(props: {
             images={props.parts.flatMap((part) => (part.type === "tool" ? currentToolImages(part) : []))}
             onContentRendered={props.onSizeChange}
           />
+          <GroupMcpApps
+            tools={props.parts.flatMap((part) => (part.type === "tool" ? [part] : []))}
+            onContentRendered={props.onSizeChange}
+          />
         </div>
       </Show>
     </Show>
@@ -420,6 +425,7 @@ function GroupItem(props: {
           onContentRendered={props.onSizeChange}
           flattenCodeMode={props.flattenCodeMode}
           sourceExecute={sourceExecute()}
+          grouped
         />
       }
     >

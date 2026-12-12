@@ -507,6 +507,28 @@ describe("cross-spawn spawner", () => {
       }),
     )
 
+    fx.effect(
+      "fails with a PlatformError for a line break sent to a cmd script on Windows",
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+
+        const tmp = yield* Effect.acquireRelease(
+          Effect.promise(() => tmpdir()),
+          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]()),
+        )
+        const file = path.join(tmp.path, "echo.cmd")
+        yield* Effect.promise(() => fs.writeFile(file, "@echo off\r\necho %*\r\n"))
+
+        const exit = yield* Effect.exit(
+          ChildProcessSpawner.ChildProcessSpawner.use((svc) => svc.exitCode(ChildProcess.make(file, ["one\ntwo"]))),
+        )
+        expect(Exit.isFailure(exit)).toBe(true)
+        if (Exit.isSuccess(exit)) return
+        expect(Cause.hasDies(exit.cause)).toBe(false)
+        expect(PlatformError.isPlatformError(Cause.squash(exit.cause))).toBe(true)
+      }),
+    )
+
     // Skipped where PowerShell 7 is not installed from the Microsoft Store for the user; see the fixture.
     const storePwsh = pwsh ? fx.live : fx.live.skip
     storePwsh(

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, CompactionPart, LanguageModel, Message, ProviderID, ToolCallPart } from "../src/effect.js"
+import { ai, CacheHint, CompactionPart, type LanguageModel, Message, ProviderID, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
 import { Alibaba } from "../src/providers/alibaba.js"
@@ -18,8 +18,9 @@ import * as Gemini from "../src/protocols/gemini.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { applyCachePolicy } from "../src/cache-policy.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
-const anthropicModel = LanguageModel.make({
+const anthropicModel = languageModel({
   id: "claude-sonnet-4-5",
   provider: "anthropic",
   api: AnthropicMessages.api.with({
@@ -32,13 +33,13 @@ const bedrockModel = AmazonBedrock.amazonBedrock({
   credentials: { region: "us-east-1", accessKeyId: "fixture", secretAccessKey: "fixture" },
 }).model("anthropic.claude-3-5-sonnet-20241022-v2:0")
 
-const openaiModel = LanguageModel.make({
+const openaiModel = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
   api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
 })
 
-const geminiModel = LanguageModel.make({
+const geminiModel = languageModel({
   id: "gemini-2.5-flash",
   provider: "google",
   api: Gemini.api.with({
@@ -448,20 +449,21 @@ describe("applyCachePolicy", () => {
         inputSchema: { type: "object" },
         cache: manual,
       })
-      const prepared = yield* compileRequest(
-        ai.request({
-          model: anthropicModel,
-          prompt: "Hello",
-          tools: [
-            duplicate("first"),
-            duplicate("second"),
-            duplicate("third"),
-            duplicate("fourth"),
-            { name: "lookup", description: "final", inputSchema: { type: "object" } },
-          ],
-          cache: { tools: true },
-        }),
-      )
+      const request = ai.request({
+        model: anthropicModel,
+        prompt: "Hello",
+        cache: { tools: true },
+      })
+      const prepared = yield* compileRequest({
+        ...request,
+        tools: [
+          ToolDefinition.make(duplicate("first")),
+          ToolDefinition.make(duplicate("second")),
+          ToolDefinition.make(duplicate("third")),
+          ToolDefinition.make(duplicate("fourth")),
+          ToolDefinition.make({ name: "lookup", description: "final", inputSchema: { type: "object" } }),
+        ],
+      })
 
       expect(prepared.body.tools).toEqual([
         expect.objectContaining({ name: "lookup", description: "final", cache_control: { type: "ephemeral" } }),

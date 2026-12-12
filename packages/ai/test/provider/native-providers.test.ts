@@ -19,7 +19,6 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Groq } from "../../src/providers/groq.js"
 import { OpenAI } from "../../src/providers/openai.js"
 import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
 import { OpenRouter } from "../../src/providers/openrouter.js"
 import { TogetherAI } from "../../src/providers/togetherai.js"
 import { XAI } from "../../src/providers/xai.js"
@@ -57,10 +56,10 @@ describe("native OpenAI-compatible providers", () => {
         "custom",
       ],
       [
-        OpenAICompatibleResponses.openaiCompatibleResponses({
+        OpenAICompatible.openaiCompatible({
           baseURL: "https://example.test/v1",
           provider: "custom",
-        }).model("model"),
+        }).model("model", { api: "responses" }),
         "custom",
       ],
       [Cerebras.cerebras({ apiKey: "test" }).model("model"), "cerebras"],

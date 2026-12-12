@@ -183,6 +183,14 @@ export function provider(options: Options): ArtifactProviderDefinition {
   const publish = async (input: ArtifactPublishInput, signal: AbortSignal) => {
     const previous = input.receipt as Receipt | undefined
     const script = previous?.script ?? `${prefix}-${input.id.slice(4).toLowerCase()}`
+    // A conflicting create adopts the existing resource, so two bindings that derive the same name would share it.
+    const resources = new Map<string, string>()
+    for (const binding of input.manifest.bindings) {
+      const resource = resourceName(script, binding.name)
+      const existing = resources.get(resource)
+      if (existing) throw new Error(`Bindings ${existing} and ${binding.name} map to the same resource name`)
+      resources.set(resource, binding.name)
+    }
     const subdomain = (await api<{ subdomain: string }>(signal, "GET", "/workers/subdomain")).subdomain
     const origin = `https://${script}.${subdomain}.workers.dev`
 
@@ -190,10 +198,10 @@ export function provider(options: Options): ArtifactProviderDefinition {
     const bindings = { ...previous?.bindings }
     for (const binding of input.manifest.bindings) {
       if (bindings[binding.name]?.kind === binding.kind) continue
-      const name = `${script}-${binding.name.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`
-        .slice(0, 63)
-        .replace(/-+$/, "")
-      bindings[binding.name] = { kind: binding.kind, id: await provision(signal, binding.kind, name) }
+      bindings[binding.name] = {
+        kind: binding.kind,
+        id: await provision(signal, binding.kind, resourceName(script, binding.name)),
+      }
     }
     for (const binding of input.manifest.bindings.filter((binding) => binding.kind === "sqlite"))
       await migrate(
@@ -323,6 +331,10 @@ const worker = {
 export default worker;
 `
 }
+
+// The physical name of a binding's resource, stable across updates and derived only from names.
+const resourceName = (script: string, binding: string) =>
+  `${script}-${binding.toLowerCase().replaceAll(/[^a-z0-9]+/g, "-")}`.slice(0, 63).replace(/-+$/, "")
 
 const jsModule = (name: string, content: string | Uint8Array) =>
   new File([content], name, { type: "application/javascript+module" })

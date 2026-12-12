@@ -13,7 +13,6 @@ import path from "node:path"
 import type { JSX } from "solid-js"
 import { DialogAgent } from "../../../tui/src/component/dialog-agent"
 import { DialogGoUpsell } from "../../../tui/src/component/dialog-go-upsell"
-import { DialogModel } from "../../../tui/src/component/dialog-model"
 import { DialogVariant } from "../../../tui/src/component/dialog-variant"
 import { DialogUsage, DialogUsageModel } from "../../../tui/src/component/usage"
 import { ConfigProvider } from "../../../tui/src/config"
@@ -161,12 +160,16 @@ async function capture(options: {
   dialog: () => JSX.Element
   ready: (frame: string) => boolean
   act?: (setup: Setup) => Promise<void> | void
+  // The workspace's Go allowance.
+  go?: Record<"rolling" | "weekly" | "monthly", { percent: number; limited: boolean; resetsAt: number }>
   // Whether the terminal reports 24-bit color, which picks the Go upsell art's glyphs (DLG07).
   rgb?: boolean
 }) {
   const state = await mkdtemp(path.join(tmpdir(), "opencode-e16-"))
   await Bun.write(path.join(state, "model.json"), JSON.stringify(preferences))
   const calls = createFetch((url) => {
+    if (options.go && url.pathname === "/api/experimental/usage/limits")
+      return json({ location, data: { ...server[url.pathname], go: options.go } })
     const data = server[url.pathname as keyof typeof server]
     if (data) return json({ location, data })
     if (url.pathname === "/api/config") return json([])
@@ -252,17 +255,7 @@ async function settle(setup: Setup, ready: (frame: string) => boolean) {
 }
 
 const size = { width: 90, height: 34 }
-// Tall enough for the whole model list: TS does not scroll to a current model below the first screen
-// (parity/deviations/DLG13-model-scroll.md).
-const tall = { width: 90, height: 60 }
-await capture({ ...tall, fixture: "model", dialog: () => <DialogModel />, ready: (f) => f.includes("favorite") })
-await capture({
-  ...tall,
-  fixture: "model-filter",
-  dialog: () => <DialogModel />,
-  ready: (f) => f.includes("favorite"),
-  act: (setup) => setup.mockInput.typeText("gpt"),
-})
+// The model picker differs from TS's by design (parity/deviations/E16-model-picker.md), so it is not recorded.
 await capture({ ...size, fixture: "agent", dialog: () => <DialogAgent />, ready: (f) => f.includes("plan") })
 await capture({ ...size, fixture: "variant", dialog: () => <DialogVariant />, ready: (f) => f.includes("high") })
 await capture({ ...size, fixture: "usage", dialog: () => <DialogUsage />, ready: (f) => f.includes("left") })
@@ -272,6 +265,17 @@ await capture({
   dialog: () => <DialogUsage />,
   ready: (f) => f.includes("left"),
   act: (setup) => setup.mockInput.pressArrow("down"),
+})
+await capture({
+  ...size,
+  fixture: "usage-go",
+  dialog: () => <DialogUsage />,
+  ready: (f) => f.includes("5-hour"),
+  go: {
+    rolling: { percent: 100, limited: true, resetsAt },
+    weekly: { percent: 61.5, limited: false, resetsAt },
+    monthly: { percent: 0.4, limited: false, resetsAt },
+  },
 })
 await capture({
   ...size,

@@ -28,9 +28,11 @@ export const CODEMODE_LLM_TOOL = "codemode_llm"
 
 export type CollapsedExecuteCall = {
   tool: string
-  status: "running" | "completed" | "error"
+  status: "running" | "completed" | "error" | "interrupted"
   input: Record<string, JsonValue>
   count: number
+  /** The call's own metadata, which its row shows as it would the call made directly. */
+  metadata?: Record<string, JsonValue>
 }
 
 export type FlattenedExecutePart = {
@@ -82,7 +84,13 @@ export function collapseExecuteCallsFromMetadata(metadata: ExecuteCallsMetadata)
 
     if (previous && key === previousKey) {
       previous.count += 1
-      previous.status = previous.status === "running" || normalized.status === "running" ? "running" : normalized.status
+      previous.status =
+        previous.status === "running" || normalized.status === "running"
+          ? "running"
+          : normalized.status === "interrupted"
+            ? previous.status
+            : normalized.status
+      previous.metadata = normalized.metadata ?? previous.metadata
       continue
     }
 
@@ -112,7 +120,8 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
 
   const hasScriptFiles = scriptDiffs && scriptChangePaths(tool).length > 0
   const errorText = scriptRuntimeError(tool)
-  const lastCallFailed = collapsed.at(-1)?.status === "error"
+  const last = collapsed.findLastIndex((call) => call.status !== "interrupted")
+  const errorOwner = last >= 0 && collapsed[last]?.status === "error" ? last : -1
   const images = toolImageParts(tool)
   const parts: FlattenedExecutePart[] = []
 
@@ -123,11 +132,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
     const partID = `${tool.id}:call:${index}`
 
     const callError =
-      call.status === "error"
-        ? index === collapsed.length - 1 && errorText
-          ? errorText
-          : `${call.tool} failed`
-        : undefined
+      call.status === "error" ? (index === errorOwner && errorText ? errorText : `${call.tool} failed`) : undefined
 
     parts.push({
       partID,
@@ -151,7 +156,7 @@ export function flattenExecuteParts(tool: Tool, scriptDiffs = true, executeBlock
   }
 
   // If the script failed outside any call (or threw after a caught error), surface a script error card.
-  if (errorText && !lastCallFailed) {
+  if (errorText && errorOwner < 0) {
     const partID = `${tool.id}:error`
 
     parts.push({
@@ -245,14 +250,17 @@ export function scriptRuntimeError(tool: Tool): string | undefined {
 }
 
 function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall, errorText?: string): Tool {
-  const metadata: SyntheticMetadata = {
+  const synthetic: SyntheticMetadata = {
     fromExecute: true,
     sourceCallID: parent.id,
   }
 
-  if (call.count > 1) metadata.repeatCount = call.count
+  if (call.count > 1) synthetic.repeatCount = call.count
 
-  if (call.tool === "subagent" && call.status === "completed") metadata.status = "completed"
+  if (call.tool === "subagent" && call.status === "completed") synthetic.status = "completed"
+
+  // A completed call's own metadata, so the row shows as the call made directly would (an MCP App view, say).
+  const metadata = { ...(call.status === "completed" ? call.metadata : undefined), ...synthetic }
 
   const state = Match.value(call.status).pipe(
     Match.when("running", (): Tool["state"] => ({ status: "running", input: call.input, metadata })),
@@ -260,6 +268,12 @@ function syntheticTool(parent: Tool, partID: string, call: CollapsedExecuteCall,
       status: "error",
       input: call.input,
       error: { type: "ToolExecutionError", message: errorText ?? `${call.tool} failed` },
+      metadata,
+    })),
+    Match.when("interrupted", (): Tool["state"] => ({
+      status: "error",
+      input: call.input,
+      error: { type: "aborted", message: "Tool execution interrupted" },
       metadata,
     })),
     Match.when("completed", (): Tool["state"] => ({
@@ -285,7 +299,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   const status = raw.status
 
-  if (status !== "running" && status !== "completed" && status !== "error") return undefined
+  if (status !== "running" && status !== "completed" && status !== "error" && status !== "interrupted") return undefined
 
   const input = isJsonObject(raw.input) ? raw.input : {}
 
@@ -326,7 +340,7 @@ function normalizeExecuteCall(raw: JsonValue): Omit<CollapsedExecuteCall, "count
 
   if (raw.tool === "llm") return { tool: CODEMODE_LLM_TOOL, status, input }
 
-  return { tool: toolName(raw.tool), status, input }
+  return { tool: toolName(raw.tool), status, input, metadata: isJsonObject(raw.metadata) ? raw.metadata : undefined }
 }
 
 function isEditTool(name: string): boolean {

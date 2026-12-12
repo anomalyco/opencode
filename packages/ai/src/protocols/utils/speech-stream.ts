@@ -103,8 +103,10 @@ export const finish = (
 }
 
 export const headerUsage = (unit: "inputCharacters" | "planCredits", value: string | undefined) => {
-  const amount = Number(value)
-  if (!Number.isFinite(amount)) return undefined
+  const trimmed = value?.trim()
+  if (!trimmed) return undefined
+  const amount = Number(trimmed)
+  if (!Number.isFinite(amount) || amount < 0) return undefined
   return new Usage({ experimental: { [unit]: amount } })
 }
 

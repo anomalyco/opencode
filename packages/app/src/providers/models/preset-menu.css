@@ -1,0 +1,539 @@
+/* A speed's mark, in the menu and on the composer's model button. Two bolts sit close, as one mark. */
+[data-slot="model-presets-mark"] {
+  display: inline-flex;
+  color: var(--v2-icon-icon-muted);
+}
+
+[data-slot="model-presets-bolts"] {
+  display: inline-flex;
+
+  > * + * {
+    margin-inline-start: -5px;
+  }
+}
+
+/* The composer's model preset menu (Settings › Experimental › Model presets), as drawn in the Paper file
+   "OpenCode · Model browse": metrics from there, colors from the theme's tokens. */
+[data-component="menu-v2-content"][data-slot="model-presets"] {
+  width: 440px;
+  max-width: calc(100vw - 16px);
+  padding: 0;
+  overflow: hidden;
+  /* The menu surface, here as well as in the shared menu styles, which load only with a component that imports them. */
+  background: var(--v2-background-bg-layer-01);
+  border-radius: 8px;
+  box-shadow: var(--v2-elevation-floating);
+  outline: none;
+
+  font-size: 13px;
+  font-weight: 440;
+  line-height: var(--line-height-compact);
+  letter-spacing: -0.04px;
+  color: var(--v2-text-text-base);
+
+  kbd {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--v2-overlay-simple-overlay-pressed);
+    font: inherit;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 14px;
+    letter-spacing: 0;
+    color: var(--v2-text-text-muted);
+  }
+
+  [data-slot="model-presets-field"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding-inline-end: 6px;
+    border-bottom: 1px solid var(--v2-border-border-muted);
+  }
+
+  [data-slot="model-presets-search"] {
+    box-sizing: border-box;
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0 0 0 12px;
+    border: 0;
+    background: transparent;
+    outline: none;
+    font: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+
+    &::placeholder {
+      color: var(--v2-text-text-faint);
+    }
+  }
+
+  [data-slot="model-presets-count"] {
+    flex: none;
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    color: var(--v2-text-text-faint);
+  }
+
+  /* Presets or every model: a recessed track, the chosen view raised. */
+  [data-slot="model-presets-views"] {
+    display: flex;
+    flex: none;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--v2-background-bg-base);
+    box-shadow: inset 0 0 0 1px var(--v2-border-border-muted);
+
+    > button {
+      padding: 3px 10px;
+      border: 0;
+      border-radius: 4px;
+      background: transparent;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: inherit;
+      color: var(--v2-text-text-faint);
+      cursor: default;
+
+      &:hover {
+        color: var(--v2-text-text-base);
+      }
+
+      &[aria-pressed="true"] {
+        background: var(--v2-background-bg-layer-02);
+        color: var(--v2-text-text-base);
+      }
+    }
+  }
+
+  [data-slot="model-presets-body"] {
+    position: relative;
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  [data-slot="model-presets-scroll"] {
+    max-height: min(344px, 50vh);
+  }
+
+  /* A provider's name sits low in its space, close to the rows it heads. */
+  [data-slot="model-presets-heading"] {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px 4px;
+    font-size: 11px;
+    font-weight: 530;
+    line-height: 14px;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    color: var(--v2-text-text-faint);
+
+    &:first-child {
+      height: 24px;
+    }
+
+    > span + span {
+      color: var(--v2-icon-icon-faint);
+    }
+  }
+
+  [data-slot="model-presets-row"] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 30px;
+    padding: 0 10px 0 8px;
+    border-radius: 5px;
+    cursor: default;
+    user-select: none;
+
+    &:hover {
+      background: var(--v2-overlay-simple-overlay-hover);
+    }
+
+    &[data-active] {
+      background: var(--v2-overlay-simple-overlay-pressed);
+    }
+
+    b {
+      font-weight: var(--font-weight-medium);
+    }
+  }
+
+  /* One width for every row's number, so the icons line up whether or not a row has one. */
+  [data-slot="model-presets-key"] {
+    flex: none;
+    width: 26px;
+    font-size: 11px;
+    font-weight: 530;
+    line-height: 14px;
+    text-align: center;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="model-presets-row"]:has(> [data-slot="model-presets-host"]) > [data-slot="model-presets-name"] {
+    flex-grow: 0;
+  }
+
+  [data-slot="model-presets-name"] {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
+
+    > .text-v2-text-text-muted {
+      color: var(--v2-text-text-faint);
+    }
+  }
+
+  /* Who a row is paid to takes the room the model's name leaves, so it shortens first. */
+  [data-slot="model-presets-host"] {
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: end;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="model-presets-star"] {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    margin-inline-end: -4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--v2-icon-icon-faint);
+    cursor: default;
+    visibility: hidden;
+
+    &:hover {
+      background: var(--v2-overlay-simple-overlay-hover);
+      color: var(--v2-icon-icon-base);
+    }
+
+    &[aria-pressed="true"] {
+      color: var(--v2-icon-icon-muted);
+    }
+  }
+
+  /* A favorite's star shows in the list of every model, where it tells favorites apart; any row shows its star while
+     pointed at or highlighted. */
+  [data-slot="model-presets-row"]:is(:hover, [data-active]) [data-slot="model-presets-star"],
+  [data-slot="model-presets-body"][data-view="all"] [data-slot="model-presets-star"][aria-pressed="true"] {
+    visibility: visible;
+  }
+
+  [data-slot="model-presets-check"] {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    width: 14px;
+    color: var(--v2-icon-icon-base);
+  }
+
+  [data-slot="model-presets-promo"] {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--text-diff-add-base) 12%, transparent);
+    font-size: 11px;
+    font-weight: 560;
+    line-height: 14px;
+    letter-spacing: 0;
+    color: var(--text-diff-add-base);
+  }
+
+  /* Free is the offer nobody should miss: a filled tag. */
+  [data-slot="model-presets-promo"][data-free] {
+    background: var(--text-diff-add-base);
+    font-weight: 600;
+    color: var(--v2-text-text-inverse);
+  }
+
+  [data-slot="model-presets-note"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    margin: 0 0 4px;
+    padding: 6px 4px 6px 10px;
+    border-radius: 5px;
+    background: var(--v2-overlay-simple-overlay-hover);
+    font-size: 12px;
+    color: var(--v2-text-text-muted);
+
+    > [data-component="icon"],
+    > svg {
+      flex: none;
+      color: var(--v2-icon-icon-muted);
+    }
+  }
+
+  [data-slot="model-presets-dismiss"] {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--v2-icon-icon-muted);
+    cursor: default;
+
+    &:hover {
+      background: var(--v2-overlay-simple-overlay-hover);
+      color: var(--v2-icon-icon-base);
+    }
+  }
+
+  [data-slot="model-presets-empty"] {
+    padding: 7px 10px;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="model-presets-tune"] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    border-top: 1px solid var(--v2-border-border-muted);
+  }
+
+  /* Effort: a segmented control across the row, its levels in a recessed track and the chosen one raised. */
+  [data-slot="model-presets-levels"] {
+    display: flex;
+    flex: 1 1 0;
+    gap: 2px;
+    min-width: 0;
+    padding: 2px;
+    border-radius: 6px;
+    background: var(--v2-background-bg-base);
+    box-shadow: inset 0 0 0 1px var(--v2-border-border-muted);
+  }
+
+  /* Levels share the track but keep their names whole: a longer name takes the room a shorter one doesn't need. */
+  [data-slot="model-presets-level"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 24px;
+    padding: 0 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font: inherit;
+    font-size: 12px;
+    letter-spacing: inherit;
+    color: var(--v2-text-text-muted);
+    cursor: default;
+
+    &:hover {
+      color: var(--v2-text-text-base);
+    }
+
+    &[aria-pressed="true"] {
+      background: var(--v2-background-bg-layer-02);
+      font-weight: 500;
+      color: var(--v2-text-text-base);
+    }
+  }
+
+  /* Speed: one chip at the end of the row, filled while a speed is on, faint for a model that has none. */
+  [data-slot="model-presets-speed"] {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 28px;
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 1px var(--v2-border-border-muted);
+    font-size: 12px;
+    color: var(--v2-text-text-muted);
+
+    &[data-on] {
+      background: var(--v2-background-bg-layer-02);
+      box-shadow: inset 0 0 0 1px var(--v2-border-border-base);
+      font-weight: 500;
+      color: var(--v2-text-text-base);
+    }
+
+    &:has(> [data-slot="model-presets-speed-toggle"]:disabled) {
+      color: var(--v2-icon-icon-faint);
+    }
+
+    > button {
+      display: inline-flex;
+      align-items: center;
+      height: 100%;
+      border: 0;
+      background: transparent;
+      font: inherit;
+      letter-spacing: inherit;
+      color: inherit;
+      cursor: default;
+
+      &:hover:not(:disabled) {
+        color: var(--v2-text-text-base);
+      }
+    }
+  }
+
+  [data-slot="model-presets-speed-toggle"] {
+    gap: 5px;
+    padding: 0 10px;
+
+    &:has(+ [data-slot="model-presets-speed-more"]) {
+      padding-inline-end: 8px;
+    }
+  }
+
+  /* The speed menu's chevron, behind a divider. */
+  [data-slot="model-presets-speed-more"] {
+    position: relative;
+    padding: 0 6px;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset-inline-start: 0;
+      top: 6px;
+      bottom: 6px;
+      width: 1px;
+      background: var(--v2-border-border-base);
+    }
+
+    &[aria-expanded="true"] {
+      color: var(--v2-text-text-base);
+    }
+  }
+
+  [data-slot="model-presets-factor"] {
+    font-variant-numeric: tabular-nums;
+    color: var(--v2-text-text-faint);
+  }
+
+  /* The speed menu, over the list above the speed chip. */
+  [data-slot="model-presets-speeds"] {
+    position: absolute;
+    inset-inline-end: 8px;
+    bottom: calc(100% + 4px);
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    width: 320px;
+    padding: 4px;
+    border-radius: 8px;
+    background: var(--v2-background-bg-layer-02);
+    box-shadow: var(--v2-elevation-floating);
+
+    > [data-slot="model-presets-heading"] {
+      height: 24px;
+    }
+  }
+
+  [data-slot="model-presets-speed-option"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 5px;
+    cursor: default;
+
+    &:hover {
+      background: var(--v2-overlay-simple-overlay-hover);
+    }
+
+    &[data-active] {
+      background: var(--v2-overlay-simple-overlay-pressed);
+    }
+
+    [data-slot="model-presets-factor"] {
+      min-width: 28px;
+      font-size: 12px;
+      text-align: end;
+      color: var(--v2-text-text-muted);
+    }
+  }
+
+  [data-slot="model-presets-speed-icon"] {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    width: 20px;
+    color: var(--v2-icon-icon-muted);
+  }
+
+  [data-slot="model-presets-speed-description"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="model-presets-footnote"] {
+    margin-top: 4px;
+    padding: 6px 10px 4px;
+    border-top: 1px solid var(--v2-border-border-muted);
+    font-size: 11px;
+    color: var(--v2-text-text-faint);
+  }
+
+  /* The keys, on a strip a shade darker than the menu. */
+  [data-slot="model-presets-hints"] {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    height: 30px;
+    padding: 0 6px 0 12px;
+    border-top: 1px solid var(--v2-border-border-muted);
+    background: color-mix(in srgb, var(--v2-background-bg-base) 40%, transparent);
+    white-space: nowrap;
+  }
+
+  [data-slot="model-presets-hint"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 14px;
+    color: var(--v2-text-text-faint);
+  }
+
+  [data-slot="model-presets-hints"] > .ms-auto {
+    margin-inline-end: 6px;
+  }
+}

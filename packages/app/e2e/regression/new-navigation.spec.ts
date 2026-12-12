@@ -18,7 +18,9 @@ const dated = [
 ]
 
 // The fixtures' sessions are older than the default Last 7 days, so these show every session.
-const sessionsMode = (navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string } = {}) => ({
+const sessionsMode = (
+  navigation: { rowActions?: string[]; archived?: boolean; rowDetails?: string; groupBy?: string } = {},
+) => ({
   settings: {
     appearance: { tabLayout: "vertical" },
     navigation: { enabled: true, seeded: true, mode: "sessions", show: "all", ...navigation },
@@ -99,6 +101,26 @@ test("enabling New navigation from top tabs seeds top tabs", async ({ page }) =>
   await expect(settings.locator('[data-action="settings-navigation-tab-position"]')).toHaveText(/Top/)
 })
 
+test("tab shortcuts work in New navigation's top tabs while a session is pinned", async ({ page }) => {
+  await mockWorkspace(page, { name: "NavPinned", sessions: [a, b, c], seed: { tabs: [a.id, b.id, c.id] } })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  await setNewNavigation(page, true)
+  const tabs = page.locator('[data-slot="titlebar-v2"] [data-component="navigation-tabs"][data-position="top"]')
+  await tabs.locator(`a[href="${sessionHref(c.id)}"]`).first().click({ button: "right" })
+  await page.getByRole("menuitem", { name: "Pin", exact: true }).click()
+  await expect(page.getByRole("menuitem", { name: "Pin", exact: true })).toBeHidden()
+  await page.getByRole("textbox", { name: "Prompt", exact: true }).click()
+
+  // Pinned sessions are numbered first.
+  await page.keyboard.press("ControlOrMeta+3")
+  await expectSessionTitle(page, b.title)
+  await page.keyboard.press("ControlOrMeta+1")
+  await expectSessionTitle(page, c.title)
+  await page.keyboard.press("ControlOrMeta+Alt+ArrowRight")
+  await expectSessionTitle(page, a.title)
+})
+
 test("Group by Status lists a session waiting on you under Needs you first", async ({ page }) => {
   await mockWorkspace(page, {
     name: "NavStatus",
@@ -126,6 +148,48 @@ test("Group by Status lists a session waiting on you under Needs you first", asy
   await expect(attention.getByText(b.title, { exact: true })).toBeVisible()
   await expect(sections.first()).toHaveAttribute("data-section", "status:attention")
   await expect(list.locator('[data-section="status:recent"]').getByText(a.title, { exact: true })).toBeVisible()
+})
+
+test("Detailed rows show the branch of a folder whose sessions were never opened", async ({ page }) => {
+  const other = { id: "ses_nav_other", title: "Nav other folder", directory: "C:/OpenCode/NavOther" }
+
+  await mockWorkspace(page, {
+    name: "NavBranches",
+    sessions: [
+      { ...a, created: Date.UTC(2026, 0, 2) },
+      { ...other, created: Date.UTC(2026, 0, 1) },
+    ],
+    vcs: (directory) =>
+      directory.endsWith("NavOther")
+        ? { current: "other-branch", default: "main" }
+        : { current: "main", default: "main" },
+    seed: sessionsMode({ rowDetails: "detailed" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const row = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]', { hasText: other.title })
+  await expect(row.getByText("other-branch", { exact: true })).toBeVisible()
+})
+
+test("Group by Server with one server shows a flat list and drops Server from Group by", async ({ page }) => {
+  await mockWorkspace(page, {
+    name: "NavOneServer",
+    sessions: dated,
+    seed: sessionsMode({ groupBy: "server" }),
+  })
+  await page.goto(sessionHref(a.id))
+  await expectSessionTitle(page, a.title)
+  const list = page.locator('[data-component="navigation-list"]')
+  await expect(list.locator('[data-slot="navigation-row"]')).toHaveCount(3)
+  await expect(list.locator('[data-section^="server:"]')).toHaveCount(0)
+  await expect(list.locator('[data-slot="navigation-section-header"]')).toHaveCount(0)
+
+  await list.locator('[data-action="navigation-view"]').click()
+  const groupBy = page.locator('[data-action="navigation-view-groupBy"]')
+  await expect(groupBy).toContainText("Don't group")
+  await groupBy.click()
+  await expect(page.getByRole("menuitemradio", { name: "Project", exact: true })).toBeVisible()
+  await expect(page.getByRole("menuitemradio", { name: "Server", exact: true })).toHaveCount(0)
 })
 
 test("archiving from the row action selects the next row and lists the session under Archived", async ({ page }) => {
@@ -280,11 +344,14 @@ test("the first enable moves an old manual tab group into a Manual group", async
   await expect(tabs.locator('[data-slot="tab-group-name"]')).toHaveText(["Old group"])
 })
 
-test("Show limits each project group, and All lifts the limit", async ({ page }) => {
+test("Show is a time window: a stored count reads as Last 7 days, and All lists everything", async ({ page }) => {
+  const day = 24 * 60 * 60 * 1000
+
+  // Two days apart from now: 0, 2, 4 and 6 days old fall inside Last 7 days, 8, 10 and 12 don't.
   const sessions = Array.from({ length: 7 }, (_, index) => ({
     id: `ses_nav_show_${index}`,
     title: `Nav show ${index}`,
-    created: Date.UTC(2026, 0, 10 - index),
+    created: Date.now() - index * 2 * day,
   }))
 
   await mockWorkspace(page, {
@@ -293,19 +360,17 @@ test("Show limits each project group, and All lifts the limit", async ({ page })
     seed: {
       settings: {
         appearance: { tabLayout: "vertical" },
-        navigation: { enabled: true, seeded: true, mode: "sessions", groupBy: "project", show: "5", rowsPerGroup: "3" },
+        navigation: { enabled: true, seeded: true, mode: "sessions", groupBy: "project", show: "5" },
       },
     },
   })
   await page.goto(sessionHref(sessions[0].id))
   await expectSessionTitle(page, sessions[0].title)
   const rows = page.locator('[data-component="navigation-list"] [data-slot="navigation-row"]')
-  await expect(rows).toHaveCount(5)
+  await expect(rows).toHaveCount(4)
 
   const settings = await openSettings(page, "Preferences")
-  await expect(settings.locator('[data-action="settings-navigation-show"]')).toHaveText(/5/)
-  await expect(settings.getByText("Limit each group by count or by recent activity")).toBeVisible()
-  await expect(settings.getByText("Rows per group", { exact: true })).toHaveCount(0)
+  await expect(settings.locator('[data-action="settings-navigation-show"]')).toHaveText(/Last 7 days/)
   await settings.locator('[data-action="settings-navigation-show"]').click()
   await page.getByRole("option", { name: "All", exact: true }).click()
   await settings.getByRole("button", { name: "Back to app", exact: true }).click()

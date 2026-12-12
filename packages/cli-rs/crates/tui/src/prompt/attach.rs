@@ -21,7 +21,7 @@ pub struct Previews {
 }
 
 /// Files, height, and option used by the preview cache.
-type Shown = (Vec<(Option<String>, Option<String>, usize)>, u16, bool);
+type Shown = (Vec<(Option<String>, Option<String>, u64)>, u16, bool);
 
 impl Previews {
     pub fn new(app: &App) -> Self {
@@ -133,7 +133,6 @@ impl Previews {
     /// The draft's images and videos as media tiles, unless `prompt.image_preview` is off.
     fn update_media(&self, tui: &Tui, prompt: &Inner) {
         let enabled = tui.settings.info().prompt.and_then(|prompt| prompt.image_preview) != Some(false);
-        let items = if enabled { draft_media(&prompt.prompt.borrow(), tui.startup.args.local) } else { Vec::new() };
         let height = (tui.app.size().1 / 4).clamp(4, 8);
         let laid = self.root.element().rect().width as u16;
         let width = if laid > 0 { laid } else { tui.app.size().0.saturating_sub(6) };
@@ -147,6 +146,13 @@ impl Previews {
             *slot = Some((strip, Vec::new(), 0, 0));
         }
         let Some((strip, shown, shown_width, shown_height)) = slot.as_mut() else { return };
+        // Typing changes no file, so the tiles are only rebuilt and compared when one changed.
+        let next = (fingerprint(&prompt.prompt.borrow()), height, enabled);
+        if *shown_width == width && self.rendered.borrow().as_ref() == Some(&next) {
+            return;
+        }
+        *self.rendered.borrow_mut() = Some(next);
+        let items = if enabled { draft_media(&prompt.prompt.borrow(), tui.startup.args.local) } else { Vec::new() };
         if *shown == items && *shown_width == width && *shown_height == height {
             return;
         }
@@ -168,8 +174,8 @@ impl Previews {
 /// The draft's images and videos (`draftMedia`), each image pasted twice under one label once. A `file://` uri names
 /// a file this terminal can read only when the server runs on this machine.
 pub fn draft_media(prompt: &Value, local: bool) -> Vec<crate::media::model::MediaItem> {
-    use crate::media::model::{MediaItem, MediaKind, media_kind, media_mime};
-    let files = prompt["files"].as_array().cloned().unwrap_or_default();
+    use crate::media::model::MediaItem;
+    let files = prompt["files"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut seen = Vec::new();
     files
         .iter()
@@ -180,7 +186,7 @@ pub fn draft_media(prompt: &Value, local: bool) -> Vec<crate::media::model::Medi
             let Some(mention) = mention.filter(|_| files.len() >= 2 && uri.starts_with("data:image/")) else {
                 return true;
             };
-            let key = (file["name"].clone(), file["description"].clone(), mention.to_owned(), uri.to_owned());
+            let key = (&file["name"], &file["description"], mention, uri);
             if seen.contains(&key) {
                 return false;
             }
@@ -188,24 +194,34 @@ pub fn draft_media(prompt: &Value, local: bool) -> Vec<crate::media::model::Medi
             true
         })
         .filter_map(|(index, file)| {
-            let uri = file["uri"].as_str()?.to_owned();
-            let path = file["path"].as_str().filter(|path| !path.is_empty()).map(str::to_owned);
-            let name = file["name"].as_str().map(str::to_owned);
-            let typed =
-                uri.strip_prefix("data:").map(|rest| rest[..rest.find([';', ',']).unwrap_or(rest.len())].to_owned());
-            let named =
-                media_mime(path.as_deref().unwrap_or(&uri), opencode_util::path::Flavor::NATIVE).map(str::to_owned);
-            let mime = typed.or(named).unwrap_or_default();
-            let kind = media_kind(&mime, name.as_deref());
-            let readable = uri.starts_with("data:") || path.is_some() || (uri.starts_with("file:") && local);
-            if kind == MediaKind::Other || !readable {
-                return None;
-            }
+            let (kind, mime) = media(file, local)?;
             let id =
                 format!("draft:{}", file["mention"]["text"].as_str().map_or_else(|| index.to_string(), str::to_owned));
-            Some(MediaItem { id, kind, mime, uri, name, path, source: None, location: None })
+            Some(MediaItem {
+                id,
+                kind,
+                mime,
+                uri: file["uri"].as_str()?.into(),
+                name: file["name"].as_str().map(str::to_owned),
+                path: file["path"].as_str().filter(|path| !path.is_empty()).map(str::to_owned),
+                source: None,
+                location: None,
+            })
         })
         .collect()
+}
+
+/// The kind and type of a draft file [`draft_media`] shows, read without copying its uri.
+fn media(file: &Value, local: bool) -> Option<(crate::media::model::MediaKind, String)> {
+    use crate::media::model::{MediaKind, media_kind, media_mime};
+    let uri = file["uri"].as_str()?;
+    let path = file["path"].as_str().filter(|path| !path.is_empty());
+    let typed = uri.strip_prefix("data:").map(|rest| rest[..rest.find([';', ',']).unwrap_or(rest.len())].to_owned());
+    let named = || media_mime(path.unwrap_or(uri), opencode_util::path::Flavor::NATIVE).map(str::to_owned);
+    let mime = typed.or_else(named).unwrap_or_default();
+    let kind = media_kind(&mime, file["name"].as_str());
+    let readable = uri.starts_with("data:") || path.is_some() || (uri.starts_with("file:") && local);
+    (kind != MediaKind::Other && readable).then_some((kind, mime))
 }
 
 /// `prompt.images.view`: the preview dialog from the first image, or under rich media the viewer over the draft's
@@ -228,7 +244,10 @@ pub fn view(tui: &Tui, prompt: &Inner) {
 /// Whether `prompt.images.view` has something to show: the draft's media under rich media, else its images.
 pub fn has_media(tui: &Tui, prompt: &Inner) -> bool {
     if tui.rich_media() {
-        return !draft_media(&prompt.prompt.borrow(), tui.startup.args.local).is_empty();
+        let local = tui.startup.args.local;
+        return prompt.prompt.borrow()["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|file| media(file, local).is_some()));
     }
     has_images(prompt)
 }
@@ -239,20 +258,29 @@ pub fn has_images(prompt: &Inner) -> bool {
     })
 }
 
-/// What the previews depend on, without copying the URIs, which hold whole images: each file's label,
-/// name, and URI length.
-fn fingerprint(prompt: &Value) -> Vec<(Option<String>, Option<String>, usize)> {
+/// What the previews depend on, without copying the URIs, which hold whole images: each file's label, name, and a
+/// hash of its path and its URI's length and ends. Kept files' URIs differ only in their content hash.
+fn fingerprint(prompt: &Value) -> Vec<(Option<String>, Option<String>, u64)> {
+    use std::hash::{Hash, Hasher};
     prompt["files"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .map(|file| {
-            (
-                file["mention"]["text"].as_str().map(str::to_owned),
-                file["name"].as_str().map(str::to_owned),
-                file["uri"].as_str().map_or(0, str::len),
-            )
+            (file["mention"]["text"].as_str().map(str::to_owned), file["name"].as_str().map(str::to_owned), {
+                let uri = file["uri"].as_str().unwrap_or_default().as_bytes();
+                let mut hasher = std::hash::DefaultHasher::new();
+                let ends = (&uri[..uri.len().min(512)], &uri[uri.len().saturating_sub(512)..]);
+                (file["path"].as_str(), uri.len(), ends).hash(&mut hasher);
+                hasher.finish()
+            })
         })
         .collect()
+}
+
+#[test]
+fn kept_files_of_the_same_length_differ() {
+    let kept = |hash| serde_json::json!({ "files": [{ "uri": format!("file:///s/prompt-media/{hash}.png") }] });
+    assert_ne!(fingerprint(&kept("aa")), fingerprint(&kept("bb")));
 }

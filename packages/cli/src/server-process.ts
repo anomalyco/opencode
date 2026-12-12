@@ -76,7 +76,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           ? Service.incumbent({ file: registrationFile, url: serviceURL(hostname, port) })
           : undefined
       if (findIncumbent !== undefined && (yield* findIncumbent) !== undefined) return
-      // Desktop can launch the service directly without injecting its saved environment.
+      // Older Desktop builds launch the service without its saved environment. This covers variables read at runtime;
+      // startup-only ones such as NODE_EXTRA_CA_CERTS must already be in the spawn environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
       if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
@@ -210,15 +211,18 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
           bound === "0.0.0.0" || bound === "::"
             ? `127.0.0.1:${server.address.port}`
             : NetAddress.formatInet(server.address)
-        yield* Effect.forkScoped(
-          RemoteTunnel.run({
-            route: config.remote.route,
-            target,
-            onURL: (url) => {
-              remote.urls = url === undefined ? [] : [url]
-            },
-          }),
-        )
+        const denied = yield* server.remoteAccessDenied
+        yield* denied !== undefined
+          ? Effect.logError(`${denied}; not starting the remote access tunnel`)
+          : Effect.forkScoped(
+              RemoteTunnel.run({
+                route: config.remote.route,
+                target,
+                onURL: (url) => {
+                  remote.urls = url === undefined ? [] : [url]
+                },
+              }),
+            )
       }
       const url = HttpServer.formatAddress(server.address)
       console.log(options.mode === "stdio" ? JSON.stringify({ url }) : `server listening on ${url}`)

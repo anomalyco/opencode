@@ -33,6 +33,8 @@ const mp4 = Uint8Array.from([0, 0, 0, 0x14, ...new TextEncoder().encode("ftypmp4
 const provider = () => ({
   submitted: 0,
   status: new Map<string, VideoStatus>(),
+  refused: new Map<string, Generate.ProviderRequestError>(),
+  downloads: [] as string[],
   cancelled: [] as string[],
 })
 type State = ReturnType<typeof provider>
@@ -52,16 +54,22 @@ const app = (dir: string, state: State) =>
             Generate.Service,
             Generate.Service.of({
               text: () => Effect.die("unused"),
+              speech: () => Effect.die("unused"),
               image: () => Effect.die("unused"),
               decisions: () => Effect.die("unused"),
+              transcription: () => Effect.die("unused"),
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),
-                result: () =>
-                  Effect.succeed([
+                result: (_, remote) => {
+                  state.downloads.push(remote)
+                  const refused = state.refused.get(remote)
+                  if (refused) return Effect.fail(refused)
+                  return Effect.succeed([
                     { mime: "video/mp4", stream: Stream.make(mp4) },
                     { mime: "video/mp4", stream: Stream.make(mp4, mp4) },
-                  ]),
+                  ])
+                },
                 cancel: (_, remote) => Effect.sync(() => void state.cancelled.push(remote)),
               },
             }),
@@ -149,6 +157,16 @@ it.effect("waits for a job to finish and cancels a running one", () =>
       yield* generations.cancel(slow.id)
       expect(yield* generations.wait(slow.id)).toMatchObject({ status: "error", reason: "cancelled" })
       expect(state.cancelled).toEqual(["remote_2"])
+
+      // A refusal won't change on a second download, so it isn't retried.
+      const refused = yield* generations.start({ model, prompt: "a riot" })
+      state.refused.set(
+        "remote_3",
+        new Generate.ProviderRequestError({ providerID: "test", reason: "content_filter", message: "blocked" }),
+      )
+      state.status.set("remote_3", { status: "completed" })
+      expect(yield* settled(refused.id)).toMatchObject({ status: "error", reason: "failed", error: "blocked" })
+      expect(state.downloads.filter((remote) => remote === "remote_3")).toEqual(["remote_3"])
       expect(yield* generations.wait(VideoID.create()).pipe(Effect.flip)).toMatchObject({
         _tag: "VideoGeneration.NotFoundError",
       })
@@ -168,4 +186,41 @@ test("videoPath suffixes Windows drive, UNC, and POSIX paths without stripping d
     "\\\\server\\share\\Project.v2\\out-1",
   )
   expect(VideoGeneration.videoPath("/work/Project.v2/out", 1)).toBe("/work/Project.v2/out-1")
+})
+
+test("toJobProgress maps rendering windows and refining steps onto generic Job.Progress", () => {
+  expect(VideoGeneration.toJobProgress({ status: "running" })).toBeUndefined()
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      progress: 0.45,
+      window: 3,
+      totalWindows: 6,
+      renderedSeconds: 15.2,
+      etaSeconds: 42,
+      phase: "rendering",
+      previewUrls: ["https://cdn.example/p0.mp4"],
+    }),
+  ).toEqual({
+    progress: 0.45,
+    message: "15s rendered · Window 3/6",
+    phase: "rendering",
+    etaSeconds: 42,
+    previews: ["https://cdn.example/p0.mp4"],
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "refining",
+      refineStep: 2,
+      refineTotal: 4,
+      etaSeconds: 18,
+    }),
+  ).toEqual({
+    progress: 2,
+    total: 4,
+    message: "Refining 2 of 4",
+    phase: "refining",
+    etaSeconds: 18,
+  })
 })

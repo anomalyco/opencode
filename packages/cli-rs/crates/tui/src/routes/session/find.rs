@@ -54,6 +54,35 @@ pub struct FindMatch {
     pub occurrence: usize,
 }
 
+/// Every match in transcript order, held per part: each part with matches and the running total of matches through
+/// it. A one-letter query matches hundreds of thousands of times, but in only as many parts as the session has.
+#[derive(Debug, Default)]
+pub struct FindList(Vec<(FindPartKey, usize)>);
+
+impl FindList {
+    pub fn total(&self) -> usize {
+        self.0.last().map_or(0, |(_, end)| *end)
+    }
+
+    /// The match at `index`, counting from the first part's first occurrence.
+    pub fn get(&self, index: usize) -> Option<FindMatch> {
+        let at = self.0.partition_point(|(_, end)| *end <= index);
+        let (key, _) = self.0.get(at)?;
+        Some(FindMatch { key: key.clone(), occurrence: index - self.start(at) })
+    }
+
+    /// Where `wanted` is, if its part still has that many occurrences.
+    pub fn position(&self, wanted: &FindMatch) -> Option<usize> {
+        let at = self.0.iter().position(|(key, _)| *key == wanted.key)?;
+        let index = self.start(at) + wanted.occurrence;
+        (index < self.0[at].1).then_some(index)
+    }
+
+    fn start(&self, at: usize) -> usize {
+        at.checked_sub(1).map_or(0, |before| self.0[before].1)
+    }
+}
+
 /// Half-open UTF-8 byte range inside a text string.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FindRange {
@@ -163,16 +192,15 @@ pub fn find_matches(
     parts: &[FindPart],
     pattern: Option<&FindPattern>,
     mut count_part: impl FnMut(&FindPart, &FindPattern) -> usize,
-) -> Vec<FindMatch> {
-    let Some(pattern) = pattern else { return Vec::new() };
-    let mut matches = Vec::new();
-    for part in parts {
+) -> FindList {
+    let Some(pattern) = pattern else { return FindList::default() };
+    let mut total = 0;
+    let parts = parts.iter().filter_map(|part| {
         let count = count_part(part, pattern);
-        for occurrence in 0..count {
-            matches.push(FindMatch { key: part.key.clone(), occurrence });
-        }
-    }
-    matches
+        total += count;
+        (count > 0).then(|| (part.key.clone(), total))
+    });
+    FindList(parts.collect())
 }
 
 /// Splits spans at `ranges` (byte offsets into their joined text) and paints each covered piece
@@ -468,15 +496,15 @@ mod tests {
         let matches = find_matches(&parts, find_pattern("needle").as_ref(), |part, pattern| {
             find_ranges(&part.text, Some(pattern)).len()
         });
-        assert_eq!(matches.len(), 5);
+        assert_eq!(matches.total(), 5);
         assert_eq!(
-            matches.iter().map(|m| (&m.key.message_id[..], m.key.part)).collect::<Vec<_>>(),
+            (0..5).map(|index| matches.get(index).unwrap().key).collect::<Vec<_>>(),
             vec![
-                ("u1", FindPartId::Message),
-                ("c1", FindPartId::Message),
-                ("c3", FindPartId::Message),
-                ("a1", FindPartId::Text(0)),
-                ("a1", FindPartId::Text(1)),
+                FindPartKey::message("u1"),
+                FindPartKey::message("c1"),
+                FindPartKey::message("c3"),
+                FindPartKey::text("a1", 0),
+                FindPartKey::text("a1", 1),
             ]
         );
     }

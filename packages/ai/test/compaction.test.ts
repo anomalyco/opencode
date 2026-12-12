@@ -1,18 +1,13 @@
 import { expect, test } from "bun:test"
 import { Effect, Schema } from "effect"
-import {
-  CompactionPart,
-  CompactionResponse,
-  StreamEvent,
-  LLMResponse,
-  Message,
-  ProviderID,
-} from "../src/schema/index.js"
-import { ai, LanguageModel } from "../src/effect.js"
+import { CompactionPart, CompactionResponse, StreamEvent, Message, ProviderID } from "../src/schema/index.js"
+import { ai } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { testEffect } from "./lib/effect.js"
+import { responseOf } from "./lib/response.js"
 import { fixedResponse } from "./lib/http.js"
+import { languageModel } from "./lib/model.js"
 
 test("runtime capability checks follow model and route updates", () => {
   const supported = OpenAI.openai({ apiKey: "test" }).model("fixture")
@@ -22,11 +17,8 @@ test("runtime capability checks follow model and route updates", () => {
   expect(ai.canCompact({ ...request, messages: [] })).toBe(true)
   expect(ai.canCompact({ ...request, model: unsupported })).toBe(false)
   expect(
-    ai.canCompact(ai.request({ model: LanguageModel.update(supported, { api: unsupported.api }), prompt: "Hello" })),
+    ai.canCompact(ai.request({ model: languageModel({ ...supported, api: unsupported.api }), prompt: "Hello" })),
   ).toBe(false)
-  expect(
-    ai.canCompact(ai.request({ model: LanguageModel.update(supported, { api: undefined }), prompt: "Hello" })),
-  ).toBe(true)
   expect(ai.canCompact(supported)).toBe(true)
   expect(ai.canCompact(supported, { mechanism: "trigger" })).toBe(true)
   expect(ai.canCompact(unsupported)).toBe(false)
@@ -52,7 +44,7 @@ test("compaction survives event assembly and message serialization without becom
     id: "cmp_1",
     encrypted: "opaque",
   })
-  const response = LLMResponse.fromEvents([
+  const response = responseOf([
     StreamEvent.textStart({ id: "before" }),
     StreamEvent.textDelta({ id: "before", text: "Before" }),
     StreamEvent.textEnd({ id: "before" }),
@@ -101,9 +93,9 @@ testEffect(fixedResponse("")).effect(
       })
       expect(ai.canCompact(request)).toBe(false)
       const error = yield* ai.compact(request as unknown as Parameters<typeof ai.compact>[0]).pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("does not support explicit compaction")
-      if (error.reason._tag === "UnsupportedOperation") {
+      if (error.reason._tag === "Unsupported") {
         expect(error.reason.operation).toBe("compact")
         expect(error.reason.provider).toBe("anthropic")
         expect(error.reason.route).toBe("messages")

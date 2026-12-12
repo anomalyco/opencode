@@ -664,9 +664,11 @@ fn a_dialog_of_its_own_shows_its_jsx_and_closes() {
     let (pipe, log) = probe(config);
     let tui = &pipe.harness.tui;
     tui.keymap.dispatch("v2probe.show", None);
-    pipe.settle();
-    let screen = pipe.harness.app.text();
-    assert!(screen.contains("Own dialog") && screen.contains("shown 0"), "{screen}");
+    // The open dialog's first tree may come after a settle.
+    pipe.until("the dialog shows its JSX", || {
+        let screen = pipe.harness.app.text();
+        screen.contains("Own dialog") && screen.contains("shown 0")
+    });
     tui.keymap.dispatch("v2probe.base", None);
     pipe.settle();
     let (x, y) = pipe.harness.find("bump it");

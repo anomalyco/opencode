@@ -102,42 +102,55 @@ describe("persistent PTY handoff endpoint", () => {
     }),
   )
 
-  it.live("caps the daemon handoff and clears the signal when it takes too long", () =>
+  it.effect("caps the daemon handoff and clears the signal when it takes too long", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
       const endpoint = yield* make(() => Effect.never, signal, { timeout: Duration.millis(10) })
-      const exit = yield* Effect.exit(endpoint.handoff)
+      const fiber = yield* Effect.exit(endpoint.handoff).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("9 millis")
+      expect(fiber.pollUnsafe()).toBeUndefined()
+      yield* TestClock.adjust("1 millis")
+      const exit = yield* Fiber.join(fiber)
       expect(Exit.isFailure(exit)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("handoff preparation timed out")
       expect(signal.active()).toBe(false)
     }),
   )
 
-  it.live("leaves a slow daemon handoff uncapped when no Code Mode work needs the budget", () =>
+  it.effect("leaves a slow daemon handoff uncapped when no Code Mode work needs the budget", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
       const slow = () => Effect.sleep(Duration.millis(20)).pipe(Effect.as(handoff))
       const capped = yield* make(slow, signal, { timeout: Duration.millis(5) })
-      expect(Exit.isFailure(yield* Effect.exit(capped.handoff))).toBe(true)
+      const cappedFiber = yield* Effect.exit(capped.handoff).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("5 millis")
+      expect(Exit.isFailure(yield* Fiber.join(cappedFiber))).toBe(true)
       expect(signal.active()).toBe(false)
 
       const uncapped = yield* make(slow, signal, { timeout: null })
-      expect(yield* uncapped.handoff).toEqual({ handoff })
+      const uncappedFiber = yield* uncapped.handoff.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("20 millis")
+      expect(yield* Fiber.join(uncappedFiber)).toEqual({ handoff })
       expect(signal.active()).toBe(true)
     }),
   )
 
-  it.live("leaves a slow daemon handoff uncapped when Code Mode prepared no scripts", () =>
+  it.effect("leaves a slow daemon handoff uncapped when Code Mode prepared no scripts", () =>
     Effect.gen(function* () {
       const signal = yield* ServerHandoff.make({ ttl: Duration.seconds(10) })
-      const slow = () => Effect.sleep(Duration.millis(20)).pipe(Effect.as(handoff))
+      // Well past the default cap, which only applies when Code Mode prepared scripts.
+      const slow = () => Effect.sleep(Duration.minutes(10)).pipe(Effect.as(handoff))
       const uncapped = yield* make(slow, signal, { prepare: () => Effect.succeed(false) })
-      expect(yield* uncapped.handoff).toEqual({ handoff })
+      const uncappedFiber = yield* uncapped.handoff.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("10 minutes")
+      expect(yield* Fiber.join(uncappedFiber)).toEqual({ handoff })
       expect(signal.active()).toBe(true)
 
       // A hook that reports nothing is treated the same as no hook.
       const silent = yield* make(slow, signal, { prepare: () => Effect.void })
-      expect(yield* silent.handoff).toEqual({ handoff })
+      const silentFiber = yield* silent.handoff.pipe(Effect.forkChild({ startImmediately: true }))
+      yield* TestClock.adjust("10 minutes")
+      expect(yield* Fiber.join(silentFiber)).toEqual({ handoff })
     }),
   )
 

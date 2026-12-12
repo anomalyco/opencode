@@ -15,6 +15,7 @@ import { SubagentBar } from "@/session/composer/subagent-bar"
 import { SessionPanelFrame, SessionRouteFrame } from "@/session/session-frame"
 import type { FormInfo, PermissionRequest, SessionStatus } from "@opencode/client/promise"
 import type { SessionDocument } from "@opencode/session-ui/document"
+import type { McpAppSource } from "@opencode/session-ui/context"
 import type { TimelineDetail } from "@opencode/session-ui/timeline/detail"
 import { CurrentSessionProviders, LAB_MODEL } from "@opencode/session-ui/lab"
 import { SessionTimeline } from "@opencode/session-ui/timeline"
@@ -105,6 +106,10 @@ export type SessionPreviewProps = {
   timelineDetail?: TimelineDetail
   /** Content for the side panel, shown beside the timeline while present. */
   side?: JSX.Element
+  /** The location's feature flags, as the app passes them to the timeline. */
+  flags?: Readonly<Record<string, boolean>>
+  /** Shows MCP Apps' views, as the desktop app does. */
+  mcpApp?: McpAppSource
 }
 
 export function SessionPreview(props: SessionPreviewProps) {
@@ -225,6 +230,7 @@ function SessionSurfaceState(props: SessionPreviewProps & { onReset: () => void 
   const region = {
     state: {
       questionRequest: () => (state.request?.type === "question" ? state.request.value : undefined),
+      secretRequest: () => undefined,
       elicitationRequest: () => (state.request?.type === "elicitation" ? state.request.value : undefined),
       websearch: {
         request: () => (state.request?.type === "websearch" ? state.request.value : undefined),
@@ -280,7 +286,7 @@ function SessionSurfaceState(props: SessionPreviewProps & { onReset: () => void 
               onReviewToggle={() => setState("reviewOpened", (value) => !value)}
               onReset={props.onReset}
             />
-            <CurrentSessionProviders document={props.document}>
+            <CurrentSessionProviders document={props.document} flags={props.flags} mcpApp={props.mcpApp}>
               <div class="flex min-h-0 flex-1">
                 <section
                   classList={{

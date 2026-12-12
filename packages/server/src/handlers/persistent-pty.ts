@@ -24,6 +24,7 @@ import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
+import { makeEnvSecret } from "./env-secret"
 import { makeJob } from "./job"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
@@ -50,6 +51,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const envSecret = yield* makeEnvSecret
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -86,6 +88,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("space.subscribe", (ctx) => space.subscribe(ctx.payload))
       .handle("space.unsubscribe", (ctx) => space.unsubscribe(ctx.payload))
       .handle("space.reset", () => space.reset())
+      .handle("secret.list", (ctx) => envSecret.list(ctx.query, ctx.request))
+      .handle("secret.set", (ctx) => envSecret.set(ctx.payload, ctx.request))
+      .handle("secret.remove", (ctx) => envSecret.remove(ctx.query, ctx.request))
       .handle("artifacts.providers", (ctx) => artifact.providers(ctx.query, ctx.request))
       .handle("artifacts.list", (ctx) => artifact.list(ctx.query, ctx.request))
       .handle("artifacts.create", (ctx) => artifact.create(ctx.query, ctx.payload, ctx.request))
@@ -94,6 +99,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.delete", (ctx) => artifact.remove(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
       .handle("automation.create", (ctx) => automation.create(ctx.payload))
+      .handle("automation.update", (ctx) => automation.update(ctx.params.automationID, ctx.payload))
       .handle("automation.list", (ctx) => automation.list(ctx.query))
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
@@ -293,6 +299,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
             },
             detach: () => attachment?.detach(),
+            // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
+            keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
           })
           return HttpServerResponse.empty()
         }),

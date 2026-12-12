@@ -1,11 +1,29 @@
 import type { PartRef } from "./timeline-row"
 
-export type TurnLimitKind = "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+export type TurnLimitKind =
+  | "free-limit"
+  | "go-limit"
+  | "budget-limit"
+  | "model-budget-limit"
+  | "go-ended"
+  | "go-lapsed"
+  | "go-paused"
+  | "go-balance"
+  | "balance"
 
 export type TurnErrorInfo = {
   readonly text: string
   readonly kind?: TurnLimitKind
   readonly resetAt?: number
+  /** With `go-limit`: which Go window refused, and the Use balance and Go Plus steps OpenCode Console offered. */
+  readonly goWindow?: "5 hour" | "weekly" | "monthly"
+  readonly goUseBalance?: string
+  readonly goUpgrade?: string
+  /** With a Go kind: the refusing plan when it is Go Plus or Go Teams, which the line names. */
+  readonly goProduct?: "go-plus" | "go-teams"
+  /** With a Go access kind: the step OpenCode Console offered, kept so the line links it after a reload. */
+  readonly goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
+  readonly goActionURL?: string
 }
 
 export type TurnThinkingPlacement = "separate" | "grouped" | "hidden"
@@ -95,7 +113,13 @@ export function sameTurnPhase(a: TurnPhase, b: TurnPhase) {
       b.status === "failed" &&
       a.error.text === b.error.text &&
       a.error.kind === b.error.kind &&
-      a.error.resetAt === b.error.resetAt
+      a.error.resetAt === b.error.resetAt &&
+      a.error.goWindow === b.error.goWindow &&
+      a.error.goUseBalance === b.error.goUseBalance &&
+      a.error.goUpgrade === b.error.goUpgrade &&
+      a.error.goProduct === b.error.goProduct &&
+      a.error.goActionKind === b.error.goActionKind &&
+      a.error.goActionURL === b.error.goActionURL
     )
 
   return a.status === b.status

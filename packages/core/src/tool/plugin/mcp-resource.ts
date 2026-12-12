@@ -5,6 +5,8 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema } from "effect"
 import { Mcp } from "../../mcp/index.js"
 import { Permission } from "../../permission.js"
+import { Mime } from "../../mime.js"
+import { Skill } from "../../skill.js"
 import { ReadToolFileSystem } from "../read-filesystem.js"
 
 export const Plugin = {
@@ -12,6 +14,7 @@ export const Plugin = {
   effect: Effect.fn("McpResourceTools.Plugin")(function* (ctx: Context) {
     const mcp = yield* Mcp.Service
     const permission = yield* Permission.Service
+    const skills = yield* Skill.Service
 
     yield* ctx.tool
       .transform((editor) => {
@@ -41,8 +44,15 @@ export const Plugin = {
                 metadata: {},
                 ...Permission.invocation(context),
               })
-              if (input.server === undefined) return { output: yield* mcp.resourceCatalog() }
-              return { output: yield* mcp.resources({ server: input.server }) }
+              const catalog =
+                input.server === undefined ? yield* mcp.resourceCatalog() : yield* mcp.resources({ server: input.server })
+              // MCP App views (`ui://`) are UI for the client to render, not content for the model.
+              return {
+                output: {
+                  resources: catalog.resources.filter((resource) => !resource.uri.startsWith("ui://")),
+                  templates: catalog.templates.filter((template) => !template.uriTemplate.startsWith("ui://")),
+                },
+              }
             }).pipe(Effect.mapError((error) => new ToolFailure({ message: error.message, error }))),
         })
         editor.add({
@@ -61,6 +71,13 @@ export const Plugin = {
           output: Mcp.ResourceContent,
           execute: (input, context) =>
             Effect.gen(function* () {
+              // A skill's `skill://<id>/<file>` path isn't the server's resource URI, so point the model at `read`.
+              const address = Skill.parseAddress(input.uri)
+              const skill = address && (yield* skills.get(address.id))
+              if (skill && Skill.locate(skill)._tag === "virtual")
+                return yield* new ToolFailure({
+                  message: `${input.uri} is a file of skill ${skill.id}, not an MCP resource. Read it with the read tool at that exact path.`,
+                })
               yield* permission.assert({
                 action: "opencode_read_mcp_resource",
                 resources: [`${input.server}:${input.uri}`],
@@ -73,15 +90,24 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `MCP server "${input.server}" is not connected or does not expose resources`,
                 })
+              const content = resource.contents.flatMap((part) => {
+                if (part.type === "text")
+                  return [{ type: "text" as const, text: `[Resource ${part.uri}]\n${part.text}` }]
+                if (part.mimeType === undefined) return []
+                const mime = Mime.essence(part.mimeType)
+                return ReadToolFileSystem.MEDIA_MIMES.has(mime)
+                  ? [
+                      { type: "text" as const, text: `[Resource ${part.uri} (${mime})]` },
+                      { type: "file" as const, uri: `data:${mime};base64,${part.blob}`, mime },
+                    ]
+                  : []
+              })
               return {
-                output: resource,
-                content: resource.contents.flatMap((part) =>
-                  part.type === "blob" &&
-                  part.mimeType !== undefined &&
-                  ReadToolFileSystem.MEDIA_MIMES.has(part.mimeType)
-                    ? [{ type: "file" as const, uri: `data:${part.mimeType};base64,${part.blob}`, mime: part.mimeType }]
-                    : [],
-                ),
+                // A part's `_meta` is for MCP App hosts, such as a view's CSP, not for the model.
+                output: { ...resource, contents: resource.contents.map(({ _meta: _, ...part }) => part) },
+                // Without media the model reads the stringified output; with it, it reads only `content`, so the text
+                // parts have to come along.
+                content: content.some((part) => part.type === "file") ? content : [],
               }
             }).pipe(
               Effect.mapError((error) =>

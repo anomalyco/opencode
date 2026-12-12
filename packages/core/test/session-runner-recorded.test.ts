@@ -1,7 +1,6 @@
-import { AI, LanguageModel } from "@opencode/ai/effect"
+import { AI, Provider, Secret } from "@opencode/ai/effect"
 import { HttpRecorder } from "@opencode/http-recorder"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
-import { Auth, RequestExecutor } from "@opencode/ai/internal"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { Model } from "@opencode/core/model"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -47,6 +46,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { languageModel } from "../../ai/test/lib/model"
 
 const cassetteName = "session-runner/openai-chat-streams-text"
 const cassetteDirectory = path.resolve(import.meta.dir, "fixtures/recordings")
@@ -55,17 +55,17 @@ if (process.env.RECORD === "true") {
   HttpRecorder.removeCassetteSync(cassetteName, { directory: cassetteDirectory })
 }
 const cassette = HttpRecorder.layerFetch(cassetteName, { directory: cassetteDirectory })
-const executor = RequestExecutor.layer.pipe(Layer.provide(cassette))
-const client = AI.layer.pipe(Layer.provide(executor))
+const client = AI.layer.pipe(Layer.provide(cassette))
 const permission = permissionLayer()
-const model = LanguageModel.make({
+const model = languageModel({
   id: "gpt-4o-mini",
   provider: "openai",
-  api: OpenAIChat.api.with({
+  api: ChatCompletions.with({
     baseURL: "https://api.openai.com/v1",
-    auth: Auth.bearer(process.env.OPENAI_API_KEY ?? "fixture"),
+    auth: Provider.apiKey("OPENAI_API_KEY"),
     metadataKey: "openai",
   }),
+  auth: { type: "key", key: Secret.make(process.env.OPENAI_API_KEY ?? "fixture") },
   options: { maxTokens: 20, temperature: 0 },
   capabilities: { cache: { affinity: true } },
 })

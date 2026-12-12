@@ -52,6 +52,7 @@ export function createSessionComposerController(input: {
       requestAnimationFrame(() => {
         target.focus()
         setCursorPosition(target, cursor)
+        composer.setComposing(true)
       })
     },
   })

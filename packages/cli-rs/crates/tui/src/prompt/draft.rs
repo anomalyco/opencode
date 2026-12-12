@@ -46,6 +46,12 @@ impl Drafts {
         self.restored.borrow_mut().remove(session);
     }
 
+    /// Drops everything kept for a session no tab can show again, pasted images included.
+    pub(crate) fn remove(&self, session: &SessionID) {
+        self.by_tab.borrow_mut().remove(&Some(session.clone()));
+        self.forget(session);
+    }
+
     pub(crate) fn clear_restored(&self, tui: &Tui, session: &SessionID) {
         let Some(entries) = self.restored.borrow_mut().remove(session) else { return };
         let mounted = tui.prompt.current.borrow().upgrade().filter(|inner| inner.session.as_ref() == Some(session));

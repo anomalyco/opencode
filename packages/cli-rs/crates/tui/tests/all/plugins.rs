@@ -16,7 +16,6 @@ fn fake(text: String) -> Fake {
         "/api/session" => (200, json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, json!({ "data": session() })),
         "/api/session/ses_p/message" => (200, json!({ "data": messages(&text), "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, json!({ "data": [] })),
         _ => support::not_found(),
     })
 }

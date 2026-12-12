@@ -5,20 +5,22 @@ description: "稳定使用面向编程的开放模型。三档套餐，个人和
 
 OpenCode Go 提供三档包月套餐，让你稳定使用热门的开放编程模型：
 
-| 套餐         | 价格                                  | 包含用量                                                             |
-| ------------ | -------------------------------------- | -------------------------------------------------------------------------- |
-| **Go**       | **$10/月**                          | 以更低成本使用下列模型                                      |
-| **Go Plus**  | **$40/月**                          | 下列模型的用量上限更高                                |
-| **Go Teams** | **每人每月 $20**，至少 2 名成员 | 每位成员有独立的用量限额，每个模型的月度限额都比 Go 高 $5 |
+| 套餐         | 价格             | 包含用量                                                  |
+| ------------ | ---------------- | --------------------------------------------------------- |
+| **Go**       | **$10/月**       | 以更低成本使用下列模型                                    |
+| **Go Plus**  | **$40/月**       | 下列模型的用量上限更高                                    |
+| **Go Teams** | **每人每月 $20** | 每位成员有独立的用量限额，每个模型的月度限额都比 Go 高 $5 |
 
-在 OpenCode 中，Go 的用法和其他提供商一样：订阅 OpenCode Go 后即可获取 API 密钥。**订不订阅由你决定**，不订阅也能正常使用 OpenCode。
+Go 和 Go Plus 还提供 3 个月、6 个月和 12 个月方案，月均最高可省 10%。请参阅[计费周期](#billing-cycles)。
+
+在 OpenCode 中，Go 的用法和其他提供商一样。**订不订阅由你决定**，不订阅也能正常使用 OpenCode。
 
 Go 主要面向国际用户，在全球各地都能稳定访问。
 
 ## 工作原理
 
-1. 登录 [OpenCode 控制台](https://opencode.ai/console)，订阅 Go、Go Plus 或 Go Teams，添加账单信息，然后复制你的 API 密钥。
-2. 在 TUI 中运行 `/connect`，选择 **OpenCode Go**，然后粘贴 API 密钥。
+1. 登录 [OpenCode 控制台](https://opencode.ai/console)，订阅 Go、Go Plus 或 Go Teams，并添加账单信息。
+2. 在 TUI 中运行 `/connect`，选择 **OpenCode**，然后使用你的 OpenCode 账号登录。
 
    ```text
    /connect
@@ -31,7 +33,11 @@ Go 主要面向国际用户，在全球各地都能稳定访问。
    ```
 
 <Callout>
-  Go 和 Go Plus 适用于订阅者本人及工作区的 API 密钥。你邀请的其他成员可以使用免费模型，也可以通过工作区余额按量付费。这两种套餐都可以随时升级到 Go Teams，当月未用完的额度会折抵升级费用。Go Teams 适用于工作区内的所有成员，每人每月 $20，至少订购 2 个席位（每月 $40）。下一位加入的成员可使用已付费的第二个席位，无须另付费。之后每有一名成员在计费周期中途加入，就会收取 $20，该成员可获得完整的月度额度。Go Teams 不适用于服务账号。
+  Go 和 Go Plus 适用于订阅者本人及工作区的 API
+  密钥。你邀请的其他成员可以使用免费模型，也可以通过工作区余额按量付费。这两种套餐都可以随时升级到 Go
+  Teams，当月未用完的额度以及方案中每个尚未开始月份所付的月费都会折抵升级费用。Go Teams
+  适用于工作区内的所有成员，每人每月 $20，1 名成员起订。在计费周期中途加入的成员会收取 $20，并获得完整的月度额度。Go
+  Teams 不适用于服务账号。
 </Callout>
 
 请参阅[当前的模型列表](https://opencode.ai/console/go#models)。随着我们测试和添加新模型，列表可能会变化。
@@ -45,6 +51,7 @@ Go 主要面向国际用户，在全球各地都能稳定访问。
 - **DeepSeek V4.1 Flash 和 V4 Pro：** 在 **Regions** 下选择 **Global**。
 - **LongCat 2.5：** 在 **Regions** 下选择 **Global**。
 - **Muse Spark 1.3 Contributor 和 Muse Spark 1.2 Contributor：** 开启 **Allow paid endpoints that train on request data**。
+- **Beam Contributor：** 开启 **Allow paid endpoints that train on request data**。
 
 每个模型的训练和数据保留条款请参阅[隐私](#privacy)。
 
@@ -56,6 +63,23 @@ Go 主要面向国际用户，在全球各地都能稳定访问。
 - 计费周期结束时，系统会从余额中扣取续费费用。如果余额不足，Go 会继续生效，系统会在周期结束后第 1、3、7 天重试扣款，余额补足后也会立即重试。如果最后一次重试仍失败，Go 订阅就会结束。
 - 使用[按发票结算](/console/billing#invoiced-billing)的工作区无法用额度支付 Go。
 - 用额度支付的 Go 费用会退回工作区余额，退款后该计费周期随即结束。
+
+## 计费周期
+
+Go Teams 仅支持按月计费。Go 和 Go Plus 还提供 3 个月、6 个月和 12 个月方案，分别比按月付费便宜 5%、7.5% 和 10%：
+
+| 套餐        | 1 个月 | 3 个月            | 6 个月            | 12 个月       |
+| ----------- | ------ | ----------------- | ----------------- | ------------- |
+| **Go**      | $10    | $28.50 ($9.50/月) | $55.50 ($9.25/月) | $108 ($9/月)  |
+| **Go Plus** | $40    | $114 ($38/月)     | $222 ($37/月)     | $432 ($36/月) |
+
+- 你的用量限额每月重置一次，因此选择更长的计费周期不会改变用量限额。
+- 你可以随时切换计费周期，新的周期会在当前已付费周期结束后生效。
+- 取消订阅会停止下次续费，但在当前已付费周期结束前仍可继续使用。
+- 升级到 Go Plus 或 Go Teams 时，当月未用完的额度以及方案中每个尚未开始月份所付的月费都会折抵升级费用。
+- 在印度，6 个月或 12 个月的 Go Plus 方案含税总价超过 UPI AutoPay 的 ₹15,000 限额，因此为一次性付款，到期后不会自动续费。
+- 在巴西，Pix 会按月、按季、按半年或按年续费，与你选择的周期一致。
+- 我们会在按月续费前 3 天、3 个月或 6 个月续费前 7 天、12 个月续费前 30 天发送邮件提醒。
 
 ## 可以在哪里使用？
 
@@ -75,27 +99,27 @@ OpenCode Go 面向 [OpenCode](https://opencode.ai) 以及发送类似请求的�
 
 以下客户端也已通过 OpenCode Go 兼容性验证，但我们不保证未来的版本仍能正常使用。
 
-| 客户端            | 会话支持                                                                                                                                                                                                                             |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Hermes**        | 更新到 **v0.21.6 或更高版本**，它会在主要和辅助 OpenCode 请求上发送该请求头（[PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)）。                                                                    |
-| **Claude Code**   | Go 能识别其原生会话请求头，无须额外封装来添加自定义请求头。                                                                                                                                                                |
-| **Codex**         | Go 能识别其原生会话请求头。某些版本和代理设置仍会省略它；转发请求时请保留会话请求头。                                                                                                |
-| **ZCode**         | Go 能识别其原生会话请求头。我们[对 `x-opencode-session` 的请求](https://github.com/zai-org/feedback/issues/492)仍未解决，但已不再需要发送这个特定的请求头。                                   |
-| **Pi**            | 当前版本会在发给 OpenCode 的请求中附带会话信息。如果你用的是旧版本，请更新。                                                                                                                                                           |
-| **jcode**         | 更新到 **v0.81.6 或更高版本**，其中包含[会话请求头修复](https://github.com/1jehuang/jcode/issues/1167)。                                                                                                                     |
-| **OpenClaw**      | 当前版本会在 Go 请求中发送 `x-opencode-session`。浏览器登录需要 **2026.11.7 或更高版本**。                                                                                                                                      |
+| 客户端            | 会话支持                                                                                                                                                                                                              |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Hermes**        | 更新到 **v0.21.6 或更高版本**，它会在主要和辅助 OpenCode 请求上发送该请求头（[PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)）。                                                               |
+| **Claude Code**   | Go 能识别其原生会话请求头，无须额外封装来添加自定义请求头。                                                                                                                                                           |
+| **Codex**         | Go 能识别其原生会话请求头。某些版本和代理设置仍会省略它；转发请求时请保留会话请求头。                                                                                                                                 |
+| **ZCode**         | Go 能识别其原生会话请求头。我们[对 `x-opencode-session` 的请求](https://github.com/zai-org/feedback/issues/492)仍未解决，但已不再需要发送这个特定的请求头。                                                           |
+| **Pi**            | 当前版本会在发给 OpenCode 的请求中附带会话信息。如果你用的是旧版本，请更新。                                                                                                                                          |
+| **jcode**         | 更新到 **v0.81.6 或更高版本**，其中包含[会话请求头修复](https://github.com/1jehuang/jcode/issues/1167)。                                                                                                              |
+| **OpenClaw**      | 当前版本会在 Go 请求中发送 `x-opencode-session`。浏览器登录需要 **2026.11.7 或更高版本**。                                                                                                                            |
 | **Kilo Code CLI** | 包含 [PR #13752](https://github.com/Kilo-Org/kilocode/pull/13752) 的版本会恢复发送 OpenCode 会话请求头。修复仅适用于 CLI，不适用于 VS Code 扩展。见[问题 #13723](https://github.com/Kilo-Org/kilocode/issues/13723)。 |
-| **MiMo Code** | 请更新到 **v0.1.16 或更高版本**。这些版本会在 Go 请求中发送 `x-opencode-session`（[PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)）。 |
+| **MiMo Code**     | 请更新到 **v0.1.16 或更高版本**。这些版本会在 Go 请求中发送 `x-opencode-session`（[PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)）。                                                                   |
 
 ### 已知有问题的客户端
 
 我们检查过的版本不支持发送会话信息，或只支持部分请求。可通过下方链接跟进修复进度和临时解决办法。
 
-| 客户端                  | 状态与跟踪                                                                                                                                                                                                                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 客户端                  | 状态与跟踪                                                                                                                                                                          |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **DeepSeek Harness**    | 只有部分模型路由会发送会话信息。Go 能识别其原生会话请求头，只需让所有适配器都发送这个请求头即可。见[讨论 #5495](https://github.com/deepseek-ai/deepseek-harness/discussions/5495)。 |
-| **GitHub Copilot Chat** | [VS Code 问题 #334186](https://github.com/microsoft/vscode/issues/334186) 提议自动发送会话请求头。 |
-| **Kimi Code**           | [问题 #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) 提议支持会话请求头，已关闭，不计划实现。 |
+| **GitHub Copilot Chat** | [VS Code 问题 #334186](https://github.com/microsoft/vscode/issues/334186) 提议自动发送会话请求头。                                                                                  |
+| **Kimi Code**           | [问题 #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) 提议支持会话请求头，已关闭，不计划实现。                                                                          |
 
 ## 用量限额
 
@@ -114,7 +138,9 @@ Go 的付费模型共用同一份额度。在 Go Teams 中，每位成员有一�
 
 [决策](#decision-models)和[嵌入](#embedding-models)模型按标价计费，没有 Go 折扣：它们的每月限额与你的付费金额一致，Go 为 $10，Go Plus 为 $40。Go Teams 为 $15，和所有模型一样比 Go 高 $5。
 
-**Beam Free：** 限时免费。不在以下国家或地区提供：安哥拉、白俄罗斯、柬埔寨、中国（包括香港和澳门）、古巴、刚果民主共和国、赤道几内亚、伊朗、伊拉克、老挝、利比亚、尼日利亚、朝鲜、俄罗斯、叙利亚、土库曼斯坦、乌兹别克斯坦、委内瑞拉，以及乌克兰的克里米亚、顿涅茨克和卢甘斯克地区。
+**Beam Contributor：** 免费。不在以下国家或地区提供：安哥拉、白俄罗斯、柬埔寨、中国（包括香港和澳门）、古巴、刚果民主共和国、赤道几内亚、伊朗、伊拉克、老挝、利比亚、尼日利亚、朝鲜、俄罗斯、叙利亚、土库曼斯坦、乌兹别克斯坦、委内瑞拉，以及乌克兰的克里米亚、顿涅茨克和卢甘斯克地区。
+
+**SubQ Savant 1.4 Free：** 限时免费。
 
 ### 估算请求数
 
@@ -187,12 +213,12 @@ curl https://opencode.ai/inference/go/systemone/v1/systemone \
   }'
 ```
 
-| 模型                               | 模型 ID            | 输入  | 输出 | 缓存读取 | 缓存写入 |
-| ----------------------------------- | ------------------- | ------ | ------ | ----------- | ------------ |
-| Jev 1.14                            | jev-1.14            | $0.042 | 免费   | -           | -            |
-| Gemini Decision 1                   | gemini-decision-1   | $0.10  | 免费   | -           | -            |
-| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | $0.10  | 免费   | $0.01       | $0.125       |
-| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | $0.20  | 免费   | $0.02       | $0.25        |
+| 模型                                | 模型 ID             | 输入   | 输出 | 缓存读取 | 缓存写入 |
+| ----------------------------------- | ------------------- | ------ | ---- | -------- | -------- |
+| Jev 1.14                            | jev-1.14            | $0.042 | 免费 | -        | -        |
+| Gemini Decision 1                   | gemini-decision-1   | $0.10  | 免费 | -        | -        |
+| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | $0.10  | 免费 | $0.01    | $0.125   |
+| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | $0.20  | 免费 | $0.02    | $0.25    |
 
 - 价格按每 1M token 计算。
 - OpenAI Decisions 格式的请求可通过 `https://opencode.ai/inference/go/openai/v1/decisions` 使用。
@@ -212,7 +238,7 @@ curl https://opencode.ai/inference/go/openai/v1/embeddings \
   }'
 ```
 
-| 模型                  | 模型 ID               | 输入 |
+| 模型                   | 模型 ID                | 输入  |
 | ---------------------- | ---------------------- | ----- |
 | text-embedding-3-small | text-embedding-3-small | $0.02 |
 | Qwen3 Embedding 8B     | qwen3-embedding-8b     | $0.01 |
@@ -244,10 +270,10 @@ curl https://opencode.ai/inference/go/v1/usage \
 }
 ```
 
-| 字段      | 含义                                                                                                    |
-| ---------- | ---------------------------------------------------------------------------------------------------------- |
-| `status`   | `ok`，或限额用尽后的 `rate-limited`。                                                         |
-| `percent`  | 已用额度占限额的百分比，为 `0` 到 `100` 的整数。 |
+| 字段       | 含义                                                                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------ |
+| `status`   | `ok`，或限额用尽后的 `rate-limited`。                                                                  |
+| `percent`  | 已用额度占限额的百分比，为 `0` 到 `100` 的整数。                                                       |
 | `resetsAt` | 限额重置时间，采用 ISO 8601 格式。如果 5 小时窗口尚未开始，`rolling` 的重置时间为当前时间往后 5 小时。 |
 
 请求未提供有效密钥时，返回 HTTP `401`。如果密钥无权使用 Go，则返回 HTTP `403` 并说明原因，例如工作区没有有效的 Go 订阅。
@@ -260,37 +286,38 @@ curl https://opencode.ai/inference/go/v1/usage \
 
 查看每个模型是否[使用你的数据训练](https://opencode.ai/console/go#privacy)。
 
-| 模型                      | 数据保留 |
-| -------------------------- | -------------- |
-| Grok 4.7                   | 30 天        |
-| GPT 6 Luna                 | 30 天        |
-| GPT 5.6 Luna               | 30 天        |
-| Claude Haiku 5.5           | 30 天        |
-| Gemini 4 Argon             | 55 天        |
-| GLM-5.3-Flash              | 0 天         |
-| GLM-5.4                    | 0 天         |
-| GLM-5.3                    | 0 天         |
-| Kimi K3.1 Pro              | 0 天         |
-| Kimi K3                    | 0 天         |
-| LongCat 2.5                | 0 天         |
-| MiMo-V2.6-Pro              | 0 天         |
-| MiMo-V2.6-Flash            | 0 天         |
-| Qwen4 Max                  | 0 天         |
-| Qwen3.8 Max                | 0 天         |
-| Qwen3.8 Flash              | 0 天         |
-| Qwen3.7 Plus               | 0 天         |
-| MiniMax M4                 | 0 天         |
-| MiniMax M3.1 Flash         | 0 天         |
-| MiniMax M3                 | 0 天         |
-| Muse Spark 1.3 Contributor | 非 ZDR        |
-| Muse Spark 1.2 Contributor | 非 ZDR        |
-| DeepSeek V4.1 Flash        | 0 天\*       |
-| DeepSeek V4 Pro            | 0 天\*       |
-| Hy4                        | 0 天         |
-| Step 5                     | 0 天         |
-| Beam Free                  | 30 天        |
-| Iceman Contributor Free    | 非 ZDR        |
-| Hy4 flash                  | 0 天         |
+| 模型                       | 数据保留 |
+| -------------------------- | -------- |
+| Grok 4.7                   | 30 天    |
+| GPT 6 Luna                 | 30 天    |
+| GPT 5.6 Luna               | 30 天    |
+| Claude Haiku 5.5           | 30 天    |
+| Gemini 4 Argon             | 55 天    |
+| GLM-5.3-Flash              | 0 天     |
+| GLM-5.4                    | 0 天     |
+| GLM-5.3                    | 0 天     |
+| Kimi K3.1 Pro              | 0 天     |
+| Kimi K3                    | 0 天     |
+| LongCat 2.5                | 0 天     |
+| MiMo-V2.6-Pro              | 0 天     |
+| MiMo-V2.6-Flash            | 0 天     |
+| Qwen4 Max                  | 0 天     |
+| Qwen3.8 Max                | 0 天     |
+| Qwen3.8 Flash              | 0 天     |
+| Qwen3.7 Plus               | 0 天     |
+| MiniMax M4                 | 0 天     |
+| MiniMax M3.1 Flash         | 0 天     |
+| MiniMax M3                 | 0 天     |
+| Muse Spark 1.3 Contributor | 非 ZDR   |
+| Muse Spark 1.2 Contributor | 非 ZDR   |
+| DeepSeek V4.1 Flash        | 0 天\*   |
+| DeepSeek V4 Pro            | 0 天\*   |
+| Hy4                        | 0 天     |
+| Step 5                     | 0 天     |
+| Beam Contributor           | 30 天    |
+| Iceman Contributor Free    | 非 ZDR   |
+| SubQ Savant 1.4 Free       | 非 ZDR   |
+| Hy4 flash                  | 0 天     |
 
 - **Grok 4.7：** ZDR 会禁用依赖存储数据的重要 API 功能，包括有状态的 Responses API、Files and Collections 以及 Batch API。[了解更多](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr)。
 - **GPT 6 Luna / GPT 5.6 Luna：** 所有 API 功能用量都会生成滥用监控日志，并最多保留 30 天。[了解更多](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
@@ -299,6 +326,8 @@ curl https://opencode.ai/inference/go/v1/usage \
 - **Muse Spark 1.3 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Muse Spark 1.2 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Iceman Contributor Free：** 限时免费，以换取使用你的提示词和补全内容来改进模型。
+- **SubQ Savant 1.4 Free：** 限时免费。不用于数据训练：你的提示词和补全内容不会用于训练模型，但请求会被保留，提供商可能会进行人工审查以检测滥用行为。
+- **Beam Contributor：** 免费，以换取使用你的提示词和补全内容来训练模型的权限。根据 [Reflection 的服务条款](https://reflection.ai/legal/commercial-terms-of-service)，数据会保留 30 天。
 - **LongCat 2.5：** 托管在中国。需要在工作区隐私设置中启用 **Global** 地区。
 - **DeepSeek：** ZDR 协议每月续签。当前协议有效期至 2026 年 12 月 31 日。
 

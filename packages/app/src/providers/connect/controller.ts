@@ -1,6 +1,8 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
+import { goArmAnswer, useGoOnboardingArm } from "@/onboarding/arm"
 import { useIntegrations } from "@/providers/catalog/integrations"
+import { listedUnder } from "@/providers/catalog/order"
 import { useProviders } from "@/providers/catalog/providers"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -51,6 +53,8 @@ export function createProviderDialogController(options: {
   const dialog = useDialog()
   const directory = () => options.directory
   const location = options.directory ? { directory: options.directory } : undefined
+  // The experiment arm rides the device sign-in, where Console records it on the account, for both arms.
+  const arm = useGoOnboardingArm(directory)
   const providers = useProviders(directory)
   const integrations = useIntegrations(directory)
   const accountActions = useProviderAccountActions(directory)
@@ -76,8 +80,16 @@ export function createProviderDialogController(options: {
   const accountsOf = (id: string): ProviderAccounts => {
     const list = serverAccounts(id)
 
-    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status }
+    const identity = list.find((account) => account.experimental?.identity)?.experimental?.identity
+
+    return { count: list.length, activeID: list[0]?.id, problem: !!list[0]?.status, identity }
   }
+
+  // A provider with others listed under it shows them, beside its own sign-in, before it connects.
+  const grouped = (id: string) =>
+    !options.standalone && integrations.list().some((item) => listedUnder.get(item.id) === id)
+
+  const groupName = () => integrations.list().find((item) => item.id === view().group)?.name ?? ""
 
   const providerName = createMemo(() => {
     const id = provider()
@@ -436,7 +448,15 @@ export function createProviderDialogController(options: {
       return
     }
 
-    const input = { integrationID, methodID: effect.method.id, answer: effect.answer, location }
+    const input = {
+      integrationID,
+      methodID: effect.method.id,
+      answer: {
+        ...effect.answer,
+        ...goArmAnswer(arm(), effect.method.type === "oauth" ? effect.method.form : undefined),
+      },
+      location,
+    }
 
     if (effect.method.type === "external") {
       void serverSDK.api.integration.connect.external(input).then(
@@ -577,13 +597,18 @@ export function createProviderDialogController(options: {
 
   const initial = untrack(options.selected)
 
+  // A provider that isn't connected yet opens at its group, as picking it from the provider list does.
   if (initial)
-    dispatch({
-      type: "provider.selected",
-      provider: initial,
-      fromPicker: !!options.accounts,
-      accounts: accountsOf(initial),
-    })
+    dispatch(
+      accountsOf(initial).count === 0 && grouped(initial)
+        ? { type: "group.selected", provider: initial }
+        : {
+            type: "provider.selected",
+            provider: initial,
+            fromPicker: !!options.accounts,
+            accounts: accountsOf(initial),
+          },
+    )
 
   createEffect(
     on(
@@ -618,6 +643,7 @@ export function createProviderDialogController(options: {
     view,
     dispatch,
     providerName,
+    groupName,
     connectionModels,
     connectionGroups,
     claudeProblem,
@@ -628,7 +654,11 @@ export function createProviderDialogController(options: {
       return id ? serverAccounts(id).toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id)) : []
     },
     select: (id: string) =>
-      dispatch({ type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) }),
+      dispatch(
+        view().group !== id && grouped(id)
+          ? { type: "group.selected", provider: id }
+          : { type: "provider.selected", provider: id, fromPicker: true, accounts: accountsOf(id) },
+      ),
     input: (event: ProviderConnectEvent) => dispatch({ type: "connect.input", event }),
     rename: accountActions.rename,
     navigate: (target: ProviderBackTarget) => dispatch({ type: "navigate", target }),

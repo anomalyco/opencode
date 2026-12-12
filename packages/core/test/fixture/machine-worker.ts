@@ -83,6 +83,7 @@ export const makeWorker = (
     os: "linux",
     home: "/home/worker",
   },
+  options?: { readonly validateCwd?: boolean },
 ) =>
   Effect.gen(function* () {
     const scope = yield* Effect.scope
@@ -150,6 +151,12 @@ export const makeWorker = (
 
     const start = (message: Extract<Machine.ToWorker, { type: "start" }>) => {
       if (table.has(message.id)) return emit({ type: "failed", id: message.id, request: "start", message: "exists" })
+      if (options?.validateCwd) {
+        const cwdType = Effect.runSync(Effect.result(Environment.typeFollowing(fs, message.cwd)))
+        if (Result.isFailure(cwdType) || cwdType.success !== "directory") {
+          return emit({ type: "failed", id: message.id, request: "start", message: `invalid cwd: ${message.cwd}` })
+        }
+      }
       if (message.outputFile !== undefined) {
         const pathRules = system.os === "win32" ? win32 : posix
         if (!message.outputFile || !pathRules.isAbsolute(message.outputFile)) {

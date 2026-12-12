@@ -42,7 +42,7 @@ impl Edit {
         let input_path = props.input.path().str();
         // `parseApplyPatchFiles(...)[0]`: the first complete file.
         let file = parse_files(props.metadata.get("files")).into_iter().next();
-        let path = file.as_ref().map(|file| file.relative_path.as_str()).or(input_path);
+        let path = file.as_ref().map(|file| file.relative_path).or(input_path);
         let header = if file.is_some() || input_path.is_some_and(|path| !path.is_empty()) {
             Header::Path { label: "← Edit".to_owned(), value: format_path(cx, path) }
         } else {
@@ -65,7 +65,7 @@ impl Edit {
         let (view, wrap) = diff_layout(cx, content_width(cx));
         let shown = Shown {
             patch: fingerprint(&file.patch),
-            path: file.relative_path,
+            path: file.relative_path.to_owned(),
             view,
             wrap,
             diagnostics: props.metadata.get("diagnostics").cloned(),
@@ -81,7 +81,7 @@ impl Edit {
             cx.app,
             cx.theme,
             cx.syntax,
-            &file.patch,
+            file.patch,
             shown.view,
             opentui::syntax::filetype_for_path(&shown.path),
             shown.wrap,

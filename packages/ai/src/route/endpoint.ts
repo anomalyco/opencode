@@ -1,11 +1,11 @@
 import { Effect } from "effect"
-import { AIError, InvalidRequestError, type LLMRequest, type ProviderConfigurationError } from "../schema/index.js"
+import { AIError, type LLMRequest } from "../schema/index.js"
 
 /**
- * A base URL, or an effect that builds one when a request is sent: it reads the environment then, and fails on
- * settings that name no valid host.
+ * A base URL, or an effect that builds one when a model is made: it reads the environment then, and fails on settings
+ * that name no valid host.
  */
-export type BaseURL = string | Effect.Effect<string, ProviderConfigurationError>
+export type BaseURL = string | Effect.Effect<string, AIError>
 
 export interface EndpointInput<Body, Request = LLMRequest> {
   readonly request: Request
@@ -52,10 +52,6 @@ export function path<Body, Request = LLMRequest>(
 /** A definition whose base URL is known; only these render. */
 export type Resolved<Body, Request = LLMRequest> = Definition<Body, Request> & { readonly baseURL?: string }
 
-/** The base URL, read now. */
-export const baseURL = (value: BaseURL | undefined): Effect.Effect<string | undefined, ProviderConfigurationError> =>
-  value === undefined || typeof value === "string" ? Effect.succeed(value) : value
-
 /** `endpoint` with its base URL read; bad settings fail as an invalid request. */
 export const resolve = <Body, Request>(
   endpoint: Definition<Body, Request>,
@@ -64,21 +60,46 @@ export const resolve = <Body, Request>(
     ? Effect.succeed({ ...endpoint, baseURL: endpoint.baseURL })
     : endpoint.baseURL.pipe(
         Effect.map((baseURL) => ({ ...endpoint, baseURL })),
-        Effect.mapError((error) => new AIError({ reason: new InvalidRequestError({ message: error.message }) })),
+        Effect.mapError((error) => new AIError({ reason: new AIError.InvalidRequest({ message: error.message }) })),
       )
 
+export type QueryValues = Readonly<Record<string, string | ReadonlyArray<string>>>
+
 export const trimBaseUrl = (value: string) => value.replace(/\/+$/, "")
+
+/** Join `baseURL` and `path` and parse the result; an invalid URL fails as `InvalidRequest`. */
+export const join = (baseURL: string | undefined, path: string): Effect.Effect<URL, AIError> =>
+  parse(`${trimBaseUrl(baseURL ?? "")}${path}`)
+
+/** Overlay `query` parameters onto `url` in place; array values become repeated parameters. */
+export const applyQuery = (url: URL, query: QueryValues | undefined): URL => {
+  for (const [key, value] of Object.entries(query ?? {})) {
+    if (typeof value === "string") {
+      url.searchParams.set(key, value)
+    } else {
+      url.searchParams.delete(key)
+      for (const item of value) url.searchParams.append(key, item)
+    }
+  }
+  return url
+}
 
 const renderPart = <Body, Request>(part: EndpointPart<Body, Request>, input: EndpointInput<Body, Request>) =>
   typeof part === "function" ? part(input) : part
 
+/** `endpoint`'s URL for `input`; a base URL and path that make no valid URL fail as an invalid request. */
 export const render = <Body, Request = LLMRequest>(
   endpoint: Resolved<Body, Request>,
   input: EndpointInput<Body, Request>,
-) => {
-  const url = new URL(`${trimBaseUrl(endpoint.baseURL ?? "")}${renderPart(endpoint.path, input)}`)
-  for (const [key, value] of Object.entries(endpoint.query ?? {})) url.searchParams.set(key, value)
-  return url
+): Effect.Effect<URL, AIError> =>
+  join(endpoint.baseURL, renderPart(endpoint.path, input)).pipe(Effect.map((url) => applyQuery(url, endpoint.query)))
+
+/** `value` as a URL; one that does not parse fails as an invalid request. */
+export const parse = (value: string): Effect.Effect<URL, AIError> => {
+  const url = URL.parse(value)
+  return url === null
+    ? Effect.fail(new AIError({ reason: new AIError.InvalidRequest({ message: `Invalid request URL: ${value}` }) }))
+    : Effect.succeed(url)
 }
 
 export * as Endpoint from "./endpoint.js"
