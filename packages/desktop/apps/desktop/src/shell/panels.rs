@@ -461,7 +461,7 @@ impl App {
     pub fn poll_panels(&mut self, tx: &mut Tx) -> bool {
         let side_quiet = |s: &App| {
             let side = s.kernel.slots.untracked(&SIDE);
-            !side.edge_flight.is_flying()
+            !side.edge_flight.due(*s.clock)
                 && side.closing.session().is_none()
                 && matches!(side.empty_span, EmptySpan::Outside)
         };

@@ -50,6 +50,8 @@ const OPEN_FADE: Anim = Anim::new(Curve::tween(
 ));
 /// How far the open side card's elevation shows past the side region's start edge.
 const SIDE_BLEED: f32 = 4.0;
+/// Corner radius of the raised side card and its fade scrim.
+const CARD_RADIUS: f32 = 10.0;
 
 /// A drag or a new width from navigation/resize lands directly. Rebuilding
 /// with the same target preserves a flight even after consuming `Owed`.
@@ -98,11 +100,15 @@ pub fn side_region<H: PanelsHost + 'static>(
     let on_session = active_sid.is_some() && !host.settings_open();
     let col_open = on_session && side_open(host);
     let in_strip = toggle_in_strip(host);
-    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
     let w = side_width(host, laid_w);
     let scale = cx.env().scale;
     let chrome = host.panel_chrome();
     let slot_w = if col_open { w + 8.0 } else { 0.0 };
+    // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
+    // crossings (at most twice per toggle) instead of every `SIDE_SPRING` animation frame.
+    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
+    let sliding = !col_open
+        || cx.layout_with("side-region", move |r| r[2] + 0.5 < slot_w).unwrap_or(false);
 
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
@@ -125,10 +131,11 @@ pub fn side_region<H: PanelsHost + 'static>(
     // Keep the clip outset and the card's matching inset constant. Animating the
     // inset separately from the live clip would halve the gutter on the first frame.
 
-    // The column's opacity track exists before the first open. Its heavy body mounts only if
-    // this session has shown it; another session's pane never pays for it here.
-    // `session-side-panel-content` (`screen.tsx:521`, `will-change-[opacity]`) opens its own
-    // composited layer: `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
+    // The column's fade track lives on a single pinned leaf scrim (`"side-dim"`, matching
+    // `"sidebar-dim"` in `sidebar.rs`) instead of subtree opacity on `"side-column"`, so
+    // opening/closing fades into `p.bg_deep` in the main pass with zero off-screen render passes.
+    // Its heavy body mounts only if this session has shown it; another session's pane never pays
+    // for it here. `layer_top` aligns vertically with `<main>`, while `paint_contained_self`
     // locks horizontal snapping to the panel's own left edge during resizes and `SIDE_SPRING` slides.
     let col_bottom = 8.0 + chrome.foot;
     let top = chrome.top;
@@ -142,9 +149,7 @@ pub fn side_region<H: PanelsHost + 'static>(
         .key("side-column")
         .pin(Some(SIDE_BLEED), Some(layer_top), None, Some(col_bottom - (layer_top - top)))
         .w(w)
-        .paint_contained_self()
-        .opacity(if col_open { 1.0 } else { 0.0 })
-        .opacity_motion(if col_open { OPEN_FADE } else { CLOSE_FADE });
+        .paint_contained_self();
     if col_open && resizing_w {
         side.live_size.side_w.snap(w);
         column = column.live_width(&side.live_size.side_w);
@@ -203,7 +208,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                         .get(&reg.session_id)
                         .and_then(|st| st.split_ratio)
                         .unwrap_or(SPLIT_DEFAULT_RATIO);
-                    region_body(host, p, &reg, w, col_h, col_h, scale, false, ratio)
+                    region_body(host, p, &reg, w, col_h, col_h, scale, false, ratio, false)
                 })
             } else {
                 let compact = crate::width::active_compact_in_pane(host, SessionPane::Side);
@@ -245,10 +250,11 @@ pub fn side_region<H: PanelsHost + 'static>(
                     ratio.to_bits()
                 };
                 let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
+                let clip_rounded = !sliding;
                 let body_inputs = (
                     (p.theme, p.generation, p.dark),
                     (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-                    (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
+                    (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying, clip_rounded),
                     (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
                     (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
                     host.plugin_surfaces_version(),
@@ -286,7 +292,7 @@ pub fn side_region<H: PanelsHost + 'static>(
                         && scale.is_finite()
                         && scale > 0.0
                         && col_h_known;
-                    region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale, geom_known, ratio)
+                    region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale, geom_known, ratio, clip_rounded)
                 })
             };
             card = card.child(body);
@@ -294,8 +300,22 @@ pub fn side_region<H: PanelsHost + 'static>(
         if !col_open {
             card = card.inert();
         }
+        if !shown {
+            // Completely shut at rest: skip painting the card and its raised shadow so nothing
+            // bleeds into the constant `-SIDE_BLEED` clip outset while closed.
+            card = card.opacity(0.0);
+        }
         column = column.child(card);
     }
+    column = column.child(
+        el().key("side-dim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .corners([CARD_RADIUS; 4])
+            .fill(p.bg_deep)
+            .opacity(if col_open { 0.0 } else { 1.0 })
+            .opacity_motion(if col_open { OPEN_FADE } else { CLOSE_FADE })
+            .a11y_hidden(),
+    );
     let col_area = el()
         .key("side-column-area")
         .w_full()
@@ -332,13 +352,13 @@ pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height
     let geom_known = width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0;
     let ratio = split_ratio(host);
     card_frame(p)
-        .child(region_body(host, p, &reg, width, height, height, 2.0, geom_known, ratio))
+        .child(region_body(host, p, &reg, width, height, height, 2.0, geom_known, ratio, true))
         .key("side-panel")
         .size(width, height)
 }
 
 fn card_frame(p: &Pal) -> El {
-    col().w_full().radius(10.0).fill(p.bg_base).elevate(p.raised)
+    col().w_full().radius(CARD_RADIUS).fill(p.bg_base).elevate(p.raised)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -352,6 +372,7 @@ fn region_body<H: PanelsHost + 'static>(
     env_scale: f32,
     geom_known: bool,
     ratio: f32,
+    clip_rounded: bool,
 ) -> El {
     // A tab switch lands the contents at once. While the sidebar's flight moves the region's edge
     // they glide with it instead (`App::toggle_sidebar`): what keeps to the start rides the edge,
@@ -388,13 +409,21 @@ fn region_body<H: PanelsHost + 'static>(
         .grow(1.0)
         .min_h(0.0)
         .on_background_press(|s: &mut H| focus_side_body(s));
-    body = match bottom_corners {
-        // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
-        // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
-        // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
-        // `El::retained_layer` without losing a single corner pixel.
-        Some([br, bl]) => body.clip_corners([10.0, 10.0, br, bl]),
-        None => body.clip_rounded(10.0),
+    // While the side slot slides open or shut (`slot_w < w`), `side-region-clip` cuts across
+    // `side-body`; using axis-aligned `clip_soft(0.0)` mid-flight avoids forcing a full-panel
+    // off-screen render pass (`cut != mask`) on every slide frame. Settled open restores exact
+    // rounded corner clipping with zero extra passes (`cut == mask`).
+    body = if !clip_rounded {
+        body.clip_soft(0.0)
+    } else {
+        match bottom_corners {
+            // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
+            // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
+            // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
+            // `El::retained_layer` without losing a single corner pixel.
+            Some([br, bl]) => body.clip_corners([10.0, 10.0, br, bl]),
+            None => body.clip_rounded(10.0),
+        }
     };
 
     for (idx, &pane) in panes.iter().enumerate() {
@@ -439,6 +468,20 @@ fn region_body<H: PanelsHost + 'static>(
             split_h
         };
         body = body.child(split_handle::<H>(col_h, split_h, anchor_h));
+    }
+
+    if !clip_rounded {
+        // Mask the 4 outer corner wedges against `p.bg_deep` inside `side-body`'s axis-aligned
+        // `clip_soft(0.0)` so full-bleed browser/office/PDF surfaces never paint square corners
+        // outside `card_frame`'s `CARD_RADIUS` while sliding, without opening an off-screen pass
+        // or touching `card_frame`'s outer raised shadow.
+        body = body.child(
+            el().key("side-corners")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .corners([CARD_RADIUS; 4])
+                .outline(CARD_RADIUS, 0.0, p.bg_deep)
+                .a11y_hidden(),
+        );
     }
 
     if flying { body } else { body.instant_changes() }

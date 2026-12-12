@@ -43,6 +43,7 @@ pub enum ScriptFileFallback<'a> {
 }
 
 /// Renders the expanded body for a patchless script file change.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn view<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -51,7 +52,9 @@ pub(super) fn view<S: TimelineHost>(
     path: &str,
     kind: Kind,
     (gap_prefix, scope): (&str, u64),
+    bottom_r: f32,
 ) -> El {
+    let round_bottom = |el: El| if bottom_r > 0.0 { el.corners([0.0, 0.0, bottom_r, bottom_r]) } else { el };
     let can_open = s.can_open_script_file();
     match s.script_file_fallback(session, msg, path, true) {
         ScriptFileFallback::Diff(tf) => {
@@ -61,12 +64,12 @@ pub(super) fn view<S: TimelineHost>(
             let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
                 super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
             });
-            super::diff::view::<S>(s, p, fd, kind == Kind::Add, gap_prefix, scope)
+            super::diff::view::<S>(s, p, fd, kind == Kind::Add, gap_prefix, scope, bottom_r)
         }
         ScriptFileFallback::Text(content) => {
             if content.is_empty() {
                 let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-                return status_strip(p, "fallback-empty", opencode_i18n::t!("rune.diff.empty"), open);
+                return round_bottom(status_strip(p, "fallback-empty", opencode_i18n::t!("rune.diff.empty"), open));
             }
             let (shown, truncated) = slice_inline_preview(content);
             let mut h = FxHasher::default();
@@ -74,7 +77,7 @@ pub(super) fn view<S: TimelineHost>(
             let fd = cached_fallback_diff("fb-text", h.finish(), path, || {
                 FileDiff::from_texts_with_context(path, "", shown, TEXT_CONTEXT)
             });
-            let diff_el = super::diff::view::<S>(s, p, fd, true, gap_prefix, scope);
+            let diff_el = super::diff::view::<S>(s, p, fd, true, gap_prefix, scope, if truncated { 0.0 } else { bottom_r });
             if kind != Kind::Update && !truncated {
                 return diff_el;
             }
@@ -99,51 +102,51 @@ pub(super) fn view<S: TimelineHost>(
                     format_bytes(shown.len()),
                     format_bytes(content.len()),
                 );
-                out = out.child(bar_strip(p, "fallback-truncated", [1.0, 0.0, 0.0, 0.0], note, open));
+                out = out.child(round_bottom(bar_strip(p, "fallback-truncated", [1.0, 0.0, 0.0, 0.0], note, open)));
             }
             out
         }
         ScriptFileFallback::Loading => {
-            status_strip(p, "fallback-loading", opencode_i18n::t!("rune.file.loading"), None)
+            round_bottom(status_strip(p, "fallback-loading", opencode_i18n::t!("rune.file.loading"), None))
         }
         ScriptFileFallback::Unloaded => {
             let load = load_button::<S>(p, "load-file", "Load file", session, path);
-            status_strip(p, "fallback-unloaded", "File not loaded", Some(load))
+            round_bottom(status_strip(p, "fallback-unloaded", "File not loaded", Some(load)))
         }
         ScriptFileFallback::Binary(size) => {
             let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-            status_strip(
+            round_bottom(status_strip(
                 p,
                 "fallback-binary",
                 opencode_i18n::t!("rune.file.binary", size = size),
                 open,
-            )
+            ))
         }
         ScriptFileFallback::Image => {
             let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-            status_strip(p, "fallback-image", "Image file", open)
+            round_bottom(status_strip(p, "fallback-image", "Image file", open))
         }
         ScriptFileFallback::Pdf => {
             let open = can_open.then(|| open_button::<S>(p, "open-file", "Open file", session, path));
-            status_strip(p, "fallback-pdf", "PDF document", open)
+            round_bottom(status_strip(p, "fallback-pdf", "PDF document", open))
         }
         ScriptFileFallback::Missing => {
             let retry = load_button::<S>(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
-            status_strip(
+            round_bottom(status_strip(
                 p,
                 "fallback-missing",
                 opencode_i18n::t!("rune.files.link.notFound"),
                 Some(retry),
-            )
+            ))
         }
         ScriptFileFallback::Failed => {
             let retry = load_button::<S>(p, "retry-file", opencode_i18n::t!("rune.send.retry"), session, path);
-            status_strip(
+            round_bottom(status_strip(
                 p,
                 "fallback-failed",
                 opencode_i18n::t!("rune.file.readFailed", path = super::file_name(path)),
                 Some(retry),
-            )
+            ))
         }
     }
 }
