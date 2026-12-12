@@ -215,7 +215,7 @@ function MessageTimelineView(
 
     if (!active) return
 
-    return laneGap(projection.rows(), active, messageByID())
+    return laneGap(projection.rows(), messageByID())
   })
 
   const virtualized = createTimelineVirtualizer({
@@ -545,7 +545,8 @@ function MessageTimelineView(
     return !!status && (status !== "working" || (!liveThought() && !liveCompaction()))
   }
 
-  // Undelivered input waits below the work the model has seen, so live status moves into the row above it.
+  // In the old timeline, undelivered input waits below the work the model has seen, so live status moves into the row
+  // above it. The New timeline keeps live status in the bottom lane, below that input.
   const activityRow = createMemo(() => projection.rows().some((row) => Predicate.isTagged(row, "Activity")))
 
   const hint = (live: () => boolean) => (

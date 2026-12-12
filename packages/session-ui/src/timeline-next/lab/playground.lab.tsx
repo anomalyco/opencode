@@ -112,7 +112,7 @@ export const Playground = {
     const laneSpacing = createMemo(() => {
       const active = projection.activeMessageID()
 
-      return active ? laneGap(projection.rows(), active, projection.messageByID()) : undefined
+      return active ? laneGap(projection.rows(), projection.messageByID()) : undefined
     })
 
     const status = createMemo(() => {

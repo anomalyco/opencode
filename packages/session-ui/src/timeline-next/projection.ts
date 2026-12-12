@@ -427,16 +427,13 @@ function constructRows(input: Input) {
   ]
 
   // Like the TUI, a queued compaction waits after the active turn and ahead of every steer still waiting for delivery.
-  // Notices waiting for delivery are already in the active turn, since they report what happened.
+  // Notices waiting for delivery are already in the active turn, since they report what happened. Live status stays in
+  // the lane below the last row, under any input still waiting, so it never sits in the middle of the timeline.
   const pendingAt = rows.findIndex((row) => input.pendingInputIDs?.has(row.userMessageID))
 
   rows.splice(
     pendingAt < 0 ? rows.length : pendingAt,
     0,
-    // Live status ends the turn, so it stays above the input the user steered in, which waits for the agent to reply.
-    ...(input.status.type !== "idle" && activeMessageID && (pendingAt >= 0 || input.queuedCompactionIDs.length > 0)
-      ? [new TimelineRow.Activity({ userMessageID: activeMessageID })]
-      : []),
     ...input.queuedCompactionIDs.map(
       (inboxID) => new TimelineRow.CompactionQueued({ userMessageID: activeMessageID ?? inboxID, inboxID }),
     ),
