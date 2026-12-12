@@ -295,7 +295,7 @@ const exchange = (base: string, path: string, headers: Record<string, string>, m
     const socket = connect(Number(url.port), url.hostname)
     const chunks: Buffer[] = []
     socket.on("data", (chunk) => {
-      chunks.push(chunk)
+      chunks.push(Buffer.from(chunk))
       // An upgraded connection stays open, so its response ends with its head.
       if (Buffer.concat(chunks).toString("latin1").startsWith("HTTP/1.1 101")) socket.destroy()
     })
@@ -829,7 +829,7 @@ it.effect("gives a machine five seconds to answer the close, and a stranger none
     const stranger = yield* mute(server.url)
     yield* until(Effect.sync(() => server.waits("Link.serve", "10 seconds") === 1))
     const received: Array<Buffer> = []
-    stranger.on("data", (chunk) => received.push(chunk))
+    stranger.on("data", (chunk) => received.push(Buffer.from(chunk)))
     const dropped = once(stranger, "close")
     yield* TestClock.adjust("10 seconds")
     // The clock stays where the deadline was: the connection ends with the close, not after a wait for its answer.

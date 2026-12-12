@@ -3,7 +3,7 @@ export * as Project from "./project.js"
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
-import path, { type PlatformPath } from "path"
+import path from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
@@ -54,7 +54,7 @@ export const root = Effect.fn("Project.root")(
     fs: { readonly exists: (path: string) => Effect.Effect<boolean, unknown> },
     input: AbsolutePath,
     markers: readonly string[] = [".git", ".hg"],
-    rules: Pick<PlatformPath, "dirname" | "join"> = path,
+    rules: Pick<typeof path, "dirname" | "join"> = path,
   ) {
     for (let current: string = input; ; current = rules.dirname(current)) {
       for (const marker of markers) {

@@ -11,9 +11,9 @@ import { Location } from "../location.js"
 // session's effective working directory (and its path rules when on a remote machine). The other flavour can't read
 // that directory as absolute (`C:\\proj` isn't a POSIX path), so it resolves from its own root instead of falling back
 // to the server's working directory.
-const flavor = (module: path.PlatformPath) => {
+const flavor = (module: typeof path) => {
   const { posix: _posix, win32: _win32, ...functions } = module
-  const context: Effect.Effect<{ readonly directory: string; readonly rules: path.PlatformPath }> =
+  const context: Effect.Effect<{ readonly directory: string; readonly rules: typeof path }> =
     module === path ? workingContext : Effect.succeed({ directory: module.sep, rules: module })
   return {
     ...functions,
