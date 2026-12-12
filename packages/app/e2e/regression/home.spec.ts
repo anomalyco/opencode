@@ -16,6 +16,7 @@ import { mockOpenCodeServer, mockServers } from "../utils/mock-server"
 import { fixture, mockStressTimeline } from "../utils/session-fixture"
 import { mockRemoteServer, mockWorkspace, newSessionLocation } from "../utils/workspace"
 import { APP_READY_TIMEOUT, expectAppVisible } from "../utils/waits"
+import { openWithDirection } from "../utils/direction"
 
 test.use({ serviceWorkers: "block" })
 
@@ -130,6 +131,39 @@ test("Home keeps the session list in every interface mode", async ({ page }) => 
     await expect(page).toHaveURL("/")
     await expect(search).toBeVisible()
     await expect(row(page, earlier.title)).toBeVisible()
+  }
+})
+
+test("Home keeps the New session button clear of the group header in RTL", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mockWorkspace(page, {
+    name: "HomeRtl",
+    sessions: [{ id: "ses_home_rtl_today", title: "RTL today", created: Date.now() }],
+  })
+
+  for (const direction of ["ltr", "rtl"] as const) {
+    await openWithDirection(page, "/", direction)
+    await expect(page.locator("html")).toHaveAttribute("dir", direction)
+
+    const button = page.locator('[data-action="home-new-session"]')
+    const header = page.locator(".home-session-group-header")
+    await expect(button).toBeVisible()
+    await expect(header).toBeVisible()
+
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const button = document.querySelector('[data-action="home-new-session"]')
+          const title = document.querySelector(".home-session-group-header > div")
+
+          if (!button || !title) throw new Error("Missing Home header or New session button")
+          const a = button.getBoundingClientRect()
+          const b = title.getBoundingClientRect()
+
+          return Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left))
+        }),
+      )
+      .toBe(0)
   }
 })
 
