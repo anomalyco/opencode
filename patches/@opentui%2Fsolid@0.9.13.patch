@@ -1,0 +1,44 @@
+diff --git a/scripts/solid-transform.js b/scripts/solid-transform.js
+index e48f7e810517ee66281d00c3a84cda21a3a2e1b7..5e42baf463ca310055f14c4876de5a1c302190c9 100644
+--- a/scripts/solid-transform.js
++++ b/scripts/solid-transform.js
+@@ -1,3 +1,4 @@
++import { statSync } from "node:fs";
+ import { transformAsync, types } from "@babel/core";
+ // @ts-expect-error - Types not important.
+ import ts from "@babel/preset-typescript";
+@@ -6,9 +7,32 @@ import solid from "babel-preset-solid";
+ const nodeModulesPattern = /[/\\]node_modules[/\\]/;
+ const tsPattern = /\.[cm]?tsx?$/;
+ const jsxPattern = /\.[cm]?[jt]sx$/;
++function isFile(candidate) {
++    try {
++        return statSync(candidate).isFile();
++    }
++    catch {
++        return false;
++    }
++}
+ export function stripQueryAndHash(path) {
+-    const searchIndex = path.indexOf("?");
+-    const hashIndex = path.indexOf("#");
++    if (!path.includes("?") && !path.includes("#")) {
++        return path;
++    }
++    if (isFile(path)) {
++        return path;
++    }
++    for (let index = path.length - 1; index >= 0; index -= 1) {
++        const char = path[index];
++        if ((char === "?" || char === "#") && isFile(path.slice(0, index))) {
++            return path.slice(0, index);
++        }
++    }
++    const queryIndex = path.indexOf("?");
++    const prefix = queryIndex >= 0 ? path.slice(0, queryIndex) : path;
++    const sep = Math.max(prefix.lastIndexOf("/"), prefix.lastIndexOf("\\"));
++    const searchIndex = path.indexOf("?", sep + 1);
++    const hashIndex = path.indexOf("#", sep + 1);
+     const end = [searchIndex, hashIndex].filter((index) => index >= 0).sort((a, b) => a - b)[0];
+     return end === undefined ? path : path.slice(0, end);
+ }
