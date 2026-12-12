@@ -1,6 +1,9 @@
 // The same reader serves a GET started by the page and one started by a Rune task. Stop
 // reading before allocating wasm memory. Only a bounded prefix goes to Rust on refusal.
 export async function boundedBody(response, url) {
+  if (response.type === 'opaqueredirect') {
+    return {status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true};
+  }
   const path = new URL(url, location.href).pathname;
   const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
   const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
@@ -26,7 +29,7 @@ export async function boundedBody(response, url) {
   const body = new Uint8Array(size);
   let pos = 0;
   for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
-  return {status: response.status, headers: [...response.headers], body};
+  return {status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected};
 }
 
 export function readAhead(promise, url) {

@@ -36,9 +36,11 @@ pub const SESSION_INDEX_LIMIT: usize = 500;
 /// active roots out of the 500-row page; Inbox and Search fetch archived sessions separately.
 pub const SESSION_INDEX_PATH: &str = "/api/session?parentID=null&archived=false&order=desc&limit=500";
 
-/// Auth-refused (`401`/`403`) reconnect backoff ladder (`5 s -> 15 s -> 30 s -> 60 s`) so an
-/// expired session cookie or password stops hammering `/api/event` at 1 req/s while locked or
-/// idle; `wake_reconnects()` (Sign In / `Online` / `NetworkChange`) interrupts and resets at 0 ms.
+/// Auth-refused (`401`/`403`), proxy-redirected (`WireKind::Redirected`), and captive-portal /
+/// HTML login-wall (`WireKind::NotOpenCode`) reconnect backoff ladder (`5 s -> 15 s -> 30 s ->
+/// 60 s`) so an expired cookie, Cloudflare Access / SSO redirect, or proxy wall stops hammering
+/// `/api/event` at 1 req/s while locked or idle; `wake_reconnects()` (Sign In / `Online` /
+/// `NetworkChange`) interrupts and resets at 0 ms.
 const AUTH_RETRY_DELAYS_MS: [u64; 4] = [5_000, 15_000, 30_000, 60_000];
 
 /// Lifecycle of one `/api/event` stream worker, matching `packages/client/src/solid/connection.ts`:
@@ -124,6 +126,7 @@ pub(super) enum StreamEffect {
 
 fn is_auth_refused(error: &WireError) -> bool {
     matches!(error.status(), Some(401 | 403))
+        || matches!(error.kind, WireKind::Redirected { .. } | WireKind::NotOpenCode { .. })
 }
 
 fn auth_retry_delay_ms(auth_attempt: u32) -> u64 {

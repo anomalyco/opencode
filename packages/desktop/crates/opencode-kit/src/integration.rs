@@ -363,8 +363,12 @@ impl Server {
         timeout: Option<Duration>,
     ) -> Result<(u16, Option<Value>, String), String> {
         let path = with_location_query(path, directory);
-        let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 1);
-        if let Some(dir) = directory.filter(|d| !d.is_empty() && d.is_ascii() && !d.bytes().any(|b| b < 0x20 || b == 0x7f)) {
+        // Match `session_ops.rs` (`write_form`), `packages/client/src/solid/data.ts:201`, and
+        // `packages/server/src/location.ts:94`: percent-encode `x-opencode-directory` so Unicode
+        // and `%`-containing project paths survive HTTP header transport on both Web and native.
+        let encoded_dir = directory.filter(|d| !d.is_empty()).map(encode_component);
+        let mut extra: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + usize::from(encoded_dir.is_some()));
+        if let Some(dir) = encoded_dir.as_deref() {
             extra.push(("x-opencode-directory", dir));
         }
         for (k, v) in headers {

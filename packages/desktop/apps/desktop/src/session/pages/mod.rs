@@ -317,6 +317,7 @@ impl LaneHealth {
 
 #[derive(Default)]
 struct Queue {
+    pool_id: worker::PoolId,
     epoch: u64,
     active_session: Option<String>,
     jobs: VecDeque<Job>,
@@ -334,10 +335,12 @@ impl Queue {
     /// Marks warm ready pages stale-while-revalidate by advancing `epoch` instead of dropping
     /// cached bodies, so tab switches across SSE blips stay instant while revalidating.
     fn bump_epoch(&mut self) {
+        let prev = self.epoch;
         self.epoch = self.epoch.wrapping_add(1);
         self.active.clear();
         self.taken_pending.clear();
         for j in &mut self.jobs { j.epoch = self.epoch; j.retry = worker::RetryState::Ready; }
+        worker::abort_epoch(self.pool_id, prev);
     }
 
     fn is_fetching_newest(&self, id: &str) -> bool {
@@ -403,8 +406,9 @@ pub struct Pages {
 
 impl Drop for Pages {
     fn drop(&mut self) {
-        let old = self.shared.lock_mut().step(QueueEvent::Stop);
-        drop(old);
+        if let Some(old) = self.shared.lock_mut().step(QueueEvent::Stop) {
+            worker::abort_pool(old.pool_id);
+        }
     }
 }
 
@@ -442,24 +446,6 @@ impl Pages {
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
         Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
-    }
-
-    /// Updates the currently routed session (`P0`) and cancels unstarted foreground jobs for tabs
-    /// the reader left so rapid tab switches never queue or fetch abandoned clicks in the
-    /// background.
-    pub fn set_active(&self, id: Option<&str>) {
-        {
-            let mut last = self.last_active.borrow_mut();
-            if last.as_deref() == id { return; }
-            *last = id.map(Box::from);
-        }
-        let changed = self.with_queue_mut(false, |q| {
-            if q.active_session.as_deref() == id { return false; }
-            q.active_session = id.map(str::to_owned);
-            worker::cancel_inactive_fg(q, id);
-            true
-        });
-        if changed { self.pool.notify(); }
     }
 
     pub fn has_loaded(&self, id: &str) -> bool { self.with_queue(false, |q| q.ready.iter().any(|e| e.is_loaded() && e.page().key.id == id)) }

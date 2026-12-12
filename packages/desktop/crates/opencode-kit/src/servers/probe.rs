@@ -184,7 +184,7 @@ impl RequestError {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<RequestError>() == 24);
 
-/// `checkServerHealth`: healthy with the version and hostname it reports, unauthorized on 401,
+/// `checkServerHealth`: healthy with the version and hostname it reports, unauthorized on 401/403,
 /// unreachable otherwise. Only a transport failure tries again, within [`PROBE_TIMEOUT`].
 pub fn probe(http: &HttpBase) -> ProbeResult {
     probe_with(http, PROBE_TIMEOUT, PROBE_RETRIES, PROBE_RETRY_DELAY)
@@ -201,7 +201,7 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
         match get_json(http, "/api/info", left).map(|v| ServerInfo::from_json(&v)) {
             Ok(Some(info)) => return ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname },
             Ok(None) => return ProbeResult::Unreachable,
-            Err(RequestError::Status(401)) => return ProbeResult::Unauthorized,
+            Err(RequestError::Status(401 | 403)) => return ProbeResult::Unauthorized,
             Err(RequestError::Transport(_)) if count < retries => {
                 count += 1;
                 let wait = delay * count;

@@ -195,9 +195,14 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
         let config = net_trust::with_external_buffers(net_trust::agent_config())
             .timeout_global(Some(Duration::from_secs(15)))
             .http_status_as_error(false)
-            .max_redirects(0)
-            .proxy(None)
-            .build();
+            .proxy(None);
+        // Native inspects every redirect hop (`Location` + `PublicOnlyResolver`) to block SSRF.
+        // On `wasm32`, `RequestRedirect::Manual` returns `opaqueredirect` with no `Location`
+        // header, breaking redirected external images/favicons; the browser's CORS and
+        // mixed-content sandboxing already governs cross-origin redirects.
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = config.max_redirects(0);
+        let config = config.build();
         #[cfg(not(target_arch = "wasm32"))]
         {
             let connector = net_trust::connector_for(&config);
