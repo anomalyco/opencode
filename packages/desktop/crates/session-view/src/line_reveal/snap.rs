@@ -104,9 +104,75 @@ pub(super) fn next_reveal_offset(text: &str, target: usize, shown: usize, allow_
 /// `- `, `### `, ``` ``` ```, `| ---`) or incomplete table row so a new block never mounts
 /// half-empty. Inline delimiter closing (`**`, `` ` ``, `[label](url`) is handled by
 /// `rune-kit::markdown::stream`.
+/// Latest complete `\n`-terminated Mermaid diagram line or closing fence offset in `text[..limit]`,
+/// committing diagram lines and fence closes as `cursor` crosses them even when `limit < text.len()`.
+fn diagram_commit_floor(text: &str, limit: usize) -> usize {
+    let prefix = &text[..limit];
+    if (!prefix.contains("```") && !prefix.contains("~~~"))
+        || !crate::style::may_have_mermaid_diagram(prefix)
+    {
+        return 0;
+    }
+    let mut open: Option<(u8, usize, bool)> = None;
+    let mut floor = 0usize;
+    let mut start = 0usize;
+    for (off, _) in prefix.match_indices('\n') {
+        let end = off + 1;
+        let raw = prefix[start..off].trim_end();
+        let line = if open.is_some() {
+            raw.trim_start_matches([' ', '\t', '>'])
+        } else {
+            crate::style::wrap_strip_fence_container(raw)
+        };
+        let bytes = line.as_bytes();
+        let mark = bytes.first().copied().unwrap_or(0);
+        if line.starts_with("```") || line.starts_with("~~~") {
+            let run = bytes.iter().take_while(|&&b| b == mark).count();
+            match open {
+                Some((om, olen, diagram))
+                    if mark == om && run >= olen && bytes[run..].is_empty() =>
+                {
+                    if diagram {
+                        floor = end;
+                    }
+                    open = None;
+                }
+                Some((_, _, diagram)) => {
+                    if diagram {
+                        floor = end;
+                    }
+                }
+                None if mark == b'~' || !bytes[run..].contains(&b'`') => {
+                    open = Some((mark, run, crate::style::may_have_mermaid_diagram(line)));
+                }
+                None => {}
+            }
+        } else if let Some((_, _, true)) = open {
+            floor = end;
+        }
+        start = end;
+    }
+    if let Some((om, olen, true)) = open {
+        let tail = prefix[start..].trim_start_matches([' ', '\t', '>']).trim_end();
+        let bytes = tail.as_bytes();
+        if bytes.first() == Some(&om) {
+            let run = bytes.iter().take_while(|&&b| b == om).count();
+            if run >= olen
+                && bytes[run..].is_empty()
+                && !text[limit..].contains('\n')
+                && text[limit..].bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r'))
+            {
+                floor = start + prefix[start..].trim_end().len();
+            }
+        }
+    }
+    floor
+}
+
 pub(super) fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: bool) -> usize {
     let mut n = n.min(text.len());
     while n > 0 && !text.is_char_boundary(n) { n -= 1; }
+    let diagram_floor = diagram_commit_floor(text, n);
     let bytes = text.as_bytes();
     if n < text.len() && !bytes.get(n).is_some_and(u8::is_ascii_whitespace) {
         let mut w = n;
@@ -124,7 +190,7 @@ pub(super) fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: 
     }
     loop {
         let trimmed = text[..n].trim_end_matches([' ', '\t']);
-        if trimmed.is_empty() { return 0; }
+        if trimmed.is_empty() { return diagram_floor; }
         let ls = trimmed.rfind('\n').map_or(0, |i| i + 1);
         let last = trimmed[ls..].trim();
         let drop_line = is_bare_block_prefix(last) || (!allow_partial_table && last.starts_with('|') && last.len() < TABLE_LONG_ROW_BYTES && (ls == 0 || {
@@ -133,13 +199,13 @@ pub(super) fn snap_stream_slice_with(text: &str, n: usize, allow_partial_table: 
             !before[prev_ls..].trim().starts_with('|')
         }));
         if drop_line {
-            if ls == 0 { return 0; }
+            if ls == 0 { return diagram_floor; }
             n = ls.saturating_sub(1);
             continue;
         }
         break;
     }
-    n
+    n.max(diagram_floor)
 }
 
 fn is_bare_block_prefix(line: &str) -> bool {

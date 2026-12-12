@@ -65,8 +65,11 @@ impl Urls {
 enum Code {
     #[default]
     Prose,
-    Open(u8, usize),
-    Closed,
+    Open { mark: u8, len: usize, diagram: bool },
+    Closed { diagram: bool },
+    /// First non-empty prose line after a closed Mermaid diagram, keeping the row's streaming
+    /// height floor released even when a single commit crosses from open fence into trailing prose.
+    AfterDiagram,
 }
 
 impl Lines {
@@ -86,25 +89,35 @@ impl Lines {
             };
             let run = bytes.iter().take_while(|&&b| b == mark).count();
             self.code = match self.code {
-                Code::Open(open, len)
+                Code::Open { mark: open, len, diagram }
                     if mark == open
                         && run >= len
                         && bytes[run..].iter().all(u8::is_ascii_whitespace) =>
                 {
-                    Code::Closed
+                    Code::Closed { diagram }
                 }
-                Code::Open(..) => self.code,
-                _ if mark == b'~' || !bytes[run..].contains(&b'`') => Code::Open(mark, run),
+                Code::Open { .. } => self.code,
+                _ if mark == b'~' || !bytes[run..].contains(&b'`') => Code::Open {
+                    mark,
+                    len: run,
+                    diagram: crate::style::may_have_mermaid_diagram(line),
+                },
+                Code::Closed { diagram: true } => Code::AfterDiagram,
                 _ => Code::Prose,
             };
-        } else if !matches!(self.code, Code::Open(..)) {
-            self.code = Code::Prose;
+        } else {
+            self.code = match self.code {
+                Code::Open { .. } => self.code,
+                Code::Closed { diagram: true } => Code::AfterDiagram,
+                _ => Code::Prose,
+            };
         }
     }
 }
 
 pub(in crate::timeline) struct Facts {
     pub(in crate::timeline) code: bool,
+    pub(in crate::timeline) release_floor: bool,
     pub(in crate::timeline) trim: f32,
     pub(in crate::timeline) urls: u64,
 }
@@ -130,7 +143,8 @@ impl Reply {
         }
         let end = &self.current;
         Facts {
-            code: matches!(end.code, Code::Closed),
+            code: matches!(end.code, Code::Closed { .. }),
+            release_floor: matches!(end.code, Code::Closed { diagram: true } | Code::AfterDiagram),
             trim: rhythm::bottom_trim(body[end.last.clone()].trim(), end.trim_fence.is_some()),
             urls: self.urls.hash,
         }
@@ -143,6 +157,7 @@ pub(in crate::timeline) fn reply_facts(body: &str, epoch: Option<u64>) -> Facts 
         let last = body.trim_end().lines().next_back().unwrap_or("").trim();
         return Facts {
             code: false,
+            release_floor: false,
             trim: rhythm::bottom_trim(last, false),
             urls: 0,
         };

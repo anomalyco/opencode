@@ -433,7 +433,7 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
                 super::row_build::reasoning_scan_and_meta(s, t, mi, pi, msg_id, row_key, cow.as_ref(), part.streaming).1
             })
             .collect();
-        crate::style::reasoning_body::<S>(p, &lt.key, default_open, row_key.to_owned(), thought_hold, thought_hint, &lt.parts, &stream_meta, thought_closing, fade, -3.0)
+        crate::style::reasoning_body(s, p, &lt.key, default_open, row_key.to_owned(), thought_hold, thought_hint, &lt.parts, &stream_meta, thought_closing, fade, -3.0)
     });
     let mut lane = el().w_full().h(lane_h)
         .frame_motion(INSTANT)

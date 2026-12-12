@@ -176,6 +176,7 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
         return None;
     }
     let width = width(s);
+    let animate = crate::style::streaming_motion(s);
     let mut root: Option<El> = None;
     let mut below = 0.0f32;
     let count = segs.len();
@@ -185,8 +186,12 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
                 let marks = hits_in(hits, &r).into_iter().map(|(i, m, on)| (m, markdown_mark(p, i, on))).collect();
                 let seg_scope = format!("{row_key}-md-{}", r.start);
                 let seg_live = streaming && i + 1 == count;
-                let seg_fade = if !streaming || seg_live { fade } else { 0.0 };
-                let el = crate::style::markdown_styled_wrap::<S, _>(p, &src[r.clone()], seg_fade, seg_live, markdown_style(p, p.text, width), marks, crate::copied::current(s), Some(crate::images::md_media(s, session)), chips, None, links.clone(), crate::style::CodeWrap::of(s, &seg_scope));
+                let seg_fade = if animate && (!streaming || seg_live) { fade } else { 0.0 };
+                let el = crate::style::markdown_styled_wrap_scanned::<S, _>(
+                    p, &src[r.clone()], seg_fade, seg_live, animate, markdown_style(p, p.text, width), marks,
+                    crate::copied::current(s), None, || Some(crate::images::md_media(s, session)), chips, None,
+                    links.clone(), crate::style::CodeWrap::of(s, &seg_scope), None, None,
+                );
                 // The first run is the root and keeps its blocks' keys from before any fence.
                 let el = if i == 0 { el } else { el.key(format!("md-{}", r.start)) };
                 (el, md_edges(&src[r]))
@@ -194,7 +199,7 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
             Seg::Ui { at, src_at, line, nodes, code, open } => {
                 let marks: Vec<inline::Mark> = hits_in(hits, &at).into_iter().map(|(i, m, on)| (i, shift(m, at.start), on)).collect();
                 let lines: Vec<(usize, u64)> = nodes_lines(&nodes);
-                let ui_fade = if !streaming || (open && i + 1 == count) { fade } else { 0.0 };
+                let ui_fade = if animate && (!streaming || (open && i + 1 == count)) { fade } else { 0.0 };
                 let ver = (lines, src_at, width.to_bits(), ui_fade.to_bits(), p.dark, (p.theme, p.generation, opencode_ui::readability::stamp()), &marks);
                 let version = {
                     use std::hash::{Hash, Hasher};
@@ -207,7 +212,7 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
                 let outline = s.code_block(p, "ui", &format!("outline-{line}"), &src[code], streaming && open, version, outline).unwrap_or_else(|| markdown_styled::<S, _>(p, &src[at.clone()], ui_fade, false, markdown_style(p, p.text, width), Vec::<(Vec<Range<usize>>, rune_kit::Highlight)>::new(), crate::copied::current(s), None, chips, None, links.clone()));
                 // A pane that gains a sibling while it streams springs to its new width.
                 let slot = col().key(format!("ui-{line}")).w_full();
-                let slot = if streaming && open { slot.animate_layout() } else { slot };
+                let slot = if animate && streaming && open { slot.animate_layout() } else { slot };
                 (slot.child(outline), UI_EDGES)
             }
         };

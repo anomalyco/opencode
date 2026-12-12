@@ -441,7 +441,7 @@ impl Cursor {
         !self.para_open() || m.can_interrupt_para || same_outer
     }
 
-    fn try_open_list_fence(&mut self, line_start: usize, line: &str, indent: usize, rest: &str) -> bool {
+    fn try_open_list_fence(&mut self, line_start: usize, line: &str, indent: usize, rest: &str) -> Option<bool> {
         if self.prev_block == Some(BlockKind::List)
             && self.root_list_indent > 0
             && indent >= self.root_list_indent
@@ -449,13 +449,14 @@ impl Cursor {
             && let Some((ch, len, lang)) = fence_open(rest)
         {
             let min_indent = if indent >= self.list_indent { self.list_indent } else { self.root_list_indent };
-            self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent });
-            return true;
+            self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent })?;
+            return Some(true);
         }
-        false
+        Some(false)
     }
 
-    fn open_fence(&mut self, line_start: usize, line: &str, ch: u8, len: usize, lang: Option<&str>, owner: FenceOwner) {
+    fn open_fence(&mut self, line_start: usize, line: &str, ch: u8, len: usize, lang: Option<&str>, owner: FenceOwner) -> Option<()> {
+        if lang.is_some_and(|l| l.eq_ignore_ascii_case("mermaid") || l.contains(['&', '\\'])) { return None; }
         self.state = ScanState::InFence { ch, len, lang: lang_range(line_start, line, lang), owner };
         self.saw_blank = false;
         self.prev_bottom = Some(BlockKind::Code);
@@ -464,6 +465,7 @@ impl Cursor {
             FenceOwner::Quote { .. } => { self.prev_block = Some(BlockKind::Quote); self.block_start = line_start; }
             FenceOwner::List { .. } => { self.prev_block = Some(BlockKind::List); }
         }
+        Some(())
     }
 
     fn close_fence(&mut self, src: &str, lang: Option<(usize, usize)>, owner: FenceOwner) {
@@ -528,22 +530,22 @@ impl Cursor {
                     if m.indented_code || !self.accepts_list_marker(indent, m) { return None; }
                     self.list_indent = m.col;
                     if let Some((ch, len, lang)) = fence_open(m.after) {
-                        self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col });
+                        self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col })?;
                         return Some(());
                     }
                     self.prev_bottom = Some(list_child_bottom(m.after, next)?);
                     self.saw_blank = false;
                     return Some(());
                 }
-                if self.try_open_list_fence(line_start, line, indent, rest) { return Some(()); }
+                if self.try_open_list_fence(line_start, line, indent, rest)? { return Some(()); }
             }
             return None;
         }
 
-        if self.try_open_list_fence(line_start, line, indent, rest) { return Some(()); }
+        if self.try_open_list_fence(line_start, line, indent, rest)? { return Some(()); }
         if let Some((ch, len, lang)) = fence_open(rest) {
             if self.saw_blank && indent == 0 { self.seam(BlockKind::Code); }
-            self.open_fence(line_start, line, ch, len, lang, FenceOwner::TopLevel);
+            self.open_fence(line_start, line, ch, len, lang, FenceOwner::TopLevel)?;
             return Some(());
         }
 
@@ -561,7 +563,7 @@ impl Cursor {
             if let Some((ch, len, lang)) = fence_open(inner_rest) {
                 if inside_list { return None; }
                 if self.saw_blank && indent == 0 && line_start >= MIN_PREFIX_BYTES { self.seam(BlockKind::Quote); }
-                self.open_fence(line_start, line, ch, len, lang, FenceOwner::Quote { depth: q_depth });
+                self.open_fence(line_start, line, ch, len, lang, FenceOwner::Quote { depth: q_depth })?;
                 return Some(());
             }
             if let Some(qm) = list_marker(inner_indent, inner_rest) && (qm.indented_code || fence_open(qm.after).is_some()) {
@@ -577,7 +579,7 @@ impl Cursor {
                     self.block_start = line_start;
                 }
                 self.list_indent = m.col;
-                self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col });
+                self.open_fence(line_start, line, ch, len, lang, FenceOwner::List { min_indent: m.col })?;
                 return Some(());
             }
             list_child_bottom(m.after, next)?;
@@ -697,13 +699,20 @@ impl Cursor {
 /// trailing block. Returns `None` whenever single-pass rendering is required.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_render_split<S: TimelineHost>(
-    s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, message: Option<&str>,
+    s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32,
+    animate: bool, message: Option<&str>,
     prompt: Option<rune::Direction>, scan: Option<TextScan>, tips: &[(String, String)],
     stream_key: Option<StreamSourceKey>, style: &rune_kit::MarkdownStyle, bool_code_ov: bool,
     row_max_w: f32, row_pl: f32, msg_rc: Option<&Rc<str>>,
     make_media: &impl Fn() -> Option<crate::images::markdown::MdMedia>,
 ) -> Option<El> {
-    if scan.is_some_and(|sc| sc.has(FLAG_MATH)) || S::rewrite_markdown(src).is_some() { return None; }
+    // Rune derives FenceId.offset from the start of the supplied document. Moving a
+    // diagram from md-tail to md-prefix and then the full body would change both
+    // that offset and its scroll parent. Let Rune memoize the original blocks instead.
+    if scan.is_some_and(|sc| sc.has(FLAG_MATH) || sc.has(super::row_height::FLAG_MERMAID))
+        || (scan.is_none() && crate::style::may_have_mermaid_diagram(src))
+        || S::rewrite_markdown(src).is_some()
+    { return None; }
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
     let info = super::row_height::with_reply(epoch, src.len(), |reply| {
         if reply.single_line(src.len()) { return None; }
@@ -732,7 +741,8 @@ pub(super) fn try_render_split<S: TimelineHost>(
         let mut h = DefaultHasher::new();
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-            opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(), crate::style::hover_none(),
+            opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(),
+            (crate::style::hover_none(), animate),
             (row_max_w.to_bits(), row_pl.to_bits(), bool_code_ov, crate::style::content_w().to_bits(), overflow_frame.as_deref()),
             (prompt, message, session, row_key, tips, S::reply_link_help_version()),
         ).hash(&mut h);
@@ -759,7 +769,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let prefix_el = rune::memo(prefix_key.as_str(), prefix_ver, || {
         let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
         crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-            p, settled, 0.0, false, style.clone(), Vec::new(), copied.clone(), msg_rc.cloned(),
+            p, settled, 0.0, false, animate, style.clone(), Vec::new(), copied.clone(), msg_rc.cloned(),
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
             SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0 },
         ).key(prefix_key.clone())
@@ -773,7 +783,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     });
     let tail_wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame);
     let tail_el = crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-        p, tail, fade, true, style.clone(), Vec::new(), copied, msg_rc.cloned(), make_media, tips,
+        p, tail, fade, true, animate, style.clone(), Vec::new(), copied, msg_rc.cloned(), make_media, tips,
         info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
         SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences },
     ).key("md-tail");

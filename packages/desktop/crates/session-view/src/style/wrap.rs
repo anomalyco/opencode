@@ -101,28 +101,45 @@ impl CodeWrap {
         }
     }
 
+    /// Stable non-empty Markdown identity scope without host wrap overrides (for reasoning parts).
+    pub(crate) fn scoped(scope: &str) -> Self {
+        Self {
+            default: false,
+            scope: intern_scope(scope),
+            overrides: None,
+            overflow_frame: None,
+        }
+    }
+
     pub(crate) fn with_overflow_frame(mut self, frame: Option<Rc<str>>) -> Self {
         self.overflow_frame = frame;
         self
     }
 }
 
+/// Strips optional CommonMark blockquote/list-marker prefixes before a fence opener.
+#[inline]
+pub(crate) fn strip_fence_container(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len()
+        && matches!(
+            bytes[i],
+            b' ' | b'\t' | b'>' | b'-' | b'*' | b'+' | b'.' | b')' | b'0'..=b'9'
+        )
+    {
+        i += 1;
+    }
+    &line[i..]
+}
+
 /// Scans only CommonMark fence opening lines (backtick or tilde fences after optional container prefix)
 /// for a `mermaid` language tag or HTML/backslash escape (`&` / `\\`, e.g. `merm&#97;id`),
 /// skipping prose scans and avoiding `diagram_frame` wiring on regular code blocks.
-pub(super) fn may_have_mermaid_diagram(s: &str) -> bool {
+pub(crate) fn may_have_mermaid_diagram(s: &str) -> bool {
     for line in s.lines() {
-        let mut rest = line.as_bytes();
-        while let Some(&b) = rest.first() {
-            if matches!(
-                b,
-                b' ' | b'\t' | b'>' | b'-' | b'*' | b'+' | b'.' | b')' | b'0'..=b'9'
-            ) {
-                rest = &rest[1..];
-            } else {
-                break;
-            }
-        }
+        let stripped = strip_fence_container(line);
+        let rest = stripped.as_bytes();
         let fence = match rest.first().copied() {
             Some(b @ (b'`' | b'~')) => b,
             _ => continue,
@@ -131,7 +148,7 @@ pub(super) fn may_have_mermaid_diagram(s: &str) -> bool {
         if ticks < 3 {
             continue;
         }
-        let info = &line[line.len() - rest.len() + ticks..];
+        let info = &stripped[ticks..];
         let info = info.trim_start_matches([' ', '\t']);
         let word = info
             .split(|c: char| c.is_whitespace() || c == ',')

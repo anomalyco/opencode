@@ -240,16 +240,19 @@ pub fn key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The reply's diagram card `card`, with its expand button; `style` draws it again full size.
 pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>) -> El {
-    let id = id_of(d.source);
-    let hidden = SHOWN.get() == Some(id);
     // Too wide at its least scale, the card takes its drawing's width and the column scrolls
     // over it (`scroll_x` content is `max-content`, never narrower than the column); the expand
     // button stays pinned to the column's edge, not the card's.
     let card = el().key("diagram-scroll").w_full().scroll_x().scroll_edge_fade(SCROLL_FADE).child(card);
-    let wrap = el().w_full().opacity(if hidden { 0.0 } else { 1.0 }).opacity_motion(INSTANT).child(card);
+    // Like packages/session-ui/src/components/markdown-code-machine.ts, a live
+    // drawing can be the last good lines, not the source currently arriving.
+    // Keep the scroll child mounted, but never register those bytes for preview.
+    let wrap = el().w_full().opacity_motion(INSTANT).child(card);
     if d.open {
         return wrap;
     }
+    let id = id_of(d.source);
+    let wrap = wrap.opacity(if SHOWN.get() == Some(id) { 0.0 } else { 1.0 });
     let (source, style) = (Rc::<str>::from(d.source), style.clone());
     wrap.hover_group_focus()
         .on_layout_tx(move |s: &mut S, rect, tx| {

@@ -155,16 +155,20 @@ impl RowSpec {
     fn text_row_shown<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, mi: usize, part: usize, shown_body: &str, full_len: usize, reveal: f32, live: bool, streaming: bool, pt: f32, footer: bool, body_scan: Option<TextScan>, proof: Option<model::TextAppendProof>) -> El {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
-        let trim_bottom = super::row_height::reply_facts(shown_body, stream_key.map(|k| k.epoch)).trim;
+        let facts = super::row_height::reply_facts(shown_body, stream_key.map(|k| k.epoch));
         let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
         let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
-        let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
+        let md_el = if facts.trim > 0.0 { md_el.mb(-facts.trim) } else { md_el };
         let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
             .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
+        // An open drawing grows, but the canonical layout may shrink. Release Rune's
+        // streaming height floor at the close, even before text.ended. The same live
+        // tail GrowTrack keeps its velocity and the row's landing callback.
         let row = self.wrap_text(s, max_w, pl, streaming, landing, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
+        let row = if facts.release_floor { row.streaming(false) } else { row };
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
