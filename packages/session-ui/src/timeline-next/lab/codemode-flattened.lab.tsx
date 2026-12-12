@@ -229,6 +229,19 @@ return { status, checkedAt: 1795618643 }`,
     [],
     { output: '{"status":"ready","checkedAt":1795618643}' },
   ),
+  // The error core records on a script whose turn was interrupted while it ran.
+  {
+    type: "tool",
+    id: "exec_stopped",
+    name: "execute",
+    state: {
+      status: "error",
+      input: { code: `const base = "/tmp/export"\nawait Bun.sleep(60_000)` },
+      error: { type: "aborted", message: "Tool execution interrupted" },
+      metadata: { toolCalls: [] },
+    },
+    time: { created: LAB_TIME, ran: LAB_TIME + 100, completed: LAB_TIME + 200 },
+  },
   execPart(
     "exec_agents_small",
     `const [scout, summary] = await Promise.all([
