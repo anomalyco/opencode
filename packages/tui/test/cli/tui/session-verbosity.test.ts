@@ -212,7 +212,7 @@ test.each([
         ...(omitted === undefined ? {} : { toolCallsOmitted: omitted }),
         toolCalls: [
           { tool: "read", status: "completed" },
-          { tool: "read", status: "completed" },
+          { tool: "read", status: "interrupted" },
           { tool: "custom.lookup", status: "error" },
           { tool: "custom.slow", status: "running" },
         ],

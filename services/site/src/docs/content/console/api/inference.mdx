@@ -4,7 +4,8 @@ description: "Call OpenAI, Anthropic, and Gemini-compatible models through Conso
 ---
 
 Console inference serves OpenAI, Anthropic, and Gemini-compatible APIs from `https://opencode.ai/inference`. Send a
-JSON `POST` request to the endpoint that matches the model's API family.
+JSON `POST` request to the endpoint that matches the model's API family, or use the [AI SDK](/console/api/ai-sdk)
+provider.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \

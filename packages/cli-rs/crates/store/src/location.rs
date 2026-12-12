@@ -186,6 +186,13 @@ impl State {
     }
 
     fn publish(&mut self, location: &Location, catalog: Catalog, loaded: Loaded) {
+        // The list the location holds already changes nothing, so the views that show it are not drawn again.
+        let held = self.locations.get(location).and_then(|data| data.model.as_ref());
+        if let (Loaded::Model(models), Some(held)) = (&loaded, held)
+            && Arc::ptr_eq(models, held)
+        {
+            return;
+        }
         loaded.publish(self.location_mut(location, Parts::catalogs(&[catalog])));
     }
 
@@ -255,7 +262,7 @@ impl State {
             // provider can change with it, and a read served before the location's VCS provider
             // loaded has neither.
             V2Event::VcsBranchUpdated(_) => self.refresh_catalog(Catalog::Vcs, &location, effects),
-            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location),
+            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location, effects),
             V2Event::ShellCreated(event) => self.on_shell_created(&event.data.info, &location),
             V2Event::ShellExited(event) => self.remove_shell(&event.data.id, &location),
             V2Event::ShellDeleted(event) => self.remove_shell(&event.data.id, &location),
@@ -297,6 +304,18 @@ impl State {
     /// Publishes a catalog under the location the server answered with; model and provider reads also under the
     /// requested one.
     pub(crate) fn complete_catalog(&mut self, read: CatalogRead, at: Location, loaded: Loaded) {
+        // Directories mostly list the same models, about 15 MB of them, and a reload mostly lists what it reloads: an
+        // answer equal to a list a location holds keeps that one, and its own copy goes when the read ends.
+        let loaded = match loaded {
+            Loaded::Model(models) => Loaded::Model(
+                self.locations
+                    .values()
+                    .filter_map(|data| data.model.clone())
+                    .find(|held| *held == models)
+                    .unwrap_or(models),
+            ),
+            loaded => loaded,
+        };
         if read.catalog.alias() && at != read.location {
             self.publish(&read.location, read.catalog, loaded.clone());
         }

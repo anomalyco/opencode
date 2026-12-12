@@ -1,5 +1,6 @@
 import { Effect, Layer, Stream } from "effect"
 import { AI } from "./ai.js"
+import { generateWith } from "./route/client.js"
 
 type Interface = AI.Interface
 
@@ -11,12 +12,15 @@ export type Implementation = Partial<
 >
 
 /**
- * A full `AI` service from the parts a test provides. Calling anything else fails with a
- * "not implemented in this test" defect, so unexpected calls show up instead of reaching a provider.
+ * A full `AI` service from the parts a test provides. `generate` collects `stream` when only `stream` is given, as
+ * `AI` does. Calling anything else fails with a "not implemented in this test" defect, so unexpected calls show up
+ * instead of reaching a provider.
  */
 export const make = (implementation: Implementation): Interface => ({
   stream: implementation.stream ?? stream("stream"),
-  generate: implementation.generate ?? effect("generate"),
+  generate:
+    implementation.generate ??
+    (implementation.stream === undefined ? effect("generate") : generateWith(implementation.stream)),
   compact: implementation.compact ?? effect("compact"),
   image: {
     generate: implementation.image?.generate ?? effect("image.generate"),

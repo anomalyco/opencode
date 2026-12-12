@@ -39,7 +39,6 @@ fn routes(diff: Value) -> Vec<MemoryRoute> {
         MemoryRoute::json("GET", "/api/vcs/diff", 200, &list(diff)),
         MemoryRoute::json("GET", "/api/session/:id/message", 200, &json!({ "data": [], "cursor": {} })),
         MemoryRoute::json("GET", "/api/session/:id/inbox", 200, &json!({ "data": [] })),
-        MemoryRoute::json("GET", "/api/session/:id/permission", 200, &json!({ "data": [] })),
     ]
 }
 
@@ -898,11 +897,17 @@ fn a_hash_in_a_file_name_is_part_of_it() {
 
 /// The route over one image, `assets/logo.png`, whose working-tree bytes are `bytes`.
 fn image_route(bytes: Vec<u8>) -> Diffs {
-    let file = json!({ "file": "assets/logo.png", "patch": "", "additions": 0, "deletions": 0, "status": "added" });
+    image_after(0, bytes)
+}
+
+/// The working tree's diff of `before` patches, then an image at `zz/logo.png` of `bytes`.
+fn image_after(before: usize, bytes: Vec<u8>) -> Diffs {
+    let file = json!({ "file": "zz/logo.png", "patch": "", "additions": 0, "deletions": 0, "status": "added" });
+    let files: Vec<Value> = (0..before).map(|index| hunk_file(index, 4)).chain([file]).collect();
     let memory = Memory::new(
-        routes(file)
+        routes(Value::Array(files))
             .into_iter()
-            .chain([MemoryRoute::body("GET", "/api/fs/read/assets/logo.png", 200, Some("image/png"), bytes)])
+            .chain([MemoryRoute::body("GET", "/api/fs/read/zz/logo.png", 200, Some("image/png"), bytes)])
             .collect(),
     );
     let config = json!({ "animations": false, "diffs": { "source": "working" } });
@@ -915,7 +920,7 @@ fn image_route(bytes: Vec<u8>) -> Diffs {
     let h = Diffs { harness: support::mount(100, 30, deps), memory, turns: Cell::new(0) };
     h.wait_for("/project");
     h.tui.keymap.dispatch("diff.open", None);
-    h.wait_for("Working tree preview");
+    h.wait_for(if before == 0 { "Working tree preview" } else { "f0000.rs" });
     h
 }
 
@@ -954,6 +959,31 @@ fn the_image_preview_ends_with_the_viewer() {
         assert_eq!(h.tui.dialogs.is_open(), replaced);
         assert_eq!(h.tui.dialogs.key(), if replaced { open } else { None });
     }
+}
+
+#[test]
+fn an_image_card_reads_its_bytes_only_near_the_view() {
+    let png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAECAIAAAA8r+mnAAAAFUlEQVR42mO4Y2MDRzZRd+CIgXoSAKBcLGFZ7ECVAAAAAElFTkSuQmCC";
+    let h = image_after(60, opencode_plugin::abi::base64::decode(png).unwrap());
+    let read = || h.memory.requests().iter().any(|logged| logged.path == "/api/fs/read/zz/logo.png");
+    h.settle();
+    assert!(!read(), "an image far below the view was read when the diff opened");
+    h.dispatch("diff.last");
+    h.wait_for("Click to enlarge");
+}
+
+#[test]
+fn a_taller_view_reads_the_image_cards_it_brings_near() {
+    let h = image_after(12, vec![0u8; 8]);
+    let read = || h.memory.requests().iter().any(|logged| logged.path.ends_with("logo.png"));
+    // The cards' rows settle as they are measured; then only the view grows.
+    for height in [40, 46, 62] {
+        assert!(!read(), "an image far below the view was read");
+        h.app.resize(100, height);
+        h.settle();
+    }
+    h.wait("the taller view did not read the image", read);
 }
 
 #[test]

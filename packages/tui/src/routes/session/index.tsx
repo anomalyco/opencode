@@ -56,7 +56,8 @@ import {
 } from "../../util/tool-display"
 import { DialogExecute } from "./dialog-execute"
 import { RetryProvider } from "../../component/retry-provider"
-import { useRenderer, useTerminalDimensions, type JSX } from "@opentui/solid"
+import { useRenderer, type JSX } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
@@ -278,6 +279,9 @@ export function Session(props: {
   const disabled = createMemo(() => promptedPermissions().length > 0 || forms().length > 0)
 
   const renderer = useRenderer()
+  // Prepended so off-screen rows unmount before the shared terminal dimensions, and anything reading them, update.
+  renderer.prependListener("resize", windowTranscript)
+  onCleanup(() => renderer.off("resize", windowTranscript))
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
@@ -552,6 +556,33 @@ export function Session(props: {
     })
   }
 
+  /**
+   * A resize re-wraps and re-lays out every mounted row. Backfill and message navigation can leave the
+   * whole transcript mounted, so a reader away from the bottom keeps only the rows around the viewport,
+   * the same window a restored scroll position mounts. At the bottom only the tail is mounted already.
+   */
+  function windowTranscript() {
+    if (!scroll || scroll.isDestroyed || !isAwayFromBottom()) return
+    if (revealingOlderRows || revealingNewerRows || ensureAllRowsPending || firstJump()) return
+    // Find counts matches in every mounted part, and unmounting a selected row would drop the selection.
+    if (findActivePattern() || renderer.getSelection()) return
+    const offset = scroll.getChildren().findIndex((node) => node.height > 0 && node.y + node.height > scroll.viewport.y)
+    if (offset === -1 || offset >= visibleRows().length) return
+    const index = hidden() + offset
+    const start = Math.max(hidden(), rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
+    // Every entry is at least a line tall, so the rows below fill the viewport at any new height.
+    const end = Math.min(
+      visibleEnd(),
+      rowsAfter(weights(), index, TRANSCRIPT_BACKFILL_CHUNK + Math.max(renderer.height, scroll.viewport.height)),
+    )
+    if (start === hidden() && end === visibleEnd()) return
+    pinAbove()
+    batch(() => {
+      setHiddenRows(start)
+      setVisibleRowsEnd(end === rows.length ? undefined : end)
+    })
+  }
+
   function isAwayFromBottom() {
     if (
       revealingOlderRows ||
@@ -688,13 +719,13 @@ export function Session(props: {
   onCleanup(() => {
     sessionDisposed = true
   })
-  // Restore the prompt when the free allowance or an OpenCode Go limit stops it, and offer OpenCode Go on the first free
-  // allowance hit in a day.
+  // Restore the prompt when the free allowance, an OpenCode Go limit or Go's standing stops it, and offer OpenCode Go on
+  // the first free allowance hit in a day.
   onCleanup(
     data.on("session.step.failed", async (event) => {
       const type = event.data.error.type
       if (event.data.sessionID !== route.sessionID) return
-      if (type !== "provider.free-limit" && type !== "provider.go-limit") return
+      if (type !== "provider.free-limit" && type !== "provider.go-limit" && type !== "provider.go-access") return
       if (handledLimits.has(event.data.assistantMessageID)) return
       handledLimits.add(event.data.assistantMessageID)
       const empty = (ref: PromptRef | undefined): ref is PromptRef =>
@@ -724,7 +755,7 @@ export function Session(props: {
       const current = prompt()
       if (!empty(current) || current.mode !== "normal") return
       if (restored) current.set(restored)
-      if (type === "provider.go-limit" || dialog.stack.length > 0) return
+      if (type !== "provider.free-limit" || dialog.stack.length > 0) return
       if (goUpsell.dontShow || goUpsellMemory.dontShow) return
       const now = Date.now()
       const seen = Math.max(goUpsell.lastSeenAt ?? 0, goUpsellMemory.lastSeenAt ?? 0)
@@ -1621,6 +1652,12 @@ export function Session(props: {
   Keymap.createLayer(() => ({
     mode: "global",
     commands: commands(),
+  }))
+
+  // Scrolling stays off while the media viewer covers the transcript.
+  Keymap.createLayer(() => ({
+    mode: "global",
+    enabled: () => !media.viewer(),
     bindings: globalCommands.map((command) => command.id),
   }))
 
@@ -2113,7 +2150,9 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
     )
     const part = current?.content.find((part): part is SessionMessageAssistantTool => {
       if (part.type !== "tool" || part.state.status !== "running") return false
-      return canonicalToolName(part.name) === "shell"
+      const name = canonicalToolName(part.name)
+      // Only a script running as a job can move to the background.
+      return name === "shell" || (name === "execute" && part.state.metadata.background === true)
     })
     if (!current || !part) return
     return { key: `${current.id}:${part.id}`, started: part.time.ran ?? part.time.created }
@@ -3609,7 +3648,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const color = createMemo(() => {
     if (props.call().status === "error") return theme.text.feedback.error.base
     if (hover()) return theme.text.base
-    return expanded() ? expandedColor() : theme.text.muted
+    return expanded() || props.call().status === "interrupted" ? expandedColor() : theme.text.muted
   })
 
   return (

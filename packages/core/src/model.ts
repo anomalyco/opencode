@@ -1,7 +1,7 @@
 import { Model } from "@opencode/schema/model"
 import { Provider } from "./provider.js"
 import type { DeepMutable } from "./schema.js"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { and, desc, isNotNull, isNull } from "drizzle-orm"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
@@ -51,6 +51,8 @@ export type Type = Model.Type
 export const Ref = Model.Ref
 export type Ref = typeof Ref.Type
 
+export const Promotion = Model.Promotion
+export type Promotion = Model.Promotion
 export const Info = Model.Info
 export type Info = Model.Info
 
@@ -88,6 +90,44 @@ export interface Interface extends State.Transformable<Editor> {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Model") {}
+
+export class ResolveRefError extends Schema.TaggedError<ResolveRefError>()("Model.ResolveRefError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
+/** A model a caller named as "providerID/modelID" or "providerID/modelID#variant", checked to be an available chat model. */
+export const resolveRef = Effect.fn("Model.resolveRef")(function* (models: Interface, input: string) {
+  const ref = yield* Effect.try({
+    try: () => Ref.parse(input),
+    catch: () =>
+      new ResolveRefError({
+        reason: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
+      }),
+  })
+  const model = (yield* models.available()).find((model) => model.providerID === ref.providerID && model.id === ref.id)
+  if (model === undefined) {
+    const other = (yield* models.available(["image", "video", "decision"])).find(
+      (model) => model.providerID === ref.providerID && model.id === ref.id,
+    )
+    return yield* new ResolveRefError({
+      reason: other
+        ? `Model "${ref.providerID}/${ref.id}" is ${other.type === "image" ? "an image" : other.type === "video" ? "a video" : "a decision"} model; subagents need a chat model. Use the models tool to find one.`
+        : `Model "${ref.providerID}/${ref.id}" is not available. Use the models tool to see what is available.`,
+    })
+  }
+  if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
+    return yield* new ResolveRefError({
+      reason:
+        model.variants.length === 0
+          ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
+          : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
+    })
+  return ref
+})
 
 type Data = {
   models: Map<Provider.ID, ReadonlyMap<ID, Info>>
@@ -237,6 +277,14 @@ const layer = Layer.effect(
             byProvider.get(providerID)?.forEach((model, id, models) => {
               if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
             })
+        // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
+        // model, such as a workspace's settings, did not name its speeds.
+        byProvider.forEach((models) =>
+          models.forEach((model, id) => {
+            const base = model.experimental?.speed?.base
+            if (base && model.enabled && !models.get(base)?.enabled) models.set(id, { ...model, enabled: false })
+          }),
+        )
         // Non-chat models (image, decision…) only show up when listed by type, so nothing that
         // picks or resolves a session model can reach them.
         const other = new Map<Model.Type, Info[]>()

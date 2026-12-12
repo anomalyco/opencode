@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
@@ -73,6 +72,7 @@ const FAILURE = {
   invalid_argument: "InvalidRequest",
   failed_precondition: "InvalidRequest",
   permission_denied: "Authentication",
+  "imagine:content-moderated": "ContentFilter",
 } as const satisfies Record<string, MediaProtocol.Failure>
 
 // ---------------------------------------------------------------------------
@@ -143,34 +143,32 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (response: HttpClientResponse.HttpClientResponse) {
-  const output = yield* decodeVideoStatus(response)
-  const status = MediaProtocol.status(STATUS, output.value.status)
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) =>
+  output.status(STATUS, output.value.status, () => {
+    const code = output.value.error?.code ?? undefined
+    const message = output.value.error?.message ?? undefined
+    return output.failed(
+      `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${message === undefined ? "" : `: ${message}`}`,
+      MediaProtocol.failure(FAILURE, code),
+    )
+  })
+
+const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
+  output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
+) {
+  const status = yield* jobStatus(output)
   if (status.status !== "running") return status
   return { status: "running" as const, progress: fraction(output.value.progress) }
 })
 
 const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeVideoStatus(response)
   const decoded = output.value
-  const status = MediaProtocol.state(STATUS, decoded.status)
-  if (status === "running") return yield* output.pending(context.token)
-  if (status === "failed") {
-    const code = decoded.error?.code ?? undefined
-    const message = decoded.error?.message ?? undefined
-    return yield* output.ended(
-      "failed",
-      `${route.name} generation failed${code === undefined ? "" : ` (${code})`}${message === undefined ? "" : `: ${message}`}`,
-      MediaProtocol.failure(FAILURE, code),
-    )
-  }
-  if (status !== "completed") return yield* output.ended("expired", `${route.name} request ${context.token} expired`)
   // `respect_moderation: false` marks a filtered result; a URL may still be present, so only a missing one fails.
   const moderated = decoded.video?.respect_moderation === false
-  const url = decoded.video?.url ?? undefined
+  const url = decoded.video?.url || undefined
   if (url === undefined && moderated)
     return yield* output.contentPolicy(`${route.name} withheld the video for moderation`)
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
@@ -204,8 +202,7 @@ const statusPath = (token: Token) => `${STATUS_PATH}/${encodeURIComponent(token)
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: statusPath, decode: decodeStatus },
-  result: { path: statusPath, decode: decodeResult },
+  job: route.job({ path: statusPath, decode: decodeVideoStatus, status: decodeStatus, result: decodeResult }),
 })
 
 // `native.mode` sends the native `video` source to the edit or extension endpoint.

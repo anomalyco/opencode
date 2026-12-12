@@ -189,8 +189,11 @@ export const docsSections: DocsSection[] = [
           { title: "Models", slug: "console/api/models" },
           { title: "Inference", slug: "console/api/inference" },
           { title: "Batches", slug: "console/api/batches" },
+          { title: "AI SDK", slug: "console/api/ai-sdk" },
           { title: "Providers", slug: "console/api/providers" },
           { title: "Usage export", slug: "console/api/usage-export" },
+          { title: "Budget policies", slug: "console/api/budget-policies" },
+          { title: "Management", slug: "console/api/management" },
         ],
       },
       {

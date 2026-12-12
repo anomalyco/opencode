@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "metadata": {
+    "name": "examples/errors/reasons",
+    "recordedAt": "2026-12-11T06:23:59.601Z"
+  },
+  "interactions": [
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/responses",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"gpt-does-not-exist\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hi\"}]}],\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\n  \"error\": {\n    \"message\": \"The model `gpt-does-not-exist` does not exist or you do not have access to it.\",\n    \"type\": \"invalid_request_error\",\n    \"param\": null,\n    \"code\": \"model_not_found\"\n  }\n}"
+      }
+    },
+    {
+      "transport": "http",
+      "request": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/responses",
+        "headers": {
+          "content-type": "application/json"
+        },
+        "body": "{\"model\":\"gpt-4.1-mini\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Hi\"}]}],\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"]}"
+      },
+      "response": {
+        "status": 401,
+        "headers": {
+          "content-type": "text/plain"
+        },
+        "body": "{\n  \"error\": {\n    \"message\": \"Incorrect API key provided: sk-invalid. You can find your API key at https://platform.openai.com/account/api-keys.\",\n    \"type\": \"invalid_request_error\",\n    \"code\": \"invalid_api_key\",\n    \"param\": null\n  },\n  \"status\": 401\n}"
+      }
+    }
+  ]
+}

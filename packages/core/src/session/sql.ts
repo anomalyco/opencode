@@ -2,6 +2,8 @@ import { blob, sqliteTable, text, integer, index, primaryKey, real, uniqueIndex 
 import { sql } from "drizzle-orm"
 import { directoryColumn, pathColumn } from "../database/path.js"
 import { ProjectTable } from "../project/sql.js"
+import { BlobV2Table } from "../blob-store/sql.js"
+import type { BlobStore } from "@opencode/schema/blob-store"
 import type { SessionMessage } from "./message.js"
 import type { SessionInbox } from "./inbox.js"
 import type { Agent } from "@opencode/schema/agent"
@@ -183,7 +185,11 @@ export const InstructionStateTable = sqliteTable("instruction_state", {
   current_values: text({ mode: "json" }).notNull().$type<Instruction.Values>(),
 })
 
-export const BlobTable = sqliteTable("blob", {
+/**
+ * The session media store before `blob_v2`. Kept so older builds still run cleanly and pre-blob-store dev rows stay
+ * readable and releasable through `SessionBlob`'s fallback without migrating them at startup.
+ */
+export const LegacyBlobTable = sqliteTable("blob", {
   hash: text().primaryKey(),
   mime: text().notNull(),
   bytes: integer().notNull(),
@@ -195,7 +201,8 @@ export const BlobTable = sqliteTable("blob", {
     .$default(() => Date.now()),
 })
 
-export const BlobRefTable = sqliteTable(
+/** See {@link LegacyBlobTable}. */
+export const LegacyBlobRefTable = sqliteTable(
   "blob_ref",
   {
     session_id: text()
@@ -205,12 +212,37 @@ export const BlobRefTable = sqliteTable(
     message_id: text().$type<SessionMessage.ID>().notNull(),
     hash: text()
       .notNull()
-      .references(() => BlobTable.hash, { onDelete: "cascade" }),
+      .references(() => LegacyBlobTable.hash, { onDelete: "cascade" }),
     seq: integer().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.session_id, table.message_id, table.hash] }),
     index("blob_ref_hash_idx").on(table.hash),
     index("blob_ref_session_seq_idx").on(table.session_id, table.seq),
+  ],
+)
+
+/**
+ * Which message or pending inbox row uses which blob, so a blob a session's media no longer needs can go. A paste's
+ * message keeps a `media:<hash>` ref; this links it to the session's `blob_v2` row with those bytes.
+ */
+export const BlobRefTable = sqliteTable(
+  "blob_ref_v2",
+  {
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    message_id: text().$type<SessionMessage.ID>().notNull(),
+    blob_id: text()
+      .$type<BlobStore.ID>()
+      .notNull()
+      .references(() => BlobV2Table.id, { onDelete: "cascade" }),
+    seq: integer().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.session_id, table.message_id, table.blob_id] }),
+    index("blob_ref_v2_blob_idx").on(table.blob_id),
+    index("blob_ref_v2_session_seq_idx").on(table.session_id, table.seq),
   ],
 )

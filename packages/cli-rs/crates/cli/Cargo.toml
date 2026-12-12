@@ -21,6 +21,7 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+flate2.workspace = true
 futures-util.workspace = true
 indexmap.workspace = true
 log = { workspace = true, features = ["kv"] }
@@ -28,6 +29,7 @@ regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true
 url.workspace = true
@@ -44,7 +46,7 @@ opencode-service.workspace = true
 opencode-store.workspace = true
 opencode-tui.workspace = true
 opencode-ui.workspace = true
-opencode-util.workspace = true
+opencode-util = { workspace = true, features = ["ring"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["termios", "event", "pty"] }

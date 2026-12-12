@@ -43,11 +43,23 @@ void app.whenReady().then(async () => {
   const fallback = { reported: new Set<string>(), log: (id: string) => reported.push(id) }
   const unconfirmed: string[] = []
   const gate = createFilterGate(signal, id => unconfirmed.push(id))
-  // Chromium can reject the first manifest navigation even after extension-ready fires.
-  gate.start(dnr.id, life => filterReady(profile, dnr, life, fallback))
-  await gate.wait("http://example.test/", signal)
-  const result = { worker: await filterReady(profile, worker, signal, fallback), emptyRules: !unconfirmed.includes(dnr.id) }
-  assert.deepEqual(unconfirmed, [])
+
+  // Chromium can reject the first manifest navigation even after extension-ready fires, so probe until it answers.
+  // Not through the gate: its 5s budget is real time, which a loaded Windows runner overran before Chromium served the
+  // rules. The gate's retries and deadline are checked below on mocked timers.
+  const rulesReady = async () => {
+    const deadline = Date.now() + 20_000
+
+    while (Date.now() < deadline) {
+      if (await filterReady(profile, dnr, signal, fallback).catch(() => false)) return true
+
+      await new Promise(resolve => setTimeout(resolve, 100))
+    }
+
+    return false
+  }
+
+  const result = { worker: await filterReady(profile, worker, signal, fallback), emptyRules: await rulesReady() }
 
   const loaded = Promise.withResolvers<WebContents>()
   app.on("web-contents-created", (_, contents) => {

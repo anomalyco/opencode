@@ -23,9 +23,12 @@ export const Plugin = define({
       ctx.event,
       ctx.integration.reload().pipe(Effect.andThen(ctx.provider.reload())),
     )
+    // A provider that names an identity sends that identity's token. Its sign-in is the identity's (see
+    // ConfigIdentityPlugin), so it gets no key method of its own, and no entry when it has no integration of its own.
     yield* ctx.integration.transform((integrations) => {
       for (const [id, provider] of configuredProviders(loaded.entries)) {
         const integrationID = id
+        if (provider.identity && !integrations.get(integrationID)) continue
         if (!integrations.get(integrationID)) {
           integrations.method.update({
             integrationID,
@@ -59,6 +62,11 @@ export const Plugin = define({
       for (const [id, item] of configuredProviders(loaded.entries)) {
         const providerID = id
         const { current, source, changed } = overlayProvider(providers, providerID, item)
+        const named = item.identity
+        if (named)
+          providers.update(providerID, (provider) => {
+            provider.experimental = { ...provider.experimental, identity: named }
+          })
         const definitions = new Map<string, { readonly inherit: boolean; readonly base?: Model.Info }>()
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const base = source?.models.get(config.modelID ?? id) ?? source?.models.get(id)
@@ -99,13 +107,19 @@ export const Plugin = define({
     yield* ctx.model.transform((models) => {
       const configuredDefault = sources.defaultModel
       if (configuredDefault !== undefined) models.default.set(configuredDefault.providerID, configuredDefault.model)
+      // The provider transform already seeded each alias from its base, so only start again from the base when an
+      // earlier transform removed the model, or when a later document resets a model an earlier one configured.
+      // Otherwise edits from external model transforms would be lost.
+      const configured = new Set<string>()
       for (const [item, definition] of sources.models) {
         const providerID = definition.providerID
         for (const [id, config] of Object.entries(item.models ?? {})) {
           const source = definition.models.get(id)
           const existing = models.get(providerID, id)
           const hadVariants = (existing?.variants.length ?? 0) > 0
-          const inherit = source?.inherit || !existing
+          const key = JSON.stringify([providerID, id])
+          const inherit = !existing || (source?.inherit === true && configured.has(key))
+          configured.add(key)
           overlay(
             models,
             models.provider.get(providerID)?.provider.package,

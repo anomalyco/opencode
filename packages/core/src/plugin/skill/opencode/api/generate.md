@@ -24,6 +24,33 @@ Body:
 
 Returns: `GenerateImageResponse`
 
+## POST /api/experimental/generate/speech (experimental)
+
+Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.
+
+Body:
+- `model: Model.Ref`
+- `text: string` Text to speak; expressive models read inline tags such as [laughs]
+- `voice?: string`
+- `format?: string`
+- `speed?: number`
+- `language?: string`
+- `instructions?: string`
+
+Returns: application/octet-stream
+
+## POST /api/experimental/generate/transcription (experimental)
+
+Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model using the server's base configuration and return the text. Stateless: nothing is stored.
+
+Body:
+- `model: Model.Ref`
+- `audio: Generate.File`
+- `language?: string`
+- `prompt?: string`
+
+Returns: `GenerateTranscriptionResponse`
+
 ## POST /api/experimental/generate/video (experimental)
 
 Submit a video job to a video model using the server's base configuration and return its ID once the provider accepted it. The server polls the job and stores the finished videos as blobs; read the job with GET /api/experimental/generate/video/:id and the video with GET /api/experimental/blob/:blobID/content.
@@ -81,11 +108,12 @@ Returns: `GenerateDecisionsResponse`
 - `Generate.ImageFile`: `{ data: string; mime: string; name?: string }`
 - `Generate.ImageOutput`: `{ type: "image"; data: string; mime: string; name?: string }`
 - `Generate.ImageResolution`: `"1K" | "2K" | "4K" | string` Size tier such as 1K, 2K or 4K; 1K is about as many pixels as 1024x1024 at the requested aspect
-- `Generate.ImageResult`: `{ images: Generate.ImageOutput[]; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown> }`
+- `Generate.ImageResult`: `{ images: Generate.ImageOutput[]; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown>; warnings?: string[] }`
 - `Generate.PredicateAnswer`: `{ type: "predicate"; name: string; probability: number }`
 - `Generate.PredicateQuestion`: `{ type: "predicate"; name: string; instructions: string; criteria?: { true, false } }` The probability that a statement is true
 - `Generate.ScoreAnswer`: `{ type: "score"; name: string; score: number; probabilities: { value, label, probability }[]; confidence: number }`
 - `Generate.ScoreQuestion`: `{ type: "score"; name: string; instructions: string; levels: { label, description }[] }` Place the input on ordered levels, lowest first
+- `Generate.TranscriptionResult`: `{ text: string; language?: string; duration?: number; cost?: number; tokens?: Generate.Usage; native?: Record<string, unknown> }`
 - `Generate.Usage`: `{ input?: number; output?: number }` Token counts, when the provider reports them
 - `Generate.VideoAspect`: `string | "auto"` Aspect ratio as width:height, or auto to follow the start image
 - `Generate.VideoCompleted`: `{ id: string; status: "completed"; blobs: Blob.Info[] }`
@@ -96,6 +124,7 @@ Returns: `GenerateDecisionsResponse`
 - `GenerateDecisionsResponse`: `{ data: Generate.DecisionResult }`
 - `GenerateImageResponse`: `{ data: Generate.ImageResult }`
 - `GenerateTextResponse`: `{ data: { text } }`
+- `GenerateTranscriptionResponse`: `{ data: Generate.TranscriptionResult }`
 - `GenerateVideoCreateResponse`: `{ data: Generate.VideoRunning }`
 - `GenerateVideoGetResponse`: `{ data: Generate.VideoJob }`
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`

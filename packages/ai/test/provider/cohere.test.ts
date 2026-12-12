@@ -134,7 +134,7 @@ it.effect("Cohere rejects incomplete streams", () =>
     const error = yield* ai
       .generate(ai.request({ model: cohere.model("command-a-03-2025"), prompt: "Hi" }))
       .pipe(Effect.provide(fixedResponse(sseEvents({ type: "message-start" }))), Effect.flip)
-    expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+    expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
     expect(error.message).toContain("The provider response ended unexpectedly.")
     expect(error.isRetryable).toBe(true)
   }),
@@ -160,7 +160,7 @@ it.effect("Cohere ignores unknown stream events but rejects malformed known ones
       { type: "content-delta", delta: { message: { content: { text: "OK" } } } },
       { type: "message-end", delta: { finish_reason: "COMPLETE" } },
     ).pipe(Effect.flip)
-    expect(error.reason._tag).toBe("InvalidProviderOutput")
+    expect(error.reason._tag).toBe("InvalidOutput")
   }),
 )
 
@@ -257,8 +257,7 @@ const errors = [
     status: 400,
     error_type: "TOO_MANY_TOKENS",
     message: "too many tokens: size limit exceeded by 168512 tokens. The limit for this model is 132000 tokens.",
-    tag: "InvalidRequest",
-    classification: "context-overflow",
+    tag: "ContextOverflow",
     retry: false,
   },
   {
@@ -276,7 +275,7 @@ const errors = [
     tag: "RateLimit",
     retry: true,
   },
-  { status: 500, message: "internal server error", tag: "ProviderInternal", retry: true },
+  { status: 500, message: "internal server error", tag: "Provider", retry: true },
 ]
 
 it.effect("Cohere HTTP errors map to AI error reasons", () =>
@@ -294,9 +293,35 @@ it.effect("Cohere HTTP errors map to AI error reasons", () =>
       expect({
         message: error.message,
         tag: error.reason._tag,
-        classification: error.reason._tag === "InvalidRequest" ? error.reason.classification : undefined,
         retry: error.isRetryable,
-      }).toEqual({ message: item.message, tag: item.tag, classification: item.classification, retry: item.retry })
+      }).toEqual({ message: item.message, tag: item.tag, retry: item.retry })
     }),
   ),
+)
+
+it.effect("Cohere fails a stream that ends with finish_reason ERROR or TIMEOUT", () =>
+  Effect.gen(function* () {
+    const model = cohere.model("command-a-03-2025")
+    for (const [finish, problem] of [
+      ["ERROR", "unknown"],
+      ["TIMEOUT", "internal"],
+    ] as const) {
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hi" }))
+        .pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message-start" },
+                { type: "content-delta", index: 0, delta: { message: { content: { text: "Partial ans" } } } },
+                { type: "message-end", delta: { finish_reason: finish } },
+              ),
+            ),
+          ),
+          Effect.flip,
+        )
+      expect(error.reason._tag).toBe("Provider")
+      if (error.reason._tag === "Provider") expect(error.reason.problem).toBe(problem)
+    }
+  }),
 )

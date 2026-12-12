@@ -105,6 +105,19 @@ test("Ctrl+, opens settings as soon as the app loads", async ({ page }) => {
   await expect(page).toHaveURL("/settings")
 })
 
+test("Ctrl+Shift+, pops settings into its own window, which has no button for it", async ({ page }) => {
+  await open(page)
+  const settings = page.getByTestId("settings-screen")
+  await expect(settings.getByRole("tab", { name: "Preferences", exact: true })).toBeVisible()
+  await expect(page.locator('[data-action="settings-pop-out"]')).toHaveCount(0)
+
+  const popup = page.waitForEvent("popup")
+  await page.keyboard.press("Control+Shift+,")
+  const window = await popup
+  await expect(window.getByTestId("settings-screen")).toBeVisible()
+  await expect(page.getByTestId("settings-screen")).toHaveCount(0)
+})
+
 test("a settings page survives refresh", async ({ page }) => {
   const { settings } = await open(page)
   const appearance = settings.getByRole("tab", { name: "Appearance", exact: true })
@@ -632,7 +645,7 @@ test("project list menus rename, edit, add, and stay inside the scrollport", asy
   const card = panel.getByRole("listitem").filter({ hasText: "rebase" })
   const more = card.getByRole("button", { name: "More options", exact: true })
   await more.click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Edit", "Rename", "Clear notifications", "Close"])
   await menu.getByRole("menuitem", { name: "Edit", exact: true }).click()
   await expect(panel.getByRole("heading", { name: "rebase", exact: true })).toBeVisible()
   await settings.getByRole("button", { name: "Back to projects", exact: true }).click()
@@ -717,7 +730,7 @@ test("project settings open as a nested view that keeps its route", async ({ pag
   await expect(settings.getByRole("tab", { name: "Scripts", exact: true })).toHaveCount(0)
   const menu = page.getByRole("menu")
   await settings.locator(".settings-tab-header").getByRole("button", { name: "More options", exact: true }).click()
-  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications"])
+  await expect(menu.getByRole("menuitem")).toHaveText(["Clear notifications", "Close"])
   // Escape must reach the menu, not the settings screen behind it.
   await expect.poll(() => menu.evaluate((element) => element.contains(document.activeElement))).toBe(true)
   await page.keyboard.press("Escape")
@@ -2258,6 +2271,46 @@ test("providers: Back from a Claude Agent check started by Add account returns t
   held.release()
 })
 
+test("providers: Anthropic offers Claude Agent ahead of its API key, and Back returns to that choice", async ({
+  page,
+}) => {
+  const { settings } = await open(page, {
+    integrations: [
+      { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+      {
+        id: "claude-agent",
+        name: "Claude Agent",
+        methods: [{ id: "claude-login", type: "external", label: "Claude Agent" }],
+        connections: [],
+      },
+    ],
+  })
+
+  await settings.getByRole("tab", { name: "Providers", exact: true }).click()
+  await settings.getByRole("button", { name: "Show more providers", exact: true }).click()
+  const dialog = page.getByRole("dialog")
+  await expect(dialog.locator("[data-provider-id]")).toHaveAttribute("data-provider-id", "anthropic")
+
+  await dialog.locator('[data-provider-id="anthropic"]').click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
+
+  // Enter picks the focused first row, not the row the pointer was on in the full list.
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByRole("textbox", { name: "Sign-in command", exact: true })).toBeVisible()
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator('[data-provider-id="claude-agent"]')).toBeFocused()
+
+  // Enter follows the focus to the second row, whose step names Anthropic once and leads back too.
+  await page.keyboard.press("Tab")
+  await expect(dialog.locator('[data-provider-id="anthropic"]')).toBeFocused()
+  await page.keyboard.press("Enter")
+  await expect(dialog.getByPlaceholder("API key")).toBeVisible()
+  await expect(dialog.getByRole("navigation").getByText("Anthropic", { exact: true })).toHaveCount(1)
+  await dialog.getByRole("navigation").getByRole("button", { name: "Anthropic", exact: true }).click()
+  await expect(dialog.locator("[data-provider-id]")).toHaveText([/^Claude Agent/, /^API key/])
+})
+
 test("providers: Back from a Console connection without models returns to its sign-in methods", async ({
   page,
   context,
@@ -2711,6 +2764,129 @@ test("models: a Console workspace's provider picked on Providers opens its colla
   await search.pressSequentially("gemini")
   await expect(search).toHaveValue("gemini")
   await expect(settings.getByRole("switch", { name: "Managed Gemini", exact: true })).toBeVisible()
+})
+
+test("roles: experiment enables Roles page to assign a subagent model with effort and reset it", async ({
+  page,
+}) => {
+  const patches: unknown[] = []
+
+  const { settings } = await open(page, {
+    provider: {
+      all: [
+        {
+          id: "anthropic",
+          name: "Anthropic",
+          models: {
+            "claude-haiku-4-5": {
+              id: "claude-haiku-4-5",
+              name: "Claude Haiku 4.5",
+              limit: { context: 200_000 },
+              variants: { low: {}, high: {} },
+            },
+          },
+        },
+      ],
+      connected: ["anthropic"],
+      default: {},
+    },
+    configEntries: [
+      {
+        type: "document",
+        path: "/home/test/.config/opencode/opencode.jsonc",
+        info: { agents: { reviewer: { mode: "subagent", description: "Reviews pull requests" } } },
+      },
+      { type: "directory", path: "/home/test/.config/opencode" },
+    ],
+  })
+
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === "/api/experimental/config") {
+      patches.push(request.postDataJSON())
+    }
+  })
+
+  await expect(settings.getByRole("tab", { name: "Roles", exact: true })).toHaveCount(0)
+  await settings.getByRole("tab", { name: "Experimental", exact: true }).click()
+  await settings.locator('[data-action="settings-model-roles"] [data-slot="switch-control"]').click()
+  await settings.getByRole("tab", { name: "Roles", exact: true }).click()
+
+  const explore = settings.getByRole("button", { name: /^Model for Explore subagent:/ })
+  await expect(explore).toHaveAccessibleName("Model for Explore subagent: Same as session")
+  await expect(settings.getByRole("button", { name: /^Model for reviewer subagent:/ })).toHaveAccessibleName(
+    "Model for reviewer subagent: Same as session",
+  )
+  await expect(settings.getByRole("button", { name: /^Title generation model:/ })).toHaveAccessibleName(
+    "Title generation model: Automatic",
+  )
+
+  await explore.click()
+  const dialog = page.getByRole("dialog", { name: "Select model", exact: true })
+  await dialog.getByRole("combobox", { name: "Search models", exact: true }).fill("Claude Haiku 4.5")
+  const lowVariant = dialog.getByRole("menuitemradio", { name: "low", exact: true })
+  await expect(lowVariant).toBeVisible()
+  await lowVariant.click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(explore).toHaveAccessibleName("Model for Explore subagent: Anthropic / Claude Haiku 4.5 low")
+  await expect.poll(() => patches).toEqual([{ agents: { explore: { model: "anthropic/claude-haiku-4-5#low" } } }])
+
+  const resetExplore = settings.getByRole("button", { name: "Reset Explore subagent model", exact: true })
+  await resetExplore.focus()
+  await page.keyboard.press("Enter")
+
+  await expect(resetExplore).toHaveCount(0)
+  await expect(explore).toHaveAccessibleName("Model for Explore subagent: Same as session")
+  await expect(explore).toBeFocused()
+  await expect
+    .poll(() => patches)
+    .toEqual([
+      { agents: { explore: { model: "anthropic/claude-haiku-4-5#low" } } },
+      { agents: { explore: { model: null } } },
+    ])
+})
+
+test("roles: Settings Search reveal on Explore stays highlighted after global config loads", async ({ page }) => {
+  const { settings } = await open(page, {
+    configEntries: [
+      {
+        type: "document",
+        path: "/home/test/.config/opencode/opencode.jsonc",
+        info: {
+          agents: {
+            reviewer: {
+              mode: "subagent",
+              description: "Reviews pull requests",
+            },
+          },
+        },
+      },
+      { type: "directory", path: "/home/test/.config/opencode" },
+    ],
+  })
+
+  await settings.getByRole("tab", { name: "Experimental", exact: true }).click()
+  await settings.locator('[data-action="settings-model-roles"] [data-slot="switch-control"]').click()
+
+  const configHold = await holdRoute(page, /\/api\/config(\?|$)/, { method: "GET" })
+  const search = settings.getByRole("combobox", { name: "Search", exact: true })
+  await search.click()
+  await search.fill("Explore")
+
+  await settings.getByRole("option", { name: /Explore/ }).click()
+  await configHold.arrived
+
+  const exploreRow = settings
+    .locator('[data-component="settings-row"]')
+    .filter({ has: page.locator('[data-action="settings-subagent-model-explore"]') })
+
+  await expect(exploreRow).toHaveAttribute("data-search-target", "row")
+  const handle = await exploreRow.elementHandle()
+
+  configHold.release()
+  await expect(settings.getByRole("button", { name: /^Model for reviewer subagent:/ })).toBeVisible()
+  expect(await handle?.evaluate((node) => node.isConnected)).toBe(true)
+  await expect(exploreRow).toHaveAttribute("data-search-target", "row")
 })
 
 test("the add server dialog keeps focus above fullscreen settings", async ({ page }) => {

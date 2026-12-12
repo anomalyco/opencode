@@ -38,9 +38,10 @@ pub mod source;
 
 /// Generated TypeScript declarations for `opencode:plugin` (`script/gen/plugin-types-ts.ts`).
 pub const SCRIPT_TYPES: &str = include_str!("script/opencode-plugin.d.ts");
-/// Psychoscript's ambient global library, used with `noLib: true`.
+/// Psychoscript's ambient global library, used with `noLib: true`: the opencode-carrier-0.2 build's `GLOBALS_DTS`,
+/// vendored, which a test holds to `psychoscript::global_names()`.
 #[cfg(script)]
-pub const SCRIPT_GLOBALS: &str = psychoscript::GLOBALS_DTS;
+pub const SCRIPT_GLOBALS: &str = include_str!("script/psychoscript.d.ts");
 pub mod storage;
 pub mod surface;
 #[cfg(all(test, script))]
@@ -87,6 +88,11 @@ pub trait Host: 'static {
     }
     /// The keymap plugin layers register on.
     fn keymap(&self) -> &DialogKeymap;
+
+    /// The frames `plugin`'s spinners turn through; `None` keeps the TUI's own.
+    fn spinner_frames(&self, _plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        None
+    }
 
     /// The JSON text of storage key `key` (already `plugin.<id>.<key>`), if stored.
     fn storage_read(&self, _key: &str) -> Option<String> {
@@ -1373,6 +1379,8 @@ impl abi::Read for Scoped<'_> {
         session(id: &str) -> Option<abi::Session>;
         family(id: &str) -> abi::Family;
         messages(id: &str, visit: &mut dyn FnMut(&[abi::types::SessionMessageInfo]));
+        message(session: &str, message: &str, visit: &mut dyn FnMut(Option<&abi::types::SessionMessageInfo>));
+        at_tail(id: &str) -> bool;
         pending(id: &str) -> Vec<abi::types::SessionInboxInfo>;
         models(location: Option<&abi::LocationRef>) -> Option<std::sync::Arc<[abi::types::ModelInfo]>>;
         model() -> Option<abi::types::ModelRef>;
@@ -1993,8 +2001,9 @@ thread_local! {
     static TICKING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]).
-pub(crate) fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
+/// Runs `f` as a timer's reply when `ticking`: what it calls closes its frame with no paint ([`close_idle`]). The
+/// host runs a store batch so too: a batch that changes nothing on screen paints nothing.
+pub fn ticking<R>(ticking: bool, f: impl FnOnce() -> R) -> R {
     let outer = TICKING.replace(ticking || TICKING.get());
     let result = f();
     TICKING.set(outer);

@@ -1,30 +1,40 @@
-# D01: `upgrade` upgrades nothing
+# D01: `upgrade` updates from opencode-native's own releases
 
-TypeScript: `opencode upgrade` (alias `update`) updates the TypeScript CLI it is.
+TypeScript: `opencode upgrade` (alias `update`) updates the TypeScript CLI it is, through the install method it detects
+or `--method`.
 
-Rust: `opencode-native upgrade` never delegates and upgrades nothing (`crates/cli/src/commands/upgrade.rs`). Its
-flags (`--method`, the version argument) parse as in TS, with TS's errors (P-CLI `D.1/upgrade-bad-method`). Past
-them, it prints one message on stderr for the install it detects, and exits 1:
+Rust: `opencode-native upgrade [<version>]` replaces its own folder with a `cli-rs-v` release from GitHub
+(`crates/cli/src/commands/upgrade.rs`). It never delegates: an `opencode` on `PATH` or named by `OPENCODE_TS_BIN` is a
+separate TypeScript install, and `upgrade` never runs it.
 
-| Install | Message |
-| --- | --- |
-| A preview build (version `0.0.0-native-<run>`), which bundles its server | `This is an OpenCode native CLI preview build; re-run the install script to update it and its bundled server.` and the line below |
-| `opencode` beside the binary's real path (the bundled layout) | ``This opencode-native is updated with the opencode installed beside it (<path>): run `opencode upgrade`.`` |
-| A source build (version `local`) without one | `This opencode-native is a source build; rebuild it to update it.` and the line below |
-| Any other build without one | `This opencode-native has no updater; update it the way you installed it.` and the line below |
+- Its flags parse as in TS, with TS's errors (P-CLI `D.1/upgrade-bad-method`). A valid `--method` fails: a release
+  folder has one way to update.
+- Without a version it asks GitHub's API for the `cli-rs-v` tags, revalidated with the ETag of the last answer, and with
+  `GITHUB_TOKEN` or `GH_TOKEN` when one is set. It takes the highest by SemVer whose `SHA256SUMS` is published, and
+  says so and stops when that is not newer than itself. A version (`0.1.0-preview.5`, `v…`, `cli-rs-v…`) skips the API
+  and installs that release, older or the same included.
+- `--check` is opencode-native's own: it reports the release it would install and downloads nothing.
+- Before downloading, it refuses a development build (`local`, `0.0.0-…`), a target without release archives, a
+  folder a package manager owns (`/Cellar/`, `/nix/store/`), a folder it cannot write, and any folder but a release's,
+  which has its own `opencode` (not a link) and `opencode.version` beside `opencode-native`: `~/.local/bin` with a
+  lone `opencode-native` is refused. It updates the folder of its real path, so a link on `PATH` to a release's
+  `opencode-native` updates that release. One upgrade runs at a time.
+- It checks the archive's SHA-256 against the release's `SHA256SUMS` before opening it, unpacks only files and folders
+  inside the archive's one folder, at most 1 GiB, syncs them to disk, and moves `opencode-native`, `opencode`,
+  `opencode.version` and the notices in by renames inside the folder, putting the old ones back when a move fails.
+  The old files go to `.opencode-native-old`, marked `.sweep` once the swap is done; then the upgrade deletes them,
+  but on Windows the programs that still run, which a later start deletes while no upgrade runs. Old files it cannot
+  put back stay unmarked, moved to an `opencode-native-backup-…` folder when they can be, and the error names where;
+  a crash mid-swap leaves them unmarked too, and no sweep deletes an unmarked backup.
+- Ctrl+C or SIGTERM stops a download or an unpack and removes the staging folder (`.opencode-upgrade-…`); a swap
+  that has started finishes or is undone first. The next upgrade deletes the staging folder a killed one left.
 
-The line below is ``\`opencode upgrade\` updates a separate TypeScript install, not this one.``
-
-An `opencode` on `PATH` or named by `OPENCODE_TS_BIN` is a separate TypeScript install, and `upgrade` never runs it.
-Those lookups only find the binary that starts a server and runs the other delegated commands (D.1).
-
-After the install script or `opencode upgrade` replaced both binaries, the background service still runs the old
-version. The next `opencode-native` (TUI) or `opencode-native mini` restarts it on the new bundled binary, as TS's
-client does after `opencode upgrade` (`S03-never-replace`).
+After an upgrade the background service may still run the older `opencode`. The next `opencode-native` (TUI) or
+`opencode-native mini` restarts it on the new one when it is older, as TS's client does after `opencode upgrade`
+(`S03-never-replace`); on Linux the replaced file no longer counts as the binary it runs. A client that was already
+open keeps the folder it started from, so it too starts the new `opencode`, never one on `PATH`.
 
 Reason: the user decided (native-upgrade, after U8 of dx-fresh) that `opencode-native upgrade` must not upgrade
-something else. Delegating to an `opencode` on `PATH` or in `OPENCODE_TS_BIN` would update a separate install. In the
-bundled layout users start everything through `opencode`, so the client running `opencode upgrade` would be the client
-asking the server binary to replace the client: that is circular, and on Windows it cannot replace a running
-`opencode-native.exe`. Preview builds come from the preview repository's install script, which the TypeScript updater
-does not know about. The D.2 update flow replaces this.
+something else. Delegating to an `opencode` on `PATH` or in `OPENCODE_TS_BIN` would update a separate install, and the
+bundled `opencode`'s updater neither recognises a folder unpacked from a release archive nor knows its releases. So
+opencode-native updates the folder itself, from the releases that tested the two programs together.

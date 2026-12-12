@@ -1,5 +1,5 @@
 ---
-title: "Enterprise"
+title: "องค์กร"
 description: "ควบคุมว่าโมเดล ผู้ให้บริการ และการเชื่อมต่อใดที่ผู้คนในองค์กรของคุณใช้ได้ใน OpenCode"
 ---
 
@@ -13,10 +13,12 @@ description: "ควบคุมว่าโมเดล ผู้ให้บ�
 | -------- | ----------------------------------------------------- |
 | macOS    | `/Library/Application Support/opencode/opencode.json` |
 | Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| Windows  | `C:\ProgramData\opencode\opencode.json`               |
 
-บน macOS คุณยังเผยแพร่ผ่าน MDM เป็นค่ากำหนดแบบมีการจัดการสำหรับโดเมน `ai.opencode.managed` ได้ ดู
-[ตำแหน่งการกำหนดค่า](/config#locations)
+บน macOS คุณยังเผยแพร่ผ่าน MDM เป็นค่ากำหนดแบบมีการจัดการสำหรับโดเมน `ai.opencode.managed` ได้ ส่วนบน Windows
+ให้เผยแพร่ผ่าน Intune หรือ Group Policy เป็นค่าสตริง `Config` ของ `HKLM\SOFTWARE\Policies\opencode` แทน โดยมีเพียง
+ผู้ดูแลเท่านั้นที่เปลี่ยนค่าได้ ขณะที่ผู้ใช้ทุกคนเขียนลงใน `C:\ProgramData\opencode` ได้ เว้นแต่คุณจะจำกัดสิทธิ์ของโฟลเดอร์
+ดู [ตำแหน่งการกำหนดค่า](/config#locations)
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -92,6 +94,423 @@ description: "ควบคุมว่าโมเดล ผู้ให้บ�
 
 ผู้ให้บริการที่ถูกปฏิเสธจะถูกนำออกแม้ใครจะมีข้อมูลรับรองก็ตาม ดู[ผู้ให้บริการ](/policies#providers)
 
+## ให้บริการการกำหนดค่าจากโดเมนของคุณ
+
+ส่ง OpenCode ของนักพัฒนาทุกคนผ่านเกตเวย์ AI ภายในของบริษัทโดยไม่ใช้ OpenCode Console โฮสต์ manifest ที่
+`https://<company>/.well-known/opencode` แล้วให้นักพัฒนาแต่ละคนลงชื่อเข้าใช้หนึ่งครั้ง
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+OpenCode จะดึง manifest รันคำสั่งเข้าสู่ระบบ และบันทึกผลลัพธ์ของคำสั่งเป็นข้อมูลรับรองของนักพัฒนา
+ขณะที่นักพัฒนาลงชื่อเข้าใช้อยู่ การกำหนดค่าที่ manifest ส่งมาจะมีผลกับเครื่องของตน
+
+### Manifest
+
+ให้บริการ manifest เป็น JSON พร้อมสถานะ 200
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| ฟิลด์                   | วัตถุประสงค์                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| `auth.command`          | จำเป็น โปรแกรมและอาร์กิวเมนต์ที่พิมพ์ข้อมูลรับรองของนักพัฒนา                                  |
+| `auth.env`              | จำเป็น ชื่อที่การอ้างอิง `{env:NAME}` ใช้สำหรับข้อมูลรับรอง                                    |
+| `config`                | การกำหนดค่า OpenCode ในรูปแบบเดียวกับ `opencode.json`                                         |
+| `remote_config.url`     | URL ที่ส่งคืนการกำหนดค่า OpenCode โดยตรงหรือในรูป `{ "config": { ... } }`                     |
+| `remote_config.headers` | เฮดเดอร์ที่ส่งไปพร้อมคำขอนั้น                                                                 |
+
+เมื่อตั้งค่าทั้ง `config` และ `remote_config` การกำหนดค่าระยะไกลจะแทนที่การตั้งค่าที่ตรงกัน ระบบจะปฏิเสธ manifest
+ที่ไม่มี `auth` และ `opencode auth login` จะล้มเหลวด้วย `No authentication method found`
+
+manifest เป็นสาธารณะ ทุกคนจึงอ่าน `config` ได้ การตั้งค่าส่วนใหญ่ต้องใช้เพียง `config` เนื่องจาก URL ของเกตเวย์และ
+นโยบายไม่ใช่ความลับ และ `{env:NAME}` จะเติมข้อมูลรับรองของนักพัฒนาแต่ละคน ใช้ `remote_config` เมื่อการกำหนดค่า
+เป็นข้อมูลส่วนตัวหรือแตกต่างกันตามนักพัฒนาหรือทีม เพราะ URL และเฮดเดอร์ของมันสามารถส่งข้อมูลรับรองของนักพัฒนาได้
+
+manifest และการกำหนดค่าระยะไกลจะเปลี่ยนการกำหนดค่า OpenCode บนทุกเครื่องที่ลงชื่อเข้าใช้ และ `remote_config`
+สามารถส่งข้อมูลรับรองไปยัง URL ของมันได้ ให้บริการทั้งสองผ่าน HTTPS จากเซิร์ฟเวอร์ที่คุณควบคุม
+
+### ข้อมูลรับรอง
+
+OpenCode รัน `auth.command` โดยตรงโดยไม่ผ่าน shell หรือ terminal คำสั่งจึงขอข้อมูลจากผู้ใช้ไม่ได้
+
+- standard output ที่ตัดช่องว่างออกแล้วจะกลายเป็นข้อมูลรับรอง
+- standard error จะแสดงให้นักพัฒนาเห็นระหว่างที่คำสั่งทำงาน
+- การเข้าสู่ระบบจะล้มเหลวหาก exit code ไม่ใช่ศูนย์ ผลลัพธ์ว่างเปล่า หรือใช้เวลารันนานกว่า 10 นาที
+
+ทุก `{env:NAME}` ที่มีชื่อตรงกับ `auth.env` จะอ้างอิงเป็นข้อมูลรับรองใน `remote_config` และการกำหนดค่าทั้งสอง
+ใช้ค่านี้เป็นคีย์ของผู้ให้บริการ
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+OpenCode บันทึกข้อมูลรับรองหนึ่งครั้งและจะไม่รันคำสั่งอีก เมื่อคีย์หมดอายุ นักพัฒนาต้องรัน
+`opencode auth login` อีกครั้ง
+
+### ลักษณะการทำงาน
+
+- การกำหนดค่ามีผลเฉพาะขณะที่นักพัฒนาลงชื่อเข้าใช้อยู่ `opencode auth logout https://ai.company.example` จะนำ
+  การกำหนดค่าออก และจะกลับมาหลังการดึงข้อมูลสำเร็จครั้งแรกเมื่อเข้าสู่ระบบอีกครั้ง
+- OpenCode ดึงการกำหนดค่าระยะไกลหลังการเข้าสู่ระบบแต่ละครั้ง และดึง manifest กับการกำหนดค่าระยะไกลอีกครั้งทุกประมาณ
+  10 นาที
+- หากการรีเฟรชล้มเหลว การกำหนดค่าล่าสุดที่ OpenCode อ้างอิงได้จะยังมีผลอยู่
+- หากเข้าถึง manifest ไม่ได้ OpenCode จะใช้ manifest ล่าสุดที่ดึงมา แม้จะรีสตาร์ตแล้วก็ตาม
+
+การตั้งค่าของคุณมีลำดับต่ำกว่าการตั้งค่าของนักพัฒนา แต่นโยบายของคุณมีลำดับสูงกว่า
+
+- การกำหนดค่าของผู้ใช้และโปรเจกต์แทนที่การตั้งค่าของคุณได้ แต่ยกเลิกนโยบายของคุณไม่ได้
+- การกำหนดค่าที่ผู้ดูแลจัดการจะแทนที่การตั้งค่าของคุณ และนโยบายของการกำหนดค่านั้นมีลำดับสูงกว่านโยบายของคุณ
+
+หากต้องการให้เกตเวย์ของคุณเป็นตัวเลือกเดียว ให้ใช้เอนด์พอยต์ร่วมกับนโยบายที่ผู้ดูแลจัดการ โดย integration ID คือ URL
+ที่นักพัฒนาใช้ลงชื่อเข้าใช้
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### การกำหนดค่าที่ผู้ดูแลจัดการหรือเอนด์พอยต์
+
+|                | การกำหนดค่าที่ผู้ดูแลจัดการ               | Well-known endpoint                              |
+| -------------- | ------------------------------------------ | ------------------------------------------------ |
+| การส่งมอบ      | ไฟล์หรือโปรไฟล์ MDM ในแต่ละเครื่อง        | HTTPS จากโดเมนของคุณ                             |
+| การอัปเดต      | เผยแพร่ใหม่ไปยังทุกเครื่อง                | ระบบรับการเปลี่ยนแปลงภายในประมาณ 10 นาที        |
+| ข้อมูลรับรอง   | นักพัฒนานำมาเอง                           | ของนักพัฒนาแต่ละคน จากคำสั่งเข้าสู่ระบบของคุณ   |
+| การบังคับใช้   | ผู้ใช้เปลี่ยนหรือนำออกไม่ได้              | มีผลขณะที่นักพัฒนาลงชื่อเข้าใช้                  |
+
+ใช้การกำหนดค่าที่ผู้ดูแลจัดการสำหรับกฎที่ทุกเครื่องต้องปฏิบัติตาม และใช้เอนด์พอยต์เพื่อแจกจ่ายการตั้งค่าเกตเวย์กับ
+คีย์ของนักพัฒนาแต่ละคนจากที่เดียว
+
+### ตัวอย่าง
+
+manifest นี้ส่ง OpenCode ผ่านเกตเวย์ภายในที่เข้ากันได้กับ OpenAI ของบริษัทที่ `ai.company.example`
+`company-ai token` ใช้แทนเครื่องมือของคุณเองที่ลงชื่อเข้าใช้นักพัฒนาและพิมพ์คีย์ของนักพัฒนา
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` พิมพ์เฉพาะคีย์ไปยัง standard output และพิมพ์ความคืบหน้าไปยัง standard error
+- คีย์แต่ละรายการใน `models` คือ ID โมเดลที่เกตเวย์ของคุณให้บริการ ดูฟิลด์อื่นของผู้ให้บริการได้ที่
+  [เกตเวย์](/providers#gateways)
+- `policies` ซ่อนผู้ให้บริการอื่นทั้งหมด และการกำหนดค่าของผู้ใช้กับโปรเจกต์ยกเลิกนโยบายเหล่านี้ไม่ได้
+- หากเกตเวย์อ่านคีย์จากเฮดเดอร์อื่น ให้ตั้งค่าใน `headers` ของผู้ให้บริการด้วย `{env:COMPANY_AI_KEY}`
+
+## การลงชื่อเข้าใช้ของบริษัท
+
+ให้ผู้ใช้ลงชื่อเข้าใช้ครั้งเดียวด้วยผู้ให้บริการข้อมูลประจำตัวของบริษัทแทนการวางคีย์ API ผู้ให้บริการและเซิร์ฟเวอร์ MCP
+ระยะไกลที่ระบุข้อมูลประจำตัวนี้จะส่งโทเคนไปกับทุกคำขอ แล้วเกตเวย์ของคุณจะตรวจสอบโทเคน ผู้ให้บริการ OpenID Connect
+รายใดก็ใช้ได้ โดย [Okta](#okta) ด้านล่างคือการตั้งค่าที่ผ่านการทดสอบ
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+ส่งมอบการกำหนดค่านี้เช่นเดียวกับการกำหนดค่าอื่น โดยใส่ในไฟล์กำหนดค่าระบบหรือผ่าน MDM
+(ดู [การนำไปใช้](#deploy)) หรือใส่ใน `config` ของ manifest
+(ดู [ให้บริการการกำหนดค่าจากโดเมนของคุณ](#serve-config-from-your-domain))
+
+### การลงชื่อเข้าใช้
+
+- ใน `/connect` ผู้ให้บริการแต่ละรายที่ใช้ข้อมูลประจำตัวนี้จะแสดงเฉพาะ **Sign in with Acme SSO** ส่วนเซิร์ฟเวอร์ MCP
+  ระยะไกลที่ใช้ข้อมูลประจำตัวนี้จะแสดงการลงชื่อเข้าใช้แบบเดียวกันใน `/mcps`
+- การลงชื่อเข้าใช้ครั้งเดียวครอบคลุมผู้ให้บริการและเซิร์ฟเวอร์ MCP ทั้งหมดที่ใช้ข้อมูลประจำตัวนี้ แต่ละรายการจะแสดงว่า
+  เชื่อมต่อแล้วในรูป `alice@acme.com · Acme SSO`
+- OpenCode ต่ออายุโทเคนก่อนหมดอายุ เมื่อใช้ `offline_access` ผู้ใช้จะต้องลงชื่อเข้าใช้อีกครั้งเฉพาะเมื่อผู้ให้บริการ
+  ข้อมูลประจำตัวร้องขอ
+- การนำการลงชื่อเข้าใช้ออกจากรายการใดรายการหนึ่งจะลงชื่อออกจากทุกรายการ จนกว่าจะลงชื่อเข้าใช้อีกครั้ง คำขอจะล้มเหลวด้วย
+  `Sign in to Acme SSO in /connect.`
+- เมื่อ OpenCode ทำงานผ่าน SSH ในคอนเทนเนอร์ หรือบนเซิร์ฟเวอร์ระยะไกล หน้าหลังลงชื่อเข้าใช้จะโหลดไม่ได้ ให้คัดลอก
+  URL ของหน้านั้นแล้ววางในพรอมต์ลงชื่อเข้าใช้ ดู [เบราว์เซอร์บนอีกเครื่อง](/mcp-servers#browser-on-another-machine)
+
+### ข้อมูลประจำตัว
+
+แต่ละรายการภายใต้ `identities` คือวิธีรับโทเคนที่มีชื่อกำกับ ข้อมูลประจำตัวแบบ `oidc` ลงชื่อเข้าใช้ด้วย
+OpenID Connect โดยใช้ authorization code flow ร่วมกับ PKCE
+
+| ฟิลด์           | วัตถุประสงค์                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------------------- |
+| `name`          | จำเป็น แสดงในการลงชื่อเข้าใช้ เช่น **Sign in with Acme SSO** และในข้อความ                                    |
+| `issuer`        | จำเป็น URL ของ issuer โดย OpenCode อ่านเอนด์พอยต์จาก `/.well-known/openid-configuration`                     |
+| `client_id`     | จำเป็น ไคลเอนต์ที่ลงทะเบียนกับผู้ให้บริการข้อมูลประจำตัว ให้ลงทะเบียนเป็น public client                       |
+| `client_secret` | ใช้เฉพาะกับผู้ให้บริการข้อมูลประจำตัวที่กำหนดให้ต้องมี                                                       |
+| `scope`         | ค่าเริ่มต้นคือ `openid` เพิ่ม `offline_access` เพื่อให้ OpenCode ต่ออายุโทเคนได้                             |
+| `token`         | `access` (ค่าเริ่มต้น) ส่ง access token ส่วน `id` ส่ง ID token สำหรับเกตเวย์ที่ตรวจสอบ ID token              |
+| `callback_port` | พอร์ตของ redirect `http://127.0.0.1:<port>/callback` เมื่อผู้ให้บริการต้องใช้พอร์ตคงที่                       |
+| `redirect_uri`  | redirect URI ที่ลงทะเบียนไว้ เมื่อไม่ใช่ `http://127.0.0.1:<port>/callback`                                  |
+
+ข้อมูลประจำตัวแบบ `command` จะรันโปรแกรมที่พิมพ์โทเคน เหมาะกับกรณีที่เครื่องมือซึ่งคุณเผยแพร่อยู่แล้วทำหน้าที่
+ลงชื่อเข้าใช้ให้ผู้ใช้ โดยไม่ต้องลงชื่อเข้าใช้ใน `/connect`
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+โปรแกรมพิมพ์โทเคนเปล่าๆ หรือ JSON ที่มี `token` และ `expires_at` ซึ่งระบุหรือไม่ก็ได้ (ISO 8601 หรือ Unix seconds)
+โปรแกรมจะรันบนเครื่องที่รัน OpenCode โดยไม่ผ่าน shell OpenCode จะเก็บโทเคนไว้จนถึง `expires_at` หรือ 5 นาทีหากไม่มีค่านี้
+
+### การใช้ข้อมูลประจำตัว
+
+- `providers.<id>.identity`: ผู้ให้บริการส่งโทเคนของข้อมูลประจำตัวเป็น `Authorization: Bearer <token>` แทนคีย์
+  ที่บันทึกหรือกำหนดค่าไว้
+- `mcp.servers.<name>.identity`: เซิร์ฟเวอร์ MCP ระยะไกลรับโทเคนด้วยวิธีเดียวกันแทน OAuth ของตนเอง
+- `{identity:<id>}` ใน `headers` ของผู้ให้บริการหรือโมเดล: ใช้กับเกตเวย์ที่อ่านโทเคนจากเฮดเดอร์อื่น ให้ระบุ
+  ข้อมูลประจำตัวใน `identity` ด้วย เพื่อให้ `/connect` แสดงการลงชื่อเข้าใช้ จากนั้นโทเคนจะถูกส่งในเฮดเดอร์นั้นเท่านั้น
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+การตั้งค่านี้ผ่านการทดสอบกับ LiteLLM และ Kong ด้านล่าง ในคอนโซลผู้ดูแลของ Okta ให้ทำดังนี้
+
+1. สร้างการเชื่อมต่อแอป OIDC ประเภท **Native Application** โดยเปิดใช้ grant แบบ **Authorization Code** และ
+   **Refresh Token** และกำหนดให้ใช้ PKCE เพิ่ม `http://127.0.0.1:51121/callback` เป็น redirect URI สำหรับ
+   การลงชื่อเข้าใช้ และใช้พอร์ตเดียวกันใน `callback_port`
+2. สร้าง authorization server แบบกำหนดเองโดยใช้ audience ของเกตเวย์ เช่น `api://ai-gateway` ใช้ issuer ของเซิร์ฟเวอร์
+   คือ `https://<okta-domain>/oauth2/<auth-server-id>` เป็น `issuer`
+3. เพิ่ม access policy สำหรับแอป พร้อมกฎที่อนุญาต grant แบบ Authorization Code และ Refresh Token
+4. เพิ่ม claim `email` และ `groups` ลงใน access token เพื่อให้เกตเวย์ทราบว่าใครลงชื่อเข้าใช้และอยู่ในทีมใด
+5. กำหนดแอปให้กับกลุ่มที่ลงชื่อเข้าใช้ได้ Okta จะปฏิเสธผู้อื่นด้วยข้อความ "User is not assigned to the client
+   application"
+
+ใช้ client ID ของแอปเป็น `client_id` และ `openid profile email offline_access` เป็น `scope`
+
+## เกตเวย์ AI
+
+ส่ง OpenCode ผ่านเกตเวย์ AI ของบริษัท และให้นักพัฒนาแต่ละคนเข้าถึงด้วยการลงชื่อเข้าใช้ของตนเอง OpenCode รองรับ
+[LiteLLM](/providers#litellm) และ [Kong AI Gateway](/providers#kong-ai-gateway) โดยตรง พร้อมขีดจำกัดและความสามารถ
+ของโมเดล ทั้งยังให้ LiteLLM แสดงโมเดลที่แต่ละคนใช้ได้ เกตเวย์อื่นที่เข้ากันได้กับ OpenAI ใช้งานเป็น
+[ผู้ให้บริการแบบกำหนดเอง](/providers#gateways) ที่ระบุข้อมูลประจำตัว
+
+### LiteLLM
+
+เมื่อใช้ [การลงชื่อเข้าใช้ของบริษัท](#company-sign-in) LiteLLM จะตรวจสอบโทเคนของแต่ละคน และกลุ่มของบุคคลนั้นจะกำหนด
+ว่าใช้โมเดลใดได้ ให้ส่งมอบการกำหนดค่านี้ไปยังทุกเครื่อง
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+เปิดใช้การยืนยันตัวตนด้วย JWT บนพร็อกซี ฟีเจอร์นี้ต้องมีไลเซนส์ LiteLLM Enterprise และการตั้งค่านี้ผ่านการทดสอบ
+กับ LiteLLM 1.113.1
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+ตั้ง `JWT_ISSUER` บนพร็อกซีเป็น issuer เดียวกัน จากนั้นสร้างทีม LiteLLM หนึ่งทีมต่อกลุ่ม โดยใช้ชื่อกลุ่มเป็น team ID
+และกำหนดโมเดลที่กลุ่มนั้นใช้ได้
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- หลังลงชื่อเข้าใช้ OpenCode จะแสดงเฉพาะโมเดลของทีมที่บุคคลนั้นสังกัด คำขอสำหรับโมเดลอื่นจะล้มเหลวด้วย
+  `team_model_access_denied` ของ LiteLLM
+- LiteLLM สร้างผู้ใช้เมื่อใช้งานครั้งแรกและนับการใช้จ่ายของผู้ใช้กับทีม
+- กำหนดทีมให้ทุกกลุ่มที่ลงชื่อเข้าใช้ หากไม่มีกลุ่มใดของบุคคลตรงกับทีม LiteLLM จะแสดงทุกโมเดลแต่ปฏิเสธคำขอทั้งหมด
+
+### Kong AI Gateway
+
+การตั้งค่านี้ผ่านการทดสอบกับ AI Gateway 2.x ของ Kong Konnect และ data plane ที่จัดการเอง เมื่อใช้
+[การลงชื่อเข้าใช้ของบริษัท](#company-sign-in) Kong จะตรวจสอบโทเคนของแต่ละคน และกลุ่มของบุคคลนั้นสามารถกำหนด
+ว่าใช้โมเดลใดได้ ให้ส่งมอบการกำหนดค่านี้พร้อมโมเดลที่เกตเวย์ของคุณให้บริการไปยังทุกเครื่อง
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+ใน Konnect ให้ทำดังนี้
+
+1. สร้างเกตเวย์ AI ที่มี `deployment_type: hybrid` และรัน data plane (`kong/kong-ai-gateway`) บนโครงสร้างพื้นฐาน
+   ของคุณเอง โดยลงทะเบียนใบรับรองของ data plane กับเกตเวย์ API ต้องมี `title` สำหรับใบรับรอง
+2. เพิ่ม AI Model Provider ประเภท `openai` (หรือประเภทของ upstream ที่คุณใช้) ซึ่งเก็บข้อมูลรับรองของ upstream
+   ไคลเอนต์จะไม่ส่งข้อมูลรับรองนี้
+3. เพิ่ม AI Auth Strategy ประเภท `openid-connect` ที่ตรวจสอบโทเคนจากผู้ให้บริการข้อมูลประจำตัวของคุณ
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. สร้าง AI Consumer ประเภท `oauth` สำหรับแต่ละคน โดยใช้อีเมลเป็น `custom_id` ระบบจะปฏิเสธโทเคนที่ถูกต้อง
+   หากจับคู่กับ consumer ไม่ได้
+5. เพิ่ม AI Model หนึ่งรายการต่อโมเดล โดยทั้งหมดอยู่บนเส้นทาง `/v1` และเลือกตาม `model` ในคำขอ แนบ auth strategy
+   และเลือกจำกัดให้ใช้ได้เฉพาะบางกลุ่มหากต้องการ
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- คำขอที่ไม่มีโทเคนที่ถูกต้องจะล้มเหลวด้วย `401` ส่วนโมเดลที่กลุ่มของบุคคลนั้นไม่มีสิทธิ์ใช้จะล้มเหลวด้วย
+  `Kong AI Gateway denied access to this model: You cannot consume this service.`
+- Kong ส่งข้อมูลรับรองของผู้ให้บริการไปยัง upstream แทนโทเคนของบุคคล และบันทึกแต่ละคำขอพร้อม AI Consumer
+  โมเดล โทเคน และค่าใช้จ่าย
+- AI Gateway 2.x ไม่มีเอนด์พอยต์สำหรับแสดงรายการโมเดล จึงต้องระบุโมเดลภายใต้ `models` ดังตัวอย่างข้างต้น
+  หรือเพิ่ม AI Agent ประเภท `http` ที่ให้บริการ `GET /v1/models` พร้อมรายการโมเดลแบบ OpenAI โดยใช้ auth strategy
+  เดียวกัน จากนั้น OpenCode จะแสดงโมเดลเหล่านั้นหลังลงชื่อเข้าใช้ รายการนี้ไม่กรองตามสิทธิ์ ผู้ใช้จึงอาจเห็นโมเดล
+  ที่ตนใช้ไม่ได้ และโดยค่าเริ่มต้น auth strategy จะส่งต่อโทเคนของบุคคลไปยัง upstream ของเอเจนต์
+- สำหรับสคริปต์และ CI เส้นทางหนึ่งสามารถใช้ AI Auth Strategy ประเภท `key-auth` แทน ใน `/connect` ผู้ใช้ป้อนคีย์
+  แล้ว OpenCode จะส่งคีย์ในเฮดเดอร์ `apikey` ที่ key-auth อ่าน โดย Kong ไม่ยอมรับคีย์นี้เป็นโทเคน Bearer
+
 ## จำกัดเซิร์ฟเวอร์ MCP และเครื่องมือ
 
 อนุญาตเฉพาะเซิร์ฟเวอร์ MCP ที่อนุมัติ และบล็อกเครื่องมือที่คุณไม่ต้องการให้เอเจนต์รัน
@@ -109,17 +528,126 @@ description: "ควบคุมว่าโมเดล ผู้ให้บ�
 
 ดู[เซิร์ฟเวอร์ MCP สกิล และปลั๊กอิน](/policies#mcp-servers-skills-and-plugins)และ[เครื่องมือ](/policies#tools)
 
+## เทมเพลตการเพิ่มความปลอดภัย
+
+วางเทมเพลตนี้ในไฟล์กำหนดค่าระบบ (ดู [การนำไปใช้](#deploy))
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- `tool.use` บน `browser:*` บล็อกเอเจนต์ไม่ให้ใช้เบราว์เซอร์ในตัวของแอปเดสก์ท็อป ผู้ใช้ยังคงใช้เบราว์เซอร์เองได้
+- `mcp.use` อนุญาตเฉพาะเซิร์ฟเวอร์ MCP ที่คุณระบุ แทนที่ `github` ด้วยชื่อเซิร์ฟเวอร์ที่คุณอนุมัติ
+- `plugin.use` บล็อกปลั๊กอินจากแพ็กเกจ npm และพาธภายในเครื่อง เพิ่ม `allow` ต่อท้ายสำหรับปลั๊กอินแต่ละรายการที่คุณอนุมัติ
+
+อย่าใช้ [ตัวแปร](/config#variables) `{env:…}` หรือ `{file:~/…}` ในไฟล์กำหนดค่าที่ผู้ดูแลจัดการ ผู้ใช้กำหนด
+สภาพแวดล้อมและโฮมไดเรกทอรีของตนเอง จึงควบคุมค่าที่ตัวแปรเหล่านั้นอ้างอิงได้
+
+หากต้องการกำหนดให้ผู้ใช้อนุมัติทุกคำสั่ง shell ด้วย ให้เพิ่มข้อกำหนดเหล่านี้
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- `experimental.permission.save` ปิด **Allow always** และเพิกเฉยต่อการอนุมัติที่บันทึกไว้
+- `experimental.tool.auto` ทำให้ทุกคำสั่ง shell ต้องขออนุมัติ แม้กฎของเอเจนต์จะอนุญาตก็ตาม
+
+บน Windows ผู้ใช้ทุกคนเพิ่มไฟล์ลงในโฟลเดอร์ภายใต้ `C:\ProgramData` ได้โดยค่าเริ่มต้น หากผู้ใช้เพิ่มไฟล์
+`opencode.jsonc` หรือโฟลเดอร์ `plugins` ไว้ข้างไฟล์ของคุณ ระบบจะโหลดเป็นการกำหนดค่าที่ผู้ดูแลจัดการ ก่อนคัดลอก
+การกำหนดค่าของคุณ ให้รันคำสั่งเหล่านี้ใน Command Prompt ที่ยกระดับสิทธิ์ คำสั่งจะลบโฟลเดอร์และทุกสิ่งที่ผู้ใช้ใส่ไว้
+(ระบบจะนำลิงก์ออกโดยไม่ติดตามลิงก์) สร้างโฟลเดอร์ใหม่ จากนั้นให้ SYSTEM และ Administrators ควบคุมได้อย่างสมบูรณ์
+และให้ผู้ใช้อื่นอ่านได้ well-known SID เหล่านี้ใช้ได้กับ Windows ทุกภาษา
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+สิทธิ์จะถูกตั้งเฉพาะบนโฟลเดอร์ที่คำสั่งเหล่านี้เพิ่งสร้าง หาก `mkdir` แจ้งว่าโฟลเดอร์มีอยู่แล้ว หมายความว่าลบไฟล์
+ของผู้ใช้ไม่ได้และไม่มีการเปลี่ยนแปลงใดเกิดขึ้น ให้ยึดความเป็นเจ้าของโฟลเดอร์ ลบโฟลเดอร์ แล้วรันคำสั่งอีกครั้ง
+
+ให้รันคำสั่งเหล่านี้แม้ว่าคุณจะจัดการนโยบายผ่านเวิร์กสเปซ Console เท่านั้น เพื่อไม่ให้ผู้ใช้สร้างโฟลเดอร์เอง
+
+### การเข้าถึงจากระยะไกล
+
+บริการเบื้องหลังรับฟังที่ `127.0.0.1` และต้องใช้รหัสผ่านที่สร้างขึ้นในการเริ่มทำงานครั้งแรก การเข้าถึงจากระยะไกล
+จะปิดอยู่จนกว่าจะมีผู้รัน `opencode pair --remote` หรือ `opencode service set remote true` คำสั่งทั้งสองจะให้บริการ
+OpenCode บนอินเทอร์เน็ตผ่านที่อยู่ OpenTunnel ภายใต้ `opentunnel.xyz`
+
+หากต้องการปิดการเข้าถึงจากระยะไกล ให้เพิ่มข้อกำหนดนี้ในไฟล์กำหนดค่าระบบหรือค่ากำหนด MDM ที่ผู้ดูแลจัดการ
+(ดู [การนำไปใช้](#deploy))
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+จากนั้น OpenCode จะปฏิเสธลิงก์จับคู่ อุปกรณ์ที่จับคู่ไว้แล้ว และการเชื่อมต่อจากเครื่องอื่น รวมทั้งไม่เริ่ม tunnel
+ส่วน CLI แอปเดสก์ท็อป และเอดิเตอร์บนเครื่องเดียวกันยังคงทำงานได้
+
+การกำหนดค่าที่ผู้ดูแลจัดการมีผลตั้งแต่บริการเริ่มทำงาน ก่อนเชื่อมต่อกับ Console และป้องกันไม่ให้ tunnel เริ่มทำงาน
+นโยบายของเวิร์กสเปซ Console จะโหลดแบบ asynchronous หลังเริ่มทำงาน เมื่อโหลดแล้วจะบล็อกการจับคู่ เซสชันที่จับคู่
+และการเชื่อมต่อที่ไม่ใช่ลูปแบ็ก แต่จะไม่ป้องกันไม่ให้ tunnel เริ่มทำงานเมื่อรีสตาร์ต ให้ใช้การกำหนดค่าที่ผู้ดูแลจัดการ
+สำหรับกรณีนี้ หลังเผยแพร่หรือเปลี่ยนข้อกำหนดที่ผู้ดูแลจัดการ ให้ผู้ใช้แต่ละคนรัน `opencode service restart`
+เพื่อหยุด tunnel ที่กำลังทำงานและปิดการเชื่อมต่อที่เปิดอยู่
+
+ไคลเอนต์รุ่นเก่าจะเพิกเฉยต่อข้อกำหนดนี้ และการตั้งค่าบริการอยู่ในไดเรกทอรีการกำหนดค่าของผู้ใช้แต่ละคน ซึ่งผู้ใช้
+เปลี่ยนแปลงได้ ให้รันคำสั่งเหล่านี้ในฐานะผู้ใช้แต่ละคนด้วย
+
+1. รัน `opencode service get remote` หากแสดง `true` ให้รัน `opencode service set remote false`
+2. รัน `opencode service get hostname` หากแสดงที่อยู่อื่นนอกเหนือจาก `127.0.0.1` ให้รัน
+   `opencode service unset hostname` ภายใต้นโยบายนี้ บริการที่ผูกกับที่อยู่เครือข่ายจะปฏิเสธแม้แต่ไคลเอนต์
+   ภายในเครื่องของตนเอง
+3. บล็อก `opentunnel.xyz` และ `*.opentunnel.xyz` ในการควบคุมเครือข่ายหรือเอนด์พอยต์ของคุณ วิธีนี้ยังมีผลแม้ผู้ใช้
+   เปิดการเข้าถึงจากระยะไกลอีกครั้ง
+
+บล็อกบริการ tunnel อื่น เช่น ngrok และ Cloudflare Tunnel ด้วยวิธีเดียวกัน เพราะบริการเหล่านี้เปิดพอร์ตภายในเครื่องใดๆ
+ให้เข้าถึงได้ รวมถึงพอร์ตของ OpenCode
+
+### เวิร์กสเปซ Console
+
+[เวิร์กสเปซ Console](/console#policies) สามารถบล็อกเบราว์เซอร์ได้เช่นกัน ในหน้า Policies ของเวิร์กสเปซ ให้เพิ่มกฎ
+Tools สำหรับ `browser`
+
+ใช้ไฟล์ระบบเป็นค่าพื้นฐานต่อไป การยกเลิกการเชื่อมต่อเวิร์กสเปซจะล้างนโยบายของเวิร์กสเปซ
+(ดู [Console](/policies#console)) ขณะที่ไฟล์ระบบยังคงอยู่ หากต้องการอนุญาตเฉพาะเวิร์กสเปซของคุณ ให้เผยแพร่
+[กำหนดให้ใช้เวิร์กสเปซ Console ของคุณ](#require-your-console-workspace) ด้วย
+
+กฎ Console ที่จำกัดให้สมาชิกใช้เฉพาะเซิร์ฟเวอร์ MCP ที่อนุมัติ ครอบคลุมเฉพาะเซิร์ฟเวอร์ที่เวิร์กสเปซจัดเตรียมไว้
+ให้คง `mcp.use` ไว้ในไฟล์ระบบสำหรับเซิร์ฟเวอร์ที่กำหนดค่าบนเครื่อง
+
 ## ตรวจสอบว่าทำงาน
 
 - รัน `/connect` และ `/models` ในฐานะผู้ใช้ แล้วยืนยันว่าแสดงเฉพาะสิ่งที่คุณอนุญาต
 - ตรวจดูคำเตือนในบันทึกของเซิร์ฟเวอร์ ระบบจะข้ามข้อกำหนดที่ตรวจสอบไม่ผ่าน ส่วนข้อกำหนดที่เหลือยังมีผล
-- การเรียกเครื่องมือที่ถูกบล็อกจะล้มเหลวด้วย `Blocked by configuration policy`
+- การเรียกเครื่องมือที่ถูกบล็อกจะล้มเหลวด้วย `Blocked by configuration policy` หรือ
+  `Blocked by <workspace>'s policy` เมื่อกฎมาจากเวิร์กสเปซ Console หากต้องการตรวจสอบการบล็อกเบราว์เซอร์
+  ให้ขอให้เอเจนต์ในแอปเดสก์ท็อปเปิดหน้าเว็บ
+- รัน `opencode debug config` เพื่อพิมพ์แหล่งการกำหนดค่าทั้งหมดที่ OpenCode โหลดพร้อม `policies`
 
 ## เวอร์ชัน
 
-| การกระทำ                                                                    | ต้องใช้ |
-| ------------------------------------------------------------------------- | -------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3    |
-| `websearch.use`                                                           | 2.2.6    |
+| การกระทำ                                                                       | ต้องใช้        |
+| ------------------------------------------------------------------------------ | -------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
+| `websearch.use`                                                                | 2.2.6          |
+| `tool.use` สำหรับเบราว์เซอร์ในตัว                                              | 2.4.0          |
+| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
+| `experimental.server.pair`                                                     | รุ่นถัดไป      |
 
 ไคลเอนต์รุ่นเก่าจะเพิกเฉยต่อข้อกำหนดเหล่านี้

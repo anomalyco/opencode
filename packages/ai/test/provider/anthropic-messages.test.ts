@@ -13,7 +13,6 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
-  LanguageModel,
 } from "../../src/effect.js"
 import { Api } from "../../src/api.js"
 import { Auth } from "../../src/route/auth.js"
@@ -26,6 +25,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const anthropicApi = AnthropicMessages.api.with({
   baseURL: "https://api.anthropic.test/v1/",
@@ -33,7 +33,7 @@ const anthropicApi = AnthropicMessages.api.with({
   metadataKey: "anthropic",
 })
 
-const anthropicModel = (id: string, provider = "anthropic") => LanguageModel.make({ id, provider, api: anthropicApi })
+const anthropicModel = (id: string, provider = "anthropic") => languageModel({ id, provider, api: anthropicApi })
 
 const model = anthropicModel("claude-sonnet-4-5")
 
@@ -267,7 +267,7 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("ignores unknown provider options and rejects malformed known ones", () =>
+  it.effect("sends unknown provider options as written and rejects malformed known ones", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest({ ...request, native: { unknownOption: true } })
       const malformed = [
@@ -281,7 +281,7 @@ describe("Anthropic Messages route", () => {
         compileRequest({ ...request, native }).pipe(Effect.flip),
       )
 
-      expect(prepared.body).not.toHaveProperty("unknownOption")
+      expect(prepared.body).toHaveProperty("unknownOption", true)
       expect(errors.map((error) => error.reason._tag)).toEqual(malformed.map(() => "InvalidRequest"))
     }),
   )
@@ -486,7 +486,7 @@ describe("Anthropic Messages route", () => {
       ).toEqual([
         user("Use the tool."),
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         user("Also check tests."),
         system("Update."),
       ])
@@ -532,7 +532,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -584,7 +584,7 @@ describe("Anthropic Messages route", () => {
             {
               type: "tool_result",
               tool_use_id: "call_1",
-              content: '"Done."',
+              content: "Done.",
               is_error: undefined,
               cache_control: undefined,
             },
@@ -635,7 +635,7 @@ describe("Anthropic Messages route", () => {
 
       expect(prepared.body.messages.slice(1)).toEqual([
         { role: "assistant", content: [{ type: "tool_use", id: "call_1", name: "lookup", input: {} }] },
-        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: '"Done."' }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "call_1", content: "Done." }] },
         { role: "system", content: [{ type: "text", text: "Too early.", cache_control: undefined }] },
       ])
     }),
@@ -902,7 +902,7 @@ describe("Anthropic Messages route", () => {
 
   const video = { type: "video", source: { type: "base64", media_type: "video/mp4", data: "AAECAw==" } }
   const videoFile = { type: "file" as const, uri: "data:video/mp4;base64,AAECAw==", mime: "video/mp4" }
-  const customModel = LanguageModel.make({
+  const customModel = languageModel({
     id: "video-model",
     provider: "custom",
     api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -951,7 +951,7 @@ describe("Anthropic Messages route", () => {
 
       const native = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({
+          model: languageModel({
             id: "video-model",
             provider: "anthropic",
             api: AnthropicMessages.api.with({ baseURL: "https://api.anthropic.com/v1", metadataKey: "anthropic" }),
@@ -1083,8 +1083,8 @@ describe("Anthropic Messages route", () => {
         auth: Auth.header("x-api-key", "test"),
         metadataKey: "anthropic",
       })
-      const coding = (provider: string, id: string) => LanguageModel.make({ id, provider, api: codingApi })
-      const moonshot = LanguageModel.make({
+      const coding = (provider: string, id: string) => languageModel({ id, provider, api: codingApi })
+      const moonshot = languageModel({
         id: "kimi-k2.6",
         provider: "moonshotai",
         api: AnthropicMessages.api.with({
@@ -1111,7 +1111,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("lets an explicit signature requirement override inference", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "k3",
         provider: "kimi-for-coding",
         api: AnthropicMessages.api.with({
@@ -1129,7 +1129,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("sends thinking back with the empty signature the endpoint streamed", () =>
     Effect.gen(function* () {
-      const glm = LanguageModel.make({
+      const glm = languageModel({
         id: "glm-4.6",
         provider: "custom-gateway",
         api: AnthropicMessages.api.with({
@@ -1177,7 +1177,7 @@ describe("Anthropic Messages route", () => {
 
       const required = yield* compileRequest(
         ai.request({
-          model: LanguageModel.make({ ...glm, compatibility: { requireSignature: true } }),
+          model: languageModel({ ...glm, compatibility: { requireSignature: true } }),
           messages: [
             Message.assistant([
               { type: "reasoning", text: "Reasoning.", native: { "custom-gateway": { signature: "" } } },
@@ -1220,7 +1220,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("round-trips compatible provider metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "custom-model",
         provider: "custom-anthropic",
         api: Api.http({
@@ -1320,7 +1320,7 @@ describe("Anthropic Messages route", () => {
 
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: "custom-model",
         provider: "custom-anthropic",
         api: Api.http({
@@ -1521,7 +1521,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+        reason: { _tag: "Provider", problem: "incomplete-stream" },
         message: "The provider response ended unexpectedly.",
       })
     }),
@@ -1613,7 +1613,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -1637,7 +1637,7 @@ describe("Anthropic Messages route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -1661,7 +1661,7 @@ describe("Anthropic Messages route", () => {
           const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
 
           expect(error).toMatchObject({
-            reason: { _tag: "InvalidProviderOutput" },
+            reason: { _tag: "InvalidOutput" },
             message: "Invalid anthropic/messages stream event",
           })
         }),
@@ -1676,7 +1676,7 @@ describe("Anthropic Messages route", () => {
         .pipe(Effect.provide(fixedResponse(sseRaw(sseNamedEvent("message_start", "[DONE]")))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Invalid anthropic/messages stream event",
       })
     }),
@@ -2235,7 +2235,7 @@ describe("Anthropic Messages route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error: Overloaded" })
     }),
   )
 
@@ -2265,7 +2265,7 @@ describe("Anthropic Messages route", () => {
           Effect.provide(fixedResponse(sseEvents({ error: { type: "overloaded_error", message: "Overloaded" } }))),
           Effect.flip,
         )
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error: Overloaded" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error: Overloaded" })
     }),
   )
 
@@ -2284,7 +2284,7 @@ describe("Anthropic Messages route", () => {
       )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "invalid_request_error: prompt is too long: 210000 tokens",
       })
     }),
@@ -2299,7 +2299,7 @@ describe("Anthropic Messages route", () => {
           Effect.flip,
         )
 
-      expect(error).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "overloaded_error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "overloaded_error" })
     }),
   )
 
@@ -2309,7 +2309,7 @@ describe("Anthropic Messages route", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents({ type: "error" }))), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "Anthropic Messages stream error" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "Anthropic Messages stream error" })
     }),
   )
 
@@ -2695,6 +2695,38 @@ describe("Anthropic Messages route", () => {
       expect(body.tools.every((t) => t.cache_control !== undefined)).toBe(true)
       expect(body.system[0]?.cache_control).toBeUndefined()
       expect(body.messages[0]?.content[0]?.cache_control).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps a cache marker placed on an assistant tool call", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({
+            id: "claude-sonnet-4-5",
+            provider: "anthropic",
+            api: AnthropicMessages.api.with({
+              baseURL: "https://api.anthropic.test/v1/",
+              auth: Auth.header("x-api-key", "test"),
+            }),
+            capabilities: { cache: { explicit: true } },
+          }),
+          cache: { tools: false, system: false, messages: "latest-assistant" },
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+          messages: [
+            Message.user("Question"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+        }),
+      )
+      expect(prepared.body).toMatchObject({
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ type: "tool_use", cache_control: { type: "ephemeral" } }] },
+          { role: "user" },
+        ],
+      })
     }),
   )
 })

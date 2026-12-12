@@ -834,6 +834,7 @@ impl Component for Rail {
         match event.kind {
             MouseEventKind::Moved => {
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -851,6 +852,7 @@ impl Component for Rail {
                     *top -= delta;
                 }
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {

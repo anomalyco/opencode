@@ -175,9 +175,8 @@ fn usage_errors_and_bare_plugin_never_start_the_binary() {
     assert!(!Path::new(&fake.dir.path().join("args")).exists());
 }
 
-// Expected (native-upgrade): `upgrade` runs nothing and exits 1. Beside a bundled `opencode` it says to run that
-// `opencode upgrade`; with only an `opencode` on `PATH` or in `OPENCODE_TS_BIN`, this source build says to rebuild. In
-// none of them does any `opencode` run, and its flags keep their errors.
+// Expected (D01-upgrade): `upgrade` runs no `opencode`, beside it, on `PATH` or in `OPENCODE_TS_BIN`, and exits 1
+// here: it refuses `--method`, and this source build says to rebuild it. Its flags keep their errors.
 #[test]
 fn upgrade_runs_no_opencode() {
     let separate = Fake::new();
@@ -205,17 +204,13 @@ fn upgrade_runs_no_opencode() {
         assert_eq!(ran, [false, false], "an opencode ran for {args:?}");
         output
     };
-    let bundled = std::fs::canonicalize(install.path().join("opencode")).unwrap();
-    let beside = format!(
-        "This opencode-native is updated with the opencode installed beside it ({}): run `opencode upgrade`.\n",
-        bundled.display()
-    );
-    let source = "This opencode-native is a source build; rebuild it to update it.\n\
-                  `opencode upgrade` updates a separate TypeScript install, not this one.\n";
+    let method = "Error: opencode-native updates from its own releases and takes no --method; `opencode upgrade \
+                  --method` updates a separate TypeScript install\n";
+    let source = "Error: This opencode-native is a development build (local); rebuild it to update it\n";
     let rows: [(&Path, &[&str], bool, bool, &str); 4] = [
         // Bundled, with a separate install in both lookups too.
-        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, &beside),
-        (&client, &["update", "--method=brew"], true, true, &beside),
+        (&client, &["upgrade", "v1.2.3", "-m", "npm"], true, true, method),
+        (&client, &["update", "--method=brew"], true, true, method),
         // `PATH` alone and `OPENCODE_TS_BIN` alone, with nothing beside the binary.
         (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], false, true, source),
         (Path::new(env!("CARGO_BIN_EXE_opencode-native")), &["upgrade"], true, false, source),

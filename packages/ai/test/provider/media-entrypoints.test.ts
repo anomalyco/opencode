@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Effect, Exit, Layer } from "effect"
 import {
   AI,
   ai,
@@ -7,6 +7,7 @@ import {
   type DecisionModel,
   type EmbeddingModel,
   type ImageModel,
+  Media,
   type VideoModel,
 } from "../../src/effect.js"
 import { it } from "../lib/effect.js"
@@ -615,6 +616,31 @@ describe("embedding entrypoints", () => {
     )
 })
 
+describe("transcription entrypoints", () => {
+  it.effect("providers/openai-compatible/transcriptions uploads the audio to the host's baseURL with its key", () =>
+    Effect.gen(function* () {
+      const { model } = yield* Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions"))
+      const selected = model("whisper-large-v3", {
+        ...shared,
+        apiKey: "groq-key",
+        baseURL: "https://api.groq.test/openai/v1",
+        provider: "groq",
+      })
+      const calls: Array<Call> = []
+      yield* ai.transcription
+        .generate({ model: selected, audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"), language: "en" })
+        .pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+      expect(calls).toHaveLength(1)
+      expect(calls[0].url).toBe("https://api.groq.test/openai/v1/audio/transcriptions")
+      expect(calls[0].headers.get("authorization")).toBe("Bearer groq-key")
+      expect(calls[0].headers.get("x-test")).toBe("yes")
+      expect(calls[0].body).toContain('name="model"\r\n\r\nwhisper-large-v3')
+      expect(calls[0].body).toContain('name="language"\r\n\r\nen')
+      expect<string>(selected.provider).toBe("groq")
+    }),
+  )
+})
+
 describe("openai-compatible without a baseURL", () => {
   // Settings from config may omit the TypeScript-required baseURL. Every kind fails before sending, so the key never
   // reaches a host it wasn't meant for.
@@ -645,6 +671,17 @@ describe("openai-compatible without a baseURL", () => {
       ),
     ],
     [
+      "transcriptions",
+      Effect.promise(() => import("@opencode/ai/providers/openai-compatible/transcriptions")).pipe(
+        Effect.flatMap((entry) =>
+          ai.transcription.generate({
+            model: untyped(entry.model, "whisper-1"),
+            audio: Media.bytes(Uint8Array.from([1, 2, 3]), "audio/wav"),
+          }),
+        ),
+      ),
+    ],
+    [
       "decisions",
       Effect.promise(() => import("@opencode/ai/providers/openai-compatible/decisions")).pipe(
         Effect.flatMap((entry) =>
@@ -661,9 +698,12 @@ describe("openai-compatible without a baseURL", () => {
     it.effect(`${kind} fails without sending a request`, () =>
       Effect.gen(function* () {
         const calls: Array<Call> = []
-        const error = yield* send.pipe(Effect.flip, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
+        // Making the model throws, so the call dies before it sends.
+        const exit = yield* send.pipe(Effect.exit, Effect.provide(AI.layer.pipe(Layer.provide(record(calls)))))
         expect(calls).toHaveLength(0)
-        expect(String(error)).toContain("OpenAI-compatible providers require a baseURL")
+        expect(Exit.isFailure(exit) && String(Cause.squash(exit.cause))).toContain(
+          "OpenAI-compatible providers require a baseURL",
+        )
       }),
     )
 })

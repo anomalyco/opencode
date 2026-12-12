@@ -9,6 +9,7 @@ import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useGlobal } from "@/runtime/server/runtime"
+import { createEnvSecretsEnabled } from "@/secrets/enabled"
 import { ProjectIcon } from "@/shell/layout/project-icon"
 import { useCommand } from "@/shell/commands/command"
 import { useSettingsServers } from "./servers/inventory"
@@ -256,6 +257,13 @@ export function createSettingsSearchCatalog() {
   const servers = useSettingsServers()
   const surface = useSettingsSurface()
   const settings = useSettings()
+
+  const envSecrets = createEnvSecretsEnabled(() => {
+    const key = surface.server()?.key
+
+    return key ? global.serverCtx(key)?.data : undefined
+  })
+
   const mobile = createMediaQuery("(max-width: 767px)")
 
   const inventory = createMemo(() =>
@@ -280,6 +288,8 @@ export function createSettingsSearchCatalog() {
       browser: platform.platform === "desktop",
       mobile: mobile(),
       classicQuestions: !settings.general.questionComposer(),
+      modelRoles: settings.general.modelRoles(),
+      envSecrets: envSecrets(),
       translate: language.t,
       plugins: surface.plugins.items(),
     }),
