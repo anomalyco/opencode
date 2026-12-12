@@ -19,26 +19,6 @@ pub fn is_free(model: &ModelInfo) -> bool {
     !model.cost.is_empty() && model.cost.iter().all(|cost| cost.input == 0.0)
 }
 
-/// IDs of OpenCode's pay-as-you-go models that OpenCode Go also serves (`balanceTwins` in
-/// `packages/util/src/go-models.ts`).
-fn balance_twins(models: &[ModelInfo]) -> HashSet<&str> {
-    let go: HashSet<&str> = models
-        .iter()
-        .filter(|model| !matches!(model.status, ModelInfoStatus::Deprecated) && model.provider_id.0 == "opencode-go")
-        .map(|model| model.id.as_str())
-        .collect();
-    models
-        .iter()
-        .filter(|model| {
-            !matches!(model.status, ModelInfoStatus::Deprecated)
-                && model.provider_id.0 == "opencode"
-                && !is_free(model)
-                && go.contains(model.id.as_str())
-        })
-        .map(|model| model.id.as_str())
-        .collect()
-}
-
 fn with_balance(text: Option<&str>, bills_balance: bool) -> Option<String> {
     match (text.filter(|text| !text.is_empty()), bills_balance) {
         (Some(text), true) => Some(format!("{text} · uses balance")),
@@ -50,32 +30,37 @@ fn with_balance(text: Option<&str>, bills_balance: bool) -> Option<String> {
 /// Lists each Go model directly ahead of its OpenCode copy where a list holds both, keeping every other position
 /// (`goFirst` in `packages/util/src/go-models.ts`).
 fn go_first<T>(items: Vec<T>, ref_of: impl Fn(&T) -> (&str, &str)) -> Vec<T> {
-    let mut index: HashMap<(&str, &str), usize> = HashMap::new();
-    for (position, item) in items.iter().enumerate() {
-        let key = ref_of(item);
-        if matches!(key.0, "opencode" | "opencode-go") {
-            index.insert(key, position);
-        }
-    }
-    if index.len() < 2 {
+    if !items.iter().any(|item| ref_of(item).0 == "opencode-go") {
         return items;
     }
-    let ranks: Vec<(usize, bool)> = items
-        .iter()
-        .enumerate()
-        .map(|(position, item)| {
-            let (provider, model) = ref_of(item);
-            let twin = match provider {
-                "opencode" => index.get(&("opencode-go", model)).copied(),
-                "opencode-go" => index.get(&("opencode", model)).copied(),
-                _ => None,
-            };
-            (twin.map_or(position, |twin| position.min(twin)), provider != "opencode-go")
+    let ranks: Option<Vec<(usize, bool)>> = {
+        let index: HashMap<(&str, &str), usize> = items
+            .iter()
+            .enumerate()
+            .filter_map(|(pos, item)| {
+                let key = ref_of(item);
+                matches!(key.0, "opencode" | "opencode-go").then_some((key, pos))
+            })
+            .collect();
+        index.keys().any(|&(p, id)| p == "opencode-go" && index.contains_key(&("opencode", id))).then(|| {
+            items
+                .iter()
+                .enumerate()
+                .map(|(pos, item)| {
+                    let (provider, id) = ref_of(item);
+                    let other = match provider {
+                        "opencode" => "opencode-go",
+                        "opencode-go" => "opencode",
+                        _ => return (pos, true),
+                    };
+                    (index.get(&(other, id)).map_or(pos, |&twin| pos.min(twin)), provider != "opencode-go")
+                })
+                .collect()
         })
-        .collect();
-    drop(index);
-    let mut ranked: Vec<(T, (usize, bool))> = items.into_iter().zip(ranks).collect();
-    ranked.sort_by_key(|entry| entry.1);
+    };
+    let Some(ranks) = ranks else { return items };
+    let mut ranked: Vec<_> = items.into_iter().zip(ranks).collect();
+    ranked.sort_by_key(|(_, rank)| *rank);
     ranked.into_iter().map(|(item, _)| item).collect()
 }
 
@@ -114,6 +99,7 @@ impl Row {
 /// recents change, and searched on each keystroke.
 struct Catalog {
     connected: bool,
+    has_go: bool,
     favorites: Vec<SelectOption<Model>>,
     recents: Vec<SelectOption<Model>>,
     /// Every row, in list order.
@@ -351,12 +337,12 @@ impl Catalog {
     ) -> Self {
         let connected = local.connected();
         let sections = connected && integration.is_none();
+        let favorites: Vec<Model> = if connected { favorites_at_open.to_vec() } else { Vec::new() };
+        let favorite_now = local.favorite();
+        let recents = local.recent();
         fn key(item: &Model) -> (&str, &str) {
             (item.provider_id.as_str(), item.model_id.as_str())
         }
-        let favorites: Vec<Model> = if connected { go_first(favorites_at_open.to_vec(), key) } else { Vec::new() };
-        let favorite_now = local.favorite();
-        let recents = local.recent();
         let favorites_set: HashSet<(&str, &str)> = favorites.iter().map(key).collect();
         let favorite_now_set: HashSet<(&str, &str)> = favorite_now.iter().map(key).collect();
         let priority_set: HashSet<(&str, &str)> = favorites_at_open.iter().map(key).collect();
@@ -364,17 +350,29 @@ impl Catalog {
             providers.iter().map(|provider| (provider.id.0.as_str(), provider)).collect();
         let provider_of = |id: &str| providers_by_id.get(id).copied();
         let provider_name = |id: &str| provider_of(id).map_or_else(|| id.to_owned(), |provider| provider.name.clone());
+        let active = |model: &ModelInfo| !matches!(model.status, ModelInfoStatus::Deprecated);
         let all_models = index.map(ModelIndex::models).unwrap_or_default();
-        // With Go connected, OpenCode's pay-as-you-go copy of a Go model says that it bills the balance.
-        let balance = balance_twins(all_models);
-        let bills_balance =
-            |model: &ModelInfo| model.provider_id.0 == "opencode" && balance.contains(model.id.as_str());
+        // With Go connected, OpenCode's pay-as-you-go copy of a Go model says that it bills the balance
+        // (`balanceTwins` in `packages/util/src/go-models.ts`).
+        let go_models: HashSet<&str> = all_models
+            .iter()
+            .filter(|model| active(model) && model.provider_id.0 == "opencode-go")
+            .map(|model| model.id.as_str())
+            .collect();
+        let has_go = !go_models.is_empty();
+        let bills_balance = |model: &ModelInfo| {
+            has_go
+                && model.provider_id.0 == "opencode"
+                && active(model)
+                && !is_free(model)
+                && go_models.contains(model.id.as_str())
+        };
         let section = |items: &[Model], category: &str| -> Vec<SelectOption<Model>> {
             if !sections {
                 return Vec::new();
             }
             let Some(index) = index else { return Vec::new() };
-            items
+            let options = items
                 .iter()
                 .filter_map(|item| {
                     let model = index.get(&item.provider_id, &item.model_id)?;
@@ -384,11 +382,12 @@ impl Catalog {
                     marked(&mut option, favorite_now_set.contains(&key(item)), marker);
                     Some(option)
                 })
-                .collect()
+                .collect();
+            go_first(options, |option| key(&option.value))
         };
         let favorite_options = section(&favorites, "Favorites");
         let recent_items: Vec<Model> =
-            go_first(recents.clone(), key).into_iter().filter(|item| !favorites_set.contains(&key(item))).collect();
+            recents.iter().filter(|item| !favorites_set.contains(&key(item))).cloned().collect();
         let recent_options = section(&recent_items, "Recent");
 
         // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
@@ -396,7 +395,7 @@ impl Catalog {
             |model: &ModelInfo| integration.is_none() && model.provider_id.0 == "opencode" && is_free(model);
         let mut rows: Vec<Row> = all_models
             .iter()
-            .filter(|model| !matches!(model.status, ModelInfoStatus::Deprecated))
+            .filter(|model| active(model))
             .filter(|model| {
                 integration.is_none_or(|id| {
                     model.provider_id.0 == id
@@ -441,6 +440,7 @@ impl Catalog {
         let providers = fuzzy::Targets::new(&rows, |row| [Some(row.provider_name()), Some(row.provider_id())]);
         Self {
             connected,
+            has_go,
             favorites: favorite_options,
             recents: recent_options,
             rows,
@@ -516,30 +516,31 @@ impl Catalog {
         self.picked.borrow_mut().clear();
         let needle = query.trim();
         if !needle.is_empty() {
-            let (matches, variant, needle) = match self.variant_search(needle) {
+            let (mut matches, variant, needle) = match self.variant_search(needle) {
                 Some((found, variant, rest)) => (found, Some(variant), rest),
                 None => (self.search(needle), None, needle.to_owned()),
             };
             let needle = needle.as_str();
             let search = needle.split_once('/').map_or(needle, |(_, model)| model.trim()).to_lowercase();
-            let mut keyed: Vec<(u8, bool, usize, usize)> = matches
-                .into_iter()
-                .map(|index| {
-                    let row = &self.rows[index];
-                    (tier(row, &search), !row.priority, row.recent, index)
-                })
-                .collect();
-            keyed.sort_unstable();
-            let matches: Vec<usize> = keyed
-                .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
-                .flat_map(|bucket| {
-                    go_first(bucket.iter().map(|entry| (entry.3, &self.rows[entry.3])).collect(), |&(_, row)| {
-                        (row.provider_id(), row.value.model_id.as_str())
+            let key = |index: usize| {
+                let row = &self.rows[index];
+                (tier(row, &search), !row.priority, row.recent, index)
+            };
+            if self.has_go {
+                let mut ranked: Vec<_> = matches.into_iter().map(key).collect();
+                ranked.sort_unstable();
+                matches = ranked
+                    .chunk_by(|a, b| (a.0, a.1) == (b.0, b.1))
+                    .flat_map(|bucket| {
+                        go_first(bucket.iter().map(|entry| (entry.3, &self.rows[entry.3])).collect(), |&(_, row)| {
+                            (row.provider_id(), row.value.model_id.as_str())
+                        })
                     })
-                    .into_iter()
                     .map(|(index, _)| index)
-                })
-                .collect();
+                    .collect();
+            } else {
+                matches.sort_by_cached_key(|&index| key(index));
+            }
             return matches
                 .into_iter()
                 .map(|index| {
@@ -942,86 +943,40 @@ pub fn prompt_selection(tui: &Tui) -> Option<crate::prompt::metadata::Selection>
 mod tests {
     use super::*;
 
-    fn model_info(provider: &str, id: &str, free: bool, status: &str) -> ModelInfo {
-        let input = if free { 0.0 } else { 1.0 };
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "modelID": id,
-            "providerID": provider,
-            "name": id,
-            "status": status,
-            "enabled": true,
-            "capabilities": { "input": ["text"], "output": ["text"], "tools": true },
-            "cost": [{ "input": input, "output": input * 3.0, "cache": { "read": 0.0, "write": 0.0 } }],
-            "limit": { "context": 1000, "output": 1000 },
-            "time": { "released": 0 },
-            "variants": [],
-        }))
-        .unwrap()
-    }
-
     #[test]
-    fn balance_twins_marks_only_active_paid_opencode_copies_of_go_models() {
-        let models = [
-            model_info("opencode", "deepseek-v4.1-flash", false, "active"),
-            model_info("opencode", "claude-sonnet-5", false, "active"),
-            model_info("opencode", "glm-5.3", true, "active"),
-            model_info("opencode", "old-zen", false, "deprecated"),
-            model_info("opencode", "old-go", false, "active"),
-            model_info("opencode-go", "deepseek-v4.1-flash", false, "active"),
-            model_info("opencode-go", "glm-5.3", false, "active"),
-            model_info("opencode-go", "old-zen", false, "active"),
-            model_info("opencode-go", "old-go", false, "deprecated"),
-        ];
-        assert_eq!(balance_twins(&models), HashSet::from(["deepseek-v4.1-flash"]));
-
-        let without_go = [
-            model_info("opencode", "deepseek-v4.1-flash", false, "active"),
-            model_info("deepseek", "deepseek-v4.1-flash", false, "active"),
-        ];
-        assert!(balance_twins(&without_go).is_empty());
-    }
-
-    #[test]
-    fn with_balance_formats_inline_and_group_labels() {
-        assert_eq!(with_balance(None, true).as_deref(), Some("Pay as you go · uses balance"));
-        assert_eq!(with_balance(Some(""), true).as_deref(), Some("Pay as you go · uses balance"));
-        assert_eq!(with_balance(Some("OpenCode"), true).as_deref(), Some("OpenCode · uses balance"));
-        assert_eq!(with_balance(None, false), None);
-        assert_eq!(with_balance(Some("OpenCode"), false).as_deref(), Some("OpenCode"));
-    }
-
-    #[test]
-    fn go_first_pairs_go_ahead_of_opencode_without_disturbing_other_rows() {
-        fn pair<'a>(item: &'a (&str, &str)) -> (&'a str, &'a str) {
-            *item
+    fn with_balance_formats_labels() {
+        for (text, bills, want) in [
+            (None, true, Some("Pay as you go · uses balance")),
+            (Some(""), true, Some("Pay as you go · uses balance")),
+            (Some("OpenCode"), true, Some("OpenCode · uses balance")),
+            (None, false, None),
+            (Some("OpenCode"), false, Some("OpenCode")),
+        ] {
+            assert_eq!(with_balance(text, bills).as_deref(), want);
         }
-        let unmatched = vec![("opencode", "kimi-k3"), ("opencode-go", "glm-5.3")];
-        assert_eq!(go_first(unmatched.clone(), pair), unmatched);
+    }
 
-        // Exhaustive over all 24 permutations of one twin pair plus two unrelated models.
-        let mut perms = vec![Vec::new()];
+    #[test]
+    fn go_first_pairs_twins_without_disturbing_other_rows() {
+        let unmatched = vec![("opencode", "kimi"), ("opencode-go", "glm")];
+        assert_eq!(go_first(unmatched.clone(), |&x| x), unmatched);
+        assert_eq!(
+            go_first(vec![("opencode", "a"), ("opencode", "b"), ("opencode-go", "b"), ("opencode-go", "a")], |&x| x),
+            [("opencode-go", "a"), ("opencode", "a"), ("opencode-go", "b"), ("opencode", "b")],
+        );
+
+        let mut perms = vec![vec![]];
         for item in [("opencode", "m"), ("opencode-go", "m"), ("openai", "a"), ("anthropic", "b")] {
             perms = perms
                 .into_iter()
-                .flat_map(|perm| {
-                    (0..=perm.len()).map(move |at| {
-                        let mut next = perm.clone();
-                        next.insert(at, item);
-                        next
-                    })
-                })
+                .flat_map(|p| (0..=p.len()).map(move |i| [&p[..i], &[item], &p[i..]].concat()))
                 .collect();
         }
         for perm in perms {
-            let earliest = perm.iter().position(|item| item.1 == "m").unwrap();
-            let out = go_first(perm.clone(), pair);
-            assert_eq!(out[earliest], ("opencode-go", "m"), "{perm:?} -> {out:?}");
-            assert_eq!(out[earliest + 1], ("opencode", "m"), "{perm:?} -> {out:?}");
-            assert!(
-                out.iter().filter(|item| item.1 != "m").eq(perm.iter().filter(|item| item.1 != "m")),
-                "{perm:?} -> {out:?}"
-            );
+            let first = perm.iter().position(|x| x.1 == "m").unwrap();
+            let out = go_first(perm.clone(), |&x| x);
+            assert_eq!(&out[first..first + 2], &[("opencode-go", "m"), ("opencode", "m")], "{perm:?} -> {out:?}");
+            assert!(out.iter().filter(|x| x.1 != "m").eq(perm.iter().filter(|x| x.1 != "m")), "{perm:?} -> {out:?}");
         }
     }
 }
