@@ -1,0 +1,105 @@
+name: triage-issue-template
+
+# Closes new issues that were not opened from one of the issue forms in
+# .github/ISSUE_TEMPLATE (for example ones created with `gh issue create` or the API),
+# and asks the author to open a new issue from a template.
+
+permissions:
+  contents: read
+
+on:
+  issues:
+    types: [opened]
+
+jobs:
+  close-untemplated:
+    if: github.repository == 'anomalyco/opencode'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Close issues that skip the issue templates
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const login = issue.user?.login ?? '';
+
+            if (issue.user?.type === 'Bot' || ['OWNER', 'MEMBER'].includes(issue.author_association)) {
+              core.info(`Skipping #${issue.number}: author ${login} is exempt`);
+              return;
+            }
+
+            const { data: team } = await github.rest.repos.getContent({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path: '.github/TEAM_MEMBERS',
+              ref: 'dev',
+            });
+            const members = Buffer.from(team.content, 'base64')
+              .toString()
+              .split('\n')
+              .map((line) => line.trim().toLowerCase())
+              .filter(Boolean);
+            if (members.includes(login.toLowerCase())) {
+              core.info(`Skipping #${issue.number}: ${login} is a team member`);
+              return;
+            }
+
+            // Issue forms render every field as a "### <label>" heading, empty ones included,
+            // so an issue opened from a form contains all of that form's field headings.
+            const { data: files } = await github.rest.repos.getContent({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path: '.github/ISSUE_TEMPLATE',
+              ref: 'dev',
+            });
+            const forms = await Promise.all(
+              files
+                .filter((file) => /\.ya?ml$/.test(file.name) && !/^config\.ya?ml$/.test(file.name))
+                .map(async (file) => {
+                  const { data } = await github.rest.repos.getContent({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    path: file.path,
+                    ref: 'dev',
+                  });
+                  // Field labels sit under `attributes:`; checkbox options use `- label:` and are skipped.
+                  const labels = [...Buffer.from(data.content, 'base64').toString().matchAll(/^\s+label:\s*(.+?)\s*$/gm)]
+                    .map((match) => match[1].replace(/^(["'])(.*)\1$/, '$2'));
+                  return { name: file.name, labels };
+                }),
+            );
+
+            const lines = new Set((issue.body ?? '').split(/\r?\n/).map((line) => line.trim()));
+            const match = forms.find(
+              (form) => form.labels.length > 0 && form.labels.every((label) => lines.has(`### ${label}`)),
+            );
+            if (match) {
+              core.info(`#${issue.number} follows ${match.name}`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: [
+                '<!-- issue-template -->',
+                `Thanks for the report, @${login}. This issue was closed automatically because it wasn't opened from one of our issue templates, which give us the details we need to triage it.`,
+                '',
+                `Please [open a new issue](https://github.com/${context.repo.owner}/${context.repo.repo}/issues/new/choose) and pick the bug report or feature request template. You can copy your description from here into it. For questions and support, join us on [Discord](https://discord.gg/opencode).`,
+              ].join('\n'),
+            });
+
+            await github.rest.issues.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              state: 'closed',
+              state_reason: 'not_planned',
+            });
+
+            core.info(`Closed #${issue.number}: it does not follow an issue template`);
