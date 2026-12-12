@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { AI, AIError, HttpContext } from "@opencode/ai/effect"
 import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { ChatCompletions } from "@opencode/ai/apis"
+import { assemblyai } from "@opencode/ai/providers/assemblyai"
 import { TestLLM } from "@opencode/ai/testing"
 import { AISDK } from "@opencode/core/aisdk"
 import { App } from "@opencode/core/app"
@@ -968,6 +969,151 @@ describe("queued image retry safety", () => {
       const result = yield* driveClock(fiber, firstRequest, 10)
       expect(submits).toBe(2)
       expect(result.images).toHaveLength(1)
+    }),
+  )
+})
+
+describe("queued transcription retry safety", () => {
+  const inlineCatalog = [
+    Info.make({
+      ...Info.default(Provider.ID.opencode, ID.make("grok-voice-transcribe-2.0")),
+      type: "transcription",
+      package: "@opencode/ai/protocols/openai-transcription",
+      settings: { baseURL: "https://opencode.ai/inference/openai/v1" },
+    }),
+  ]
+  const providers = Layer.mock(Provider.Service, {
+    get: (providerID) =>
+      Effect.succeed(
+        Provider.Info.make({
+          ...Provider.Info.empty(providerID),
+          activation: "enabled",
+          settings: { apiKey: `${providerID}-key` },
+        }),
+      ),
+  })
+  const models = Layer.mock(Model.Service, {
+    get: () => Effect.undefined,
+    available: (types) =>
+      Effect.succeed(inlineCatalog.filter((model) => (types ?? ["chat"]).includes(model.type ?? "chat"))),
+  })
+  const makeLayer = (
+    firstRequest: Deferred.Deferred<void>,
+    handler: (request: { readonly method: string; readonly url: string }) => Response,
+    queued = false,
+  ) => {
+    const http = Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Deferred.succeed(firstRequest, undefined).pipe(
+          Effect.andThen(Effect.sync(() => HttpClientResponse.fromWeb(request, handler(request)))),
+        ),
+      ),
+    )
+    const resolver = queued
+      ? Layer.mock(ModelResolver.Service, {
+          resolveTranscription: (ref) =>
+            Effect.succeed(assemblyai({ apiKey: "assemblyai-key" }).transcription(ref.id)),
+        })
+      : ModelResolver.layer.pipe(
+          Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+        )
+    return Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+    )
+  }
+  const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }
+
+  testEffect(Layer.empty).effect("does not resubmit a queued transcription job when a later status poll fails with 503", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      let polls = 0
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(
+        firstRequest,
+        (request) => {
+          if (request.method === "POST" && request.url.endsWith("/v2/upload"))
+            return Response.json({ upload_url: "https://cdn.assemblyai.com/upload/u1" })
+          if (request.method === "POST" && request.url.endsWith("/v2/transcript")) {
+            submits++
+            return Response.json({ id: `tr_${submits}`, status: "queued" })
+          }
+          polls++
+          return Response.json({ error: "Service unavailable" }, { status: 503 })
+        },
+        true,
+      )
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.transcription({
+          model: Ref.make({ providerID: Provider.ID.make("assemblyai"), id: ID.make("universal-2") }),
+          audio,
+        })
+      }).pipe(Effect.provide(layer), Effect.flip, Effect.forkChild({ startImmediately: true }))
+
+      const error = yield* driveClock(fiber, firstRequest)
+      expect(error).toMatchObject({ _tag: "Generate.ProviderRequestError", reason: "overloaded", status: 503 })
+      expect(submits).toBe(1)
+      expect(polls).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  testEffect(Layer.empty).effect("retries a queued transcription initial upload that failed with 503", () =>
+    Effect.gen(function* () {
+      let uploads = 0
+      let submits = 0
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(
+        firstRequest,
+        (request) => {
+          if (request.method === "POST" && request.url.endsWith("/v2/upload")) {
+            uploads++
+            if (uploads === 1) return Response.json({ error: "Overloaded" }, { status: 503 })
+            return Response.json({ upload_url: "https://cdn.assemblyai.com/upload/u1" })
+          }
+          if (request.method === "POST" && request.url.endsWith("/v2/transcript")) {
+            submits++
+            return Response.json({ id: "tr_ok", status: "queued" })
+          }
+          return Response.json({ id: "tr_ok", status: "completed", text: "hello world" })
+        },
+        true,
+      )
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.transcription({
+          model: Ref.make({ providerID: Provider.ID.make("assemblyai"), id: ID.make("universal-2") }),
+          audio,
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      const result = yield* driveClock(fiber, firstRequest, 10)
+      expect(uploads).toBe(2)
+      expect(submits).toBe(1)
+      expect(result.text).toBe("hello world")
+    }),
+  )
+
+  testEffect(Layer.empty).effect("continues retrying transient 503 failures on inline transcription routes", () =>
+    Effect.gen(function* () {
+      let submits = 0
+      const firstRequest = yield* Deferred.make<void>()
+      const layer = makeLayer(firstRequest, () => {
+        submits++
+        if (submits === 1) return Response.json({ error: { message: "Overloaded" } }, { status: 503 })
+        return Response.json({ text: "inline ok" })
+      })
+      const fiber = yield* Effect.gen(function* () {
+        const generate = yield* Generate.Service
+        return yield* generate.transcription({
+          model: Ref.make({ providerID: Provider.ID.opencode, id: ID.make("grok-voice-transcribe-2.0") }),
+          audio,
+        })
+      }).pipe(Effect.provide(layer), Effect.forkChild({ startImmediately: true }))
+
+      const result = yield* driveClock(fiber, firstRequest, 10)
+      expect(submits).toBe(2)
+      expect(result.text).toBe("inline ok")
     }),
   )
 })
