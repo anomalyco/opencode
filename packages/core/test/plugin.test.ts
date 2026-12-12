@@ -803,3 +803,27 @@ it.effect("unknown event type warnings name the subscribing plugin", () =>
     expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
   }),
 )
+
+it.effect("host factory rejects mutation on shared namespaces while isolating per-plugin storage", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const factory = yield* PluginHost.makeFactory({ list: plugins.list })
+    const first = factory("plugin-a")
+    const second = factory("plugin-b")
+
+    expect(() => Object.assign(first.agent, { list: undefined })).toThrow(TypeError)
+    expect(() => Object.assign(first.session.instructions.entry, { put: undefined })).toThrow(TypeError)
+    expect(() => Object.assign(first.rpc, { register: undefined })).toThrow(TypeError)
+    expect(() => Object.assign(first.options, { injected: true })).toThrow(TypeError)
+    expect(() => Object.assign(first.location, { directory: "/other" })).toThrow(TypeError)
+
+    const firstListed = yield* first.plugin.list()
+    const secondListed = yield* second.plugin.list()
+    expect(firstListed.location).toBe(first.location)
+    expect(secondListed.location).toBe(firstListed.location)
+
+    yield* first.storage.set("key", "from-a")
+    expect(yield* first.storage.get("key")).toBe("from-a")
+    expect(yield* second.storage.get("key")).toBeUndefined()
+  }),
+)
