@@ -271,6 +271,63 @@ describe("the takeover of a page's dialogs", () => {
   })
 })
 
+describe("teardown and unreadable frame trees", () => {
+  test("denies permission checks and requests cleanly once webContents is destroyed", () => {
+    const tab = page("https://maps.example")
+    tab.sites.keep({ kind: "profile" }, { origin: "https://maps.example", permission: "notifications", setting: "allow" })
+    tab.destroy()
+
+    const details = { isMainFrame: true, requestingUrl: "https://maps.example/" }
+    const answers: boolean[] = []
+    expect(tab.prompts.permissions.check("notifications", "https://maps.example/", details)).toBe(false)
+    tab.prompts.permissions.request("notifications", details, (granted) => answers.push(granted))
+    expect(answers).toEqual([false])
+    expect(tab.shown()).toBeNull()
+  })
+
+  test("denies permission checks and requests cleanly when mainFrame is null", () => {
+    const tab = page("https://maps.example")
+    tab.sites.keep({ kind: "profile" }, { origin: "https://maps.example", permission: "notifications", setting: "allow" })
+    tab.setMainFrame(null)
+
+    const details = { isMainFrame: true, requestingUrl: "https://maps.example/" }
+    const answers: boolean[] = []
+    expect(tab.prompts.permissions.check("notifications", "https://maps.example/", details)).toBe(false)
+    tab.prompts.permissions.request("notifications", details, (granted) => answers.push(granted))
+    expect(answers).toEqual([false])
+    expect(tab.shown()).toBeNull()
+  })
+
+  test("ignores null, destroyed, and detached frames inside framesInSubtree without throwing", () => {
+    const tab = page("https://maps.example")
+    tab.sites.keep({ kind: "profile" }, { origin: "https://maps.example", permission: "notifications", setting: "allow" })
+    tab.setMainFrame({
+      origin: "https://maps.example",
+      url: "https://maps.example/",
+      framesInSubtree: [
+        null,
+        { origin: "https://dead.example", url: "https://dead.example/", isDestroyed: () => true },
+        { origin: "https://detached.example", url: "https://detached.example/", detached: true },
+        { origin: "https://maps.example", url: "https://maps.example/" },
+      ],
+    })
+
+    const details = { isMainFrame: true, requestingUrl: "https://maps.example/" }
+    const answers: boolean[] = []
+    expect(tab.prompts.permissions.check("notifications", "https://maps.example/", details)).toBe(true)
+    tab.prompts.permissions.request("notifications", details, (granted) => answers.push(granted))
+    expect(answers).toEqual([true])
+  })
+})
+
+type MockFrame = {
+  origin: string
+  url: string
+  detached?: boolean
+  isDestroyed?: () => boolean
+  framesInSubtree?: (MockFrame | null)[]
+}
+
 /** A tab on `origin`, with an in-memory store and the prompt views it reported. */
 function page(
   origin: string,
@@ -284,13 +341,17 @@ function page(
     focused?: boolean
   } = {},
 ) {
-  const state = { focused: options.focused ?? true }
+  const state: { focused: boolean; destroyed: boolean; mainFrame: MockFrame | null } = {
+    focused: options.focused ?? true,
+    destroyed: false,
+    mainFrame: { origin, url: `${origin}/`, framesInSubtree: [] },
+  }
 
   const contents = Object.assign(new EventEmitter(), {
-    mainFrame: { origin, url: `${origin}/`, framesInSubtree: [] },
-    isDestroyed: () => false,
+    isDestroyed: () => state.destroyed,
     isFocused: () => state.focused,
   })
+  Object.defineProperty(contents, "mainFrame", { get: () => state.mainFrame })
 
   // Every call the pane makes to the system, in order: only reads of the setting may come before the user's Allow.
   const system: string[] = []
@@ -307,7 +368,7 @@ function page(
     scope: { kind: "profile" },
     sites,
     agentDriven: () => !!options.agent,
-    top: () => contents.mainFrame.url,
+    top: () => state.mainFrame?.url ?? "",
     dialog: () => null,
     dialogFrame: () => undefined,
     answerDialog: async () => {},
@@ -338,6 +399,13 @@ function page(
     prompts,
     sites,
     state,
+    destroy: () => {
+      state.destroyed = true
+      state.mainFrame = null
+    },
+    setMainFrame: (frame: MockFrame | null) => {
+      state.mainFrame = frame
+    },
     /** The system calls other than reads of its setting. */
     asked: () => system.filter((call) => !call.startsWith("access")),
     refocused: () => refocused,
