@@ -45,7 +45,7 @@ pub(crate) use console::{MAX_H as CONSOLE_MAX_H, current_output, current_output_
 pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
-pub(crate) use execute::{flat_output_prefix, has_error as execute_has_error, has_script_output, is_output_open as is_execute_output_open, shown_calls};
+pub(crate) use execute::{enter_viewable_pass, flat_output_prefix, has_error as execute_has_error, has_script_output, is_output_open as is_execute_output_open, shown_calls};
 pub use execute::script_output_text;
 pub(crate) use log::INLINE as LOG_INLINE;
 
@@ -355,6 +355,7 @@ pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call
 
 fn cached_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], after_changes: bool, tag: (u8, u64), build: impl FnOnce() -> El) -> El {
     let Some(first) = calls.first() else { return col() };
+    let _viewable_pass = execute::enter_viewable_pass();
     let mut h = std::hash::DefaultHasher::new();
     let shimmer_knobs = cx.live.then(|| crate::knobs::working_shimmer_knobs(s.knobs()));
     (cx.session, cx.live, cx.sticky.to_bits(), crate::scroller::device_scale().to_bits(), p.theme, p.generation, p.dark, opencode_i18n::locale().id(), [crate::style::hover_none(), s.reduced_motion(), s.software_decorative_reduced()], s.session_directory(cx.session), s.timeline_detail()).hash(&mut h);
@@ -669,7 +670,8 @@ pub(crate) fn fifo_cache<K, V: Clone>(
 pub(crate) type ByteLruSlot<K, V> = std::thread::LocalKey<std::cell::RefCell<VecDeque<(K, usize, V)>>>;
 
 /// Bounded thread-local LRU lookup helper with both entry-count and byte budgets.
-/// Always preserves the single newest entry even when it alone exceeds `max_bytes`.
+/// Single entries whose own `bytes > max_bytes` are returned directly without caching or evicting
+/// smaller entries.
 pub(crate) fn byte_lru_cache<K, V: Clone>(
     slot: &'static ByteLruSlot<K, V>,
     registered: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
@@ -694,6 +696,9 @@ pub(crate) fn byte_lru_cache<K, V: Clone>(
             return out;
         }
         let (k, bytes, v) = make();
+        if cap == 0 || bytes > max_bytes {
+            return v;
+        }
         let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
         while (cache.len() >= cap || total.saturating_add(bytes) > max_bytes)
             && let Some((_, old_b, _)) = cache.pop_front()
@@ -718,8 +723,9 @@ pub(super) fn byte_lru_rest_trim<K, V>(
             cache.shrink_to_fit();
             return;
         }
+        cache.retain(|(_, b, _)| *b <= maint_bytes);
         let mut total: usize = cache.iter().map(|(_, b, _)| *b).fold(0, usize::saturating_add);
-        while (cache.len() > maint_cap || (cache.len() > 1 && total > maint_bytes))
+        while (cache.len() > maint_cap || total > maint_bytes)
             && let Some((_, old_b, _)) = cache.pop_front()
         {
             total = total.saturating_sub(old_b);

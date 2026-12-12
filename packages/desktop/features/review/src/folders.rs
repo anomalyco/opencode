@@ -98,6 +98,7 @@ pub(crate) fn apply_loaded(
     tx: &mut Tx,
 ) {
     let wrap = host.wrap_lines();
+    let live = host.live_server().is_some();
     {
         let review = host.review_mut();
         let (preferred_mode, expand_mode) = (review.diff_mode, review.expand_mode);
@@ -134,7 +135,7 @@ pub(crate) fn apply_loaded(
                 if sr.payloads.is_full() {
                     let mut files = sr.diffs.take_files();
                     files.extend(rows.files);
-                    sr.land(files, meta, paths, diff_mode, expand_mode, wrap);
+                    sr.land(files, meta, paths, diff_mode, expand_mode, wrap, live);
                 } else {
                     sr.land_summary(meta, crate::SharedSlice::from(paths));
                     if !rows.files.is_empty() {

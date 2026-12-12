@@ -12,6 +12,7 @@ use rune_kit::diff::{
     DiffHighlightProvider, DiffMode, DiffRowKind, DiffState, FileDiff, LineRef, PreparedDiff, Side,
 };
 
+pub use super::highlight::ACTIVE_FULL_TEXT_BYTES;
 use super::highlight::{DiffSyntax, DiffSyntaxData, MAX_FULL_TEXT_BYTES, empty_shared_files};
 pub use crate::prepared::PreparedDiffDoc;
 use crate::{GAP_H, HEADER_H, KeyMatch, LINE_H, NOTE_H, RowHeights, drop_off_ui};
@@ -30,6 +31,7 @@ pub struct DiffDocState {
     pub state: DiffState,
     pub(crate) expand_mode: ExpandMode,
     pub(crate) hide_file_headers: bool,
+    pub(crate) can_reload_working_tree: bool,
     pub(crate) syntax: Rc<DiffSyntax>,
     pub(crate) heights: RowHeights,
     pub find: super::find::DiffFind,
@@ -50,7 +52,7 @@ impl DiffDocState {
         if expand_mode == ExpandMode::Expand { state.set_gaps_expanded(true); }
         let syntax = DiffSyntax::from_data(state.shared_files(), data);
         state.set_highlight_provider(Rc::clone(&syntax) as Rc<dyn DiffHighlightProvider>);
-        let mut doc = Self { state, expand_mode, hide_file_headers, syntax, heights: RowHeights::default(), find: Default::default(), overview: Default::default() };
+        let mut doc = Self { state, expand_mode, hide_file_headers, can_reload_working_tree: false, syntax, heights: RowHeights::default(), find: Default::default(), overview: Default::default() };
         if let Some(q) = find_query { doc.seed_find(q); doc.refind(); }
         doc
     }
@@ -92,12 +94,64 @@ impl DiffDocState {
     pub fn has_pending_highlights(&self) -> bool { self.syntax.has_pending() }
     pub fn side_line(&self, f: usize, side: Side, n: u32) -> Option<&str> { self.state.line_text(f, LineRef::new(side, n)) }
 
+    pub fn can_reload_working_tree(&self) -> bool { self.can_reload_working_tree }
+
+    /// Enables or disables stripping inactive full-file source texts on single-file preview
+    /// switches. Only live working-tree reviews (`ChangeMode::Git` backed by a live server)
+    /// may set this to `true`; historical Turn/Branch snapshots and offline/fixture diffs must
+    /// keep it `false` so unrecoverable source texts are never dropped.
+    pub fn set_can_reload_working_tree(&mut self, reloadable: bool) {
+        self.can_reload_working_tree = reloadable;
+    }
+
+    fn active_full_text_budget(&self) -> usize {
+        if self.can_reload_working_tree && self.state.only().is_some() {
+            ACTIVE_FULL_TEXT_BYTES
+        } else {
+            MAX_FULL_TEXT_BYTES
+        }
+    }
+
+    /// Trims inactive caches while viewing a single file (`only() == Some(active)`):
+    /// - When [`Self::can_reload_working_tree`] is `true` (live working-tree review), evicts
+    ///   non-active attached/deferred full-file texts above `max_bytes`, detaches them from
+    ///   `DiffState`, drops non-active highlight chunks, and cancels evicted syntax sessions.
+    /// - When `false` (historical Turn/Branch or offline/fixture diffs), never drops unrecoverable
+    ///   source text: demotes non-active attached texts back to raw deferred `Arc<str>`s to free
+    ///   derived line-start tables, highlight chunks, and syntax sessions.
+    pub fn trim_inactive_full_texts(&mut self, max_bytes: usize) -> bool {
+        let Some(active) = self.state.only() else {
+            return false;
+        };
+        let (detached, evicted_def, evicted_chunks) =
+            self.syntax.trim_inactive(active, max_bytes, self.can_reload_working_tree);
+        let dropped_arcs: Vec<_> = detached
+            .iter()
+            .map(|(ev, _)| *ev)
+            .filter(|&ev| ev != active)
+            .filter_map(|ev| self.state.detach_file_text(ev))
+            .collect();
+        let trimmed = !detached.is_empty()
+            || !evicted_def.is_empty()
+            || !evicted_chunks.is_empty()
+            || !dropped_arcs.is_empty();
+        if trimmed {
+            drop_off_ui((detached, evicted_def, evicted_chunks, dropped_arcs));
+        }
+        trimmed
+    }
+
     pub fn show_only(&mut self, file: Option<usize>) {
         let prev = self.state.only();
         self.state.show_only(file);
         let mut attached = false;
         match self.state.only() {
             Some(f) => {
+                if !self.can_reload_working_tree {
+                    // Demote non-active line tables before indexing `f` so historical/offline
+                    // switches never evict unrecoverable `deferred` texts under `MAX_FULL_TEXT_BYTES`.
+                    self.trim_inactive_full_texts(MAX_FULL_TEXT_BYTES);
+                }
                 if !self.syntax.touch_attached(f) {
                     let lazy_text = self
                         .syntax
@@ -106,6 +160,9 @@ impl DiffDocState {
                     if let Some(shared) = lazy_text {
                         attached = self.attach_shared_text(f, shared, Some(f));
                     }
+                }
+                if self.can_reload_working_tree {
+                    self.trim_inactive_full_texts(ACTIVE_FULL_TEXT_BYTES);
                 }
             }
             None => {
@@ -189,7 +246,8 @@ impl DiffDocState {
     }
 
     fn attach_shared_text(&mut self, f: usize, shared: Arc<str>, active: Option<usize>) -> bool {
-        let Some((evicted, evicted_def)) = self.syntax.attach(f, Arc::clone(&shared), active) else {
+        let budget = self.active_full_text_budget();
+        let Some((evicted, evicted_def)) = self.syntax.attach(f, Arc::clone(&shared), active, budget) else {
             return false;
         };
         let evicted_ids: Vec<usize> = evicted.iter().map(|(ev, _)| *ev).collect();

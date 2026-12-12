@@ -151,7 +151,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
             sr.branch_default = def_b;
             sr.root_count = meta.len();
             let meta: Vec<Arc<_>> = meta.into_iter().map(Arc::new).collect();
-            sr.land(files, meta, listed, diff_mode, expand_mode, wrap);
+            sr.land(files, meta, listed, diff_mode, expand_mode, wrap, false);
             for (path, text) in texts { sr.diffs.attach_file_text(&path, &text); }
             let _ = sr.load.landed(mode, rev, false);
         }

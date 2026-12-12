@@ -514,6 +514,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                     // Rows build after this returns, maybe beside another timeline's.
                     crate::style::set_sticky_top(env_row.sticky);
                     let _marks = crate::recall::enter(std::rc::Rc::clone(&env_row.marks));
+                    let _viewable_pass = crate::tools::enter_viewable_pass();
                     let _render_tier = env_row.row_ctx.table_knobs.apply();
                     let Some(r) = env_row.specs.get(i) else { return col() };
                     if matches!(r.content, RowContent::Gap { .. }) {
