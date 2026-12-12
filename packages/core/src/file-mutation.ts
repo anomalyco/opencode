@@ -13,6 +13,17 @@ import { AbsolutePath } from "./schema.js"
 
 export type Target = Pick<FileAccess.Target, "absolute" | "resource" | "environment">
 
+const POWERSHELL_SCRIPT = /\.ps(1|m1|d1)$/i
+const NON_ASCII = /[^\x00-\x7f]/
+
+/**
+ * Whether a new file needs a UTF-8 BOM: Windows PowerShell 5.1 reads a script without one in the ANSI code page, so
+ * non-ASCII text in a new .ps1, .psm1 or .psd1 file would break there. PowerShell 7 accepts the BOM.
+ */
+export function newFileBom(absolute: string, text: string) {
+  return POWERSHELL_SCRIPT.test(absolute) && NON_ASCII.test(text)
+}
+
 export interface WriteInput {
   readonly target: Target
   readonly content: string | Uint8Array
@@ -167,7 +178,11 @@ const layer = Layer.effect(
               Effect.map((result) => result.bytes),
               Effect.catchTag("Environment.NotFound", () => Effect.undefined),
             )
-          const bom = Boolean(current && Bom.has(current)) || next.bom
+          // An existing file keeps what it has; a new one may need a BOM (see newFileBom).
+          const bom =
+            Boolean(current && Bom.has(current)) ||
+            next.bom ||
+            (current === undefined && newFileBom(input.target.absolute, next.text))
           yield* input.target.environment.files.write(
             input.target.absolute,
             new TextEncoder().encode(Bom.join(next.text, bom)),
