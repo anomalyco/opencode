@@ -741,12 +741,30 @@ test("restores running manual compaction before applying live deltas", async () 
 test("reconnects the event stream and resyncs active data", async () => {
   const events = createEventStream()
   const requests = { active: 0, event: 0, message: 0, model: 0 }
+  let resolveEvent!: (response: Response) => void
   let resolveActive!: (response: Response) => void
   let resolveMessages!: (response: Response) => void
   const calls = createFetch((url) => {
     if (url.pathname === "/api/event") {
       requests.event++
-      return events.v2()
+      if (requests.event === 1) return events.v2()
+      return new Promise<Response>((resolve) => {
+        resolveEvent = resolve
+      })
+    }
+    if (url.pathname === "/api/session/session-stale" || url.pathname === "/api/session/session-new") {
+      const id = url.pathname.slice("/api/session/".length)
+      return json({
+        data: {
+          id,
+          projectID: "proj_test",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 0, updated: 0 },
+          title: id,
+          location: { directory },
+        },
+      })
     }
     if (url.pathname === "/api/session/active") {
       requests.active++
@@ -820,6 +838,8 @@ test("reconnects the event stream and resyncs active data", async () => {
     await wait(() => client.connection.status() === "reconnecting")
     expect(client.connection.attempt()).toBe(1)
     expect(client.connection.error()).toBe("Event stream disconnected")
+    await wait(() => requests.event === 2)
+    resolveEvent(events.v2())
 
     await wait(() => requests.active === 2 && client.connection.status() === "connected")
     resolveActive(json({ data: { "session-new": { type: "running" } } }))
