@@ -3,6 +3,23 @@
 use crate::pickers::order::{collapse_aliases, dedup_aliases, newest_first, same_name};
 use crate::pickers::{FAVORITES, FREE, Item, Model, Pickers, RECENT, search, workspace};
 
+fn score_model<'a>(query: &str, m: &'a Model) -> Option<(i64, &'a Model)> {
+    let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
+    search::score(query, &fields).map(|score| (score, m))
+}
+
+fn is_exact_name_or_id(query: &str, m: &Model) -> bool {
+    let needle = search::normalize(query);
+    if needle.is_empty() {
+        return false;
+    }
+    let tight = needle.replace(' ', "");
+    [m.name.as_ref(), m.id()].into_iter().any(|field| {
+        let text = search::normalize(field);
+        text == needle || text.replace(' ', "") == tight
+    })
+}
+
 /// Groups `models` by provider id in the order each provider first appears.
 fn group_by_provider<'a>(models: impl IntoIterator<Item = &'a Model>) -> Vec<(String, Vec<&'a Model>)> {
     let mut out: Vec<(String, Vec<&'a Model>)> = Vec::new();
@@ -41,19 +58,40 @@ pub(super) fn model_items(pk: &Pickers, current: &str) -> Vec<Item> {
     let matches_provider = |m: &Model| provider_filter.is_none_or(|p| m.provider() == p);
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
-        let hits = pk.catalog.models.iter()
+        let visible_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
             .filter(|m| !m.is_speed() && pk.visible(m) && matches_provider(m))
-            .filter_map(|m| {
-                let fields = [m.name.as_ref(), m.group.as_ref(), m.provider(), m.id()];
-                search::score(&pk.search.text, &fields).map(|score| (score, m))
-            });
-        let mut kept: Vec<(usize, i64, &Model)> = collapse_aliases(hits, current, &pk.prefs)
+            .filter_map(|m| score_model(&pk.search.text, m))
+            .collect();
+        let has_named_visible = visible_hits.iter().any(|(score, _)| search::named(*score));
+        let hidden_hits: Vec<(i64, &Model)> = pk.catalog.models.iter()
+            .filter(|m| pk.discoverable_in_search(m) && matches_provider(m))
+            .filter(|m| !has_named_visible || search::score(&pk.search.text, &[m.name.as_ref(), m.id()]).is_some_and(search::named))
+            .filter_map(|m| score_model(&pk.search.text, m))
+            .filter(|(score, _)| search::named(*score))
+            .collect();
+        let hits: Vec<(i64, &Model)> = if has_named_visible {
+            visible_hits.into_iter().chain(hidden_hits).collect()
+        } else if !hidden_hits.is_empty() {
+            hidden_hits
+        } else {
+            visible_hits
+        };
+        let mut kept: Vec<(usize, u8, i64, &Model)> = collapse_aliases(hits, current, &pk.prefs)
             .into_iter()
             .enumerate()
-            .map(|(seq, (score, m))| (seq, score, m))
+            .map(|(seq, (score, m))| {
+                let tier = if pk.visible(m) {
+                    if search::named(score) { 2 } else { 0 }
+                } else if is_exact_name_or_id(&pk.search.text, m) {
+                    2
+                } else {
+                    1
+                };
+                (seq, tier, score, m)
+            })
             .collect();
-        kept.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| newest_first(a.2, b.2)).then_with(|| a.0.cmp(&b.0)));
-        (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, _, m)| m)))
+        kept.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| newest_first(a.3, b.3)).then_with(|| a.0.cmp(&b.0)));
+        (Vec::new(), Vec::new(), group_by_provider(kept.into_iter().map(|(_, _, _, m)| m)))
     } else {
         let prefs = &pk.prefs;
         let find = |k: &str| {
