@@ -1,7 +1,8 @@
 //! Composer › New session: the new-session page with a prompt typed, sent from `Route::Draft`.
-//! The page switches at once to the new session: the composer glides down to its bottom dock
-//! while the wordmark and location tray fade out, the prompt rises into place with Working under
-//! it, and the reply streams in.
+//! The page clears on frame 0 (`Transition::none()`): the composer glides
+//! down to its bottom dock, the prompt rises into place with Working under it, and the reply
+//! streams in. The outgoing `location` footer and wordmark have no exit, so they never ghost
+//! behind or above the flying composer.
 //!
 //! Variants:
 //! - `Default`: single-line prompt sent at 0.6 s.
@@ -12,6 +13,10 @@
 //! - `Wide multiline`: 1,040 pt wide frame so the 880 pt multi-line draft composer morphs smoothly
 //!   into the 720 pt single-line session dock across the +45 ms / +85 ms server acks.
 //! - `Smooth timeline off`: verifies 1-frame instant settlement when Smooth Timeline is disabled.
+//! - `Reduced motion`: Reduce Motion on, sent at 0.6 s: the page cuts on frame 0 and the composer,
+//!   prompt and reply land without travel, leaving no stale footer or wordmark ink.
+//! - `Rollback`: enters `Starting session` at 0.6 s and fails at 0.9 s, so the draft page returns
+//!   whole with the words and no half-faded page or ghost layer behind it.
 //!
 //! R replays, S sends now, F fails the start and goes back.
 
@@ -32,6 +37,8 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Live server ack", 1),
     ("Wide multiline", 2),
     ("Smooth timeline off", 3),
+    ("Reduced motion", 4),
+    ("Rollback", 5),
 ];
 
 const KEYS: &[Trigger] = &[
@@ -43,6 +50,12 @@ const KEYS: &[Trigger] = &[
 fn open(s: &mut App, tx: &mut Play<App>) {
     let v = *s.fixture_run.variant;
     s.settings.smooth_timeline = Some(v != 3);
+    s.settings.reduce_motion = if v == 4 {
+        crate::appearance::ReduceMotion::On
+    } else {
+        crate::appearance::ReduceMotion::Off
+    };
+    s.apply_reduce_motion();
     s.new_session(tx);
     let body = if v == 2 { MULTILINE_TEXT } else { TEXT };
     *s.composer = rune::TextEdit::new(body);
@@ -52,6 +65,10 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(0.30, |s, tx| send_with_live_acks(s, tx));
             tx.after(0.345, |s, tx| deliver_sse_promotion(s, tx));
             tx.after(0.385, |s, tx| deliver_worker_created_ack(s, tx));
+        }
+        5 => {
+            tx.after(0.6, |s, tx| send_pending_start(s, tx));
+            tx.after(0.9, |s, tx| fail(s, tx));
         }
         _ => {
             tx.after(0.6, |s, tx| send(s, tx));
@@ -79,6 +96,13 @@ fn send_with_live_acks(s: &mut App, tx: &mut Tx) {
     let held = prompt_id.map(|id| super::machine::Held { id });
     let now = *s.clock;
     let _ = s.queue.starts.step(&id, super::machine::Event::BeginCreating { directory, draft: Some(draft), held, now });
+}
+
+fn send_pending_start(s: &mut App, tx: &mut Tx) {
+    send_with_live_acks(s, tx);
+    if let Route::Session { id, .. } = &*s.route {
+        s.fixture_run.playback.retain(|e| e.2["sessionID"] != id.as_str());
+    }
 }
 
 fn deliver_sse_promotion(s: &mut App, tx: &mut Tx) {
@@ -155,7 +179,7 @@ fn view(s: &App, p: &Pal) -> El {
         Route::Session { id, .. } => crate::view::session_page(s, p, id),
         _ => crate::view::draft_page(s, p, (draft_w, 0.0)),
     };
-    let mut stage_frame = crate::view::scope_draft_exit(s, frame(p, "story-new-session").h_full().max_h(680.0));
+    let mut stage_frame = frame(p, "story-new-session").h_full().max_h(680.0);
     if wide {
         stage_frame = stage_frame.max_w(1040.0);
     }

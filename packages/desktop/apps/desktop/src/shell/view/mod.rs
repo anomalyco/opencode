@@ -499,7 +499,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         let frame = if panel_bleed_bottom { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
         if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
-    let page = scope_draft_exit(s, col()
+    let page = col()
         .key("panel")
         .role("main")
         .on_background_press(|s: &mut App| {
@@ -529,7 +529,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz),
         } })
-        .child(crate::dropzone::overlay(s, p, panel_sz)));
+        .child(crate::dropzone::overlay(s, p, panel_sz));
     let panel = if inset_l + inset_r + inset_b > 0.0 {
         surface(col().key("panel-frame").pl(inset_l).pr(inset_r).pb(panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -740,7 +740,7 @@ fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {
-        draft::apply_draft_root_transition(s, col().key("draft-debug-wrap"))
+        col().key("draft-debug-wrap").transition(rune::Transition::none())
             .grow(1.0)
             .w_full()
             .min_h(0.0)
