@@ -28,8 +28,7 @@ import {
   SessionBusyError,
   SkillNotFoundError,
 } from "@opencode/protocol/errors"
-import { AbsolutePath } from "@opencode/core/schema"
-import { locationErrors } from "../location"
+import { defaultDirectory, locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
 function missingForm(id: Form.ID) {
@@ -136,7 +135,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 metadata: ctx.payload.metadata,
                 permissions: ctx.payload.permissions,
                 ...(ctx.payload.parentID === undefined
-                  ? { location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) } }
+                  ? { location: ctx.payload.location ?? { directory: defaultDirectory() } }
                   : { parentID: ctx.payload.parentID }),
               })
               .pipe(
@@ -156,7 +155,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             data: yield* transfer
               .import({
                 data: { info: ctx.payload.info, messages: ctx.payload.messages },
-                location: ctx.payload.location ?? { directory: AbsolutePath.make(process.cwd()) },
+                location: ctx.payload.location ?? { directory: defaultDirectory() },
               })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
