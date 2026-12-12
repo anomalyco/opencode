@@ -24,6 +24,7 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
+import { CONSOLE_URL } from "@/providers/console-url"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -287,8 +288,6 @@ export const DialogConnectProvider: Component<{
 }
 
 const CLAUDE_CODE_SETUP_URL = "https://code.claude.com/docs/en/setup"
-
-const CONSOLE_URL = "https://opencode.ai/console"
 
 const STEP_CLASS =
   "flex flex-col items-start gap-5 px-2 text-[13px] font-[440] leading-5 tracking-[-0.04px] text-v2-text-text-muted"

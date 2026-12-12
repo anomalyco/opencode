@@ -11,6 +11,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { useData } from "@/runtime/server/current"
 import { useGlobal } from "@/runtime/server/runtime"
 import { useWorkspaceLocation } from "@/workspaces/location"
+import { CONSOLE_URL, goURL } from "@/providers/console-url"
 import { isFreeModel } from "@/providers/models/models"
 import type { ModelSelection } from "@/providers/models/selection"
 import { formatLimitReset } from "../usage-exceeded-dialogs"
@@ -119,7 +120,7 @@ function goLimit(locale: string, event: StepFailure): GoLimit {
         ? formatLimitReset(locale, event.created, event.data.error.retryAfterMs)
         : undefined,
     // The Go page is where the workspace turns on Extra Usage to keep going on its balance.
-    link: workspace ? `https://opencode.ai/console/${encodeURIComponent(workspace)}/go` : "https://opencode.ai/console",
+    link: workspace ? goURL({ workspaceID: workspace }) : CONSOLE_URL,
   }
 }
 
