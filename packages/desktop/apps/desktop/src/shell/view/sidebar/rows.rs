@@ -42,7 +42,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
     let sel_key = r.selection_key.unwrap_or_else(|| format!("project:{}\0{}", r.server.as_str(), id));
     let multi_selected = super::selection::is_selected(s, &sel_key);
     let highlighted = r.active || multi_selected;
-    let mark = match s.tab_status(&id) {
+    let mark = match s.session_row_status(r.session) {
         Some(crate::TabStatus::Busy) => Some(activity_ring(p).key("ring")),
         _ if crate::session_menu::preferences::muted(r.server, &id) => Some(super::pins::muted_mark(p)),
         Some(crate::TabStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),

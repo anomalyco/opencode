@@ -482,21 +482,28 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
         );
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let can_disconnect = integration.is_some_and(|i| i.connections.iter().any(|c| c.credential));
+    let env_connected = integration.is_some_and(|i| i.connections.iter().any(|c| !c.credential));
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
-        account_trailing(s, p, &pi.id, &id, &pi.name, integration)
+        Some(account_trailing(s, p, &pi.id, &id, &pi.name, integration))
     } else if can_disconnect {
         let (id, name) = (id.clone(), pi.name.clone());
-        button(t!("common.disconnect"), ButtonVariant::GhostMuted)
-            .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
-            .build(&kit(p))
+        Some(
+            button(t!("common.disconnect"), ButtonVariant::GhostMuted)
+                .on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx))
+                .build(&kit(p)),
+        )
+    } else if env_connected {
+        Some(
+            text(t!("settings.providers.connected.environmentDescription"))
+                .key("settings-provider-env-hint")
+                .font(super::NAME_REGULAR)
+                .color(p.muted)
+                .pr(12.0)
+                .group_opacity(0.0, 1.0),
+        )
     } else {
-        text(t!("settings.providers.connected.environmentDescription"))
-            .key("settings-provider-env-hint")
-            .font(super::NAME_REGULAR)
-            .color(p.muted)
-            .pr(12.0)
-            .group_opacity(0.0, 1.0)
+        None
     };
     let go_usage = (pi.id == "opencode-go").then(|| super::go_usage::trigger(s, p)).flatten();
     row()
@@ -509,7 +516,7 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
         .hover_group_focus()
         .child(lead)
         .children(go_usage)
-        .child(trailing)
+        .children(trailing)
 }
 
 fn popular_row<H: SettingsHost + 'static>(p: &Pal, id: &str, name: &str) -> El {

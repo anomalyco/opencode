@@ -1,3 +1,4 @@
+use opencode_kit::model::SessionInfo;
 use rune::Tx;
 use serde_json::Value;
 
@@ -172,6 +173,15 @@ impl App {
         }
     }
 
+    /// A sidebar session row's mark (`ProjectSessionRow`, `opencode#69978`): roots count their
+    /// whole family, while subagents spin only for their own work.
+    pub(crate) fn session_row_status(&self, session: &SessionInfo) -> Option<TabStatus> {
+        if session.parent.is_none() {
+            return self.tab_status(&session.id);
+        }
+        self.status_from_marks(&session.id, self.marks_scoped(&session.id, false))
+    }
+
     /// Tab `t`'s mark: on a server the window isn't working against, as of when it last did.
     pub fn tab_status_of(&self, t: &Tab) -> Option<TabStatus> {
         if t.server != *crate::servers::runtime::active(self) {
@@ -182,7 +192,10 @@ impl App {
 
     /// Session `id`'s mark on the server the window works against.
     pub(super) fn status_here(&self, id: &str) -> Option<TabStatus> {
-        let marks = self.marks(id);
+        self.status_from_marks(id, self.marks(id))
+    }
+
+    fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
         if marks.busy {
             return Some(TabStatus::Busy);
         }

@@ -90,7 +90,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<Item<'_>>) {
             open: false,
             active,
             parent: info.parent.as_deref().map(|p| super::state::key(here.as_str(), p)),
-            status: m::status_of(s.tab_status(&info.id)),
+            status: m::status_of(s.session_row_status(info)),
             updated: s.recent_page.active_ms(info),
             created: info.created,
             order: 0,

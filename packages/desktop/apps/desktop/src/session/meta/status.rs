@@ -55,13 +55,29 @@ fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>)
 impl App {
     /// `id`'s marks, across its family.
     pub fn marks(&self, id: &str) -> Marks {
-        let (permission, form) = self.family_requests(id);
+        self.marks_scoped(id, true)
+    }
+
+    /// `id`'s marks: across its family when `root` is true, or for its own work (and subtree
+    /// requests) when `root` is false (`useSessionTabAvatarState`, `sessionStatus`,
+    /// `project-session-row.tsx` `opencode#69978`).
+    pub fn marks_scoped(&self, id: &str, root: bool) -> Marks {
+        let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
+        let busy = !attention && if root { self.family_busy(id) } else { self.own_busy(id) };
         Marks {
             attention,
-            busy: !attention && self.family_busy(id),
+            busy,
             unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
         }
+    }
+
+    /// Whether `id` itself runs, has a prompt or compaction waiting in its inbox, or holds a live
+    /// permission request waiting on approval (`sessionBusy` when `root` is false).
+    fn own_busy(&self, id: &str) -> bool {
+        self.running.contains(id)
+            || self.inboxes.get(id).is_some_and(|inbox| !inbox.items.is_empty() || inbox.compaction.is_some())
+            || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && p.session() == id)
     }
 
     /// Whether anything in `root`'s family runs, has a prompt or compaction waiting in its inbox,
@@ -90,10 +106,20 @@ impl App {
     /// id (`sessionPermissionRequest`, `sessionFormRequest`). A permission with a reply on its way,
     /// or one auto-accept answers, doesn't wait (`needsUser`).
     pub fn family_requests(&self, root: &str) -> (Option<&str>, Option<&str>) {
+        self.requests_matching(|session| self.root_of(session) == root)
+    }
+
+    /// The permission and the form waiting on a person in `id`'s own subtree (itself and its
+    /// descendants, `sessionRequests(..., root: false)`).
+    fn subtree_requests(&self, id: &str) -> (Option<&str>, Option<&str>) {
+        self.requests_matching(|session| self.descends(session, id))
+    }
+
+    fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
         let mut found: (Option<&str>, Option<&str>) = (None, None);
         let asked = |id: &str| self.sidebar_inbox.asked.get(id).copied().unwrap_or(i64::MAX);
         for (session, id) in &self.requests {
-            if self.root_of(session) != root {
+            if !matches(session) {
                 continue;
             }
             let (form, required) = match self.pending.iter().find(|p| p.id() == id) {
