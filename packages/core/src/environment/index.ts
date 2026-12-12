@@ -11,7 +11,7 @@ import path from "node:path"
 import { Location } from "../location.js"
 import type { AbsolutePath } from "../schema.js"
 import { type Driver, EnvironmentDriver, type SpawnedFileExit } from "./driver.js"
-import { execDefaults, execSpawnToFile, makeFiles } from "./exec-defaults.js"
+import { execDefaults, execSpawnToFile, makeFiles, MAX_OUTPUT_FILE_BYTES } from "./exec-defaults.js"
 import {
   type DirEntry,
   exists,
@@ -50,6 +50,7 @@ export {
   makeFiles,
   makeLocalDriver,
   makeMemoryDriver,
+  MAX_OUTPUT_FILE_BYTES,
   type MemoryDriver,
   NotFound,
   paginate,
@@ -103,6 +104,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/En
 
 export const make = (id: ID, driver: Driver, options?: Options): Interface => {
   const paths = options?.path ?? driver.options?.path ?? (options?.local === true ? path : path.posix)
+  const files = makeFiles(driver)
   return {
     ...driver.options,
     ...options,
@@ -111,9 +113,9 @@ export const make = (id: ID, driver: Driver, options?: Options): Interface => {
     local: options?.local === true,
     available: options?.available !== false,
     path: paths,
-    files: makeFiles(driver),
+    files,
     spawner: driver.spawner,
-    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths),
+    spawnToFile: driver.spawnToFile ?? execSpawnToFile(driver.spawner, paths, { files }),
   }
 }
 

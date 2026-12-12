@@ -107,6 +107,11 @@ export type PipeExit = {
   readonly exitedAt: number
 }
 
+export type PipeTail = {
+  readonly size: number
+  readonly bytes: Buffer
+}
+
 export type CreatePipeInput = {
   readonly program: string
   readonly args: readonly string[]
@@ -170,6 +175,8 @@ export interface Interface {
   readonly createPipe: (input: CreatePipeInput) => Effect.Effect<PipeInfo, UnavailableError | RequestError>
   /** Resolves when the process exits, on its own connection with no timeout; interrupting closes it. */
   readonly waitPipe: (id: number) => Effect.Effect<PipeExit, UnavailableError | RequestError>
+  /** The output's whole length and the last bytes the daemon keeps of it, which outlast the output file's limit. */
+  readonly pipeTail: (id: number) => Effect.Effect<PipeTail, UnavailableError | RequestError>
   /** Signals the process group without forgetting the process; `waitPipe` then reports the signal. */
   readonly signalPipe: (id: number, signal: Signal) => Effect.Effect<void, UnavailableError | RequestError>
   /** Replaces the stored metadata. */
@@ -451,6 +458,12 @@ const makeLayer = (options: Options = {}) =>
         return toPipeExit(yield* daemon.wait(id).pipe(Effect.mapError(pipeError)))
       })
 
+      const pipeTail = Effect.fn("PersistentPty.pipeTail")(function* (id: number) {
+        const response = yield* daemon.request({ op: "replay", id, offset: 0 }).pipe(Effect.mapError(pipeError))
+        if (response.type !== "replay") return yield* unexpectedPipe(response)
+        return { size: response.end_offset, bytes: Buffer.from(response.data_base64, "base64") }
+      })
+
       const pipeCommand = (value: object) =>
         Effect.gen(function* () {
           const response = yield* daemon.request(value).pipe(Effect.mapError(pipeError))
@@ -493,6 +506,7 @@ const makeLayer = (options: Options = {}) =>
         attach,
         createPipe,
         waitPipe,
+        pipeTail,
         signalPipe,
         setPipeMetadata,
         terminatePipe,

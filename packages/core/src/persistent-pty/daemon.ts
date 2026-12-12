@@ -106,6 +106,14 @@ export const WireResponse = Schema.Union([
     replay_base64: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("replay"),
+    requested_offset: Schema.Number,
+    available_offset: Schema.Number,
+    end_offset: Schema.Number,
+    truncated: Schema.Boolean,
+    data_base64: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("resized"),
     cols: Schema.Number,
     rows: Schema.Number,
