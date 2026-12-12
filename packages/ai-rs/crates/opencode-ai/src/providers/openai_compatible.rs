@@ -53,7 +53,7 @@ impl OpenAiCompatible {
         let builder = Provider::builder(id)
             .base_url(base_url)
             .auth(AuthSource::None)
-            .api(openai_chat::api())
+            .api(openai_chat::compatible_api())
             .api(open_responses::api().with(|o| {
                 o.native_defaults = open_responses::stateless_responses();
             }));

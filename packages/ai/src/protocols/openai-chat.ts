@@ -1364,4 +1364,15 @@ export const api = Api.http({
   transport: httpTransport,
 })
 
+// Some hosts, such as vLLM gateways, only parse tool calls when `tool_choice` is set, so active tools send `auto`.
+const compatibleProtocol = Protocol.extend(protocol, {
+  from: Effect.fn("OpenAIChat.compatibleFromRequest")(function* (request: LLMRequest, base) {
+    const body = yield* base(request)
+    return body.tools?.length && body.tool_choice === undefined ? { ...body, tool_choice: "auto" as const } : body
+  }),
+})
+
+/** Chat Completions as compatible hosts serve it: active tools without a tool choice send `tool_choice: "auto"`. */
+export const compatibleApi = { ...api, protocol: compatibleProtocol }
+
 export * as OpenAIChat from "./openai-chat.js"

@@ -58,6 +58,7 @@ Initial `0.1.0` release of `opencode-ai`, the async Rust port of `@opencode/ai` 
 - **Protocol wrappers and tool normalization:** forwarded effort updates, tool updates, async-tool support, schema sanitizers, and request paths across gateway, Open Responses, and compatible provider routes (Alibaba, Meta, xAI, Z.ai, OpenRouter), aligned Mistral and Bedrock tool-call ID hashing with `@opencode/ai`, and deduplicated flattened tool names by keeping the last definition at its first-seen position.
 - **WebSocket pool lifecycle:** cleaned up `WebSocketPool` sessions, transport checkouts, and locks when a stream or execution future is dropped mid-flight, and removed idle session entries after an idle close.
 - **Error classification and timeout safety:** stopped classifying non-count unit errors (such as image token or pixel limits) as `MediaLimit`, parsed RFC 9110 HTTP-date `Retry-After` headers, and avoided `Instant` overflow panics on large HTTP/WebSocket timeouts and Google ADC token TTLs.
+- **OpenAI-compatible Chat:** sent `tool_choice: "auto"` when tools are active and no tool choice is set on `OpenAiCompatible` and `OpenCode` Chat Completions routes, since some hosts (such as vLLM gateways) only parse tool calls when it is set.
 
 ### Security
 
