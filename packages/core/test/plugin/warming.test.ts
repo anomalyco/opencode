@@ -57,7 +57,7 @@ const run = Effect.fnUntraced(function* (
 ) {
   const warms: number[] = []
   const events = yield* Queue.unbounded<
-    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
+    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted | SessionEvent.Moved
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
   yield* WarmingPlugin.Plugin.effect(
@@ -124,10 +124,25 @@ const run = Effect.fnUntraced(function* (
   const remove = emit(
     Queue.offer(events, { id: Event.ID.create(), created: 0, durable, type: "session.deleted", data: { sessionID } }),
   )
+  /** The session moving to `to`; the plugin instance's own Location is the test host's `/workspace`. */
+  const move = (to: string) =>
+    emit(
+      Queue.offer(events, {
+        id: Event.ID.create(),
+        created: 0,
+        durable,
+        type: "session.moved",
+        data: {
+          sessionID,
+          location: Location.Ref.make({ directory: AbsolutePath.make(to) }),
+          projectID: Project.ID.global,
+        },
+      }),
+    )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  return { warms, send, end, compact, compactionFailed, remove, move, turn, at }
 })
 
 describe("WarmingPlugin interval", () => {
@@ -298,6 +313,28 @@ describe("WarmingPlugin lifecycle", () => {
       yield* warming.remove
       for (const minutes of [8, 12]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("stops warming a session that moves to another location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/elsewhere")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("keeps warming a session that moves to this location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/workspace")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 8, 12])
     }),
   )
 
