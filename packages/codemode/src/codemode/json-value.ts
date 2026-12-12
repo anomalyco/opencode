@@ -1,51 +1,41 @@
 import type { Json } from "psychoscript/effect"
 
 /**
- * The value `JSON.parse(JSON.stringify(value))` gives, built directly: strings are reused rather than encoded into
- * and decoded from a temporary JSON document, so a large tool result does not block the event loop being copied twice.
- * Follows `JSON.stringify`: `toJSON`, boxed primitives, non-finite numbers and `-0`, dropped `undefined`, functions
- * and symbols (null in arrays), and a TypeError for cycles and BigInt.
+ * A few large strings (e.g. a tool returning file contents) are expensive to copy through a JSON document.
+ * Copy small plain containers directly, leaving accessors, toJSON, sparse arrays and large object graphs to
+ * the native serializer. Inspect descriptors so fallback doesn't read getters twice.
  */
-export const toJsonValue = (value: unknown): Json | undefined => {
-  const seen = new Set<object>()
-  const visit = (key: string, input: unknown): Json | undefined => {
-    let value = input
-    if (
-      value !== null &&
-      (typeof value === "object" || typeof value === "bigint") &&
-      typeof (value as { toJSON?: unknown }).toJSON === "function"
-    )
-      value = (value as { toJSON: (key: string) => unknown }).toJSON(key)
-    if (value instanceof Number) value = Number(value)
-    else if (value instanceof String) value = String(value)
-    else if (value instanceof Boolean) value = value.valueOf()
-    else if (value instanceof BigInt) value = value.valueOf()
-    if (value === null || typeof value === "boolean" || typeof value === "string") return value
-    if (typeof value === "number") return Number.isFinite(value) ? (value === 0 ? 0 : value) : null
-    if (typeof value === "bigint") throw new TypeError("Do not know how to serialize a BigInt")
-    if (typeof value !== "object") return undefined
-    if (seen.has(value)) throw new TypeError("JSON.stringify cannot serialize cyclic structures.")
-    seen.add(value)
-    try {
-      if (Array.isArray(value)) {
-        const length = value.length
-        const result: Json[] = new Array(length)
-        for (let index = 0; index < length; index++) result[index] = visit(String(index), value[index]) ?? null
-        return result
-      }
-      const record = value as Record<string, unknown>
-      const result: { [key: string]: Json } = {}
-      for (const name of Object.keys(record)) {
-        const item = visit(name, record[name])
-        if (item === undefined) continue
-        if (name === "__proto__")
-          Object.defineProperty(result, name, { value: item, enumerable: true, writable: true, configurable: true })
-        else result[name] = item
+export function toJsonValue(value: unknown): Json | undefined {
+  // Bound both traversal overhead and recursion, including cycles.
+  let budget = 256
+  function copy(input: unknown): Json | undefined {
+    if (input === null || typeof input === "string" || typeof input === "boolean") return input
+    if (typeof input === "number") return Number.isFinite(input) ? input || 0 : null
+    if (typeof input !== "object" || --budget < 0 || "toJSON" in input) return undefined
+    if (Array.isArray(input)) {
+      if (input.length > budget) return undefined
+      const result: Json[] = []
+      for (let i = 0; i < input.length; i++) {
+        const item = copy(Object.getOwnPropertyDescriptor(input, i)?.value)
+        if (item === undefined) return undefined
+        result.push(item)
       }
       return result
-    } finally {
-      seen.delete(value)
     }
+    const prototype = Object.getPrototypeOf(input)
+    if (prototype !== Object.prototype && prototype !== null) return undefined
+    const result: Record<string, Json> = {}
+    for (const key of Object.keys(input)) {
+      if (key === "__proto__" || --budget < 0) return undefined
+      const item = copy(Object.getOwnPropertyDescriptor(input, key)?.value)
+      if (item === undefined) return undefined
+      result[key] = item
+    }
+    return result
   }
-  return visit("", value)
+
+  const result = copy(value)
+  if (result !== undefined) return result
+  const text = JSON.stringify(value)
+  return text === undefined ? undefined : JSON.parse(text)
 }

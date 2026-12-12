@@ -1107,7 +1107,7 @@ export const create = (options: {
 /** A value as JSON, or undefined when JSON cannot hold it. */
 export function jsonValue(value: unknown): Schema.Json | undefined {
   try {
-    return toJsonValue(value) as Schema.Json | undefined
+    return toJsonValue(value)
   } catch {
     return undefined
   }

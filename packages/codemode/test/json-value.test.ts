@@ -40,6 +40,19 @@ describe("toJsonValue", () => {
     }
   })
 
+  test("honors callable toJSON and reads its getter only once", () => {
+    const fn = Object.assign(() => 1, { toJSON: (key: string) => key })
+    let reads = 0
+    const item = {
+      get toJSON() {
+        reads++
+        return (key: string) => key
+      },
+    }
+    expect(toJsonValue({ item, fn })).toEqual({ item: "item", fn: "fn" })
+    expect(reads).toBe(1)
+  })
+
   test("keeps shared references that are not cycles", () => {
     const shared = { a: 1 }
     expect(toJsonValue({ x: shared, y: [shared] })).toStrictEqual({ x: { a: 1 }, y: [{ a: 1 }] })

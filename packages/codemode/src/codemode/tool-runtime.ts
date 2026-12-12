@@ -825,7 +825,6 @@ export const globals = <R>(
       }),
     )
 
-  // The value a tool result would become through text, with exact JSON.stringify semantics, built without the text.
   const output = (name: string, tool: Tool<R>, raw: unknown) =>
     Effect.try({
       try: (): Json | undefined => toJsonValue(decodeToolOutput(tool, raw)),
