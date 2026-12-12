@@ -32,6 +32,7 @@ mod narrow_story;
 mod palette_sync;
 mod peek_story;
 mod rhythm_stories;
+mod safe_area;
 mod session;
 mod settings_window;
 pub(crate) mod server_unavailable;
@@ -164,11 +165,16 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     // A narrow window keeps top tabs' titlebar row in every layout, its tabs in a drawer.
     let layout = if narrow { crate::layout_state::TabLayout::Horizontal } else { s.tab_layout() };
     // A phone's notch, status bar and home indicator (a browser's safe area; zero natively),
-    // plus any overlay soft keyboard inset (both raw logical points before `zoom`).
-    let safe = cx.safe_area().map(|inset| inset / zoom);
+    // plus any overlay soft keyboard inset (both raw logical points before `zoom`). Drop bottom
+    // safe area while the keyboard resizes the layout viewport (paired with `packages/app/src/runtime/platform/keyboard.ts:17-24`'s visual/layout viewport height check).
+    let kb_resizes = cx.keyboard_resizes_viewport();
+    let mut safe = cx.safe_area().map(|inset| inset / zoom);
+    if kb_resizes {
+        safe[2] = 0.0;
+    }
     session_view::style::set_safe_area(safe);
     opencode_ui::style::set_keyboard_inset(cx.keyboard_inset() / zoom);
-    opencode_ui::style::set_keyboard_resizes_viewport(cx.keyboard_resizes_viewport());
+    opencode_ui::style::set_keyboard_resizes_viewport(kb_resizes);
     set_chrome(cx.chrome_insets(), zoom, cx.env().scale, layout, narrow, s.settings.mobile_titlebar == crate::settings::TitlebarPosition::Bottom, safe[0] > 0.0);
     session_view::style::set_narrow(narrow);
     // Timeline width sets the session column for everything this frame builds.
@@ -222,7 +228,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::stories::page(s, p, st)
         }
         None if s.window.is_settings() => settings_window::shell(s, cx),
-        None => shell(s, cx),
+        None => shell(s, cx, zoom),
     };
     inner = inner
         .children(s.kernel.overlay_dispatcher.render_all(s, cx))
@@ -388,7 +394,7 @@ pub(crate) fn session_timeline_visible(s: &App) -> bool {
     !s.loading_session(id) && s.displayed_session(id) == Some(id.as_str())
 }
 
-fn shell(s: &App, cx: &mut Cx<App>) -> El {
+fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let p = &pal(s.dark(cx));
     cx.time_scale(crate::knobs::time_scale(s));
     let w = sidebar::effective_w(s);
@@ -444,23 +450,18 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // and keep their content clear of them, as the window's colour does under the status bar.
     // With a sidebar, a side region, a bottom pane, or a window edge slot out, the shell stays inside them.
     let bleed = cfg!(target_arch = "wasm32") && s.sidebar_shown_w() == 0.0 && win_w == 0.0 && dock.is_none() && !bottom.visible && !right.visible;
-    let safe = session_view::style::safe_area();
-    let [_, inset_r, inset_b, inset_l] = if bleed { safe } else { [0.0; 4] };
-    // Its own ground runs under the insets; its controls stay clear of them. While an on-screen
-    // keyboard covers the bottom, collapse home-indicator bleed and lift the shell flush above it.
     let kb = opencode_ui::style::keyboard_inset();
-    let bar_inset_b = (inset_b - kb).max(0.0);
-    let kb_clear = (kb - (safe[2] - inset_b)).max(0.0);
+    let kb_resizes = opencode_ui::style::keyboard_resizes_viewport();
+    let area = safe_area::Insets::new(session_view::style::safe_area(), cx.safe_area(), bleed, kb, zoom);
     let touch_bar = composer::touch::bar(s, p).map(|bar| {
-        bar.pl(8.0 + inset_l).pr(8.0 + inset_r).min_h(57.0 + bar_inset_b).h(57.0 + bar_inset_b).pb(bar_inset_b)
+        bar.pl(8.0 + area.inset_l).pr(8.0 + area.inset_r).min_h(57.0 + area.bar_inset_b).h(57.0 + area.bar_inset_b).pb(area.bar_inset_b)
     });
-    let panel_bleed_bottom = bleed && s.narrow() && touch_bar.is_none() && !bottom.visible && !chrome().bottom && inset_b > 0.0;
-    let (panel_inset_x, panel_mb, panel_pb) = if panel_bleed_bottom { (0.0, 0.0, bar_inset_b) } else { (inset, 8.0 + chrome().foot(), 0.0) };
+    let sb = area.layout(s, inset, touch_bar.is_some(), bottom.visible, chrome());
     // A layout switch moves the panel, the sidebar and every tab on GLIDE, with the panel on top:
     // the tabs slide under its edges between the titlebar and the sidebar rather than over the
     // page. The titlebar row comes and goes at once, and below the panel while it does.
     let switching = s.switching_layout();
-    let band = titlebar::band::titlebar_band(s, p, cx, inset_l, inset_r);
+    let band = titlebar::band::titlebar_band(s, p, cx, area.inset_l, area.inset_r);
     let (band_below, band) = if switching { (band, None) } else { (None, band) };
     // Desktop's `<main>` has `contain: content` (`shell.tsx`), so Chromium rounds its origin to a
     // device pixel on its own and everything in it against that: at 1.875x, 44 pt is 82.5 px and
@@ -475,15 +476,15 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     // the side region's flight by layout in Desktop too, on whole device pixels. Under a phone's
     // side insets the frame reaches the screen's edge and the page (`panel`) sits inside them.
     let surface = |frame: El| {
-        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(panel_inset_x).mt(chrome().top()).mr(panel_inset_x).mb(panel_mb)
+        let frame = frame.grow(1.0).shrink().min_w(0.0).min_h(0.0).ml(sb.panel_inset_x).mt(chrome().top()).mr(sb.panel_inset_x).mb(sb.panel_mb)
             .fill(p.bg_base).elevate(p.raised);
-        let frame = if panel_bleed_bottom { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
+        let frame = if sb.narrow_bleed_x { frame.corners([10.0, 10.0, 0.0, 0.0]) } else { frame.radius(10.0) };
         if switching { frame.motion(GLIDE).raise() } else { frame.motion(crate::panels::view::SIDE_SPRING).motion_snaps() }
     };
     let top_r = if !s.narrow() && !s.settings_open() && session::pose::timeline_owns_pose(s).is_some() { 0.0 } else { 10.0 };
-    let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !opencode_ui::style::keyboard_resizes_viewport();
-    let drop_bot_r = if panel_bleed_bottom { 0.0 } else { 10.0 };
-    let bot_r = if panel_bleed_bottom || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { 10.0 };
+    let bottom_switcher_shown = chrome().bottom && kb <= 0.0 && !kb_resizes;
+    let drop_bot_r = if sb.narrow_bleed_x { 0.0 } else { 10.0 };
+    let bot_r = if sb.narrow_bleed_x || (!bottom_switcher_shown && crate::surfaces::files::narrow_owns_pose(s)) { 0.0 } else { 10.0 };
     let panel_body = col()
         .key("panel-body")
         .w_full()
@@ -524,8 +525,8 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
         .on_drop_hover(crate::dropzone::hover)
         .child(panel_body)
         .child(drop_overlay);
-    let panel = if inset_l + inset_r + inset_b > 0.0 {
-        surface(col().key("panel-frame").pl(inset_l).pr(inset_r).pb(panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
+    let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
+        surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
         surface(page)
     };
@@ -595,7 +596,7 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     if side_tabs && chrome().sidebar_header() {
         root = root.child(sidebar_toggle(s, p, *s.sidebar_open, w));
     }
-    let foot_clear = if touch_bar.is_none() && !panel_bleed_bottom { inset_b.max(kb_clear) } else { kb_clear };
+    let foot_clear = sb.foot_clear;
     // Full-width row hosting `window-main` + optional `window.right` below the pinned titlebar band.
     // `window-main` MUST omit `.w_full()`: in Taffy an explicit `width: 100%` inside a flex row
     // pushes `plugin-window-right` off-screen.
@@ -635,10 +636,10 @@ fn shell(s: &App, cx: &mut Cx<App>) -> El {
     if !cfg!(target_arch = "wasm32") {
         return window;
     }
-    let web_pad = if panel_bleed_bottom { 0.0 } else { 1.0 };
+    let web_pad = sb.web_pad;
     let web_shell = el().key("web-shell").clip_soft(0.0).child(window);
     // Inside the safe area, or out under its side and bottom insets (flush on bleeding edges).
-    let web_shell = if inset_l + inset_r + inset_b > 0.0 { web_shell.pin(Some(web_pad - inset_l), Some(1.0), Some(web_pad - inset_r), Some(web_pad - inset_b)) } else { web_shell.w_full().h_full() };
+    let web_shell = if area.inset_l + area.inset_r + area.inset_b > 0.0 { web_shell.pin(Some(web_pad - area.inset_l), Some(1.0), Some(web_pad - area.inset_r), Some(web_pad - area.inset_b)) } else { web_shell.w_full().h_full() };
     let web_root = el().key("web-root").w_full().h_full().pt(1.0).pr(web_pad).pb(web_pad).pl(web_pad).child(web_shell);
     if p.bg_deep.a < 1.0 { web_root.fill(p.bg_deep) } else { web_root }
 }
