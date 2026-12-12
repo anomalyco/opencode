@@ -14,6 +14,12 @@ import loadBinding from "./watcher-binding.js"
 
 const SUBSCRIBE_TIMEOUT_MS = 10_000
 
+// Failures that mean fs.watch can never watch this path: Windows throws EISDIR
+// on UNC/9P paths such as \\wsl.localhost, and the capability of a backend or
+// the shape of a path does not change while the process runs. ENOENT stays out
+// on purpose - a missing directory can appear later.
+const UNSUPPORTED_WATCH_CODES = new Set(["EISDIR", "ENOTSUP", "ENOSYS", "ERR_INVALID_ARG_VALUE"])
+
 const watcher = lazy((): typeof ParcelWatcher | undefined => {
   try {
     return createWrapper(loadBinding()) as typeof ParcelWatcher
@@ -204,11 +210,15 @@ export const nativeLayer = Layer.effect(
   Effect.gen(function* () {
     // Native callbacks log through the layer's context, and their fibers end with it.
     const runFork = yield* FiberSet.makeRuntime()
+    // A directory whose watch failed for good; a later subscribe skips it instead
+    // of re-entering the OS bridge, which otherwise repeats on every reconcile.
+    const unsupported = new Map<string, string>()
     return Native.of({
       subscribe: (input) => {
         if (input.type === "file" || input.type === "entries") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
+          if (unsupported.has(directory)) return Effect.succeed(undefined)
           return Effect.try({
             try: () =>
               watch(directory, { recursive: false }, (_event, file) => {
@@ -226,11 +236,18 @@ export const nativeLayer = Layer.effect(
               return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
             }),
             // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
-            Effect.catch((error) =>
-              isRecord(error) && error.code === "ENOENT"
-                ? Effect.undefined
-                : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
-            ),
+            Effect.catch((error) => {
+              if (isRecord(error) && error.code === "ENOENT") return Effect.undefined
+              if (isRecord(error) && UNSUPPORTED_WATCH_CODES.has(String(error.code))) {
+                return Effect.sync(() => unsupported.set(directory, String(error.code))).pipe(
+                  Effect.andThen(Effect.logError("failed to watch directory", { path: directory, error })),
+                  Effect.as(undefined),
+                )
+              }
+              return Effect.logError("failed to watch directory", { path: directory, error }).pipe(
+                Effect.as(undefined),
+              )
+            }),
           )
         }
         return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish, runFork)
