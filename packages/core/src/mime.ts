@@ -65,6 +65,8 @@ export const audioVideo = new Set([
   "audio/ogg",
   "audio/flac",
   "audio/mp4",
+  "audio/webm",
+  "audio/pcm",
   "video/mp4",
   "video/mpeg",
   "video/quicktime",

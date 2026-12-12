@@ -82,6 +82,11 @@ describe("Mime.detect", () => {
     expect(Mime.detect(Buffer.from(header, "latin1"))).toBe(mime)
   })
 
+  test("treats WebM and PCM audio as media", () => {
+    expect(Mime.audioVideo.has("audio/webm")).toBe(true)
+    expect(Mime.audioVideo.has("audio/pcm")).toBe(true)
+  })
+
   test("tells ISO-BMFF brands apart", () => {
     expect(Mime.detect(ftyp("000000206674797061766966000000004d695072617669666d6961666d696631"))).toBe("image/avif")
     expect(Mime.detect(ftyp("000000186674797061766973000000006d73663161766973"))).toBe("image/avif")
