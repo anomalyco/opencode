@@ -140,9 +140,9 @@ const setup: Plugin.Setup<typeof Terminal> = (ctx) => {
       section: "terminal",
       bind: "mod+w",
       follows: "tab.close",
-      hidden: true,
       scope: '[data-component="terminal"]',
-      enabled: enabled(),
+      // Listed in the palette too, since browsers keep Cmd+W for themselves.
+      enabled: enabled() && !!current()?.terminal.active(),
       run() {
         const target = current()
         const id = target?.terminal.active()
