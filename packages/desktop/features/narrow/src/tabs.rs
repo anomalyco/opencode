@@ -72,11 +72,15 @@ fn open_tab_menu(host: &mut dyn NarrowHost, uid: &str, press: PointerPress, tx: 
 /// hover overlay while its drawer is open.
 pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     let current = s.current_tab_uid();
-    let tab = current.as_deref().and_then(|uid| s.narrow_tab(uid));
-    let lead = match &tab {
-        None => icon(&SESSIONS_STACK, 16.0).color(p.icon),
-        Some(t) if t.is_draft => icon(&ic::EDIT, 16.0).color(p.icon),
-        Some(t) => s.tab_avatar(p, &t.uid),
+    let (tab, avatar) = match current.as_deref().and_then(|uid| s.narrow_tab_with_avatar(p, uid)) {
+        Some((tab, avatar)) => (Some(tab), avatar),
+        None => (None, None),
+    };
+    let lead = match (&tab, avatar) {
+        (None, _) => icon(&SESSIONS_STACK, 16.0).color(p.icon),
+        (Some(t), _) if t.is_draft => icon(&ic::EDIT, 16.0).color(p.icon),
+        (Some(_), Some(avatar)) => avatar,
+        (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
         None => t!("home.title").to_owned(),

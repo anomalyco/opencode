@@ -24,6 +24,56 @@ pub(crate) const NAV_SEARCH: &str = "shell-nav-search";
 pub(crate) const NAV_NEW: &str = "shell-nav-new";
 pub(crate) const NAV_AUTOMATIONS: &str = "shell-nav-automations";
 
+/// Memoized narrow titlebar tabs trigger while the tabs drawer is closed, keyed on active tab
+/// identity/title/status/avatar, visible tab count, palette, readability, scale, touch, and locale.
+fn narrow_tabs_trigger(s: &App, p: &Pal) -> El {
+    use crate::narrow::NarrowHost as _;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if s.narrow_state().tabs.is_open() {
+        return crate::narrow::tabs::trigger(s, p);
+    }
+    let _ = &*s.appearance_state.icons;
+    let current = s.current_tab();
+    let count = s.tab_count();
+    let mut h = DefaultHasher::new();
+    (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        opencode_ui::style::touch_controls(),
+        (
+            rune::Tracked::id(&s.appearance_state.icons),
+            rune::Tracked::version(&s.appearance_state.icons),
+        ),
+        count,
+        current.as_deref(),
+    )
+        .hash(&mut h);
+    if let Some(t) = current.as_deref().and_then(|uid| s.tab(uid)) {
+        let face = super::tab_strip::face(s, t);
+        let status = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
+        (
+            t.is_draft(),
+            face.title.as_str(),
+            status,
+            face.dir,
+            face.project.map(|pr| {
+                (
+                    pr.id.as_str(),
+                    pr.name.as_str(),
+                    pr.directory.as_str(),
+                    pr.icon.url.as_str(),
+                    pr.icon.override_url.as_str(),
+                    pr.icon.color.as_str(),
+                )
+            }),
+        )
+            .hash(&mut h);
+    }
+    rune::memo("narrow-tabs-trigger", h.finish(), || crate::narrow::tabs::trigger(s, p))
+}
+
 /// The row, where this layout and platform keep one.
 pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let chrome = chrome();
@@ -49,7 +99,8 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     // and the titlebar items' row 6 after it (`gap-1.5`).
     if chrome.narrow {
         let items = crate::plugin_host::titlebar_items(s, p);
-        let mut built = bar.trailing_padding(if items.is_some() { 8.0 } else { 8.0 + 6.0 }).tabs(crate::narrow::tabs::trigger(s, p));
+        let trigger = narrow_tabs_trigger(s, p);
+        let mut built = bar.trailing_padding(if items.is_some() { 8.0 } else { 8.0 + 6.0 }).tabs(trigger);
         if let Some(items) = items {
             built = built.trailing(items);
         }

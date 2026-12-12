@@ -263,6 +263,14 @@ struct ScrollbarIslandCfg {
     body_h: f32,
 }
 
+#[derive(Clone)]
+struct MarksIslandCfg {
+    ws_key: String,
+    tab_id: String,
+    cell_h: f32,
+    avail_h: f32,
+}
+
 fn screen_a11y_attrs<H: TerminalSurfaceHost + 'static>(target: El, tab: &TerminalTab) -> El {
     target
         .key(SCREEN_KEY)
@@ -507,8 +515,32 @@ fn render_viewport<H: TerminalSurfaceHost + 'static>(
             })
     };
 
+    let marks = if a11y_active {
+        el().key("terminal-marks-a11y")
+            .absolute(0.0, PAD_Y)
+            .w(PAD_X)
+            .h(avail_h)
+            .clip_soft(0.0)
+            .children(render_marks(p, snap, cell_h))
+    } else {
+        let marks_cfg = MarksIslandCfg {
+            ws_key: ws_key.to_owned(),
+            tab_id: tab.id.clone(),
+            cell_h,
+            avail_h,
+        };
+        el().key("terminal-marks-region")
+            .absolute(0.0, PAD_Y)
+            .w(PAD_X)
+            .h(avail_h)
+            .clip_soft(0.0)
+            .retained(&tab.retained.marks, move |host: &H, cx: &mut Cx<H>| {
+                build_marks_island(host, cx, &marks_cfg)
+            })
+    };
+
     outer
-        .children(render_marks(p, snap, cell_h))
+        .child(marks)
         .child(canvas_layer)
         .child(spacer())
         .child(scrollbar)
@@ -556,6 +588,30 @@ fn build_scrollbar_island<H: TerminalSurfaceHost + 'static>(
         }
     }
     el().key("terminal-scrollbar-empty").w(SCROLLBAR_W).h(cfg.body_h)
+}
+
+/// Isolated [`rune::RetainedRegion`] builder for OSC 133 finished-command margin marks.
+fn build_marks_island<H: TerminalSurfaceHost + 'static>(
+    host: &H,
+    cx: &mut Cx<H>,
+    cfg: &MarksIslandCfg,
+) -> El {
+    let p = host.terminal_palette(cx.system_dark(), cx.system_contrast(), cx.system_increased_contrast());
+    let pane = host.terminal_untracked();
+    let base = el().key("terminal-marks-live").w(PAD_X).h(cfg.avail_h);
+    if let Some(tab) = pane
+        .workspaces
+        .get(&cfg.ws_key)
+        .and_then(|ws| ws.tabs.iter().find(|t| t.id == cfg.tab_id))
+    {
+        let snap = tab.session.peek();
+        let marks_hash = crate::retained::hash_marks(&snap);
+        tab.retained.last_marks_hash.set(marks_hash);
+        if !snap.marks.is_empty() {
+            return base.children(render_marks(&p, &snap, cfg.cell_h));
+        }
+    }
+    base
 }
 
 /// The selection's last row and the first selected column on it.

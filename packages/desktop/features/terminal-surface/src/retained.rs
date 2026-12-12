@@ -2,13 +2,14 @@
 //!
 //! Splits terminal rendering into two tiers:
 //! 1. **Outer structural shell** (pane chrome, find bar, failure banner, viewport input handlers,
-//!    focusable `SCREEN_KEY` container, OSC 133 marks, quote toolbar, and out-of-region
-//!    `terminal-ime`): projected through [`OuterShellStamp`] + [`rune::Selector`] with equality
-//!    early cutoff so per-PTY-tick output and 2 Hz cursor blink never dirty enclosing views or
+//!    focusable `SCREEN_KEY` container, quote toolbar, and out-of-region `terminal-ime`): projected
+//!    through [`OuterShellStamp`] + [`rune::Selector`] with equality early cutoff so per-PTY-tick
+//!    output, scrolling OSC 133 marks, and 2 Hz cursor blink never dirty enclosing views or
 //!    re-enter the Psychoscript plugin VM.
-//! 2. **Isolated `RetainedRegion` islands** (`screen` + `scrollbar`): fixed-footprint containers
-//!    mounted beneath `SCREEN_KEY` and beside the canvas, spliced directly via
-//!    `Tx::invalidate_region` (`CommitKind::Retained`) with zero root `App::view()` calls.
+//! 2. **Isolated `RetainedRegion` islands** (`screen` + `scrollbar` + `marks`): fixed-footprint
+//!    containers mounted beneath `SCREEN_KEY`, beside the canvas, and in the left mark margin,
+//!    spliced directly via `Tx::invalidate_region` (`CommitKind::Retained`) with zero root
+//!    `App::view()` calls.
 
 #![forbid(unsafe_code)]
 
@@ -176,7 +177,7 @@ const FLAG_FIND_OPEN: u8 = 1 << 4;
 const FLAG_HAS_FIND_COUNTS: u8 = 1 << 5;
 
 /// Narrow structural outer-shell digest of a [`TerminalTab`]: captures ONLY state rendered
-/// outside the isolated `screen` and `scrollbar` [`RetainedRegion`]s.
+/// outside the isolated `screen`, `scrollbar`, and `marks` [`RetainedRegion`]s.
 ///
 /// Intentionally excludes per-PTY-tick `session.generation()`, `cursor_offset()`, live cell rows,
 /// scrollbar thumb position, 2 Hz cursor blink phase, active drag anchors, and retained link hover
@@ -217,6 +218,8 @@ pub(crate) struct TabRetained {
     pub(crate) screen: RetainedRegion,
     /// Fixed-footprint island for the scrollback scrollbar thumb.
     pub(crate) scrollbar: RetainedRegion,
+    /// Fixed-footprint island for OSC 133 finished-command margin marks.
+    pub(crate) marks: RetainedRegion,
     /// Reactive equality-cutoff selector for [`OuterShellStamp`].
     pub(crate) outer_selector: Selector<OuterShellStamp>,
     /// Last outer structural stamp rendered into the host tree.
@@ -225,6 +228,8 @@ pub(crate) struct TabRetained {
     pub(crate) last_gen: Cell<u64>,
     /// Last scrollbar snapshot observed by `poll_terminal` / outer render.
     pub(crate) last_scrollbar: Cell<ScrollbarSnapshot>,
+    /// Last OSC 133 marks hash observed by `poll_terminal` / outer render.
+    pub(crate) last_marks_hash: Cell<u64>,
     /// Explicit resting-cursor sync machine for out-of-region `terminal-ime`.
     pub(crate) ime_sync: Cell<ImeSyncState>,
     /// Whether the last outer render bypassed `RetainedRegion` for AccessKit screen-reader mode.
@@ -233,8 +238,13 @@ pub(crate) struct TabRetained {
 
 impl TabRetained {
     #[inline]
+    pub(crate) fn all_mounted(&self) -> bool {
+        self.screen.is_mounted() && self.scrollbar.is_mounted() && self.marks.is_mounted()
+    }
+
+    #[inline]
     pub(crate) fn both_mounted(&self) -> bool {
-        self.screen.is_mounted() && self.scrollbar.is_mounted()
+        self.all_mounted()
     }
 
     #[inline]
@@ -254,6 +264,7 @@ impl TabRetained {
         self.last_gen.set(u64::MAX);
         self.last_outer.set(None);
         self.last_scrollbar.set(ScrollbarSnapshot::default());
+        self.last_marks_hash.set(0);
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
     }
@@ -279,6 +290,9 @@ impl TabRetained {
         let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
         self.last_outer.set(Some(stamp));
         self.last_scrollbar.set(snap.scrollbar);
+        if a11y_active || !self.marks.is_mounted() {
+            self.last_marks_hash.set(0);
+        }
         self.last_gen.set(snap_gen);
     }
 
@@ -302,7 +316,7 @@ pub(crate) fn cursor_ime_cell(snap: &TerminalSnapshot) -> (u16, u16) {
 }
 
 #[inline]
-fn hash_marks(snap: &TerminalSnapshot) -> u64 {
+pub(crate) fn hash_marks(snap: &TerminalSnapshot) -> u64 {
     if snap.marks.is_empty() {
         return 0;
     }
@@ -388,7 +402,7 @@ pub(crate) fn compute_outer_stamp(
     };
     OuterShellStamp {
         failure_hash,
-        marks_hash: hash_marks(snap),
+        marks_hash: if a11y_active { hash_marks(snap) } else { 0 },
         preedit_hash: hash_preedit(tab),
         quote_source: tab.quote_source.get().filter(|s| s.matches_snap(snap)),
         mount: tab.mount,

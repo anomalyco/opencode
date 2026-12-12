@@ -67,6 +67,17 @@ impl NarrowHost for App {
         crate::icons::badge(self, p, face.project, &crate::view::project_or_dir(face.project, face.dir))
     }
 
+    fn narrow_tab_with_avatar(&self, p: &Pal, uid: &str) -> Option<(NarrowTab, Option<El>)> {
+        let t = self.tab(uid)?;
+        let face = crate::view::tab_strip::face(self, t);
+        let mark = if t.is_draft() { self.tab_status(&t.id) } else { self.tab_status_of(t) };
+        let avatar = (!t.is_draft()).then(|| {
+            crate::icons::badge(self, p, face.project, &crate::view::project_or_dir(face.project, face.dir))
+        });
+        let tab = NarrowTab { uid: t.uid(), title: face.title, is_draft: t.is_draft(), status: mark };
+        Some((tab, avatar))
+    }
+
     fn narrow_views(&self) -> Vec<NarrowView> {
         crate::plugin_host::panels::narrow_views(self)
             .into_iter()
@@ -90,8 +101,72 @@ impl NarrowHost for App {
             .collect()
     }
 
+    fn location_bar_stamp(&self, session_id: &str) -> Option<u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        // Establish reactive subscriptions for projects, async icons, worktree inventory, and
+        // location popup state without dereferencing `self.sessions` (so `SessionInfo.cost` ticks
+        // never invalidate the narrow location bar or enclosing view).
+        let _ = &*self.projects;
+        let _ = &*self.appearance_state.icons;
+        let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
+        let popup_open = self.popup.open_at(crate::view::location::TRIGGER);
+        let mut h = DefaultHasher::new();
+        (
+            session_id,
+            crate::session_cost::sessions_structural_version(self),
+            (rune::Tracked::id(&self.projects), rune::Tracked::version(&self.projects)),
+            (
+                rune::Tracked::id(&self.appearance_state.icons),
+                rune::Tracked::version(&self.appearance_state.icons),
+            ),
+            (
+                self.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+                self.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            ),
+            opencode_kit::model::project_sandboxes_version(),
+            popup_open,
+            crate::view::chrome(),
+            opencode_ui::scroller::device_scale().to_bits(),
+            opencode_ui::style::touch_controls(),
+            opencode_i18n::locale().id(),
+        )
+            .hash(&mut h);
+        if let Some(info) = self.session_untracked(session_id) {
+            let project = self.project_for_session(info);
+            let name = crate::view::project_or_dir(project, &info.directory);
+            let worktree = info
+                .parent
+                .is_none()
+                .then(|| crate::view::location::worktree_name(self, project, &info.directory))
+                .flatten();
+            (
+                true,
+                info.directory.as_str(),
+                info.parent.is_some(),
+                info.project.as_str(),
+                project.map(|pr| {
+                    (
+                        pr.id.as_str(),
+                        pr.name.as_str(),
+                        pr.directory.as_str(),
+                        pr.icon.url.as_str(),
+                        pr.icon.override_url.as_str(),
+                        pr.icon.color.as_str(),
+                    )
+                }),
+                name.as_str(),
+                worktree.as_deref(),
+            )
+                .hash(&mut h);
+        } else {
+            false.hash(&mut h);
+        }
+        Some(h.finish())
+    }
+
     fn location_trigger(&self, p: &Pal, session_id: &str) -> Option<El> {
-        let info = self.session(session_id)?;
+        let info = self.session_untracked(session_id)?;
         let project = self.project_for_session(info);
         let name = crate::view::project_or_dir(project, &info.directory);
         let worktree = info
@@ -103,7 +178,14 @@ impl NarrowHost for App {
         Some(crate::view::location::trigger(self, p, project, &name, worktree.as_deref(), collapse))
     }
 
-    fn render_narrow_panel(&self, p: &Pal, session_id: &str, view: &str, view_title: Option<&str>, width: f32) -> El {
+    fn render_narrow_panel(
+        &self,
+        p: &Pal,
+        session_id: &str,
+        view: &str,
+        view_title: Option<&str>,
+        size: (f32, f32),
+    ) -> El {
         let Some(reg) = self.resolve_side_region() else { return rune::el() };
         let fallback;
         let plugin_tab = crate::panels::split_panel_key(view).and_then(|(plugin, tab)| {
@@ -139,8 +221,8 @@ impl NarrowHost for App {
             directory: &reg.directory,
             project_id: &reg.project_id,
             pane: crate::panels::SessionPane::Side,
-            pane_size: (width, 600.0),
-            env_scale: 1.0,
+            pane_size: size,
+            env_scale: opencode_ui::scroller::device_scale(),
             tab,
             visible: true,
             focused: self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused(),

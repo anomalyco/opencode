@@ -93,16 +93,63 @@ pub fn page<H: NarrowHost + 'static>(s: &H, p: &Pal, id: &str, conversation: imp
     {
         (None, None)
     } else {
-        let switcher = tabs(s, p, id, shown, chrome, &all);
+        let switcher = tabs_memo(s, p, id, shown, chrome, &all);
         if chrome.bottom { (None, Some(switcher)) } else { (Some(switcher), None) }
     };
     let page = col().key("session").grow(1.0).w_full().min_h(0.0).children(above);
     let page = if shown == CONVERSATION {
-        page.child(location_bar(s, p, id, chrome.hairline)).child(conversation())
+        page.child(location_bar_memo(s, p, id, chrome.hairline)).child(conversation())
     } else {
         page.child(view(s, p, id, shown, &all))
     };
     page.children(below)
+}
+
+fn tabs_memo<H: NarrowHost + 'static>(
+    s: &H,
+    p: &Pal,
+    id: &str,
+    shown: &str,
+    chrome: NarrowChrome,
+    all: &[NarrowView],
+) -> El {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let more_open = s.narrow_state().more.is_open();
+    let has_more = all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views();
+    let mut h = DefaultHasher::new();
+    (
+        id,
+        shown,
+        more_open,
+        has_more,
+        chrome.hairline.to_bits(),
+        chrome.bottom,
+        opencode_ui::style::touch_controls(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(),
+    )
+        .hash(&mut h);
+    for v in all.iter().filter(|v| v.kind == Kind::Tab) {
+        (v.id.as_str(), v.title.as_str()).hash(&mut h);
+    }
+    rune::memo("narrow-view-tabs", h.finish(), || tabs(s, p, id, shown, chrome, all))
+}
+
+fn location_bar_memo(host: &dyn NarrowHost, p: &Pal, id: &str, hairline: f32) -> El {
+    let Some(stamp) = host.location_bar_stamp(id) else {
+        return location_bar(host, p, id, hairline);
+    };
+    let key = (
+        stamp,
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        hairline.to_bits(),
+        opencode_ui::style::touch_controls(),
+        opencode_ui::scroller::device_scale().to_bits(),
+        opencode_i18n::locale().id(),
+    );
+    rune::memo("narrow-location", key, || location_bar(host, p, id, hairline))
 }
 
 /// `session-mobile-view-navigation`: 36 tall, a 1 px `border-base` rule along its foot, each
@@ -189,15 +236,25 @@ fn location_bar(host: &dyn NarrowHost, p: &Pal, id: &str, hairline: f32) -> El {
 
 /// The picked panel's narrow view, filling the rest of the panel.
 fn view(host: &dyn NarrowHost, p: &Pal, id: &str, shown: &str, all: &[NarrowView]) -> El {
-    col().key(format!("narrow-view-{shown}-body")).w_full().grow(1.0).min_h(0.0).child(panel(host, p, id, shown, all))
+    let body_key = format!("narrow-view-{shown}-body");
+    let height = rune::memo::layout_size(&body_key)
+        .map(|[_, h]| h)
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .unwrap_or(600.0);
+    col()
+        .key(body_key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(panel(host, p, id, shown, all, height))
 }
 
 /// A panel's own render as a narrow view: delegates to [`NarrowHost::render_narrow_panel`]
-/// with the matched narrow view's title and shell width.
-fn panel(host: &dyn NarrowHost, p: &Pal, id: &str, view: &str, all: &[NarrowView]) -> El {
+/// with the matched narrow view's title, shell width, and measured body height.
+fn panel(host: &dyn NarrowHost, p: &Pal, id: &str, view: &str, all: &[NarrowView], height: f32) -> El {
     let title = all.iter().find(|v| v.id == view).map(|v| v.title.as_str());
     let width = host.narrow_state().width() - 2.0;
-    host.render_narrow_panel(p, id, view, title, width)
+    host.render_narrow_panel(p, id, view, title, (width, height))
 }
 
 /// The More drawer's contents (`session-mobile-view-options`): a raised card of rows, 44 tall,
@@ -224,13 +281,26 @@ pub fn more<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
                     .on_press(|s: &mut H, tx: &mut Tx| more_back(s, tx)),
             )
         });
-        let body = col().key(format!("narrow-more-{view}-body")).w_full().min_h(0.0);
+        let body_key = format!("narrow-more-{view}-body");
+        let content_key = format!("narrow-more-{view}-content");
+        let height = rune::memo::layout_size(&content_key)
+            .filter(|[_, h]| h.is_finite() && *h > 0.0)
+            .or_else(|| {
+                rune::memo::layout_size(&body_key).filter(|[_, h]| h.is_finite() && *h > 0.0)
+            })
+            .map_or(600.0, |[_, h]| h);
+        let body = col().key(body_key).w_full().min_h(0.0);
         // The drawer's hidden heading names the nested view (`MobileDrawerLabel`).
         let body = match s.narrow_state().more.nested() {
             Some(n) => body.role("group").label(n.title.clone()),
             None => body,
         };
-        return body.children(back).child(panel(s, p, id, view, &all));
+        let content = col()
+            .key(content_key)
+            .w_full()
+            .min_h(0.0)
+            .child(panel(s, p, id, view, &all, height));
+        return body.children(back).child(content);
     }
     let shown = crate::narrow_view(s).to_owned();
     let mut card = col()
