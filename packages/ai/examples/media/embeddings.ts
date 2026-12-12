@@ -1,12 +1,9 @@
 // #region docs
 import { ai } from "@opencode/ai"
-// #endregion docs
 // #region embeddings
-// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
-// #region docs
 import { openai } from "@opencode/ai/providers"
-// #endregion docs
 // #endregion embeddings
+// #endregion docs
 import { AI } from "@opencode/ai"
 
 export async function main(fetch?: typeof globalThis.fetch) {
@@ -14,6 +11,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
   {
     const ai = client
     // #region embeddings
+    // `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
     const response = await ai.embedding.generate({
       model: openai().embedding("text-embedding-3-small"),
       values: ["I was charged twice.", "How do I reset my password?"],

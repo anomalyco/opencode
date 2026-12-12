@@ -360,6 +360,7 @@ const TypedEvent = Schema.StructWithRest(
     item_id: Schema.optional(Schema.String),
     output_index: optionalNullish(Schema.Number),
     summary_index: optionalNullish(Schema.Number),
+    content_index: optionalNullish(Schema.Number),
     // OutputItemAdded/Done permit a null item in the Open Responses OpenAPI schema.
     item: optionalNull(StreamItem),
     response: optionalNullish(
@@ -429,10 +430,11 @@ interface ReasoningStreamItem {
   // strings, but typing the map as `Record<number, ...>` documents intent
   // and matches the wire field.
   readonly summaryParts: Readonly<Record<number, ReasoningSummaryStatus>>
-  // Summary indexes that received at least one streamed delta. The `:0` block
-  // is started eagerly when the item opens, so block existence cannot tell
-  // whether a `.done` final would duplicate streamed text.
-  readonly deltaIndexes: ReadonlySet<number>
+  // Only one summary fragment is open at a time. Raw content shares :0 on screen.
+  readonly summary?: string
+  readonly raw?: Readonly<Record<number, string>>
+  readonly final?: "raw" | "summary"
+  readonly corrected?: boolean
 }
 
 // =============================================================================
@@ -1113,7 +1115,13 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
     .filter((entry) => entry[1] !== "concluded")
     .reduce(
       (lifecycle, entry) =>
-        Lifecycle.reasoningEnd(lifecycle, events, `${itemID}:${entry[0]}`, nativeMetadata(state, { itemId: itemID })),
+        Lifecycle.reasoningEnd(
+          lifecycle,
+          events,
+          `${itemID}:${entry[0]}`,
+          nativeMetadata(state, { itemId: itemID }),
+          item.raw || item.corrected ? (item.summary ?? "") : undefined,
+        ),
       state.lifecycle,
     )
   return [
@@ -1129,6 +1137,10 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
         ...state.reasoningItems,
         [itemID]: {
           ...item,
+          summary: undefined,
+          raw: undefined,
+          final: undefined,
+          corrected: undefined,
           summaryParts: {
             ...Object.fromEntries(
               Object.entries(item.summaryParts).map((entry) =>
@@ -1144,40 +1156,46 @@ const startReasoningSummaryPart = (state: ParserState, itemID: string, index: nu
   ]
 }
 
-export const onReasoningDelta = (state: ParserState, event: Event, itemID: string): StepResult => {
+const onReasoningText = (state: ParserState, event: Event, itemID: string): StepResult => {
   const item = state.reasoningItems[itemID]
-  if (!event.delta || !item) return [state, NO_EVENTS]
-  const index = event.summary_index ?? 0
+  const done = event.type.endsWith(".done")
+  const text = done ? event.text : event.delta
+  if (!item || text === undefined || (!text && event.type !== "response.reasoning_text.done")) return [state, NO_EVENTS]
+
+  // Raw content indexes share the first live block, but each has its own final.
+  const raw = event.type === "response.reasoning_text.delta" || event.type === "response.reasoning_text.done"
+  const index = raw ? 0 : (event.summary_index ?? 0)
   if (item.summaryParts[index] === "concluded") return [state, NO_EVENTS]
   const [started, emitted] = startReasoningSummaryPart(state, itemID, index)
   const current = started.reasoningItems[itemID]
-  if (!current) return [started, emitted]
-  const events: StreamEvent[] = emitted.length === 0 ? [] : [...emitted]
-  const lifecycle = Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, event.delta)
-  if (current.deltaIndexes.has(index))
-    return [lifecycle === started.lifecycle ? started : { ...started, lifecycle }, events]
-  return [
-    {
-      ...started,
-      lifecycle,
-      reasoningItems: {
-        ...started.reasoningItems,
-        [itemID]: { ...current, deltaIndexes: new Set([...current.deltaIndexes, index]) },
-      },
-    },
-    events,
-  ]
+  const content = event.content_index ?? 0
+  const previous = raw ? current.raw?.[content] : current.summary
+  if (!text && previous === undefined) return [started, emitted]
+  // Both channels feed one live block. A final for the other channel can
+  // correct the saved text, but shouldn't append a second copy to the stream.
+  const other = raw ? current.summary : current.raw
+  const emit = !done || (previous === undefined && other === undefined)
+  const value = done ? text : (previous ?? "") + text
+  const next: ReasoningStreamItem = {
+    ...current,
+    ...(raw ? { raw: { ...current.raw, [content]: value } } : { summary: value }),
+    final: !done || current.final === "summary" ? current.final : raw ? "raw" : "summary",
+    corrected: current.corrected || (!emit && previous !== text),
+  }
+  const events: StreamEvent[] = [...emitted]
+  const lifecycle =
+    emit && text ? Lifecycle.reasoningDelta(started.lifecycle, events, `${itemID}:${index}`, text) : started.lifecycle
+  return [{ ...started, lifecycle, reasoningItems: { ...started.reasoningItems, [itemID]: next } }, events]
 }
 
-// Some compatible gateways emit a reasoning final without streaming any
-// deltas, mirroring `response.output_text.done`. Reconcile the complete text
-// as a single delta unless that summary index already streamed one.
-export const onReasoningDone = (state: ParserState, event: Event, itemID: string): StepResult => {
-  const item = state.reasoningItems[itemID]
-  if (!item || event.text === undefined) return [state, NO_EVENTS]
-  const index = event.summary_index ?? 0
-  if (item.deltaIndexes.has(index)) return [state, NO_EVENTS]
-  return onReasoningDelta(state, { ...event, delta: event.text }, itemID)
+// Completed item fields win. Between channels, a part final beats a draft;
+// prefer the summary when both are final or both are drafts.
+const reasoningText = (item: ReasoningStreamItem | undefined, content?: string) => {
+  if (content !== undefined || !item) return content
+  if (!item.raw) return item.corrected ? item.summary : undefined
+  if (item.summary && item.final !== "raw") return item.summary
+  const parts = Object.values(item.raw)
+  return item.summary || item.corrected || parts.length > 1 ? parts.join("\n\n") : undefined
 }
 
 const reasoningMetadata = (state: ParserState, item: OutputItem) =>
@@ -1235,7 +1253,6 @@ const onOutputItemAdded = (state: ParserState, event: NormalizedEvent): StepResu
           [item.id]: {
             encryptedContent: item.encrypted_content,
             summaryParts: { 0: "active" },
-            deltaIndexes: new Set(),
           },
         },
       },
@@ -1451,17 +1468,17 @@ const onOutputItemDone = Effect.fnUntraced(function* (state: ParserState, item: 
       const decoded = Option.getOrUndefined(decodeReasoningPart(part))
       if (decoded) content.push(decoded.text)
     }
-    const itemText = joinReasoningText(summary) ?? joinReasoningText(content)
-    const events: StreamEvent[] = []
     const reasoningItem = state.reasoningItems[item.id]
+    const itemText = joinReasoningText(summary) ?? reasoningText(reasoningItem, joinReasoningText(content))
+    const events: StreamEvent[] = []
     if (reasoningItem) {
       const fragments = Object.entries(reasoningItem.summaryParts)
       let lifecycle = state.lifecycle
       for (const [index, status] of fragments) {
         if (status === "concluded") continue
         // Do not repeat earlier summaries that were already emitted as separate fragments.
-        const finalText = fragments.length === 1 ? itemText : summary[Number(index)]
-        lifecycle = Lifecycle.reasoningEnd(lifecycle, events, `${item.id}:${index}`, metadata, finalText || undefined)
+        const finalText = fragments.length === 1 ? itemText : summary[Number(index)] || reasoningText(reasoningItem)
+        lifecycle = Lifecycle.reasoningEnd(lifecycle, events, `${item.id}:${index}`, metadata, finalText)
       }
       const reasoningItems = { ...state.reasoningItems }
       delete reasoningItems[item.id]
@@ -1513,6 +1530,18 @@ const onResponseFinish = Effect.fnUntraced(function* (state: ParserState, event:
         pending.events.some((event) => event.type === "tool-call" || event.type === "tool-input-error"),
     }
     events.push(...pending.events)
+  }
+  // Some streams omit output_item.done. Reconcile open fragments before finish closes them.
+  for (const [id, item] of Object.entries(current.reasoningItems)) {
+    const text = reasoningText(item)
+    if (text === undefined) continue
+    for (const [index, status] of Object.entries(item.summaryParts)) {
+      if (status === "concluded") continue
+      current = {
+        ...current,
+        lifecycle: Lifecycle.reasoningEnd(current.lifecycle, events, `${id}:${index}`, undefined, text),
+      }
+    }
   }
   const reason = mapFinishReason(event, current.hasFunctionCall)
   const lifecycle = Lifecycle.finish(current.lifecycle, events, {
@@ -1591,17 +1620,16 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
         : onOutputTextDone(refused, { ...event, text: value }, event.item_id),
     )
   }
-  if (event.type === "response.reasoning.delta" || event.type === "response.reasoning_summary_text.delta") {
-    if (event.item_id === undefined) return ProviderShared.eventError(state.id, `${event.type} is missing item_id`)
-    return Effect.succeed(onReasoningDelta(state, event, event.item_id))
-  }
   if (
+    event.type === "response.reasoning.delta" ||
+    event.type === "response.reasoning_summary_text.delta" ||
+    event.type === "response.reasoning_text.delta" ||
     event.type === "response.reasoning.done" ||
     event.type === "response.reasoning_summary_text.done" ||
     event.type === "response.reasoning_text.done"
   ) {
     if (event.item_id === undefined) return ProviderShared.eventError(state.id, `${event.type} is missing item_id`)
-    return Effect.succeed(onReasoningDone(state, event, event.item_id))
+    return Effect.succeed(onReasoningText(state, event, event.item_id))
   }
   if (event.type === "response.reasoning_summary_part.added")
     return event.item_id !== undefined

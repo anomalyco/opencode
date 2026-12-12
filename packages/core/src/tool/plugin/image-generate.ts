@@ -13,6 +13,7 @@ import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
+import { Flag } from "../../flag.js"
 import { Generate } from "../../generate.js"
 import { Job } from "../../job.js"
 import { Mime } from "../../mime.js"
@@ -24,6 +25,7 @@ import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
 import { collectBoundedResponseBody } from "../http-body.js"
+import { startedHint } from "../wait-guidance.js"
 
 export const name = "generate_image"
 export const MAX_INPUT_BYTES = 20 * 1024 * 1024
@@ -95,6 +97,7 @@ export const Plugin = {
     const http = yield* HttpClient.HttpClient
     const config = yield* Config.Service
     const jobs = yield* Job.Service
+    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -225,6 +228,11 @@ export const Plugin = {
       function* (input: { sessionID: SessionSchema.ID; id: string; notificationID: SessionMessage.ID; file: string }) {
         const info = (yield* jobs.wait({ id: input.id })).info
         if (!info || info.status === "running") return
+        // `wait` already returned this result inline, so its notice is skipped rather than sent again.
+        if (!(yield* jobs.deliver(input.id))) {
+          yield* jobs.completeBackground(input.notificationID)
+          return
+        }
         yield* sessions.synthetic({
           id: input.notificationID,
           sessionID: input.sessionID,
@@ -433,7 +441,7 @@ export const Plugin = {
                   `Image job ${id} started in the background with ${ref}. It will be saved as ${stem} with the extension of its real format (${FORMAT_LIST}); the notice gives the exact path.${resolved.note ?? ""}`,
                   "You will be notified automatically when it finishes or fails.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same image again while it runs.",
-                  "Work on other tasks, or briefly tell the user what you started and end your response.",
+                  startedHint(flags.current().full_codemode.enabled),
                 ].join("\n"),
                 metadata: { path: stem, model: ref, jobID: id },
               }

@@ -28,6 +28,7 @@ use crate::error::{
 };
 use crate::protocols::compaction::OpenAiResponsesCompaction;
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
+use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
     adds_tools, apply_openai_request_ttl, effort_update, flatten_tools, json_number_f64,
     mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates, subtract_tokens,
@@ -2002,7 +2003,7 @@ enum SummaryStatus {
 struct ReasoningStreamItem {
     encrypted_content: Option<String>,
     summary_parts: BTreeMap<u64, SummaryStatus>,
-    delta_indexes: HashSet<u64>,
+    text: ReasoningText,
 }
 
 struct PendingTool {
@@ -2272,8 +2273,8 @@ impl ResponsesParser {
         if index == 0 {
             return;
         }
-        let (encrypted, to_close): (Option<String>, Vec<u64>) = {
-            let Some(item) = self.reasoning_items.get(item_id) else {
+        let (encrypted, to_close, mut correction) = {
+            let Some(item) = self.reasoning_items.get_mut(item_id) else {
                 return;
             };
             if item.summary_parts.contains_key(&index) {
@@ -2285,13 +2286,18 @@ impl ResponsesParser {
                 .filter(|(_, st)| **st != SummaryStatus::Concluded)
                 .map(|(k, _)| *k)
                 .collect();
-            (item.encrypted_content.clone(), open)
+            (item.encrypted_content.clone(), open, item.text.split())
         };
         for prev_idx in &to_close {
             let mut m = Map::new();
             m.insert("itemId".into(), Value::String(item_id.to_owned()));
             let meta = self.native_meta(m);
-            self.reasoning_end(events, &format!("{item_id}:{prev_idx}"), Some(meta), None);
+            self.reasoning_end(
+                events,
+                &format!("{item_id}:{prev_idx}"),
+                Some(meta),
+                correction.take(),
+            );
         }
         let mut m = Map::new();
         m.insert("itemId".into(), Value::String(item_id.to_owned()));
@@ -2311,51 +2317,29 @@ impl ResponsesParser {
         }
     }
 
-    fn on_reasoning_delta(
+    fn on_reasoning_text(
         &mut self,
-        events: &mut Vec<StreamEvent>,
         item_id: &str,
-        delta: &str,
-        summary_index: u64,
-    ) {
-        if delta.is_empty() {
-            return;
-        }
-        let concluded = match self.reasoning_items.get(item_id) {
-            Some(item) => item.summary_parts.get(&summary_index) == Some(&SummaryStatus::Concluded),
-            None => return,
-        };
-        if concluded {
-            return;
-        }
-        self.start_reasoning_summary_part(events, item_id, summary_index);
-        if !self.reasoning_items.contains_key(item_id) {
-            return;
-        }
-        self.reasoning_delta(events, &format!("{item_id}:{summary_index}"), delta);
-        if let Some(item) = self.reasoning_items.get_mut(item_id) {
-            item.delta_indexes.insert(summary_index);
-        }
-    }
-
-    fn on_reasoning_done(
-        &mut self,
+        channel: Channel,
+        text: &str,
+        done: bool,
         events: &mut Vec<StreamEvent>,
-        item_id: &str,
-        text: Option<&str>,
-        summary_index: u64,
     ) {
-        let Some(text) = text else {
-            return;
-        };
-        let already_streamed = match self.reasoning_items.get(item_id) {
-            Some(item) => item.delta_indexes.contains(&summary_index),
-            None => return,
-        };
-        if already_streamed {
+        let index = channel.fragment();
+        if text.is_empty() && !(done && matches!(channel, Channel::Raw(_))) {
             return;
         }
-        self.on_reasoning_delta(events, item_id, text, summary_index);
+        self.start_reasoning_summary_part(events, item_id, index);
+        let Some(item) = self.reasoning_items.get_mut(item_id) else {
+            return;
+        };
+        if item.summary_parts.get(&index) == Some(&SummaryStatus::Concluded)
+            || !item.text.push(channel, text, done)
+            || text.is_empty()
+        {
+            return;
+        }
+        self.reasoning_delta(events, &format!("{item_id}:{index}"), text);
     }
 
     fn call_metadata(&self, item_id: &str, is_custom: bool, is_async: bool) -> NativeMetadata {
@@ -2454,7 +2438,7 @@ impl ResponsesParser {
                     ReasoningStreamItem {
                         encrypted_content: encrypted,
                         summary_parts,
-                        delta_indexes: HashSet::new(),
+                        text: ReasoningText::default(),
                     },
                 );
             }
@@ -2967,7 +2951,11 @@ impl ResponsesParser {
                 } else {
                     None
                 };
-                let item_text = summary_joined.or(content_joined);
+                let item_text =
+                    summary_joined.or_else(|| match self.reasoning_items.get(&item_id) {
+                        Some(item) => item.text.finish(content_joined),
+                        None => content_joined,
+                    });
 
                 if let Some(rs_item) = self.reasoning_items.remove(&item_id) {
                     let count = rs_item.summary_parts.len();
@@ -2978,9 +2966,12 @@ impl ResponsesParser {
                         let final_text = if count == 1 {
                             item_text.clone()
                         } else {
-                            summary_entries.get(idx as usize).and_then(Clone::clone)
-                        }
-                        .filter(|s| !s.is_empty());
+                            summary_entries
+                                .get(idx as usize)
+                                .and_then(Clone::clone)
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| rs_item.text.finish(None))
+                        };
                         self.reasoning_end(
                             events,
                             &format!("{item_id}:{idx}"),
@@ -3052,9 +3043,13 @@ impl ResponsesParser {
         // Close any still-open reasoning and text blocks.
         let open_rs = std::mem::take(&mut self.open_reasoning);
         for id in open_rs {
+            let text = id
+                .rsplit_once(':')
+                .and_then(|(key, _)| self.reasoning_items.get(key))
+                .and_then(|item| item.text.finish(None));
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id,
-                text: None,
+                text,
                 native: None,
             }));
         }
@@ -3165,6 +3160,8 @@ impl ResponsesParser {
             output_index: Option<u64>,
             #[serde(default)]
             summary_index: Option<u64>,
+            #[serde(default)]
+            content_index: Option<u64>,
             #[serde(default, borrow)]
             delta: Option<Cow<'a, str>>,
         }
@@ -3209,26 +3206,16 @@ impl ResponsesParser {
                     self.on_output_text_delta(&mut events, &item_id, delta);
                 }
             }
-            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta" => {
                 if let Some(delta) = frame.delta.as_deref() {
-                    self.on_reasoning_delta(
-                        &mut events,
-                        &item_id,
-                        delta,
-                        frame.summary_index.unwrap_or(0),
-                    );
-                }
-            }
-            "response.reasoning_text.delta" => {
-                if self.is_openai
-                    && let Some(delta) = frame.delta.as_deref()
-                {
-                    self.on_reasoning_delta(
-                        &mut events,
-                        &item_id,
-                        delta,
-                        frame.summary_index.unwrap_or(0),
-                    );
+                    let channel = if event_type == "response.reasoning_text.delta" {
+                        Channel::Raw(frame.content_index.unwrap_or(0))
+                    } else {
+                        Channel::Summary(frame.summary_index.unwrap_or(0))
+                    };
+                    self.on_reasoning_text(&item_id, channel, delta, false, &mut events);
                 }
             }
             "response.function_call_arguments.delta" => {
@@ -3381,37 +3368,10 @@ impl ResponsesParser {
                 }
                 self.on_output_text_done(&mut events, &item_id, Some(refusal));
             }
-            "response.reasoning.delta" | "response.reasoning_summary_text.delta" => {
-                let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
-                    self.event_err(
-                        format!("{event_type} is missing item_id"),
-                        Some(raw_frame.to_owned()),
-                    )
-                })?;
-                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
-                    let idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    self.on_reasoning_delta(&mut events, &item_id, delta, idx);
-                }
-            }
-            "response.reasoning_text.delta" if self.is_openai => {
-                let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
-                    self.event_err(
-                        "response.reasoning_text.delta is missing item_id",
-                        Some(raw_frame.to_owned()),
-                    )
-                })?;
-                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
-                    let idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    self.on_reasoning_delta(&mut events, &item_id, delta, idx);
-                }
-            }
-            "response.reasoning.done"
+            "response.reasoning.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning.done"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_text.done" => {
                 let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {
@@ -3420,12 +3380,14 @@ impl ResponsesParser {
                         Some(raw_frame.to_owned()),
                     )
                 })?;
-                let text = obj.get("text").and_then(Value::as_str);
-                let idx = obj
-                    .get("summary_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                self.on_reasoning_done(&mut events, &item_id, text, idx);
+                let done = event_type.ends_with(".done");
+                if let Some(text) = obj
+                    .get(if done { "text" } else { "delta" })
+                    .and_then(Value::as_str)
+                {
+                    let channel = Channel::from_event(&event_type, &obj);
+                    self.on_reasoning_text(&item_id, channel, text, done, &mut events);
+                }
             }
             "response.reasoning_summary_part.added" => {
                 let item_id = self.resolve_event_item_id(&obj)?.ok_or_else(|| {

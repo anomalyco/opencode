@@ -15,6 +15,7 @@ import { Effect } from "effect"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 import PROMPT_META from "../../src/plugin/system-prompt/meta.txt"
+import PROMPT_META_EMBER from "../../src/plugin/system-prompt/meta-ember.txt"
 import PROMPT_KIMI from "../../src/plugin/system-prompt/kimi.txt"
 import PROMPT_GPT from "../../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
@@ -198,7 +199,7 @@ describe("OptimizePlugin", () => {
       const catalog = yield* Provider.Service
       const hooks = yield* PluginHooks.Service
       const pluginHost = yield* makeHost
-      const ids = ["meta/muse-spark-preview", "muse-spark-1.2", "meta/muse-glimmer-30b", "muse-ember-1.0"]
+      const ids = ["meta/muse-spark-preview", "muse-spark-1.2", "muse-spark-1.3", "meta/muse-glimmer-30b"]
       yield* catalog.transform((editor) => {
         for (const id of ids) editor.models.update(Provider.ID.make("test"), Model.ID.make(id), () => {})
       })
@@ -211,9 +212,82 @@ describe("OptimizePlugin", () => {
           return hooks.trigger("session", "context", event).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
-                expect(event.system[0]?.text).toBe(
-                  `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, Object.keys(event.tools))}`,
-                )
+                const text = event.system[0]?.text ?? ""
+                expect(text).toBe(`${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, Object.keys(event.tools))}`)
+                expect(text).not.toContain(PROMPT_META_EMBER.trimEnd())
+              }),
+            ),
+          )
+        },
+        { discard: true },
+      )
+    }),
+  )
+
+  it.effect("inserts the Muse Ember prompt after the opening line alongside the Meta prompt", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const hooks = yield* PluginHooks.Service
+      const pluginHost = yield* makeHost
+      const emberIDs = [
+        "muse-ember-1.1",
+        "meta/muse-ember-1.1",
+        "muse-ember-1.0",
+        "muse-ember-1-1",
+        "muse-ember-1.1-free",
+      ]
+      const otherIDs = ["muse-spark-1.3", "fireworks/ember-1", "ember-1", "gemini-2.5-pro"]
+      yield* catalog.transform((editor) => {
+        for (const id of [...emberIDs, ...otherIDs])
+          editor.models.update(Provider.ID.make("test"), Model.ID.make(id), () => {})
+      })
+      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
+
+      const firstNewline = fallback.indexOf("\n")
+      const openingLine = fallback.slice(0, firstNewline)
+      const rest = fallback.slice(firstNewline + 1).replace(/^\n+/, "")
+
+      yield* Effect.forEach(
+        emberIDs,
+        (id) => {
+          const event = context(id)
+          const tools = Object.keys(event.tools)
+          const expected = `${openingLine}\n\n${PROMPT_META_EMBER.trimEnd()}\n\n${rest}\n\n${SessionSystemPrompt.render(PROMPT_META, tools)}`
+          return hooks.trigger("session", "context", event).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                expect(event.system[0]?.text).toBe(expected)
+                expect(OptimizePlugin.apply(fallback, { id }, tools)).toBe(expected)
+              }),
+            ),
+          )
+        },
+        { discard: true },
+      )
+
+      // Single-line base prompt without a newline still separates with a blank line.
+      const singleLine = "You are an AI agent."
+      const singleEvent = context("muse-ember-1.1", singleLine)
+      yield* hooks.trigger("session", "context", singleEvent)
+      const singleTools = Object.keys(singleEvent.tools)
+      const expectedSingle = `${singleLine}\n\n${PROMPT_META_EMBER}\n\n${SessionSystemPrompt.render(PROMPT_META, singleTools)}`
+      expect(singleEvent.system[0]?.text).toBe(expectedSingle)
+      expect(OptimizePlugin.apply(singleLine, { id: "muse-ember-1.1" }, singleTools)).toBe(expectedSingle)
+
+      // Non-Ember Muse models get only meta.txt; non-Muse models (including non-Muse ember IDs) are untouched.
+      yield* Effect.forEach(
+        otherIDs,
+        (id) => {
+          const event = context(id)
+          const tools = Object.keys(event.tools)
+          const expected = id.includes("muse")
+            ? `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, tools)}`
+            : fallback
+          return hooks.trigger("session", "context", event).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                expect(event.system[0]?.text).toBe(expected)
+                expect(OptimizePlugin.apply(fallback, { id }, tools)).toBe(expected)
               }),
             ),
           )
