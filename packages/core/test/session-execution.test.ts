@@ -560,6 +560,158 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("skips archived sessions during restart recovery and releases their claims", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const archived = Session.ID.make("ses_resume_archived")
+      const active = Session.ID.make("ses_resume_unarchived")
+      yield* seedSessions(database, [archived], { time_suspended: Date.now(), time_archived: Date.now() })
+      yield* seedSessions(database, [active], { time_suspended: Date.now() })
+
+      const drained: Session.ID[] = []
+      const activeDrained = yield* Deferred.make<void>()
+      const continued: SessionEvent.Synthetic[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ sessionID }) =>
+        Effect.sync(() => {
+          drained.push(sessionID)
+          if (sessionID === active) Deferred.doneUnsafe(activeDrained, Effect.void)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* bus.project(SessionEvent.Synthetic, (event) => Effect.sync(() => void continued.push(event)))
+
+      yield* restart.resumeSuspendedSessions
+      yield* Deferred.await(activeDrained)
+      yield* Effect.forEach([archived, active], execution.awaitIdle, { discard: true })
+
+      expect(drained).toEqual([active])
+      expect(continued.map((event) => event.data.sessionID)).toEqual([active])
+      expect(yield* claims(database)).toEqual({ [archived]: false, [active]: false })
+      expect(yield* attempts(database, archived)).toBe(0)
+    }),
+  )
+
+  it.effect(
+    "does not wake an archived parent or resume archived subagents, while reporting archived children to an active parent",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const archivedParent = Session.ID.make("ses_archived_subagent_parent")
+        const settledChild = Session.ID.make("ses_archived_settled_child")
+        const runningChild = Session.ID.make("ses_archived_running_child")
+        const activeParent = Session.ID.make("ses_active_parent_archived_child")
+        const archivedChild = Session.ID.make("ses_archived_child")
+        yield* seedSessions(database, [archivedParent], { time_archived: Date.now() })
+        yield* seedSessions(database, [settledChild], { parent_id: archivedParent })
+        yield* seedSessions(database, [runningChild], { parent_id: archivedParent, time_suspended: Date.now() })
+        yield* seedSessions(database, [activeParent])
+        yield* seedSessions(database, [archivedChild], {
+          parent_id: activeParent,
+          time_suspended: Date.now(),
+          time_archived: Date.now(),
+        })
+
+        yield* database.db
+          .insert(JobTable)
+          .values([
+            {
+              notification_id: SessionMessage.ID.create(),
+              id: settledChild,
+              session_id: archivedParent,
+              child_session_id: settledChild,
+              kind: "subagent",
+              title: "Settled child",
+              status: "cancelled",
+              recovery: {
+                kind: "subagent",
+                parentSessionID: archivedParent,
+                childSessionID: settledChild,
+                agent: "general",
+                description: "Settled child",
+              },
+            },
+            {
+              notification_id: SessionMessage.ID.create(),
+              id: runningChild,
+              session_id: archivedParent,
+              child_session_id: runningChild,
+              kind: "subagent",
+              title: "Running child",
+              status: "running",
+              recovery: {
+                kind: "subagent",
+                parentSessionID: archivedParent,
+                childSessionID: runningChild,
+                agent: "general",
+                description: "Running child",
+              },
+            },
+            {
+              notification_id: SessionMessage.ID.create(),
+              id: archivedChild,
+              session_id: activeParent,
+              child_session_id: archivedChild,
+              kind: "subagent",
+              title: "Archived child",
+              status: "running",
+              recovery: {
+                kind: "subagent",
+                parentSessionID: activeParent,
+                childSessionID: archivedChild,
+                agent: "general",
+                description: "Archived child",
+              },
+            },
+          ])
+          .run()
+          .pipe(Effect.orDie)
+
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const restartedJobs = yield* Job.make.pipe(Scope.provide(scope))
+        const drained: Session.ID[] = []
+        const activeParentDrained = yield* Deferred.make<void>()
+        const context = yield* buildExecution(
+          scope,
+          ({ sessionID }) =>
+            Effect.sync(() => {
+              drained.push(sessionID)
+              if (sessionID === activeParent) Deferred.doneUnsafe(activeParentDrained, Effect.void)
+            }),
+          undefined,
+          restartedJobs,
+        )
+        const execution = Context.get(context, SessionExecution.Service)
+
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        yield* Deferred.await(activeParentDrained)
+        yield* Effect.forEach([archivedParent, runningChild, activeParent, archivedChild], execution.awaitIdle, {
+          discard: true,
+        })
+
+        expect(drained).toEqual([activeParent])
+        expect((yield* claims(database))[runningChild]).toBe(false)
+        expect((yield* claims(database))[archivedChild]).toBe(false)
+        expect(yield* restartedJobs.pendingBackground).toEqual([])
+        expect(yield* SessionInbox.list(database.db, activeParent)).toMatchObject([
+          {
+            payload: {
+              text: expect.stringContaining("Subagent cancelled"),
+              metadata: { childID: archivedChild, state: "cancelled" },
+            },
+          },
+        ])
+        expect(yield* SessionInbox.list(database.db, archivedParent)).toMatchObject([
+          { payload: { metadata: { childID: settledChild, state: "cancelled" } } },
+          { payload: { metadata: { childID: runningChild, state: "cancelled" } } },
+        ])
+      }),
+  )
+
   it.effect("keeps a queued prompt parked while restart continues the interrupted turn", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -2630,7 +2782,7 @@ function seedSessions(
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata"
+      "time_suspended" | "time_archived" | "resume_attempts" | "parent_id" | "permission" | "metadata"
     >
   > = {},
 ) {
