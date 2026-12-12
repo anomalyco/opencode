@@ -9,6 +9,7 @@ import { Keybind } from "@opencode/ui/keybind"
 import { Tooltip } from "@opencode/ui/tooltip"
 import type { ComposerQuoteAnchor } from "@opencode/plugin/gui"
 import { useLanguage } from "@/runtime/i18n/language"
+import { useCommand } from "@/shell/commands/command"
 import type { QuoteSource } from "@/composer/quote-source"
 import { quotePosition } from "@/composer/quote-position"
 import { captureQuoteSource } from "./quote-highlight"
@@ -338,7 +339,7 @@ export function createTimelineQuote(input: {
   })
   onCleanup(() => dispatch(DISPOSED_QUOTE_EVENT))
 
-  return {
+  const controller = {
     toolbar: createMemo(() => quoteToolbarView(quoteState())),
     // Alt skips the optional comment. Otherwise the editor replaces the selection toolbar.
     add: (skip: boolean) => {
@@ -397,6 +398,27 @@ export function createTimelineQuote(input: {
       element = value
     },
   }
+
+  const language = useLanguage()
+  // A boolean, so a selection change registers the command again only when quoting becomes possible or not.
+  const quotable = createMemo(() => {
+    const quote = activeQuote(quoteState())
+
+    return !!quote?.text && !quote.truncated
+  })
+
+  useCommand().register("session.quote", () => [
+    {
+      id: "session.quote",
+      category: language.t("command.category.session"),
+      title: language.t("command.session.quote"),
+      keybind: "mod+e",
+      disabled: !quotable(),
+      onSelect: () => controller.add(false),
+    },
+  ])
+
+  return controller
 }
 
 export type TimelineQuoteController = ReturnType<typeof createTimelineQuote>
