@@ -11,7 +11,8 @@ use super::read::FrameCmdState;
 use super::wake::{WakePolicy, WakePoll};
 use super::{
     ActiveCommand, ExecPhase, StepOutcome, capture, dialog, engine_failure_outcome, files, input,
-    nav, op_fail, profile, read, snapshot, verify_authorized_state, wake,
+    nav, op_fail, profile, read, recover_engine, runs_without_engine, snapshot,
+    verify_authorized_state, wake,
 };
 use crate::App;
 
@@ -65,14 +66,34 @@ pub(in super::super) fn start_command(
         return false;
     }
     att.last_activity = now;
+    // A crash or hang left the engine dead: this command spawns one fresh engine and waits for it,
+    // instead of failing on the dead one's last stderr for the rest of the run. Every command
+    // starts here, and nothing mid-command does, so a respawn that dies during this command
+    // surfaces its own failure instead of retrying underneath the command.
+    if should_recover_engine(att, app, &cmd) {
+        recover_engine(app);
+    }
+    let current_epoch = app.workspace_panes.browser.host.renderer_epoch();
+    let _ = att.sync_renderer_epoch_to(app, current_epoch);
     let _ = att.sync_tabs(app);
     let policy = wake::classify_command(&cmd);
     let target_hid = cmd.tab_id().and_then(|wid| att.resolve_tab(app, wid).ok());
-    let residency = target_hid.and_then(|hid| app.workspace_panes.browser.host.tab(hid).map(|t| t.residency()));
+    let (residency, unconfirmed_engine_tab) = target_hid
+        .and_then(|hid| {
+            app.workspace_panes.browser.host.tab(hid).map(|t| {
+                (
+                    Some(t.residency()),
+                    !app.use_mock_browser() && t.has_engine_tab() && !t.engine_confirmed(),
+                )
+            })
+        })
+        .unwrap_or((None, false));
     let is_hibernated_or_waking = matches!(
         residency,
         Some(browser_pane::TabResidency::Hibernated { .. } | browser_pane::TabResidency::Waking)
     );
+    let needs_engine_wake = is_hibernated_or_waking
+        || (unconfirmed_engine_tab && !runs_without_engine(cmd.action_type().unwrap_or_default()));
     if let Some(hid) = target_hid {
         let should_hold = !matches!(residency, Some(browser_pane::TabResidency::Hibernated { .. }))
             || (policy == WakePolicy::DirectTarget && !cmd.is_inspect())
@@ -82,7 +103,7 @@ pub(in super::super) fn start_command(
         }
     }
     if policy == WakePolicy::WakeBeforeDispatch
-        && is_hibernated_or_waking
+        && needs_engine_wake
         && let Some(hid) = target_hid
     {
         if !cmd.is_inspect() && (cmd.generation.is_some() || cmd.target.is_some()) {
@@ -115,6 +136,23 @@ pub(in super::super) fn start_command(
     dialog_mutated
 }
 
+fn should_recover_engine(att: &SessionAttachment, app: &App, cmd: &Command) -> bool {
+    let Some(ty) = cmd.action_type() else {
+        return false;
+    };
+    if runs_without_engine(ty) {
+        return false;
+    }
+    if ty == "preview" {
+        return cmd
+            .action
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| super::super::pending_previews::is_html_preview_request(att, app, p));
+    }
+    true
+}
+
 fn dispatch_command_after_wake(
     att: &mut SessionAttachment,
     app: &mut App,
@@ -129,6 +167,7 @@ fn dispatch_command_after_wake(
         }
         if let Some(wire_id) = cmd.tab_id()
             && let Ok(host_id) = att.resolve_tab(app, wire_id)
+            && matches!(app.workspace_panes.browser.host.status(), browser_pane::EngineStatus::Ready)
             && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
         {
             let pending = read::queue_live_frame_refresh(att, app, host_id);

@@ -14,6 +14,8 @@ impl SessionAttachment {
     /// Reconciles this session's `tab_<uuid> <-> host_tab_id` map against `BrowserHost` strictly
     /// scoped to `self.session_id`, excluding `ContextKind::Private` tabs.
     pub fn sync_tabs(&mut self, app: &mut App) -> (BrowserState, u64) {
+        self.renderer_epoch
+            .get_or_insert_with(|| app.workspace_panes.browser.host.renderer_epoch());
         let host_ids: Vec<u64> = app
             .workspace_panes
             .browser

@@ -253,6 +253,7 @@ fn exec_network_get(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -
     let host = &mut app.workspace_panes.browser.host;
     if include_resp
         && hop.response_body_fetchable()
+        && matches!(host.status(), browser_pane::EngineStatus::Ready)
         && host.engine_agent_tools()
         && host.tab_open_in_engine(host_id)
         && let Ok(cdp_req) = host.send_typed_cdp(

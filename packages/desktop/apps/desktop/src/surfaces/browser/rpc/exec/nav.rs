@@ -207,7 +207,10 @@ fn finish_mock_or_wait_load(
             att, app, host_id, &wire_tab_id, preview_path.as_deref(), missing_code, missing_msg,
         ));
     }
-    let (_, saw_loading) = tab_rejected_and_loading(app, host_id);
+    let saw_loading = matches!(
+        app.workspace_panes.browser.host.status(),
+        browser_pane::EngineStatus::Ready
+    ) && tab_rejected_and_loading(app, host_id).1;
     StepOutcome::Pending(ExecPhase::WaitLoad(WaitLoadState::new(
         host_id, wire_tab_id, preview_path, close_on_fail, saw_loading, commit_base, prev_rejected, now,
     )))
@@ -573,6 +576,7 @@ pub(super) fn step_wait_load(
     }
     let status = app.workspace_panes.browser.host.status();
     if !matches!(status, browser_pane::EngineStatus::Ready) {
+        st.saw_loading = false;
         st.engine_wait.extend(&status, now, st.created_at, LOAD_TIMEOUT, &mut st.deadline);
         if now >= st.deadline {
             return Some(Outcome::fail(
@@ -594,6 +598,9 @@ pub(super) fn step_wait_load(
     if let (Some(probe), Some(from)) = (st.same_doc.as_mut(), st.history_from.as_ref()) {
         let url = app.workspace_panes.browser.host.tab(st.host_id).map(|t| t.url.clone()).unwrap_or_default();
         probe.step(app, st.host_id, &url, &from.url);
+    }
+    if app.workspace_panes.browser.host.tab(st.host_id).is_some_and(browser_pane::BrowserTab::engine_confirmed) {
+        att.ensure_tab_cdp(app, st.host_id);
     }
     let Some(tab) = app.workspace_panes.browser.host.tab(st.host_id) else {
         return Some(Outcome::fail(failure_code::NAVIGATION_FAILED, "Browser tab closed while loading."));

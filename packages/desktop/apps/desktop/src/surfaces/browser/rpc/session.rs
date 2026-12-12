@@ -138,6 +138,7 @@ pub(super) struct SessionAttachment {
     pub active_commands: Vec<ActiveCommand>,
     pub hold_touched: Vec<u64>,
     pub diag_scope_seed: u64,
+    pub renderer_epoch: Option<u64>,
 }
 
 impl SessionAttachment {
@@ -185,6 +186,7 @@ impl SessionAttachment {
             active_commands: Vec::new(),
             hold_touched: Vec::new(),
             diag_scope_seed,
+            renderer_epoch: None,
         }
     }
 
@@ -294,6 +296,67 @@ impl SessionAttachment {
         *entry = entry.saturating_add(1);
         if let Some(r) = self.refs.get_mut(&host_id) {
             r.clear_on_nav();
+        }
+    }
+
+    /// Resets renderer-ephemeral RPC state when the sidecar engine disconnects or respawns,
+    /// preserving `diagnostics`, `captures`, `files`, and wire tab IDs for offline reads.
+    pub(super) fn reset_for_engine_disconnect(&mut self, host: &browser_pane::BrowserHost) -> bool {
+        let mut mutated = !self.cdp_bootstrapped.is_empty()
+            || !self.frames.is_empty()
+            || !self.refs.is_empty()
+            || !self.bootstrap_frame_reqs.is_empty()
+            || !self.heap_chunks.is_empty();
+        self.cdp_bootstrapped.clear();
+        self.frames.clear();
+        self.refs.clear();
+        self.bootstrap_frame_reqs.clear();
+        if self.trace_recording.as_ref().is_some_and(|r| r.auto_stopped.is_none()) {
+            self.trace_recording = None;
+            mutated = true;
+        }
+        let before_cpu = self.cpu_started.len();
+        self.cpu_started.retain(|_, r| r.auto_stopped.is_some());
+        mutated |= self.cpu_started.len() != before_cpu;
+        if !self.heap_chunks.is_empty() {
+            self.heap_chunks.clear();
+            self.heap_chunks.shrink_to_fit();
+        }
+        let surviving: Vec<u64> = self
+            .host_to_wire
+            .keys()
+            .copied()
+            .filter(|&hid| host.tab(hid).is_some())
+            .collect();
+        if !surviving.is_empty() {
+            mutated = true;
+            for hid in surviving {
+                self.bump_generation(hid);
+            }
+        }
+        mutated
+    }
+
+    /// Advances this attachment to `epoch`, clearing dead-renderer state and any active trace lock
+    /// when `BrowserHost::renderer_epoch` moved since this session last observed the engine.
+    pub(super) fn sync_renderer_epoch_to(&mut self, app: &mut App, epoch: u64) -> bool {
+        match self.renderer_epoch {
+            None => {
+                self.renderer_epoch = Some(epoch);
+                false
+            }
+            Some(prev) if prev == epoch => false,
+            Some(_) => {
+                self.renderer_epoch = Some(epoch);
+                if app.kernel.slots.untracked(&super::BROWSER_RPC).active_trace_host.is_some() {
+                    let st = app.kernel.slots.get_mut(&super::BROWSER_RPC);
+                    if let Some(hid) = st.active_trace_host.take() {
+                        st.router.clear_trace_subscriber(hid);
+                    }
+                }
+                let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+                self.reset_for_engine_disconnect(host)
+            }
         }
     }
 
@@ -474,6 +537,40 @@ impl SessionAttachment {
         }
         captures::offload_files(evicted_files);
     }
+}
+
+/// Resets dead-renderer state across all live `BROWSER_RPC.sessions` in O(1) on unchanged frames.
+pub(super) fn sync_all_renderer_epochs(app: &mut App) -> bool {
+    let epoch = rune::Tracked::untracked(&app.workspace_panes.browser).host.renderer_epoch();
+    if app.kernel.slots.untracked(&super::BROWSER_RPC).last_renderer_epoch == epoch {
+        return false;
+    }
+    let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
+    let st = app.kernel.slots.get_mut(&super::BROWSER_RPC);
+    st.last_renderer_epoch = epoch;
+    let mut mutated = false;
+    if let Some(hid) = st.active_trace_host.take() {
+        st.router.clear_trace_subscriber(hid);
+        mutated = true;
+    }
+    let mut dirty = Vec::new();
+    for (key, att) in &mut st.sessions {
+        match att.renderer_epoch {
+            None => att.renderer_epoch = Some(epoch),
+            Some(prev) if prev != epoch => {
+                att.renderer_epoch = Some(epoch);
+                if att.reset_for_engine_disconnect(host) {
+                    dirty.push(key.clone());
+                    mutated = true;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for key in dirty {
+        st.router.mark_sync_dirty(key);
+    }
+    mutated
 }
 
 impl Drop for SessionAttachment {

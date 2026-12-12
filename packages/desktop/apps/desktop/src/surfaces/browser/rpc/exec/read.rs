@@ -320,6 +320,7 @@ pub(super) fn start_inspect(att: &mut SessionAttachment, app: &mut App, cmd: Com
     if !matches!(ty, "navigate" | "navigate.path" | "network.get" | "files.get")
         && let Some(wire_id) = cmd.tab_id()
         && let Ok(host_id) = att.resolve_tab(app, wire_id)
+        && matches!(app.workspace_panes.browser.host.status(), browser_pane::EngineStatus::Ready)
         && app.workspace_panes.browser.host.tab_open_in_engine(host_id)
     {
         let pending = queue_live_frame_refresh(att, app, host_id);

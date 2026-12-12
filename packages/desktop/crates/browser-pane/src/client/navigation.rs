@@ -169,7 +169,8 @@ impl BrowserHost {
         }
         // If this tab never opened in the engine (e.g. `RemoteServer` opened before proxy was live),
         // either promote it now that a valid proxy exists or keep failing closed (never infinite spin).
-        let mut promote_open: Option<((f32, f32), f32, ContextKind, bool, bool)> = None;
+        type PromoteOpen = ((f32, f32), f32, ContextKind, bool, bool);
+        let mut promote_open: Option<PromoteOpen> = None;
         if !t.has_engine_tab {
             if !t.context.resolve_cached_proxy(remote_proxies, false, false) {
                 t.fail_refusal("browser.proxy.required");
@@ -408,9 +409,14 @@ impl BrowserHost {
     /// The engine went away with pages open: they open again in the next one, where they were.
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) fn requeue_tabs(&mut self) {
-        for t in &self.tabs {
-            if t.has_engine_tab && !self.pending_opens.iter().any(|(id, _)| *id == t.id) {
-                self.pending_opens.push((t.id, t.url.clone()));
+        for t in &mut self.tabs {
+            if t.has_engine_tab {
+                t.refusal = None;
+                t.engine_confirmed = false;
+                t.loading = true;
+                if !self.pending_opens.iter().any(|(id, _)| *id == t.id) {
+                    self.pending_opens.push((t.id, t.url.clone()));
+                }
             }
         }
     }

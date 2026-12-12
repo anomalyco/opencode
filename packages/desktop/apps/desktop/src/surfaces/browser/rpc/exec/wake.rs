@@ -359,17 +359,27 @@ pub(super) fn step_wake(
 /// Returns `true` when `host_id` is hibernated or waking so `WaitLoad` treats the navigation
 /// as a fresh engine tab load rather than settling on a prior wake's commit.
 pub(super) fn is_fresh_residency(app: &App, host_id: u64) -> bool {
-    app.workspace_panes
-        .browser
-        .host
-        .tab(host_id)
-        .is_some_and(|t| t.residency().is_hibernated() || t.residency().is_waking())
+    app.workspace_panes.browser.host.tab(host_id).is_some_and(|t| {
+        t.residency().is_hibernated()
+            || t.residency().is_waking()
+            || (!app.use_mock_browser() && t.has_engine_tab() && !t.engine_confirmed())
+    })
 }
 
 /// Reloads `host_id`, waking a hibernated tab at its saved URL (and avoiding a duplicate reload
-/// if the tab is already waking).
+/// if the tab is already waking or requeued for a respawning engine).
 pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) -> Result<(), Outcome> {
-    let residency = app.workspace_panes.browser.host.tab(host_id).map(|t| t.residency());
+    let (residency, unconfirmed) = app
+        .workspace_panes
+        .browser
+        .host
+        .tab(host_id)
+        .map_or((None, false), |t| {
+            (
+                Some(t.residency()),
+                !app.use_mock_browser() && t.has_engine_tab() && !t.engine_confirmed(),
+            )
+        });
     if matches!(residency, Some(browser_pane::TabResidency::Hibernated { .. })) {
         if !app.wake_browser_tab(host_id, false) {
             let reason = app
@@ -384,7 +394,7 @@ pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) ->
                 format!("Could not wake hibernated browser tab ({reason})."),
             ));
         }
-    } else if !matches!(residency, Some(browser_pane::TabResidency::Waking)) {
+    } else if !matches!(residency, Some(browser_pane::TabResidency::Waking)) && !unconfirmed {
         if ignore_cache {
             app.workspace_panes.browser.host.reload_ignore_cache(host_id);
         } else {

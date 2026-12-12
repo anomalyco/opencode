@@ -116,8 +116,8 @@ impl Link {
 }
 
 /// The engine went away on its own (the app's `shutdown_sidecar` transitions out of `Connected`
-/// first): the pane says so, and Retry starts it again. Returns whether the transition applied for
-/// `link`'s generation.
+/// first): the pane says so, and the next page command starts one fresh engine (Retry does too).
+/// Returns whether the transition applied for `link`'s generation.
 pub(super) fn lost(link: &Link, ended: Option<Ended>) -> bool {
     if !link.current() {
         return false;

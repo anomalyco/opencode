@@ -51,6 +51,27 @@ impl BrowserHost {
         self.prefetch.network_changed();
     }
 
+    /// A transient fault (the engine crashed, hung or ran out of memory) must not brick page
+    /// commands: spawn one fresh engine the first time a command meets it, so the tabs the last
+    /// one had open again in it. Permanent faults (nothing published, a damaged install, an OS
+    /// that refused to start it) are left to the person, and a respawn that dies before it is
+    /// `Ready` spends the guard for a minute, so a crash loop surfaces its fault instead of
+    /// spawning on every command.
+    ///
+    /// Call this only where a command starts, never mid-command: a respawn during a command would
+    /// reopen its tab underneath it.
+    pub fn recover_transient_fault(&mut self) -> bool {
+        let EngineStatus::Failed(failure) = self.status() else {
+            return false;
+        };
+        if !failure.fault.is_transient() || !self.fault_recovery.admit(rune::time::Instant::now()) {
+            return false;
+        }
+        rune::marks::mark("browser.engine.recover");
+        self.start_install();
+        true
+    }
+
     /// Starts (or retries) the engine: connects to this app's running one, starts the installed
     /// one, or downloads it first (a download already running goes on at full speed instead).
     /// Queued tabs open once it's ready (`poll`).
@@ -176,9 +197,17 @@ impl BrowserHost {
     /// installed one, started, else a download that a page waits for.
     fn connect(&mut self, start: Start) {
         self.sync_has_tabs();
-        let EngineEffect::Generation(generation) = self.shared.lock().unwrap_or_else(PoisonError::into_inner).step(EngineEvent::BeginConnect) else {
+        let effect = {
+            let mut s = self.shared.lock().unwrap_or_else(PoisonError::into_inner);
+            s.step(EngineEvent::BeginConnect)
+        };
+        let EngineEffect::Generation(generation) = effect else {
             return;
         };
+        self.cdp_responses.clear();
+        self.cdp_response_order.clear();
+        self.cancelled_cdp.clear();
+        self.clear_cdp_events();
         let mach_service = self.ensure_mach_receiver();
         let sock = match self.engine_socket() {
             Ok(path) => path,
@@ -283,6 +312,44 @@ impl BrowserHost {
                 status: EngineStatus::Failed(Fault::Launch("no thread to start it on".to_owned()).into()),
             });
         }
+    }
+}
+
+/// How long a respawn that died before `Ready` waits before one may be tried again.
+const RECOVERY_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether the automatic respawn from a transient engine fault may run
+/// (`BrowserHost::recover_transient_fault`).
+///
+/// One automatic respawn per engine generation: an engine that reaches `Ready` arms it again, and
+/// a respawn that dies before `Ready` leaves it spent until `retry_at` (a minute), so a crash loop
+/// surfaces its fault instead of spawning again on the next command, and a transient cause that
+/// clears on its own heals without the person. Retry (`start_install` from the pane) is never gated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FaultRecovery {
+    /// No automatic respawn spent since an engine last reached `Ready`.
+    #[default]
+    Armed,
+    /// One automatic respawn was spent and its engine has not reached `Ready`; the next one may
+    /// run at `retry_at`.
+    Spent { retry_at: rune::time::Instant },
+}
+
+impl FaultRecovery {
+    /// Spends the guard for one respawn, or refuses while its engine is still unproven.
+    pub(crate) fn admit(&mut self, now: rune::time::Instant) -> bool {
+        match *self {
+            Self::Armed => {}
+            Self::Spent { retry_at } if now < retry_at => return false,
+            Self::Spent { .. } => {}
+        }
+        *self = Self::Spent { retry_at: now + RECOVERY_COOLDOWN };
+        true
+    }
+
+    /// The engine reached `Ready`: its next transient fault may respawn it at once.
+    pub(crate) fn ready(&mut self) {
+        *self = Self::Armed;
     }
 }
 

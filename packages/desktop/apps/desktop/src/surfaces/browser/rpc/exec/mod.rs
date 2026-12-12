@@ -184,6 +184,29 @@ impl ActiveCommand {
     }
 }
 
+/// Whether an agent command still means something with no engine running: the last one's own
+/// records (console and network buffers, downloads, captures) and tab bookkeeping. Every page
+/// action needs a live engine.
+pub(super) fn runs_without_engine(action_type: &str) -> bool {
+    matches!(
+        action_type,
+        "tabs.list" | "tabs.focus" | "tabs.close"
+            | "stop" | "console" | "network.list" | "network.get" | "files.list" | "files.get"
+            | "trace.analyze" | "cpu.analyze" | "heap.summary" | "heap.query" | "heap.object"
+            | "heap.compare" | "lighthouse"
+    )
+}
+
+/// Spawns one fresh engine when the last one hit a transient fault (a crash, a hang, running out
+/// of memory), so a command that starts now waits for it instead of returning the dead engine's
+/// last stderr forever. Call it only where a command starts (`start_command`), never while one
+/// runs: a respawn mid-command would reopen its tab underneath it.
+pub(super) fn recover_engine(app: &mut App) {
+    if !app.use_mock_browser() {
+        app.workspace_panes.browser.host.recover_transient_fault();
+    }
+}
+
 /// Returns an immediate failure when the browser engine is unavailable or failed (`Unsupported`
 /// or `Failed`), so agent browser commands never hang until their local timeout.
 pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
@@ -216,13 +239,7 @@ pub(super) fn engine_failure_outcome(app: &App) -> Option<Outcome> {
 /// 2. Refuses when an HTTP 401 auth challenge requires human sign-in (`sign_in_required`).
 /// 3. Refuses when a JS dialog blocks the tab (`[browser.dialog_open]`), except for `dialog`.
 pub(super) fn check_page_guards(app: &App, host_id: u64, action_type: &str) -> Result<(), Outcome> {
-    let offline_ok = matches!(
-        action_type,
-        "stop" | "console" | "network.list" | "files.list" | "files.get"
-            | "trace.analyze" | "cpu.analyze" | "heap.summary" | "heap.query" | "heap.object"
-            | "heap.compare" | "lighthouse"
-    );
-    if !offline_ok && let Some(fail) = engine_failure_outcome(app) {
+    if !runs_without_engine(action_type) && let Some(fail) = engine_failure_outcome(app) {
         return Err(fail);
     }
     let Some(tab) = app.workspace_panes.browser.host.tab(host_id) else {

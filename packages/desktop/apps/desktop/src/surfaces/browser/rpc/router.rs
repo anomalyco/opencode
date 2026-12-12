@@ -298,11 +298,15 @@ fn pop_cdp_event_absorbed(app: &mut App) -> Option<browser_pane::CdpEvent> {
 fn deliver_to_attachment(
     att: &mut SessionAttachment,
     ev: &browser_pane::CdpEvent,
+    live_engine: bool,
     oopif_enables: &mut Vec<(u64, String)>,
     oopif_detaches: &mut Vec<(u64, String)>,
 ) -> bool {
     if let Some(diag) = att.diagnostics.get_mut(&ev.tab_id) {
         diag.ingest_cdp_event(&ev.method, &ev.params, ev.session_id.as_deref());
+    }
+    if !live_engine {
+        return false;
     }
     let mut main_nav = false;
     if let Some(fr) = att.frames.get_mut(&ev.tab_id) {
@@ -371,6 +375,7 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
         };
     }
     let pre_cdp_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
+    let live_engine = rune::Tracked::untracked(&app.workspace_panes.browser).host.has_live_sidecar();
     let mut oopif_enables: Vec<(u64, String)> = Vec::new();
     let mut oopif_detaches: Vec<(u64, String)> = Vec::new();
     let mut any_dirty_sync = false;
@@ -414,12 +419,13 @@ pub(super) fn dispatch_cdp_events(app: &mut App, started: Instant, has_waker: bo
             for owner in owners {
                 if let Some(att) = st.sessions.get_mut(&owner.key)
                     && att.generation == owner.generation
-                    && deliver_to_attachment(att, &ev, &mut oopif_enables, &mut oopif_detaches)
+                    && deliver_to_attachment(att, &ev, live_engine, &mut oopif_enables, &mut oopif_detaches)
                 {
                     dirty_keys.push(owner.key.clone());
                 }
             }
-            if is_trace_ev
+            if live_engine
+                && is_trace_ev
                 && let Some(trace_owner) = st.router.trace_subscriber(ev.tab_id)
                 && !owners.iter().any(|o| o.key == trace_owner.key && o.generation == trace_owner.generation)
                 && let Some(att) = st.sessions.get_mut(&trace_owner.key)

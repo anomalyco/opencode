@@ -107,6 +107,8 @@ pub(super) enum ServerRpcVerdict {
     TransientError,
 }
 
+type LiveTabsCache = Option<((u64, u64), (u64, u32))>;
+
 pub struct BrowserRpcState {
     sessions: BTreeMap<(ServerKey, String), SessionAttachment>,
     /// Cold stash of `host_id -> tab_<uuid>` wire tab IDs preserved when an offscreen idle
@@ -139,6 +141,7 @@ pub struct BrowserRpcState {
     waker: Option<Waker>,
     next_diag_scope: u64,
     ref_counter: u64,
+    pub(super) last_renderer_epoch: u64,
     /// App-wide single active trace owner (`Some(host_id)` while tracing; official `shared.trace`).
     pub(super) active_trace_host: Option<u64>,
     router: router::EventRouter,
@@ -148,7 +151,7 @@ pub struct BrowserRpcState {
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
     tabs_sync_stamp: std::cell::Cell<Option<stamp::TabsSyncStamp>>,
     session_summary: std::cell::Cell<Option<(u64, stamp::SessionSummary)>>,
-    live_tabs_cache: std::cell::Cell<Option<((u64, u64), (u64, u32))>>,
+    live_tabs_cache: std::cell::Cell<LiveTabsCache>,
     holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
     holds_busy_cache: std::cell::Cell<Option<stamp::HoldsBusyCache>>,
     /// Narrow `Tracked` cell bumped only when UI-visible RPC ownership or suppression changes,
@@ -167,7 +170,7 @@ impl Default for BrowserRpcState {
             created_starts: BTreeSet::new(), start_waiters: Vec::new(), sse_connected: BTreeMap::new(),
             server_verdicts: BTreeMap::new(), probe_gen: 0, mcp_suppressed: BTreeMap::new(),
             tunnels: Default::default(), worker_tx, worker_rx, held_worker_msg: None, waker: None,
-            next_diag_scope: 1, ref_counter: 0, active_trace_host: None,
+            next_diag_scope: 1, ref_counter: 0, last_renderer_epoch: 0, active_trace_host: None,
             router: Default::default(), holds: Default::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
             idle_sweep: std::cell::Cell::new(idle_prune::IdleSweepState::Idle),
@@ -202,12 +205,8 @@ pub fn is_mcp_browser_suppressed(app: &App, server_key: &ServerKey, session_id: 
 pub fn server_for_session(app: &App, session_id: &str) -> Option<ServerKey> {
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
     let _ = &*st.ui_tracked;
-    st.sessions
-        .keys()
-        .find(|(_, sid)| sid == session_id)
-        .map(|(k, _)| k.clone())
+    st.sessions.keys().find(|(_, sid)| sid == session_id).map(|(k, _)| k.clone())
 }
-
 
 use self::workers::{clear_base_connected, is_base_connected, mark_base_connected};
 
@@ -432,10 +431,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let pre_side_ver = app.kernel.slots.version(&crate::panels::SIDE);
     let mut rpc_mutated = false;
     let mut ui_changed = false;
-    let has_waker = rune::Tracked::untracked(&app.workspace_panes.browser)
-        .host
-        .message_waker()
-        .is_some()
+    let has_waker = rune::Tracked::untracked(&app.workspace_panes.browser).host.message_waker().is_some()
         || app.kernel.slots.untracked(&BROWSER_RPC).waker.is_some();
 
     // 1. Drain worker messages under count + wall-time budgets (one-by-one, zero unbounded drain).
@@ -468,6 +464,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
+    rpc_mutated |= session::sync_all_renderer_epochs(app);
     // 3b. Periodic idle pruning of offscreen, text-only attachments (15 s sweep, >= 30 s idle, cap 2).
     rpc_mutated |= idle_prune::poll(app, now);
 
@@ -530,11 +527,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
 
+    let synced_epoch = rune::Tracked::untracked(&app.workspace_panes.browser).host.renderer_epoch();
     let mut tick_effects = Vec::new();
     let mut earliest_wake: Option<Instant> = None;
     for (key, att) in &mut sessions {
         let was_pinned = comes_back::has_attachment_pin(app, att);
-        let mut att_mutated = dirty_sync.contains(key);
+        let mut att_mutated = dirty_sync.contains(key) || att.sync_renderer_epoch_to(app, synced_epoch);
         if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
             min_wake(&mut earliest_wake, now + std::time::Duration::from_millis(25));
         }
@@ -614,6 +612,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         st.preserved_captures = preserved_captures;
         st.holds = holds;
         st.ref_counter = ref_counter;
+        st.last_renderer_epoch = synced_epoch;
     }
     let had_tick_effects = !tick_effects.is_empty();
     apply_batch_effects(app, tick_effects, Some(tx));

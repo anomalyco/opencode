@@ -136,6 +136,14 @@ impl Fault {
         !matches!(self, Self::NotPublished)
     }
 
+    /// Whether the engine can simply be started again: it ran and stopped or stopped answering
+    /// (a crash, a hang, a computer out of memory), rather than the download, install or launch
+    /// being unusable. The host respawns one of these on its own (at most once per generation);
+    /// the rest wait for the person.
+    pub fn is_transient(&self) -> bool {
+        matches!(self, Self::Stopped { .. } | Self::OutOfMemory | Self::Hung | Self::Exited(_))
+    }
+
     /// `url`'s host, as a fault names it.
     #[cfg(feature = "engine")]
     pub(crate) fn host(url: &str) -> String {
@@ -187,7 +195,8 @@ impl std::fmt::Display for Fault {
 ///             Paused(reason)  Failed(retry_at) ─► Downloading (at retry_at, or Retry)
 ///                                  ▲
 ///                                  └─ the engine process went away, or stopped answering
-///                                     (Retry starts it again; a late answer takes it back)
+///                                     (the next page command starts one fresh engine, or Retry
+///                                     does; a late answer takes it back)
 /// ```
 ///
 /// `Downloading` is the download a page waits for (full speed, one try). A launch that finds no

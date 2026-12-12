@@ -356,6 +356,9 @@ pub struct BrowserHost {
     /// Whether this run looked for a newer engine yet (`check_for_update_once`).
     #[cfg(feature = "engine")]
     pub(crate) update_check: UpdateCheck,
+    /// One automatic respawn from a transient engine fault per generation (`recover_transient_fault`).
+    #[cfg(feature = "engine")]
+    pub(crate) fault_recovery: crate::sidecar::FaultRecovery,
     /// Tabs opened so far, and `prepare` calls: an engine started for a page that didn't come
     /// stops once its hold ends with neither changed.
     pub(crate) opened: Arc<std::sync::atomic::AtomicU64>,
@@ -447,6 +450,8 @@ impl BrowserHost {
             prefetch: crate::prefetch::Prefetch::global(),
             #[cfg(feature = "engine")]
             update_check: UpdateCheck::Pending,
+            #[cfg(feature = "engine")]
+            fault_recovery: crate::sidecar::FaultRecovery::default(),
             opened: Arc::default(),
             #[cfg(feature = "engine")]
             prepared: Arc::default(),
@@ -752,6 +757,11 @@ impl BrowserHost {
 
     /// No engine runs on this platform yet: tabs stay mock-only and the status stays as it is.
     pub fn start_install(&mut self) {}
+
+    /// No engine to respawn without the `engine` feature.
+    pub fn recover_transient_fault(&mut self) -> bool {
+        false
+    }
 
     pub(crate) fn ensure_connected(&mut self) {}
 

@@ -46,6 +46,9 @@ impl BrowserHost {
                 ) {
                     return;
                 }
+                // A respawn that got here worked: its next crash may spawn one too.
+                #[cfg(feature = "engine")]
+                self.fault_recovery.ready();
                 #[cfg(feature = "engine")]
                 if self.prefers_software_frames() && !software_frames && !self.software_restart_done {
                     self.restart_engine_for_software_frames(flags);
