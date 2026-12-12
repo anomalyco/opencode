@@ -90,7 +90,9 @@ type ServerEffect =
 type ServerTransition<T> = { readonly state: ServerControllerState<T>; readonly effects: readonly ServerEffect[] }
 
 export function endpointCredentials(http: ServerConnection.HttpBase) {
-  return `${http.url}\n${http.password ?? ""}`
+  const headers = http.headers?.length ? `\n${JSON.stringify(http.headers)}` : ""
+
+  return `${http.url}\n${http.password ?? ""}${headers}`
 }
 
 export function serverCredentials(conn: ServerConnection.Any): ServerCredentials {

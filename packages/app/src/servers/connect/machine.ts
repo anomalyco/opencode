@@ -1,4 +1,5 @@
 import type { ServerConnection } from "@/runtime/server/registry"
+import { headerProblems, type HeaderProblem } from "@/runtime/server/headers"
 import { isMixedContent } from "./browser"
 import type { ConnectMethod } from "./method"
 import { bareServerAddress, legacyPairingLink, pairingLink, serverAddress } from "./pairing"
@@ -24,11 +25,15 @@ export type ServerCameraState =
   | { readonly status: "available" }
   | { readonly status: "unavailable" }
 
+/** A custom request header sent with every request to the server. */
+export type ServerHeader = { readonly name: string; readonly value: string }
+
 /** The saved server an edit form started from, as it is now. */
 export type ServerOriginal = {
   readonly url: string
   readonly displayName: string | undefined
   readonly password: string | undefined
+  readonly headers: readonly ServerHeader[]
   readonly unauthorized: boolean
 }
 
@@ -44,6 +49,7 @@ export type ServerConnectDraft = {
   readonly url: string
   readonly name: string
   readonly password: string
+  readonly headers: readonly ServerHeader[]
 }
 
 export type ServerConnectField = "link" | "url" | "name" | "password"
@@ -52,6 +58,7 @@ export type ServerConnectError =
   | { readonly type: "link-invalid" }
   | { readonly type: "link-legacy" }
   | { readonly type: "address-invalid" }
+  | { readonly type: "headers-invalid" }
   /** Already localized by `useRedeemPairing`. */
   | { readonly type: "redeem"; readonly message: string }
   | { readonly type: "connection-failed"; readonly url: string }
@@ -86,6 +93,14 @@ export type ServerConnectState =
 export type ServerConnectEvent =
   | { readonly type: "method.changed"; readonly method: ConnectMethod }
   | { readonly type: "field.changed"; readonly field: ServerConnectField; readonly value: string }
+  | { readonly type: "header.added" }
+  | { readonly type: "header.removed"; readonly index: number }
+  | {
+      readonly type: "header.changed"
+      readonly index: number
+      readonly part: "name" | "value"
+      readonly value: string
+    }
   | { readonly type: "camera.settled"; readonly attempt: number; readonly available: boolean }
   | { readonly type: "camera.timed-out"; readonly attempt: number }
   | { readonly type: "scan.started" }
@@ -204,6 +219,38 @@ export function transitionServerConnect(state: ServerConnectState, event: Server
     return { state: editing(state, { ...state.draft, [event.field]: event.value }), effects: [] }
   }
 
+  if (event.type === "header.added")
+    return {
+      state: editing(state, { ...state.draft, headers: [...state.draft.headers, { name: "", value: "" }] }),
+      effects: [],
+    }
+
+  if (event.type === "header.removed") {
+    const headers = state.draft.headers.filter((_, index) => index !== event.index)
+
+    if (headers.length === state.draft.headers.length && !state.error) return same
+
+    return { state: editing(state, { ...state.draft, headers }), effects: [] }
+  }
+
+  if (event.type === "header.changed") {
+    const header = state.draft.headers[event.index]
+
+    if (!header) return same
+
+    if (header[event.part] === event.value && !state.error) return same
+
+    return {
+      state: editing(state, {
+        ...state.draft,
+        headers: state.draft.headers.map((item, index) =>
+          index === event.index ? { ...item, [event.part]: event.value } : item,
+        ),
+      }),
+      effects: [],
+    }
+  }
+
   if (event.type === "scan.started") {
     if (state.camera.status !== "available") return same
 
@@ -220,6 +267,7 @@ export type ServerConnectErrorKey =
   | "server.connect.link.invalid"
   | "server.connect.link.legacy"
   | "server.connect.address.invalid"
+  | "server.connect.headers.invalid"
   | "server.connect.mixedContent"
   | "server.connect.failed"
   | "dialog.server.add.error"
@@ -228,6 +276,11 @@ export type ServerConnectViewKey =
   | ServerConnectErrorKey
   | "server.connect.camera.unavailable"
   | "server.connect.camera.native"
+  | "server.connect.headers.error.name"
+  | "server.connect.headers.error.invalid"
+  | "server.connect.headers.error.forbidden"
+  | "server.connect.headers.error.value"
+  | "server.connect.headers.error.duplicate"
 
 export type ServerConnectErrorContext = {
   readonly surface: "screen" | "dialog"
@@ -245,6 +298,8 @@ export function formatServerConnectError(error: ServerConnectError, context: Ser
 
   if (error.type === "address-invalid") return context.t("server.connect.address.invalid")
 
+  if (error.type === "headers-invalid") return context.t("server.connect.headers.invalid")
+
   if (context.pageHref && isMixedContent(context.pageHref, error.url)) return context.t("server.connect.mixedContent")
 
   return context.t(context.surface === "screen" ? "server.connect.failed" : "dialog.server.add.error")
@@ -254,8 +309,11 @@ export function selectServerConnectView(state: ServerConnectState, context: Serv
   const link = state.draft.method === "link"
   const primary = link ? state.draft.link : state.draft.url
   const camera = state.camera.status
+  const headers = headerProblems(state.draft.headers)
 
   return {
+    /** One localized message per header row, aligned with the draft; undefined for a valid or blank row. */
+    headerErrors: headers.map((problem) => (problem ? context.t(headerProblemKeys[problem]) : undefined)),
     // Shown, disabled, while the camera check runs, so the hint does not flash in first.
     showScan: link && (camera === "available" || camera === "probing"),
     canScan: state.status === "editing" && link && camera === "available",
@@ -263,7 +321,7 @@ export function selectServerConnectView(state: ServerConnectState, context: Serv
     scanning: state.status === "scanning",
     busy: state.status === "submitting",
     disabled: state.status !== "editing",
-    canSubmit: state.status === "editing" && primary.trim().length > 0,
+    canSubmit: state.status === "editing" && primary.trim().length > 0 && !headers.some(Boolean),
     signedOut: state.target.kind === "edit" && state.target.original.unauthorized,
     draft: state.draft,
     error: state.status === "editing" && state.error ? formatServerConnectError(state.error, context) : undefined,
@@ -279,6 +337,14 @@ function cameraHint(camera: ServerCameraState["status"], context: ServerConnectE
   if (camera === "unavailable") return context.t("server.connect.camera.unavailable")
 
   return undefined
+}
+
+const headerProblemKeys: Record<HeaderProblem, ServerConnectViewKey> = {
+  "name-missing": "server.connect.headers.error.name",
+  "name-invalid": "server.connect.headers.error.invalid",
+  "name-forbidden": "server.connect.headers.error.forbidden",
+  "value-invalid": "server.connect.headers.error.value",
+  duplicate: "server.connect.headers.error.duplicate",
 }
 
 const stop = { type: "timer.stop" } as const
@@ -303,6 +369,7 @@ function initialDraft(target: ServerConnectTarget): ServerConnectDraft {
       url: target.kind === "connect" ? (target.url ?? "") : "",
       name: "",
       password: "",
+      headers: [],
     }
 
   // A signed-out server needs a new pairing link; otherwise editing starts from its address.
@@ -312,6 +379,7 @@ function initialDraft(target: ServerConnectTarget): ServerConnectDraft {
     url: target.original.url,
     name: target.original.displayName ?? "",
     password: target.original.password ?? "",
+    headers: target.original.headers,
   }
 }
 
@@ -331,6 +399,10 @@ function editing(state: Form, draft: ServerConnectDraft, error?: ServerConnectEr
 
 // Where the form points: a pasted or scanned pairing link wins, in either field; else the address and password.
 function submit(state: Form, draft: ServerConnectDraft): ServerConnectTransition {
+  // Headers are saved whichever method reaches the server, so an invalid row blocks both paths.
+  if (headerProblems(draft.headers).some(Boolean))
+    return { state: editing(state, draft, { type: "headers-invalid" }), effects: [] }
+
   const value = draft.method === "link" ? draft.link : draft.url
   const link = pairingLink(value)
   const attempt = state.attempt + 1
@@ -362,6 +434,7 @@ function submit(state: Form, draft: ServerConnectDraft): ServerConnectTransition
 
   if (!url) return { state: editing(state, draft, { type: "address-invalid" }), effects: [] }
   const password = draft.password || undefined
+  const headers = savedHeaders(draft.headers)
 
   // Nothing changed: close, unless the server rejects these credentials, so saving checks them and the action that
   // asked for sign-in can continue.
@@ -370,11 +443,13 @@ function submit(state: Form, draft: ServerConnectDraft): ServerConnectTransition
     !original.unauthorized &&
     url === original.url &&
     (draft.name.trim() || undefined) === original.displayName &&
-    password === original.password
+    password === original.password &&
+    sameHeaders(headers, original.headers)
   )
     return close({ ...state, draft }, [{ type: "close" }])
 
-  const http = password ? { url, password } : { url }
+  const credentials: ServerConnection.HttpBase = password ? { url, password } : { url }
+  const http: ServerConnection.HttpBase = headers.length ? { ...credentials, headers } : credentials
 
   return {
     state: { ...form(state), status: "submitting", attempt, draft, fallbackUrl: url },
@@ -387,17 +462,22 @@ function saved(state: Form, http: ServerConnection.HttpBase): ServerConnectTrans
   const displayName =
     state.draft.name.trim() || pairingLink(state.draft.method === "link" ? state.draft.link : state.draft.url)?.name
 
+  // Headers are connection configuration rather than part of the pairing exchange, so they are saved whichever method
+  // reached the server.
+  const headers = savedHeaders(state.draft.headers)
+  const connectionHttp = headers.length ? { ...http, headers } : http
+
   if (state.target.kind === "connect")
     return {
       state: { ...form(state), status: "editing" },
-      effects: [stop, { type: "save", action: { type: "connect", http, displayName } }],
+      effects: [stop, { type: "save", action: { type: "connect", http: connectionHttp, displayName } }],
     }
 
-  const connection: ServerConnection.Http = { type: "http", displayName, http }
+  const connection: ServerConnection.Http = { type: "http", displayName, http: connectionHttp }
   const original = state.target.kind === "edit" ? state.target.original : undefined
 
   const action: ServerSaveAction =
-    original && original.url !== http.url
+    original && original.url !== connectionHttp.url
       ? { type: "replace", originalUrl: original.url, connection }
       : { type: "add", connection }
 
@@ -419,9 +499,28 @@ function synced(
     current.url === original.url &&
     current.displayName === original.displayName &&
     current.password === original.password &&
+    sameHeaders(current.headers, original.headers) &&
     current.unauthorized === original.unauthorized
   )
     return { state, effects: [] }
 
   return { state: { ...state, target: { kind: "edit", original } }, effects: [] }
+}
+
+/** Header rows as they are stored: trimmed, with the rows that have no name dropped. */
+function savedHeaders(headers: readonly ServerHeader[]): ServerHeader[] {
+  return headers.flatMap((header) => {
+    const name = header.name.trim()
+
+    if (!name) return []
+
+    return [{ name, value: header.value.trim() }]
+  })
+}
+
+function sameHeaders(a: readonly ServerHeader[], b: readonly ServerHeader[]) {
+  return (
+    a.length === b.length &&
+    a.every((header, index) => header.name === b[index]?.name && header.value === b[index]?.value)
+  )
 }

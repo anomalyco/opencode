@@ -1,5 +1,7 @@
-import { lazy, Show, Suspense, type Component, type ComponentProps } from "solid-js"
+import { lazy, Index, Show, Suspense, type Component, type ComponentProps } from "solid-js"
 import { Button } from "@opencode/ui/button"
+import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
 import { TextInput } from "@opencode/ui/text-input"
 import { Wordmark } from "@opencode/ui/wordmark"
 import { useLanguage } from "@/runtime/i18n/language"
@@ -124,6 +126,87 @@ export function ConnectServerForm(props: {
                 <p id="server-connect-password-hint" class="server-connect-hint">
                   {language.t("server.connect.password.hint")}
                 </p>
+              </div>
+              <div class="server-connect-headers">
+                <span class="server-connect-headers-title">{language.t("server.connect.headers.title")}</span>
+                <Index each={view().draft.headers}>
+                  {(header, index) => (
+                    <div class="flex flex-col gap-1">
+                      <div class="server-connect-header-row">
+                        <TextInput
+                          type="text"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          appearance="large"
+                          value={header().name}
+                          placeholder={language.t("server.connect.headers.name")}
+                          aria-label={language.t("server.connect.headers.name")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `server-connect-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) =>
+                            form.dispatch({
+                              type: "header.changed",
+                              index,
+                              part: "name",
+                              value: event.currentTarget.value,
+                            })
+                          }
+                        />
+                        <TextInput
+                          type="text"
+                          spellcheck={false}
+                          autocapitalize="off"
+                          appearance="large"
+                          value={header().value}
+                          placeholder={language.t("server.connect.headers.value")}
+                          aria-label={language.t("server.connect.headers.value")}
+                          invalid={!!view().headerErrors[index]}
+                          aria-invalid={!!view().headerErrors[index]}
+                          aria-describedby={
+                            view().headerErrors[index] ? `server-connect-header-${index}-error` : undefined
+                          }
+                          disabled={view().disabled}
+                          onInput={(event) =>
+                            form.dispatch({
+                              type: "header.changed",
+                              index,
+                              part: "value",
+                              value: event.currentTarget.value,
+                            })
+                          }
+                        />
+                        <IconButton
+                          icon={<Icon name="trash" />}
+                          aria-label={language.t("server.connect.headers.remove")}
+                          disabled={view().disabled}
+                          onClick={() => form.dispatch({ type: "header.removed", index })}
+                        />
+                      </div>
+                      <Show when={view().headerErrors[index]}>
+                        {(error) => (
+                          <p id={`server-connect-header-${index}-error`} class="server-connect-error">
+                            {error()}
+                          </p>
+                        )}
+                      </Show>
+                    </div>
+                  )}
+                </Index>
+                <Button
+                  variant="ghost-muted"
+                  size="small"
+                  icon="plus"
+                  class="server-connect-add-header"
+                  disabled={view().disabled}
+                  onClick={() => form.dispatch({ type: "header.added" })}
+                >
+                  {language.t("server.connect.headers.add")}
+                </Button>
+                <p class="server-connect-hint">{language.t("server.connect.headers.hint")}</p>
               </div>
             </Show>
             <Show when={view().error}>

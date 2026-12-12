@@ -1,6 +1,6 @@
 import { usePlatform } from "@/runtime/platform/platform"
 import { ServerConnection } from "@/runtime/server/registry"
-import { authTokenFromCredentials } from "./api"
+import { serverRequestHeaders } from "./api"
 import {
   createServerHealthState,
   selectServerHealthRecord,
@@ -104,11 +104,7 @@ export async function checkServerHealth(
   const retryCount = opts?.retryCount ?? defaultRetryCount
   const retryDelayMs = opts?.retryDelayMs ?? defaultRetryDelayMs
 
-  const headers = server.password
-    ? {
-        Authorization: `Basic ${authTokenFromCredentials({ password: server.password })}`,
-      }
-    : undefined
+  const headers = serverRequestHeaders(server)
 
   const next = (count: number, retry: boolean): Promise<ServerProbeResult> => {
     if (count >= retryCount || !retry) return Promise.resolve(unreachable)
@@ -228,7 +224,12 @@ function healthInput(conn: ServerConnection.Any): ServerHealthInput {
   const key = ServerConnection.key(conn)
 
   if (conn.type !== "plugin")
-    return { type: "endpoint", key, http: { url: conn.http.url, password: conn.http.password }, managed: false }
+    return {
+      type: "endpoint",
+      key,
+      http: { url: conn.http.url, password: conn.http.password, headers: conn.http.headers },
+      managed: false,
+    }
 
   if (conn.status.type === "ready") return { type: "endpoint", key, http: conn.status.http, managed: conn.managed }
 

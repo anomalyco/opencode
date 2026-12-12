@@ -6,6 +6,7 @@ export const ServerKey = Schema.String.pipe(Schema.brand("ServerConnection.Key")
 export const ServerHttpBase = Persistence.struct({
   url: Schema.String,
   password: Schema.optional(Schema.String),
+  headers: Persistence.optional(Persistence.array(Persistence.struct({ name: Schema.String, value: Schema.String }))),
 })
 
 export const ServerHttp = Persistence.struct({
@@ -16,16 +17,28 @@ export const ServerHttp = Persistence.struct({
   label: Schema.optional(Schema.String),
 })
 
-const StoredServer = Schema.Union([ServerHttp, ServerHttpBase, Schema.String]).pipe(
+const StoredServerInput = Schema.Union([ServerHttp, ServerHttpBase, Schema.String])
+
+const StoredServer = StoredServerInput.pipe(
   Schema.decodeTo(ServerHttp, {
-    decode: SchemaGetter.transform((value) => {
+    // Stored values predate headers, so the encoded array shape differs from the decoded one; this is the same
+    // untyped storage boundary `withInitial` handles, and the loaded value is decoded with `ServerHttp` after it.
+    decode: SchemaGetter.transform((value): typeof ServerHttp.Type => {
       if (Predicate.isString(value)) return { type: "http", http: { url: value } }
 
-      if ("http" in value) return value
+      if ("http" in value) {
+        // SAFETY: the `http` branch carries the stored server shape, which `withInitial` decodes with ServerHttp.
+        return value as typeof ServerHttp.Type
+      }
 
-      return { type: "http", http: value }
+      // SAFETY: the flat branch is the stored form of `ServerHttp["http"]`, decoded through this same schema.
+      return { type: "http", http: value as (typeof ServerHttp.Type)["http"] }
     }),
-    encode: SchemaGetter.transform((value) => value),
+    encode: SchemaGetter.transform(
+      (value: typeof StoredServerInput.Encoded): typeof StoredServerInput.Type =>
+        // SAFETY: the stored and current shapes differ only in array variance, so encoding passes the value through.
+        value as typeof StoredServerInput.Type,
+    ),
   }),
 )
 

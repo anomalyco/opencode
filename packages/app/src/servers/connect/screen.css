@@ -85,6 +85,44 @@
     line-height: var(--line-height-compact);
   }
 
+  .server-connect-headers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .server-connect-headers-title {
+    font-size: 13px;
+    line-height: var(--line-height-compact);
+    font-weight: 530;
+  }
+
+  .server-connect-headers .server-connect-add-header {
+    align-self: flex-start;
+    width: auto;
+    min-height: 32px;
+  }
+
+  .server-connect-header-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .server-connect-header-row [data-component="text-input-v2"] {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* The row's remove action keeps its icon size instead of the form-wide full-width button. */
+  .server-connect-header-row button[data-component="icon-button-v2"] {
+    flex: none;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+
   .server-connect-error {
     color: var(--v2-state-fg-danger);
   }

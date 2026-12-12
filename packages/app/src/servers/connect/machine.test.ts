@@ -18,6 +18,7 @@ const original = (input: Partial<ServerOriginal> = {}): ServerOriginal => ({
   url: "http://old:4096",
   displayName: undefined,
   password: undefined,
+  headers: [],
   unauthorized: false,
   ...input,
 })
@@ -54,6 +55,13 @@ const field = (name: "link" | "url" | "name" | "password", value: string): Serve
 })
 
 const password: ServerConnectEvent = { type: "method.changed", method: "password" }
+
+const header = (index: number, part: "name" | "value", value: string): ServerConnectEvent => ({
+  type: "header.changed",
+  index,
+  part,
+  value,
+})
 
 const submitted: ServerConnectEvent = { type: "submitted" }
 
@@ -312,6 +320,109 @@ describe("server connect form", () => {
     expect(result.effects).toEqual([{ type: "close" }])
   })
 
+  test("header rows are added, edited and removed in the draft", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      { type: "header.added" },
+      header(0, "name", "X-Api-Key"),
+      header(0, "value", "key"),
+      { type: "header.added" },
+      header(1, "name", "X-Tenant"),
+      { type: "header.removed", index: 1 },
+    ])
+
+    expect(result.state).toMatchObject({
+      status: "editing",
+      draft: { headers: [{ name: "X-Api-Key", value: "key" }] },
+    })
+  })
+
+  test("a password submit sends the saved headers, dropping nameless rows", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      field("url", "new:4096"),
+      { type: "header.added" },
+      header(0, "name", " X-Api-Key "),
+      header(0, "value", " key "),
+      { type: "header.added" },
+      submitted,
+    ])
+
+    expect(result.effects[0]).toMatchObject({
+      type: "connect.http",
+      http: { url: "http://new:4096", headers: [{ name: "X-Api-Key", value: "key" }] },
+    })
+  })
+
+  test("editing only the headers saves the server", () => {
+    const result = replay(edit({ headers: [{ name: "X-Api-Key", value: "old" }] }), [
+      header(0, "value", "new"),
+      submitted,
+    ])
+
+    expect(result.state.status).toBe("submitting")
+    expect(result.effects[0]).toMatchObject({
+      type: "connect.http",
+      http: { url: "http://old:4096", headers: [{ name: "X-Api-Key", value: "new" }] },
+    })
+
+    const saved = transitionServerConnect(result.state, succeeded(1, "http://old:4096"))
+    expect(saved.effects.find((effect) => effect.type === "save")).toMatchObject({
+      action: { type: "add", connection: { http: { headers: [{ name: "X-Api-Key", value: "new" }] } } },
+    })
+  })
+
+  test("headers entered before switching to a pairing link are saved with the server", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      { type: "header.added" },
+      header(0, "name", "X-Api-Key"),
+      header(0, "value", "key"),
+      { type: "method.changed", method: "link" },
+      field("link", "http://host:4096/auth/connect/abc"),
+      submitted,
+    ])
+
+    const saved = transitionServerConnect(result.state, succeeded(1, "http://host:4096"))
+
+    expect(saved.effects.find((effect) => effect.type === "save")).toMatchObject({
+      action: { type: "add", connection: { http: { headers: [{ name: "X-Api-Key", value: "key" }] } } },
+    })
+  })
+
+  test("an unsendable header row is explained and blocks submit", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      field("url", "new:4096"),
+      { type: "header.added" },
+      header(0, "name", "Cookie"),
+      header(0, "value", "secret"),
+    ])
+
+    const view = selectServerConnectView(result.state, context)
+    expect(view.headerErrors).toEqual(["server.connect.headers.error.forbidden"])
+    expect(view.canSubmit).toBe(false)
+
+    const submit = transitionServerConnect(result.state, submitted)
+    expect(submit.state).toMatchObject({ status: "editing", error: { type: "headers-invalid" } })
+    expect(submit.effects).toEqual([])
+  })
+
+  test("a header repeated with different casing is flagged", () => {
+    const result = replay({ kind: "add" }, [
+      password,
+      { type: "header.added" },
+      header(0, "name", "X-Api-Key"),
+      { type: "header.added" },
+      header(1, "name", "x-api-key"),
+    ])
+
+    expect(selectServerConnectView(result.state, context).headerErrors).toEqual([
+      undefined,
+      "server.connect.headers.error.duplicate",
+    ])
+  })
+
   test("an unchanged edit of a signed-out server checks the credentials again", () => {
     const result = replay(edit({ password: "secret", unauthorized: true }), [password, submitted])
 
@@ -446,6 +557,7 @@ describe("server connect form", () => {
       url: "http://old:4096",
       name: "Remote",
       password: "secret",
+      headers: [],
     })
     expect(view(edit({ unauthorized: true })).draft.method).toBe("link")
     expect(view({ kind: "connect", url: "http://localhost:4096" }).draft.url).toBe("http://localhost:4096")
