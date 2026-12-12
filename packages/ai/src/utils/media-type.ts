@@ -3,6 +3,18 @@ const ascii = (bytes: Uint8Array, start: number, end: number) => String.fromChar
 const startsWith = (bytes: Uint8Array, prefix: ReadonlyArray<number>) =>
   bytes.length >= prefix.length && prefix.every((value, index) => bytes[index] === value)
 
+function isText(bytes: Uint8Array) {
+  if (bytes.length === 0) return true
+  if (bytes.includes(0)) return false
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: true })
+  } catch {
+    return false
+  }
+  const controls = bytes.reduce((count, byte) => count + Number(byte < 9 || (byte > 13 && byte < 32)), 0)
+  return controls / bytes.length <= 0.3
+}
+
 /**
  * Sniff a media type from leading magic bytes. Covers the containers media routes commonly return; anything else is
  * `undefined` so callers can fall back to a provider-declared type or `application/octet-stream`.
@@ -20,7 +32,9 @@ export const detectMediaType = (bytes: Uint8Array): string | undefined => {
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === "FORM" && ["AIFF", "AIFC"].includes(ascii(bytes, 8, 12)))
     return "audio/aiff"
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46])) return "application/pdf"
-  if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp") {
+  // `ftyp` at offset 4 only means ISO-BMFF if the four bytes before it are a binary box size; in plain text
+  // (e.g. a JS `let ftype = ...` line) they are ordinary ASCII. Require a non-text box size before claiming media.
+  if (bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp" && !isText(bytes.subarray(0, 4))) {
     // AVIF, HEIC, QuickTime and M4A share MP4's container; the major brand tells them apart, and generic HEIF brands
     // list `avif`/`avis` among the compatible brands that follow the minor version.
     const brand = ascii(bytes, 8, 12)

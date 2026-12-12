@@ -129,6 +129,15 @@ describe("Media", () => {
     }),
   )
 
+  it.effect("keeps plain source starting with `let ftype` as text", () =>
+    Effect.sync(() => {
+      // `let ` is four ASCII bytes, so `ftyp` in `let ftype` lands where an ISO-BMFF box type would.
+      for (const text of ["let ftype = 1\n", 'let ftype = "text/plain"\n', 'let ftype = "text/plain"']) {
+        expect(Media.detectMediaType(Buffer.from(text))).toBeUndefined()
+      }
+    }),
+  )
+
   it.effect("tells ISO-BMFF brands apart", () =>
     Effect.sync(() => {
       const ftyp = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"))
