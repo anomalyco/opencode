@@ -25,7 +25,7 @@ import { JsonObject, ProviderShared } from "./shared.js"
 import { BedrockCache } from "./utils/bedrock-cache.js"
 import { warnDropped } from "./utils/cache.js"
 import { BedrockMedia } from "./utils/bedrock-media.js"
-import { claudeVersion, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
+import { claudeAtLeast, supportsThinkingBlockBinding, THINKING_BINDING_BETA } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -343,6 +343,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "media") {
           content.push(...(yield* BedrockMedia.lower(part, documentNames)))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
@@ -380,6 +382,8 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
         }
         if (part.type === "tool-call") {
           content.push(lowerToolCall(part, normalizeID))
+          const cachePoint = BedrockCache.block(breakpoints, part.cache)
+          if (cachePoint) content.push(cachePoint)
           continue
         }
       }
@@ -437,10 +441,7 @@ const isHighReasoningEffort = Schema.is(
 )
 
 // Claude 4.6+ pairs effort with adaptive thinking; earlier Claude models take effort beside a manual budget.
-const supportsAdaptiveThinking = (model: LanguageModel) => {
-  const version = claudeVersion(model.id)
-  return version !== undefined && (version.major > 4 || (version.major === 4 && version.minor >= 6))
-}
+const supportsAdaptiveThinking = (model: LanguageModel) => claudeAtLeast(model.id, 4, 6)
 
 const effortFields = (model: LanguageModel, effort: string) => {
   if (model.id.includes("anthropic")) return { output_config: { effort } }

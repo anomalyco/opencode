@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -1069,6 +1069,8 @@ impl SessionLifecycle {
 struct SessionState {
     session: String,
     lock: Arc<Semaphore>,
+    /// Calls currently waiting to acquire `lock`.
+    users: AtomicUsize,
     lifecycle: Mutex<SessionLifecycle>,
 }
 
@@ -1137,6 +1139,14 @@ impl Drop for SessionExecuteGuard {
     }
 }
 
+struct SessionUserGuard(Arc<SessionState>);
+
+impl Drop for SessionUserGuard {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// Reusable pool keeping one WebSocket per session across requests.
 pub struct WebSocketPool {
     connector: Arc<dyn WebSocketConnector>,
@@ -1185,18 +1195,31 @@ impl WebSocketPool {
         }
     }
 
-    fn session_state(&self, session: &str) -> Arc<SessionState> {
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    fn acquire_session(&self, session: &str) -> (Arc<SessionState>, SessionUserGuard) {
         let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = map.get(session) {
-            return existing.clone();
-        }
-        let state = Arc::new(SessionState {
-            session: session.to_owned(),
-            lock: Arc::new(Semaphore::new(1)),
-            lifecycle: Mutex::new(SessionLifecycle::new()),
-        });
-        map.insert(session.to_owned(), state.clone());
-        state
+        let state = match map.get(session) {
+            Some(existing) => existing.clone(),
+            None => {
+                let state = Arc::new(SessionState {
+                    session: session.to_owned(),
+                    lock: Arc::new(Semaphore::new(1)),
+                    users: AtomicUsize::new(0),
+                    lifecycle: Mutex::new(SessionLifecycle::new()),
+                });
+                map.insert(session.to_owned(), state.clone());
+                state
+            }
+        };
+        state.users.fetch_add(1, Ordering::AcqRel);
+        (state.clone(), SessionUserGuard(state))
     }
 
     /// Close one session's socket and forget its state (including HTTP fallback).
@@ -1406,7 +1429,9 @@ impl WebSocketPool {
         else {
             return;
         };
-        let deadline = Instant::now() + idle_after;
+        let Some(deadline) = Instant::now().checked_add(idle_after) else {
+            return;
+        };
         let pool_weak: Weak<WebSocketPool> = Arc::downgrade(self);
         let owner_clone = owner.clone();
         let socket_id = socket.id;
@@ -1436,6 +1461,14 @@ impl WebSocketPool {
                 });
             if let Some(sock) = target {
                 pool.retire(&owner_clone, &sock, None, false).await;
+                let mut map = pool.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+                if owner_clone.users.load(Ordering::Acquire) == 0
+                    && map
+                        .get(&owner_clone.session)
+                        .is_some_and(|existing| Arc::ptr_eq(existing, &owner_clone))
+                {
+                    map.remove(&owner_clone.session);
+                }
             }
         });
         owner
@@ -1691,11 +1724,12 @@ impl WebSocketPool {
         options: &WebSocketOptions,
         mut exchange: WebSocketChannelExchange,
     ) -> Result<WebSocketChannelExecution> {
-        let owner = self.session_state(&options.session);
+        let (owner, user_guard) = self.acquire_session(&options.session);
         let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
             owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
         })?;
         let mut guard = SessionExecuteGuard::new(self.clone(), owner.clone(), permit);
+        drop(user_guard);
 
         Self::cancel_idle(&owner);
 
@@ -2366,8 +2400,9 @@ impl Stream for PooledExchangeStream {
                             }
                             Poll::Pending => {
                                 if let Some(dur) = state.idle_timeout {
-                                    if !this.idle_armed {
-                                        let deadline = Instant::now() + dur;
+                                    if !this.idle_armed
+                                        && let Some(deadline) = Instant::now().checked_add(dur)
+                                    {
                                         match this.idle_sleep.as_mut() {
                                             Some(sleep) => sleep.as_mut().reset(deadline),
                                             None => {
@@ -2378,7 +2413,8 @@ impl Stream for PooledExchangeStream {
                                         }
                                         this.idle_armed = true;
                                     }
-                                    if let Some(sleep) = this.idle_sleep.as_mut()
+                                    if this.idle_armed
+                                        && let Some(sleep) = this.idle_sleep.as_mut()
                                         && sleep.as_mut().poll(cx).is_ready()
                                     {
                                         this.idle_armed = false;

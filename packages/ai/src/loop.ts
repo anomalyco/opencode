@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Stream } from "effect"
 import {
   AIError,
@@ -85,37 +86,41 @@ export const nextRequest = (
   messages: [...request.messages, ...stepMessages(response, calls, results)],
 })
 
+type UsageCombine = {
+  readonly [K in keyof typeof Usage.fields]: (total: Usage[K], step: Usage[K]) => Usage[K]
+}
+
+const COMBINE_USAGE: UsageCombine = {
+  // Context size describes the latest call, not a running total.
+  contextTokens: (total, step) => step ?? total,
+  inputTokens: (total, step) => addCount(total, step),
+  outputTokens: (total, step) => addCount(total, step),
+  nonCachedInputTokens: (total, step) => addCount(total, step),
+  cacheReadInputTokens: (total, step) => addCount(total, step),
+  cacheWriteInputTokens: (total, step) => addCount(total, step),
+  reasoningTokens: (total, step) => addCount(total, step),
+  totalTokens: (total, step) => addCount(total, step),
+  webSearches: (total, step) => addCount(total, step),
+  image: (total, step) => addFlow(total, step),
+  audio: (total, step) => addFlow(total, step),
+  video: (total, step) => addFlow(total, step),
+  experimental: (total, step) => addCounts(total, step),
+  cost: (total, step) => addCost(total, step),
+  // Provider-native payloads are per-step, not additive across steps.
+  native: () => undefined,
+}
+
 /** Sum usage across steps. */
 export const addUsage = (total: Usage | undefined, step: Usage | undefined) => {
   if (total === undefined || step === undefined) return total ?? step
-  const sum = (
-    key:
-      | "inputTokens"
-      | "outputTokens"
-      | "nonCachedInputTokens"
-      | "cacheReadInputTokens"
-      | "cacheWriteInputTokens"
-      | "reasoningTokens"
-      | "totalTokens"
-      | "webSearches",
-  ) => addCount(total[key], step[key])
-  return new Usage({
-    // Context size describes the latest call, not a running total.
-    contextTokens: step.contextTokens ?? total.contextTokens,
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    nonCachedInputTokens: sum("nonCachedInputTokens"),
-    cacheReadInputTokens: sum("cacheReadInputTokens"),
-    cacheWriteInputTokens: sum("cacheWriteInputTokens"),
-    reasoningTokens: sum("reasoningTokens"),
-    totalTokens: sum("totalTokens"),
-    webSearches: sum("webSearches"),
-    image: addFlow(total.image, step.image),
-    audio: addFlow(total.audio, step.audio),
-    video: addFlow(total.video, step.video),
-    experimental: addCounts(total.experimental, step.experimental),
-    cost: addCost(total.cost, step.cost),
-  })
+  return new Usage(
+    Object.fromEntries(
+      (Object.keys(COMBINE_USAGE) as Array<keyof UsageCombine>).map((key) => [
+        key,
+        COMBINE_USAGE[key](total[key] as never, step[key] as never),
+      ]),
+    ),
+  )
 }
 
 // A total is the host's charge only when every step's is.
@@ -211,15 +216,7 @@ export const collect = <E, R>(events: Stream.Stream<StreamEvent, E, R>): Effect.
       }),
     ).pipe(
       Effect.flatMap(() => {
-        if (finish === undefined)
-          return Effect.fail(
-            new AIError({
-              reason: new AIError.Provider({
-                message: "The stream ended without a finish event.",
-                problem: "incomplete-stream",
-              }),
-            }),
-          )
+        if (finish === undefined) return Effect.fail(incompleteStreamError("The stream ended without a finish event."))
         const last = steps.length - 1
         return Effect.succeed({
           message: steps[last].message,

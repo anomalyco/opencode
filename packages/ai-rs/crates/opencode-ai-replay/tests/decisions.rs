@@ -1789,7 +1789,8 @@ async fn sends_cloudflare_ai_gateway_headers() {
             .collect_log(false)
             .metadata(json!({ "env": "test" })),
     )
-    .decision("typesafe/jev");
+    .decision("typesafe/jev")
+    .unwrap();
 
     client
         .decide(DecisionRequest::text(

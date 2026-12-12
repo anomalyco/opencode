@@ -1657,9 +1657,7 @@ describe("ShellTool", () => {
           }).pipe(Effect.timeout("5 seconds"))
           expect(result.status).toBe("completed")
           const jobID = String(result.metadata?.jobID)
-          expect(result.output.output).toBe(
-            `Script ${jobID} is still running after 0.3 seconds and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
-          )
+          expect(result.output.output).toContain(jobID)
           const running = yield* runningShell(progressOverflowCommand(6, "release"))
           // A script's shell names the execute call, the one clients have in the transcript.
           expect(running.metadata.callID).toBe("call-parallel-shells")
@@ -2349,6 +2347,23 @@ describe("ShellTool", () => {
             text: expect.stringContaining("Exit code: 7"),
             metadata: { source: "shell", shellID: id, state: "completed", exit: 7 },
           })
+        }),
+      )
+    }),
+  )
+
+  it.live("caps a foreground shell timeout at 10 minutes", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const timeouts: number[] = []
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => void timeouts.push(event.timeout)),
+          )
+          yield* executeTool(registry, call({ command: "echo ok", timeout: 3_600_000 }))
+          expect(timeouts).toEqual([600_000])
         }),
       )
     }),

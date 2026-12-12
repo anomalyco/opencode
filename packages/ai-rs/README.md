@@ -13,136 +13,214 @@ opencode-ai = "0.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-`opencode_ai::ai` provides top-level async helpers backed by a lazy shared HTTP `Client`, or build your own `Client` with `Client::builder()`. Credentials belong to the provider: without `.api_key(...)`, each provider reads its environment variables (such as `OPENAI_API_KEY`) when a request is sent; `.no_auth()` sends none.
+`opencode_ai::ai` provides top-level async helpers backed by a lazy shared HTTP `Client`, or construct a `Client` directly with `Client::default_http()` / `Client::builder()`. Credentials belong to the provider: without `.api_key(...)`, each provider reads its environment variables (such as `OPENAI_API_KEY`) when a request is sent; `.no_auth()` sends none.
 
 ### Text
 
-<!-- example: basics_text#text -->
+<!-- quickstart: text -->
 ```rust
-let model = provider.model("gpt-4.1-mini");
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
 
-let answer = client
-    .text(Request::prompt(
-        model,
-        "Name the largest planet in one word.",
-    ))
-    .await?;
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+    let model = provider.model("gpt-4.1-mini");
+
+    let answer = client
+        .text(Request::prompt(
+            model,
+            "Name the largest planet in one word.",
+        ))
+        .await?;
+    println!("{answer}");
+    Ok(())
+}
 ```
 
 ### Full generation
 
-<!-- example: basics_generate#generate -->
+<!-- quickstart: generate -->
 ```rust
-let response = client
-    .generate(
-        Request::prompt(
-            provider.model("gpt-4.1-mini"),
-            "Say hello in one short sentence.",
-        )
-        .system("You are concise.")
-        .max_tokens(40)
-        .temperature(0.0),
-    )
-    .await?;
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
 
-let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
-let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
-let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+
+    let response = client
+        .generate(
+            Request::prompt(
+                provider.model("gpt-4.1-mini"),
+                "Say hello in one short sentence.",
+            )
+            .system("You are concise.")
+            .max_tokens(40)
+            .temperature(0.0),
+        )
+        .await?;
+
+    let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
+    let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
+    let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
+    println!("{text} ({tokens:?} tokens, {reason:?})");
+    Ok(())
+}
 ```
 
 ### Streaming & collecting
 
-<!-- example: basics_stream#stream -->
+<!-- quickstart: stream -->
 ```rust
-// A Request is plain, provider-neutral data you can keep, clone, edit and send again.
-let request =
-    Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result, StreamEvent};
 
-let mut text = String::new();
-let mut stream = client.stream(request.clone()).await?;
-while let Some(event) = stream.next().await {
-    match event? {
-        StreamEvent::TextDelta(d) => text.push_str(&d.text),
-        StreamEvent::Finish(f) => {
-            let _ = (
-                f.finish.reason,
-                f.usage.as_ref().and_then(|u| u.total_tokens),
-            );
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let provider = OpenAi::from_env();
+
+    // A Request is plain, provider-neutral data you can keep, clone, edit and send again.
+    let request =
+        Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
+
+    let mut text = String::new();
+    let mut stream = client.stream(request).await?;
+    while let Some(event) = stream.next().await {
+        match event? {
+            StreamEvent::TextDelta(d) => text.push_str(&d.text),
+            StreamEvent::Finish(f) => {
+                let _ = (
+                    f.finish.reason,
+                    f.usage.as_ref().and_then(|u| u.total_tokens),
+                );
+            }
+            _ => {}
         }
-        _ => {}
     }
+    println!("{text}");
+    Ok(())
 }
 ```
 
-<!-- example: basics_stream#collect -->
+Or fold the stream directly into a `TextResponse` with `collect_response`:
+
+<!-- quickstart: collect -->
 ```rust
-// `collect_response` folds the events of `stream` into one `TextResponse` instead.
-let result = client.stream(request).await?.collect_response().await?;
-let _ = result.message.text();
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let request = Request::prompt(
+        OpenAi::from_env().model("gpt-4.1-mini"),
+        "Count from 1 to 5.",
+    )
+    .temperature(0.0);
+
+    // `collect_response` folds the events of `stream` into one `TextResponse` instead.
+    let result = client.stream(request).await?.collect_response().await?;
+    println!("{}", result.message.text());
+    Ok(())
+}
 ```
 
 ### Multi-turn conversations & canonical messages
 
-<!-- example: basics_conversation#conversation -->
+<!-- quickstart: conversation -->
 ```rust
-let model = provider.model("gpt-4.1-mini");
-let first = Request::messages(
-    model,
-    [Message::user("My favorite color is teal. Remember it.")],
-)
-.system("Answer in one word.")
-.temperature(0.0);
-let reply = client.generate(first.clone()).await?;
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Message, Request, Result};
 
-// A request is plain data: clone it to append the reply and the next turn.
-let mut second = first;
-second.messages.push(Message::assistant(reply.message));
-second
-    .messages
-    .push(Message::user("What is my favorite color?"));
-let answer = client.generate(second).await?.message.text();
+#[tokio::main]
+async fn main() -> Result<()> {
+    let client = Client::default_http();
+    let model = OpenAi::from_env().model("gpt-4.1-mini");
+
+    let first = Request::messages(
+        model,
+        [Message::user("My favorite color is teal. Remember it.")],
+    )
+    .system("Answer in one word.")
+    .temperature(0.0);
+    let reply = client.generate(first.clone()).await?;
+
+    // A request is plain data: clone it to append the reply and the next turn.
+    let mut second = first;
+    second.messages.push(Message::assistant(reply.message));
+    second
+        .messages
+        .push(Message::user("What is my favorite color?"));
+    let answer = client.generate(second).await?.message.text();
+    println!("{answer}");
+    Ok(())
+}
 ```
 
-<!-- example: basics_messages#messages -->
-```rust
-let call = ToolCallPart::new("call_1", "weather", json!({ "city": "Paris" }));
-let messages = vec![
-    Message::user_parts([UserContentPart::Text(TextPart::new(
-        "What's the weather in Paris?",
-    ))]),
-    Message::assistant_parts([
-        AssistantContentPart::Reasoning(ReasoningPart::new("I should call the weather tool.")),
-        AssistantContentPart::ToolCall(call.clone()),
-    ]),
-    Message::tool(ToolResultPart::new(
-        &call.id,
-        &call.name,
-        ToolResultValue::json(json!({ "celsius": 18 })),
-    )),
-    // An operator instruction at this point in the conversation, distinct from `system`.
-    Message::system("Answer in French from now on."),
-    Message::effort(Some(ReasoningEffort::Low), None),
-    Message::assistant_parts([AssistantContentPart::Compaction(CompactionPart::summary(
-        "anthropic",
-        None,
-        Some("Summary so far...".into()),
-    ))]),
-];
+Build structured canonical messages with typed parts (add `serde_json = "1"` to `Cargo.toml`):
 
-let request = Request::messages(openai::OpenAi::from_env().model("gpt-5.4-mini"), messages)
-    .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
-    .tool(ToolDefinition::new(
-        "weather",
-        "Get the weather.",
-        json!({ "type": "object" }),
-    ))
-    .cache(CachePolicy::Custom(CachePolicyObject {
-        tools: Some(false),
-        messages: Some(CacheMessagesPolicy::Tail(2)),
-        ttl: Some(std::time::Duration::from_secs(3600)),
-        ..Default::default()
-    }));
+<!-- quickstart: messages -->
+```rust
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{
+    AssistantContentPart, CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject,
+    CompactionPart, Message, ReasoningEffort, ReasoningPart, Request, SystemPart, TextPart,
+    ToolCallPart, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+};
+use serde_json::json;
+
+fn main() {
+    let call = ToolCallPart::new("call_1", "weather", json!({ "city": "Paris" }));
+    let messages =
+        vec![
+            Message::user_parts([UserContentPart::Text(TextPart::new(
+                "What's the weather in Paris?",
+            ))]),
+            Message::assistant_parts([
+                AssistantContentPart::Reasoning(ReasoningPart::new(
+                    "I should call the weather tool.",
+                )),
+                AssistantContentPart::ToolCall(call.clone()),
+            ]),
+            Message::tool(ToolResultPart::new(
+                &call.id,
+                &call.name,
+                ToolResultValue::json(json!({ "celsius": 18 })),
+            )),
+            // An operator instruction at this point in the conversation, distinct from `system`.
+            Message::system("Answer in French from now on."),
+            Message::effort(Some(ReasoningEffort::Low), None),
+            Message::assistant_parts([AssistantContentPart::Compaction(
+                CompactionPart::summary("anthropic", None, Some("Summary so far...".into())),
+            )]),
+        ];
+
+    let request = Request::messages(OpenAi::from_env().model("gpt-5.4-mini"), messages)
+        .system_parts([SystemPart::new("You are concise.").cache(CacheHint::ephemeral())])
+        .tool(ToolDefinition::new(
+            "weather",
+            "Get the weather.",
+            json!({ "type": "object" }),
+        ))
+        .cache(CachePolicy::Custom(CachePolicyObject {
+            tools: Some(false),
+            messages: Some(CacheMessagesPolicy::Tail(2)),
+            ttl: Some(std::time::Duration::from_secs(3600)),
+            ..Default::default()
+        }));
+    println!(
+        "{} ({} messages)",
+        request.model.id(),
+        request.messages.len()
+    );
+}
 ```
+
+The topic sections below show focused excerpts (assuming `client` and `provider` from above); complete runnable examples live in `crates/opencode-ai/examples/`.
 
 ## Custom client, middleware & timeouts
 
@@ -1258,4 +1336,4 @@ cargo test --locked --workspace --all-features --examples
 cargo test --locked --workspace --all-features
 ```
 
-Every `<!-- example: <name>#<region> -->` block in this README is verified against `crates/opencode-ai/examples/<name>.rs` by `crates/opencode-ai-replay/tests/readme_snippets.rs`. See `packages/ai-rs/AGENTS.md` for fuzzing (`packages/ai-rs/fuzz/`) and the crates.io trusted-publishing release workflow (`.github/workflows/release-ai-rs.yml`).
+Every `<!-- quickstart: <region> -->` and `<!-- example: <name>#<region> -->` block in this README is compile-checked and verified against `crates/opencode-ai-replay/tests/readme_snippets.rs` and `crates/opencode-ai/examples/<name>.rs`. See `packages/ai-rs/AGENTS.md` for fuzzing (`packages/ai-rs/fuzz/`) and the crates.io trusted-publishing release workflow (`.github/workflows/release-ai-rs.yml`).

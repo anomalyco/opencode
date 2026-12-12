@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use opencode_ai::providers::{alibaba, meta, minimax, moonshot, zai, zai_coding_plan};
+use opencode_ai::providers::{
+    alibaba, meta, minimax, moonshot, openai, opencode, openrouter, zai, zai_coding_plan,
+};
 use opencode_ai::transport::BoxFuture;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
@@ -415,6 +417,119 @@ fn unknown_native_options_pass_through_and_http_body_wins_across_tier2_providers
 // =============================================================================
 // 4. Meta video lifting (Messages & Responses) & pending commentary phase strip
 // =============================================================================
+
+#[test]
+fn meta_lifts_tool_result_audio_but_not_images_on_meta_and_gateways() {
+    let client = offline_client();
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let request = |model| {
+        Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c1", "read", json!({}))),
+                    AssistantContentPart::ToolCall(ToolCallPart::new("c2", "read", json!({}))),
+                ])),
+                Message::tool(ToolResultPart::new(
+                    "c1",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![
+                            ToolResultContentPart::Text {
+                                text: "clip.wav".into(),
+                            },
+                            file("data:audio/wav;base64,UklGRg==", "audio/wav"),
+                            file("data:image/png;base64,AAECAw==", "image/png"),
+                        ],
+                    },
+                )),
+                Message::tool(ToolResultPart::new(
+                    "c2",
+                    "read",
+                    ToolResultValue::Content {
+                        value: vec![file("data:audio/mpeg;base64,SUQz", "audio/mpeg")],
+                    },
+                )),
+            ],
+        )
+    };
+
+    // A gateway's Muse model (OpenCode Zen, on the OpenAI Responses protocol) gets the Meta workaround.
+    let zen = opencode::OpenCode::from_env()
+        .api_key("fixture")
+        .model("muse-wonder-1.0");
+    let input = client.compile_request(&request(zen)).unwrap().body["input"].clone();
+    let input = input.as_array().unwrap();
+    assert_eq!(
+        input[2]["output"],
+        json!([
+            { "type": "input_text", "text": "clip.wav" },
+            { "type": "input_image", "image_url": "data:image/png;base64,AAECAw==" }
+        ])
+    );
+    assert_eq!(
+        input[3]["output"],
+        json!("Audio attached in the following user message.")
+    );
+    assert_eq!(
+        input[4],
+        json!({
+            "type": "message",
+            "role": "user",
+            "content": [
+                { "type": "input_audio", "audio_url": "data:audio/wav;base64,UklGRg==" },
+                { "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }
+            ]
+        })
+    );
+
+    // Meta's own API moves the generic path's audio file parts.
+    let meta_model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-spark-1.3");
+    let input = client.compile_request(&request(meta_model)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(last["content"][0]["type"], "input_file");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
+    );
+    assert_eq!(
+        last["content"][1]["file_data"],
+        "data:audio/mpeg;base64,SUQz"
+    );
+
+    // A gateway on the generic Responses route moves it too.
+    let gateway = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with("meta/muse-spark-1.3", ModelDefinition::api("responses"))
+        .unwrap();
+    let input = client.compile_request(&request(gateway)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["role"], "user");
+    assert_eq!(
+        last["content"][0]["file_data"],
+        "data:audio/wav;base64,UklGRg=="
+    );
+
+    // Other models keep audio in the tool output.
+    let gpt = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let input = client.compile_request(&request(gpt)).unwrap().body["input"].clone();
+    let last = input.as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["type"], "function_call_output");
+    assert_eq!(
+        last["output"],
+        json!([{ "type": "input_audio", "audio_url": "data:audio/mpeg;base64,SUQz" }])
+    );
+}
 
 #[test]
 fn meta_lifts_videos_from_tool_results_and_strips_pending_commentary_phase() {

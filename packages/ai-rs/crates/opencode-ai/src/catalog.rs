@@ -80,43 +80,49 @@ mod bundled {
 
     use super::Catalog;
 
+    #[cfg(feature = "openai")]
     static OPENAI: LazyLock<Catalog> = LazyLock::new(|| {
         Catalog::from_json_str(include_str!("../catalog/openai.json"))
             .expect("bundled openai.json catalog is valid")
     });
 
+    #[cfg(feature = "opencode")]
     static OPENCODE: LazyLock<Catalog> = LazyLock::new(|| {
         Catalog::from_json_str(include_str!("../catalog/opencode.json"))
             .expect("bundled opencode.json catalog is valid")
     });
 
-    #[allow(dead_code)] // Consumed by the parallel Anthropic provider PR.
+    #[cfg(any(test, feature = "anthropic"))]
     static ANTHROPIC: LazyLock<Catalog> = LazyLock::new(|| {
         Catalog::from_json_str(include_str!("../catalog/anthropic.json"))
             .expect("bundled anthropic.json catalog is valid")
     });
 
     /// Bundled OpenAI models.dev catalog.
-    #[allow(dead_code)]
+    #[cfg(feature = "openai")]
     pub fn openai() -> &'static Catalog {
         &OPENAI
     }
 
     /// Bundled OpenCode models.dev catalog.
-    #[allow(dead_code)]
+    #[cfg(feature = "opencode")]
     pub fn opencode() -> &'static Catalog {
         &OPENCODE
     }
 
     /// Bundled Anthropic models.dev catalog.
-    #[allow(dead_code)]
+    #[cfg(any(test, feature = "anthropic"))]
     pub fn anthropic() -> &'static Catalog {
         &ANTHROPIC
     }
 }
 
-#[cfg(feature = "catalog")]
-pub(crate) use bundled::{openai, opencode};
+#[cfg(all(feature = "catalog", feature = "anthropic"))]
+pub(crate) use bundled::anthropic;
+#[cfg(all(feature = "catalog", feature = "openai"))]
+pub(crate) use bundled::openai;
+#[cfg(all(feature = "catalog", feature = "opencode"))]
+pub(crate) use bundled::opencode;
 
 #[cfg(all(test, feature = "catalog"))]
 mod tests {

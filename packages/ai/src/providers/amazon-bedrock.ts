@@ -18,7 +18,6 @@ export type MessagesOptionsInput = AnthropicMessages.NativeOptionsInput
 
 const mantleMessages = {
   ...AnthropicMessages.api,
-  path: AnthropicMessages.PATH,
   protocol: {
     ...AnthropicMessages.protocol,
     // Mantle rejects mid-conversation `output_config` on Opus 5.0; support starts at 5.1+.
@@ -61,7 +60,8 @@ export const amazonBedrock = (
     readonly topP?: number
   } = {},
 ) => {
-  const { apiKey, auth, baseURL, credentials, profile, region: _, topP, ...settings } = input
+  const { apiKey: rawApiKey, auth, baseURL, credentials, profile, region: _, topP, ...settings } = input
+  const apiKey = rawApiKey ?? undefined
   const mode = auth === "bearer" || auth === "sigv4" ? auth : undefined
   // One region for the host and the signature, so a request is never signed for another region than it is sent to.
   const configured = BedrockAuth.region({ region: input.region, credentials })

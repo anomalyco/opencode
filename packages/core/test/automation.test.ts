@@ -10,6 +10,7 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
@@ -319,6 +320,10 @@ const automationLayer = AppNodeBuilder.build(
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
     LocationServiceMap.node.replace(locations),
+    // Virtual directories have nothing to check on disk.
+    Environments.node.replace(
+      Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+    ),
   ],
 )
 const it = testEffect(automationLayer)

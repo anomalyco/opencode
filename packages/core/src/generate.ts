@@ -22,7 +22,7 @@ import type {
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
-import { absurd, Context, Effect, Exit, Layer, Option, Schema, Scope, Sink, Stream } from "effect"
+import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Sink, Stream } from "effect"
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
@@ -207,26 +207,44 @@ export const layer = Layer.effect(
       })
     })
 
+    // Queued routes submit once and then poll; once a second HTTP request starts inside an attempt, never let
+    // `retryOneShot` resubmit the initial request and double-bill the background job.
+    const retryBeforeSecondRequest = <A>(effect: Effect.Effect<A, AIError, AI.Service>) =>
+      Effect.suspend(() => {
+        let requests = 0
+        return effect.pipe(
+          AI.withMiddleware((request, next) =>
+            Effect.sync(() => {
+              requests++
+            }).pipe(Effect.andThen(next(request))),
+          ),
+          Effect.provideService(AI.Service, llm),
+          Effect.map(Result.succeed),
+          Effect.catch((error) => (requests > 1 ? Effect.succeed(Result.fail(error)) : Effect.fail(error))),
+        )
+      }).pipe(
+        ModelRetry.retryOneShot,
+        Effect.flatMap((result) =>
+          Result.isSuccess(result) ? Effect.succeed(result.success) : Effect.fail(result.failure),
+        ),
+      )
+
     const image = Effect.fn("Generate.image")(function* (input: ImageRequest) {
       const model = yield* resolver
         .resolveImage(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
-      const response = yield* ai.image
-        .generate({
+      const response = yield* retryBeforeSecondRequest(
+        ai.image.generate({
           model,
           prompt: input.prompt,
           images: input.images?.map((file) => Media.base64(file.data, file.mime)),
           n: input.n,
           aspect: input.aspect,
           resolution: input.resolution,
-        })
-        .pipe(
-          Effect.provideService(AI.Service, llm),
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(input.model, error)),
-        )
+        }),
+      ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
@@ -286,18 +304,14 @@ export const layer = Layer.effect(
         .resolveTranscription(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "transcription", error)))
       if (!model) return yield* missing(input.model, "transcription")
-      const response = yield* ai.transcription
-        .generate({
+      const response = yield* retryBeforeSecondRequest(
+        ai.transcription.generate({
           model,
           audio: Media.base64(input.audio.data, input.audio.mime),
           language: input.language,
           prompt: input.prompt,
-        })
-        .pipe(
-          Effect.provideService(AI.Service, llm),
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(input.model, error)),
-        )
+        }),
+      ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       const usage = response.usage
       return {
         text: response.text,

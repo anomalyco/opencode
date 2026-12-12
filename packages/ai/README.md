@@ -691,9 +691,9 @@ Embedding models turn each value into a vector, returned in value order.
 <!-- example: media/embeddings#embeddings -->
 
 ```ts
-// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 import { openai } from "@opencode/ai/providers"
 
+// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 const response = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
   values: ["I was charged twice.", "How do I reset my password?"],
@@ -2394,7 +2394,7 @@ const defined = opencode().model("claude-opus-5-5", { api: "messages", limits: {
 const fresh = opencode().model("claude-opus-6", { api: "messages" }) // not bundled yet
 ```
 
-`bun script/catalog.ts [path-or-url]` regenerates `src/providers/catalog/*.json` from models.dev's v2 catalog.
+`bun run catalog [path-or-url]` (or `bun script/catalog.ts [path-or-url]`) regenerates `src/providers/catalog/*.json` and syncs the Rust copies in `packages/ai-rs/crates/opencode-ai/catalog/*.json` from models.dev's v2 catalog.
 
 ## Provider options & HTTP overlays
 

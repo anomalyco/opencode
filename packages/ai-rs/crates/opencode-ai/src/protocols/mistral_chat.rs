@@ -3,7 +3,7 @@
 //! Port of `packages/ai/src/protocols/mistral-chat.ts` and
 //! `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 use futures_util::StreamExt;
@@ -37,16 +37,6 @@ const ADAPTER: &str = "mistral-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
 pub const PATH: &str = "/chat/completions";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "safePrompt",
-    "documentImageLimit",
-    "documentPageLimit",
-    "parallelToolCalls",
-    "reasoningEffort",
-    "promptMode",
-    "promptCacheKey",
-];
-
 /// Mistral Chat Completions protocol implementation.
 pub struct MistralChatProtocol;
 
@@ -62,10 +52,6 @@ impl LanguageProtocol for MistralChatProtocol {
 
     fn path(&self) -> &'static str {
         PATH
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -280,94 +266,14 @@ impl LanguageProtocol for MistralChatProtocol {
 // =============================================================================
 
 pub fn is_valid_mistral_tool_id(id: &str) -> bool {
-    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
-}
-
-fn write_base36_padded_7(mut value: u32, dst: &mut [u8; 7]) {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    *dst = [b'0'; 7];
-    let mut pos = 7;
-    while value > 0 && pos > 0 {
-        pos -= 1;
-        dst[pos] = DIGITS[(value % 36) as usize];
-        value /= 36;
-    }
+    crate::protocols::shared::is_valid_mistral_tool_id(id)
 }
 
 pub fn hash_mistral_tool_id(value: &str) -> String {
-    let hash_with = |seed: u32| -> u32 {
-        let mut result = seed;
-        let mut utf16 = [0u16; 2];
-        for ch in value.chars() {
-            let code = ch.encode_utf16(&mut utf16)[0] as u32;
-            result = (result ^ code).wrapping_mul(16_777_619);
-        }
-        result
-    };
-    let mut first = [b'0'; 7];
-    let mut second = [b'0'; 7];
-    write_base36_padded_7(hash_with(2_166_136_261), &mut first);
-    write_base36_padded_7(hash_with(2_246_822_519), &mut second);
-    let mut out = String::with_capacity(9);
-    for &b in first[5..].iter().chain(second.iter()) {
-        out.push(b as char);
-    }
-    out
+    crate::protocols::shared::hash_mistral_tool_id(value)
 }
 
-struct MistralIdNormalizer {
-    used: HashSet<String>,
-    mapped: HashMap<String, String>,
-}
-
-impl MistralIdNormalizer {
-    fn from_request(request: &Request) -> Self {
-        let mut used = HashSet::new();
-        for msg in &request.messages {
-            match msg {
-                Message::Assistant(a) => {
-                    for part in &a.content {
-                        if let AssistantContentPart::ToolCall(c) = part
-                            && is_valid_mistral_tool_id(&c.id)
-                        {
-                            used.insert(c.id.clone());
-                        }
-                    }
-                }
-                Message::Tool(t) => {
-                    for part in &t.content {
-                        if is_valid_mistral_tool_id(&part.id) {
-                            used.insert(part.id.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self {
-            used,
-            mapped: HashMap::new(),
-        }
-    }
-
-    fn normalize(&mut self, id: &str) -> String {
-        if is_valid_mistral_tool_id(id) {
-            return id.to_owned();
-        }
-        if let Some(prev) = self.mapped.get(id) {
-            return prev.clone();
-        }
-        let mut attempt = 0u64;
-        let mut candidate = hash_mistral_tool_id(id);
-        while self.used.contains(&candidate) {
-            attempt += 1;
-            candidate = hash_mistral_tool_id(&format!("{id}:{attempt}"));
-        }
-        self.used.insert(candidate.clone());
-        self.mapped.insert(id.to_owned(), candidate.clone());
-        candidate
-    }
-}
+use crate::protocols::shared::MistralIdNormalizer;
 
 // =============================================================================
 // Options & Request Lowering
@@ -628,7 +534,7 @@ fn lower_tool_results(
 }
 
 fn lower_messages(request: &Request) -> Result<Vec<Value>> {
-    let mut norm = MistralIdNormalizer::from_request(request);
+    let mut norm = MistralIdNormalizer::from_messages(&request.messages);
     let mut messages = Vec::new();
     if !request.system.is_empty() {
         let content = if request.system.len() == 1 {
@@ -683,6 +589,15 @@ fn lower_messages(request: &Request) -> Result<Vec<Value>> {
 enum ToolKey {
     Index(usize),
     Str(String),
+}
+
+impl std::fmt::Display for ToolKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(idx) => write!(f, "{idx}"),
+            Self::Str(s) => f.write_str(s),
+        }
+    }
 }
 
 struct ActiveMistralTool {
@@ -902,7 +817,7 @@ impl MistralParserState {
             } else {
                 let source = match wire_id {
                     Some(w) => w.to_owned(),
-                    None => format!("generated:{key:?}"),
+                    None => format!("generated:{key}"),
                 };
                 self.normalize_stream_id(&source)
             };
@@ -1260,5 +1175,21 @@ mod tests {
         let hashed = hash_mistral_tool_id("call_123456");
         assert!(is_valid_mistral_tool_id(&hashed));
         assert_eq!(hashed, hash_mistral_tool_id("call_123456"));
+    }
+
+    #[test]
+    fn generated_tool_id_matches_ts_source_string() {
+        let mut state = MistralParserState::default();
+        let raw = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]});
+        let mut events = state.step(&raw, &raw.to_string()).unwrap();
+        events.extend(state.finalize().unwrap());
+        let id = events
+            .iter()
+            .find_map(|e| match e {
+                StreamEvent::ToolCall(c) => Some(c.id.clone()),
+                _ => None,
+            })
+            .expect("tool call");
+        assert_eq!(id, hash_mistral_tool_id("generated:0"));
     }
 }

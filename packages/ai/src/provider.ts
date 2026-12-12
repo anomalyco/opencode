@@ -1,5 +1,6 @@
 import { Effect, Struct } from "effect"
 import { Api } from "./api.js"
+import { configurationError } from "./provider-error.js"
 import { byModel, internal, view } from "./api-internal.js"
 import { custom, sourceOf, type AuthSource } from "./auth-source.js"
 import type { Model } from "./model.js"
@@ -329,11 +330,7 @@ const keySource = (apiKey: Settings["apiKey"]): AuthSource | undefined =>
     : { type: "key", key: typeof apiKey === "string" ? Secret.make(apiKey) : apiKey }
 
 // Generated data, so it is trusted as a definition without decoding.
-const bundled = (
-  catalog: Catalog,
-  apis: ReadonlyArray<Api.AnyApi>,
-  modelID: string,
-): Definition | undefined => {
+const bundled = (catalog: Catalog, apis: ReadonlyArray<Api.AnyApi>, modelID: string): Definition | undefined => {
   const api = apis
     .map((item) => item.name)
     .find((name) => Object.hasOwn(catalog, name) && Object.hasOwn(catalog[name], modelID))
@@ -462,14 +459,7 @@ const bind = <A extends Apis, K extends Api.Kind>(
 
 // Fails when the model is made, like every other check of a provider's settings.
 const invalid = <A extends Apis>(input: Input<A>, message: string) =>
-  Effect.fail(
-    new AIError({
-      reason: new AIError.ProviderConfiguration({
-        provider: ProviderID.make(input.id),
-        message: `${input.name ?? input.id} ${message}`,
-      }),
-    }),
-  )
+  Effect.fail(configurationError(input.id, `${input.name ?? input.id} ${message}`))
 
 const isEmpty = (record: object | null | undefined) =>
   record === undefined || record === null || Object.keys(record).length === 0

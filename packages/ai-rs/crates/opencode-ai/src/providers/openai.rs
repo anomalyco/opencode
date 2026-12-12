@@ -83,7 +83,7 @@ impl OpenAi {
 }
 
 /// Builder for configuring OpenAI.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct OpenAiBuilder {
     base_url: Option<String>,
     api_key: Option<Secret>,
@@ -91,6 +91,25 @@ pub struct OpenAiBuilder {
     project: Option<String>,
     headers: Vec<(String, String)>,
     query: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for OpenAiBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiBuilder")
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("api_key", &self.api_key)
+            .field("organization", &self.organization)
+            .field("project", &self.project)
+            .field(
+                "headers",
+                &crate::secret::RedactedHeaderPairs(&self.headers),
+            )
+            .field("query", &crate::secret::RedactedQueryPairs(&self.query))
+            .finish()
+    }
 }
 
 impl OpenAiBuilder {
@@ -102,7 +121,10 @@ impl OpenAiBuilder {
 
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = Some(secret);
+        }
         self
     }
 
@@ -328,6 +350,20 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
         }),
     )
     .with_hosted_native(native)
+}
+
+/// Build OpenAI's hosted `video_read` [`ToolDefinition`] for OpenAI Responses.
+///
+/// OpenAI reads the metadata, frames and audio of videos referenced in user messages: a
+/// `MediaAsset::from_provider_ref("openai", file_id).media_type("video/mp4")` whose `file_id` is a
+/// Files API upload with `purpose: "user_data"`.
+pub fn video_read() -> ToolDefinition {
+    ToolDefinition::hosted(
+        "video_read",
+        "Read metadata, frames and audio from referenced videos using OpenAI's hosted video_read tool.",
+        "openai",
+        serde_json::json!({ "type": "video_read", "execution": "server" }),
+    )
 }
 
 fn catalog_reasoning_supported(model_id: &str) -> Option<bool> {

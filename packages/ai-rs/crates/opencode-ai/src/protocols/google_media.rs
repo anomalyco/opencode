@@ -11,7 +11,10 @@ use crate::classify::reported_code;
 use crate::error::Result;
 use crate::error::{AiError, AiErrorReason};
 use crate::media::MediaMode;
-use crate::schema::events::{AudioMeter, ImageMeter, Usage, UsageFlow, VideoMeter};
+use crate::protocols::shared::{subtract_tokens, sum_tokens};
+use crate::schema::events::{
+    AudioMeter, ImageMeter, Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
+};
 use crate::schema::finish::{FinishDetails, FinishReason, PartialResponse};
 #[cfg(feature = "transcription")]
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
@@ -41,8 +44,14 @@ pub struct ModalityTokenCount {
 pub struct GeminiUsageMetadata {
     #[serde(rename = "promptTokenCount")]
     pub prompt_token_count: Option<u64>,
+    #[serde(rename = "cachedContentTokenCount")]
+    pub cached_content_token_count: Option<u64>,
+    #[serde(rename = "toolUsePromptTokenCount")]
+    pub tool_use_prompt_token_count: Option<u64>,
     #[serde(rename = "candidatesTokenCount")]
     pub candidates_token_count: Option<u64>,
+    #[serde(rename = "thoughtsTokenCount")]
+    pub thoughts_token_count: Option<u64>,
     #[serde(rename = "totalTokenCount")]
     pub total_token_count: Option<u64>,
     #[serde(rename = "promptTokensDetails", default)]
@@ -146,12 +155,27 @@ impl GeminiMetadata {
     pub fn to_usage(&self, metadata_key: &str) -> Option<Usage> {
         let raw = self.usage.as_ref()?;
         let parsed: GeminiUsageMetadata = GeminiUsageMetadata::deserialize(raw).ok()?;
-        let input = parsed.prompt_token_count;
-        let output = parsed.candidates_token_count;
+        let input = sum_tokens(
+            parsed.prompt_token_count,
+            parsed.tool_use_prompt_token_count,
+        );
+        let cached = parsed.cached_content_token_count;
+        let thoughts = parsed.thoughts_token_count;
+        let visible = parsed.candidates_token_count;
+        let non_cached = subtract_tokens(input, cached);
+        let output = visible.map(|v| v.saturating_add(thoughts.unwrap_or(0)));
         let total = parsed.total_token_count.or_else(|| match (input, output) {
             (None, None) => None,
             (i, o) => Some(i.unwrap_or(0).saturating_add(o.unwrap_or(0))),
         });
+        let cost = raw
+            .get("cost")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|usd| UsageCost {
+                usd,
+                source: UsageCostSource::Provider,
+            });
 
         let prompt_details = parse_modality_details(parsed.prompt_tokens_details.as_deref());
         let cand_details = parse_modality_details(parsed.candidates_tokens_details.as_deref());
@@ -164,7 +188,11 @@ impl GeminiMetadata {
         Some(Usage {
             input_tokens: input,
             output_tokens: output,
+            non_cached_input_tokens: non_cached,
+            cache_read_input_tokens: cached,
+            reasoning_tokens: thoughts,
             total_tokens: total,
+            cost,
             image: image_flow(
                 modality_sum(&prompt_details, "image"),
                 modality_sum(&cand_details, "image"),

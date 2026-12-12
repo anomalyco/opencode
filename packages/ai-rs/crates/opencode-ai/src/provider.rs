@@ -205,10 +205,10 @@ impl AuthSource {
         match self {
             Self::Custom(_) => Ok(None),
             Self::None => match override_key {
-                Some(key) => Ok(Some((
-                    "authorization".into(),
-                    format!("Bearer {}", key.expose()),
-                ))),
+                Some(key) => {
+                    let raw = validate_explicit_key(provider, key)?;
+                    Ok(Some(("authorization".into(), format!("Bearer {raw}"))))
+                }
                 None => Ok(None),
             },
             Self::Static {
@@ -216,10 +216,7 @@ impl AuthSource {
                 header,
                 prefix,
             } => {
-                let raw = override_key.unwrap_or(secret).expose();
-                if raw.trim().is_empty() {
-                    return Err(missing_auth_error(provider, "Explicit API key is empty"));
-                }
+                let raw = validate_explicit_key(provider, override_key.unwrap_or(secret))?;
                 let value = match prefix {
                     Some(p) => format!("{p}{raw}"),
                     None => raw.to_owned(),
@@ -232,11 +229,7 @@ impl AuthSource {
                 prefix,
             } => {
                 let raw = if let Some(key) = override_key {
-                    let v = key.expose();
-                    if v.trim().is_empty() {
-                        return Err(missing_auth_error(provider, "Explicit API key is empty"));
-                    }
-                    v.to_owned()
+                    validate_explicit_key(provider, key)?.to_owned()
                 } else {
                     env_vars
                         .iter()
@@ -278,6 +271,20 @@ impl AuthSource {
             }
         }
     }
+}
+
+pub(crate) fn validate_explicit_key<'a>(provider: &str, secret: &'a Secret) -> Result<&'a str> {
+    if secret.is_placeholder() {
+        return Err(missing_auth_error(
+            provider,
+            "The API key is the \"<redacted>\" placeholder a printed key leaves",
+        ));
+    }
+    let raw = secret.expose();
+    if raw.trim().is_empty() {
+        return Err(missing_auth_error(provider, "Explicit API key is empty"));
+    }
+    Ok(raw)
 }
 
 fn missing_auth_error(provider: &str, message: impl Into<String>) -> AiError {
@@ -344,12 +351,6 @@ impl ModelDefinition {
         self
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults);
-        self
-    }
-
     /// Set limits.
     pub fn limits(mut self, limits: ModelLimits) -> Self {
         self.limits = Some(limits);
@@ -357,7 +358,7 @@ impl ModelDefinition {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct ModelInner {
     id: ModelId,
     provider: ProviderId,
@@ -375,6 +376,32 @@ struct ModelInner {
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
     modalities: Option<ModelModalities>,
+}
+
+impl fmt::Debug for ModelInner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ModelInner")
+            .field("id", &self.id)
+            .field("provider", &self.provider)
+            .field("api", &self.api)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("auth", &self.auth)
+            .field("metadata_key", &self.metadata_key)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
+            .field("http", &self.http)
+            .field("capabilities", &self.capabilities)
+            .field("compatibility", &self.compatibility)
+            .field("native_defaults", &self.native_defaults)
+            .field("default_top_p", &self.default_top_p)
+            .field("limits", &self.limits)
+            .field("cost", &self.cost)
+            .field("modalities", &self.modalities)
+            .finish()
+    }
 }
 
 /// Plain model value produced exclusively by a configured provider.
@@ -473,6 +500,7 @@ impl Model {
         self.0.api.supports_compaction(mechanism)
     }
 
+    #[cfg(proto_openai_chat)]
     pub(crate) fn with_capabilities_internal(mut self, capabilities: Capabilities) -> Self {
         Arc::make_mut(&mut self.0).capabilities = capabilities;
         self
@@ -528,13 +556,19 @@ impl fmt::Debug for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Provider")
             .field("id", &self.id)
-            .field("default_base_url", &self.default_base_url)
-            .field("base_url_override", &self.base_url_override)
+            .field(
+                "default_base_url",
+                &crate::secret::RedactedOptUrl(self.default_base_url.as_deref()),
+            )
+            .field(
+                "base_url_override",
+                &crate::secret::RedactedOptUrl(self.base_url_override.as_deref()),
+            )
             .field("auth", &self.auth)
             .field("metadata_key", &self.metadata_key)
             .field("apis", &self.apis)
-            .field("headers", &self.headers)
-            .field("query", &self.query)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
             .finish_non_exhaustive()
     }
 }
@@ -576,6 +610,9 @@ impl Provider {
     /// Return a modified copy of this provider with an explicit API key (keeping auth header/prefix).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
+        if secret.expose().is_empty() {
+            return self;
+        }
         self.auth = replace_secret(self.auth, secret.clone());
         for apis in self.apis.values_mut() {
             for api in apis {
@@ -750,6 +787,7 @@ impl Provider {
     }
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
+    #[cfg(any_provider)]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
@@ -759,6 +797,7 @@ impl Provider {
     ///
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
+    #[cfg(any_provider)]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
@@ -1001,7 +1040,7 @@ impl ProviderBuilder {
         self
     }
 
-    #[cfg_attr(not(feature = "deepinfra"), allow(dead_code))]
+    #[cfg(feature = "deepinfra")]
     pub(crate) fn base_url_transform(
         mut self,
         transform: impl Fn(&str) -> String + Send + Sync + 'static,
@@ -1079,7 +1118,11 @@ impl ProviderBuilder {
         self
     }
 
-    #[allow(dead_code)]
+    #[cfg(any(
+        feature = "azure",
+        feature = "amazon-bedrock",
+        feature = "google-vertex"
+    ))]
     pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self

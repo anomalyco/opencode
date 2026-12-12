@@ -19,10 +19,11 @@ use opencode_ai::providers::openai_compatible;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
-    FinishReason, Freeform, HttpOptions, Message, MessagePhase, ModelDefinition, NativeMetadata,
-    ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent, TextPart,
-    ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
+    ModelDefinition, NativeMetadata, ReasoningCapabilities, ReasoningEffort, ReasoningPart,
+    Request, StreamEvent, TextPart, ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition,
+    ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -650,6 +651,203 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 }
 
+// =============================================================================
+// openai-responses.test.ts (hosted `video_read`)
+// =============================================================================
+
+fn video_message() -> Message {
+    Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-abc123").media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new("When does the color change?")),
+    ])
+}
+
+fn video_message_input() -> Value {
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": [
+            { "type": "input_video_reference", "execution": "server", "file_id": "file-abc123" },
+            { "type": "input_text", "text": "When does the color change?" }
+        ]
+    })
+}
+
+#[test]
+fn lowers_hosted_video_read_tool_and_uploaded_video_reference() {
+    let client = Client::builder().build().unwrap();
+    let model = openai_model("gpt-4.1-mini");
+    let compiled = client
+        .compile_request(
+            &Request::messages(model.clone(), [video_message()]).tools([openai::video_read()]),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["tools"],
+        json!([{ "type": "video_read", "execution": "server" }])
+    );
+    assert_eq!(compiled.body["input"], json!([video_message_input()]));
+
+    let client_mode = ToolDefinition::hosted(
+        "video_read",
+        "Read videos.",
+        "openai",
+        json!({ "type": "video_read", "execution": "client" }),
+    );
+    let err = client
+        .compile_request(&Request::prompt(model, "Watch this.").tools([client_mode]))
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(
+        err.message()
+            .contains("video_read tool supports only server execution")
+    );
+}
+
+#[tokio::test]
+async fn keeps_hosted_video_read_items_and_replays_them_unchanged() {
+    let items = vec![
+        json!({
+            "type": "video_metadata_call",
+            "id": "vmc_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "file_id": "file-abc123"
+        }),
+        json!({
+            "type": "video_metadata_call_output",
+            "id": "vmco_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "output": { "duration_seconds": 3, "has_audio": true, "height": 120, "source_fps": 10, "width": 160 }
+        }),
+        json!({
+            "type": "video_read_call",
+            "id": "vrc_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "file_id": "file-abc123",
+            "status": "completed",
+            "start_seconds": 0,
+            "end_seconds": 3,
+            "modalities": ["frames", "audio"],
+            "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+            "compression": 0.05
+        }),
+        json!({
+            "type": "video_read_call_output",
+            "id": "vrco_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "status": "completed",
+            "output": {
+                "frames": [{ "timestamp_seconds": 0, "image_url": "data:image/png;base64,AQID" }],
+                "audio": { "start_seconds": 0, "audio_url": "data:audio/pcm;base64,AAAA" }
+            }
+        }),
+    ];
+    let message = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{ "type": "output_text", "text": "Red, then blue at 1.5s." }]
+    });
+    let events = items
+        .iter()
+        .chain([&message])
+        .map(|item| json!({ "type": "response.output_item.done", "item": item }))
+        .chain([json!({
+            "type": "response.completed",
+            "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } }
+        })])
+        .collect();
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(events)
+        .generate(Request::messages(model.clone(), [video_message()]).tools([openai::video_read()]))
+        .await
+        .unwrap();
+
+    let calls: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                Some((call.id.as_str(), call.name.as_str(), &call.input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "vmc_1",
+                "video_read",
+                &json!({ "call_id": "call_meta", "execution": "server", "file_id": "file-abc123" })
+            ),
+            ("vmco_1", "video_read", &json!({ "call_id": "call_meta" })),
+            (
+                "vrc_1",
+                "video_read",
+                &json!({
+                    "call_id": "call_read",
+                    "execution": "server",
+                    "file_id": "file-abc123",
+                    "status": "completed",
+                    "start_seconds": 0,
+                    "end_seconds": 3,
+                    "modalities": ["frames", "audio"],
+                    "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+                    "compression": 0.05
+                })
+            ),
+            ("vrco_1", "video_read", &json!({ "call_id": "call_read" })),
+        ]
+    );
+    let results: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolResult(ToolResultPart {
+                result: ToolResultValue::Json { value },
+                provider_executed: Some(true),
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, items);
+
+    let compiled = Client::builder()
+        .build()
+        .unwrap()
+        .compile_request(
+            &Request::messages(
+                model,
+                [
+                    video_message(),
+                    Message::assistant(response.message),
+                    Message::user("And the sound?"),
+                ],
+            )
+            .tools([openai::video_read()]),
+        )
+        .unwrap();
+    let expected: Vec<Value> = [video_message_input()]
+        .into_iter()
+        .chain(items)
+        .chain([
+            message,
+            json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "And the sound?" }] }),
+        ])
+        .collect();
+    assert_eq!(compiled.body["input"], Value::Array(expected));
+}
 // =============================================================================
 // openai-compatible-responses.test.ts (Copilot item IDs, content filters, billing)
 // =============================================================================

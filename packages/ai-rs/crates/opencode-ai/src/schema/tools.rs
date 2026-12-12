@@ -123,6 +123,13 @@ impl ToolResultValue {
     }
 
     /// Convert a raw JSON error payload from a provider-executed tool into a `ToolResultValue::Error`.
+    #[cfg(any(
+        test,
+        proto_anthropic_messages,
+        proto_open_responses,
+        feature = "openai-responses",
+        feature = "meta"
+    ))]
     pub(crate) fn error_from_value(value: Value) -> Self {
         let text = match value {
             Value::String(s) => s,
@@ -239,10 +246,6 @@ impl ToolDefinition {
         .with_hosted_native(native)
     }
 
-    #[cfg_attr(
-        not(any(feature = "openai", feature = "meta", feature = "alibaba")),
-        allow(dead_code)
-    )]
     pub(crate) fn with_hosted_native(mut self, native: Map<String, Value>) -> Self {
         self.native = Some(native);
         self

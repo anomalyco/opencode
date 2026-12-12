@@ -24,25 +24,6 @@ use crate::transport::ExecutedResponse;
 const ADAPTER: &str = "xai-responses";
 const NAME: &str = "xAI Responses";
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "minP",
-    "contextManagement",
-];
-
 struct XaiAdapter;
 
 impl ProviderAdapter for XaiAdapter {
@@ -125,8 +106,8 @@ impl LanguageProtocol for XaiResponsesProtocol {
         open_responses::PATH
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        open_responses::OpenResponsesProtocol.supports_effort_updates(request)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {

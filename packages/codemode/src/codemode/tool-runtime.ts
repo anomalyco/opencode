@@ -635,6 +635,53 @@ const runOfKey = (key: string): string | undefined => {
 }
 
 /**
+ * Indexes over a run's `calls` and `before` arrays, built lazily so `run.metadata` keeps its saved shape. Entries are
+ * only appended through `recordCall` and `recordBefore`; any other change (`takeToolCalls`, `retainRuns`, a restored
+ * snapshot) only removes entries or replaces the array, so a length mismatch means the index must be rebuilt.
+ */
+type CallIndex = { length: number; readonly keys: Set<string>; readonly perRun: Map<string | undefined, number> }
+const callIndexes = new WeakMap<State["calls"], CallIndex>()
+const beforeIndexes = new WeakMap<Array<string>, { length: number; readonly keys: Set<string> }>()
+
+const indexCalls = (calls: State["calls"]): CallIndex => {
+  const cached = callIndexes.get(calls)
+  if (cached?.length === calls.length) return cached
+  const index: CallIndex = { length: calls.length, keys: new Set(), perRun: new Map() }
+  for (const call of calls) countCall(index, call.key)
+  callIndexes.set(calls, index)
+  return index
+}
+
+const countCall = (index: CallIndex, key: string) => {
+  index.keys.add(key)
+  const run = runOfKey(key)
+  index.perRun.set(run, (index.perRun.get(run) ?? 0) + 1)
+}
+
+const recordCall = (calls: State["calls"], name: string, key: string) => {
+  const index = indexCalls(calls)
+  calls.push({ name, key })
+  countCall(index, key)
+  index.length = calls.length
+}
+
+const indexBefore = (before: Array<string>) => {
+  const cached = beforeIndexes.get(before)
+  if (cached?.length === before.length) return cached
+  const index = { length: before.length, keys: new Set(before) }
+  beforeIndexes.set(before, index)
+  return index
+}
+
+const recordBefore = (state: State, key: string) => {
+  const before = (state.before ??= [])
+  const index = indexBefore(before)
+  before.push(key)
+  index.keys.add(key)
+  index.length = before.length
+}
+
+/**
  * Fires a call's `before` once per logical call: skipped when the call's key already finished its `before` in this
  * run, as an idempotent call run again on resume has. The key is recorded only once `before` succeeds, so a `before`
  * that didn't finish fires again.
@@ -648,12 +695,12 @@ export const beforeOnce = <Call, R>(
   return (call) =>
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
-      if (state?.before?.includes(key)) return Effect.void
+      if (state?.before !== undefined && indexBefore(state.before).keys.has(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
           if (saved === null) return
-          ;(saved.before ??= []).push(key)
+          recordBefore(saved, key)
         }),
       )
     })
@@ -727,19 +774,18 @@ export const globals = <R>(
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
-    if (idempotent && state.calls.some((call) => call.key === key)) return
+    const index = indexCalls(state.calls)
+    if (idempotent && index.keys.has(key)) return
     const owner = runOfKey(key) ?? runState.id
     if (state.maxToolCalls !== null) {
-      let used = 0
-      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
-      if (used >= state.maxToolCalls) {
+      if ((index.perRun.get(owner) ?? 0) >= state.maxToolCalls) {
         throw toolRuntimeError(
           "ToolCallLimitExceeded",
           `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
         )
       }
     }
-    state.calls.push({ name, key })
+    recordCall(state.calls, name, key)
   }
 
   // A call's arguments as the tool's decoded input; throws the failure the call fails with.
@@ -807,7 +853,7 @@ export const globals = <R>(
       Effect.suspend(() => {
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
-        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
+        const again = idempotent && indexCalls(state.calls).keys.has(key)
         let input: unknown
         try {
           input = decode(name, tool, args)
