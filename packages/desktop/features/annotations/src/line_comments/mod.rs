@@ -223,6 +223,101 @@ pub struct LineComments {
 }
 
 impl LineComments {
+    /// Approximate heap bytes retained across all sessions' line comments, open drafts,
+    /// selection toolbar offers, and persistence queues.
+    pub fn estimated_bytes(&self) -> usize {
+        use std::mem::size_of;
+        let spot_b = |s: &Spot| s.session.capacity().saturating_add(s.path.capacity());
+        let mention_b = |m: &crate::quote::comment::Mention| match m {
+            crate::quote::comment::Mention::Idle => 0,
+            crate::quote::comment::Mention::Dismissed { query, .. } => query.capacity(),
+            crate::quote::comment::Mention::Loading { token, items, .. }
+            | crate::quote::comment::Mention::Open { token, items, .. } => token
+                .query
+                .capacity()
+                .saturating_add(items.capacity().saturating_mul(size_of::<String>()))
+                .saturating_add(items.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
+        };
+        let draft_b = |d: &machine::Draft| {
+            d.text
+                .text
+                .capacity()
+                .saturating_add(d.original.capacity())
+                .saturating_add(mention_b(&d.field.mention))
+        };
+        let mut total = self
+            .sessions
+            .capacity()
+            .saturating_mul(size_of::<(String, SessionComments)>() + 1)
+            .saturating_add(self.spare.text.capacity())
+            .saturating_add(self.mention_for.as_ref().map_or(0, spot_b))
+            .saturating_add(self.plus_quiet.as_ref().map_or(0, spot_b))
+            .saturating_add(self.saved.estimated_bytes());
+        match &self.selection {
+            selection::State::Settling { offer, .. } | selection::State::Shown(offer) => {
+                total = total
+                    .saturating_add(offer.viewer.capacity())
+                    .saturating_add(spot_b(&offer.spot));
+            }
+            selection::State::Idle | selection::State::Pressing => {}
+        }
+        for (sid, sess) in &self.sessions {
+            total = total
+                .saturating_add(sid.capacity())
+                .saturating_add(sess.list.capacity().saturating_mul(size_of::<LineComment>()))
+                .saturating_add(sess.modes.capacity().saturating_mul(
+                    size_of::<(Surface, HashMap<String, Mode>)>() + 1,
+                ));
+            for c in &sess.list {
+                total = total
+                    .saturating_add(c.id.capacity())
+                    .saturating_add(c.file.capacity())
+                    .saturating_add(c.comment.capacity());
+            }
+            match &sess.focus {
+                focus::Focus::Idle => {}
+                focus::Focus::Active(t) => {
+                    total = total
+                        .saturating_add(t.file.capacity())
+                        .saturating_add(t.id.capacity());
+                }
+                focus::Focus::Pending { target, active, .. } => {
+                    total = total
+                        .saturating_add(target.file.capacity())
+                        .saturating_add(target.id.capacity())
+                        .saturating_add(active.as_ref().map_or(0, |a| {
+                            a.file.capacity().saturating_add(a.id.capacity())
+                        }));
+                }
+            }
+            for by_path in sess.modes.values() {
+                total = total.saturating_add(
+                    by_path
+                        .capacity()
+                        .saturating_mul(size_of::<(String, Mode)>() + 1),
+                );
+                for (path, mode) in by_path {
+                    total = total.saturating_add(path.capacity());
+                    match mode {
+                        Mode::Idle | Mode::Selecting { .. } => {}
+                        Mode::Viewing { id, .. } => {
+                            total = total.saturating_add(id.capacity());
+                        }
+                        Mode::Drafting { draft, .. } => {
+                            total = total.saturating_add(draft_b(draft));
+                        }
+                        Mode::Editing { id, draft, .. } => {
+                            total = total
+                                .saturating_add(id.capacity())
+                                .saturating_add(draft_b(draft));
+                        }
+                    }
+                }
+            }
+        }
+        total
+    }
+
     /// Connects the window waker to the line-comment editor's `@` file search.
     pub fn set_waker(&mut self, waker: Waker) {
         self.mention_fetch.set_waker(waker);

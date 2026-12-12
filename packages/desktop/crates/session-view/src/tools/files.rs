@@ -528,10 +528,11 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // away. Square and on `bg-base` behind the row (`[data-scope="apply-patch"]
     // [data-slot="accordion-header"]`), so the lines scrolling under it don't show at its
     // rounded corners.
-    // Only attach `sticky_top` when the item has content below the header; a closed row has
-    // height equal to `header` so it can never stick, and omitting `sticky` keeps it `PaintKeep`-clean.
+    // Only attach `sticky_top` when the item is expanded; a closed row (even with 1–3 inline
+    // diagnostic lines) stays short and matches `timeline::pose::has_sticky_disclosure` so
+    // `PoseOnly` scrolling is never blocked by a collapsed file card.
     let mut header = row().key("head").w_full().fill(p.bg_base);
-    if open || errors.is_some() {
+    if open {
         header = header.sticky_top(cx.sticky);
     }
     let header = header.child(trigger);

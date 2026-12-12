@@ -67,6 +67,7 @@ pub use poll::{key_files, poll_files, poll_reply_links};
 pub use tree_machine::{
     TreeLoad, TreeLoadEffect, TreeLoadEvent, TreeRefresh, TreeRefreshEffect, TreeRefreshEvent,
 };
+pub use view::tree_scroll_tls_bytes;
 
 pub struct SessionFiles {
     pub docs: HashMap<String, CodeDocState>,

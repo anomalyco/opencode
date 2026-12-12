@@ -25,6 +25,26 @@ pub(crate) struct QuoteMore {
     fallback: u64,
 }
 
+impl QuoteMore {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let open_b = self
+            .open
+            .capacity()
+            .saturating_mul(std::mem::size_of::<String>() + 1)
+            .saturating_add(self.open.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())));
+        let vers_b = self
+            .session_vers
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, u64)>() + 1)
+            .saturating_add(
+                self.session_vers
+                    .keys()
+                    .fold(0usize, |a, s| a.saturating_add(s.capacity())),
+            );
+        open_b.saturating_add(vers_b)
+    }
+}
+
 pub(crate) static QUOTE_MORE: opencode_kernel::Slot<QuoteMore> = opencode_kernel::Slot::new();
 
 pub(crate) fn open_more(app: &mut App, session: Option<&str>, id: String) {

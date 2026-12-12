@@ -29,6 +29,35 @@ impl DiffFind {
     pub(super) fn clear_slab(&mut self) {
         self.slab = None;
     }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let slab_bytes = self.slab.as_ref().map_or(0, |(_, lines, slab)| {
+            lines
+                .capacity()
+                .saturating_mul(std::mem::size_of::<ShownLine>())
+                .saturating_add(slab.estimated_bytes())
+        });
+        let hits_bytes = self
+            .hits
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(ShownLine, Range<usize>)>());
+        let by_line_bytes = self
+            .by_line
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(LineId, Vec<(Range<usize>, bool)>)>() + 1)
+            .saturating_add(self.by_line.values().fold(0usize, |acc, v| {
+                acc.saturating_add(
+                    v.capacity()
+                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
+                )
+            }));
+        self.input
+            .text
+            .capacity()
+            .saturating_add(slab_bytes)
+            .saturating_add(hits_bytes)
+            .saturating_add(by_line_bytes)
+    }
 }
 
 impl DiffDocState {

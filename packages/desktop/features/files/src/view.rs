@@ -22,7 +22,7 @@ mod filtered;
 mod scroll;
 
 pub use filtered::filtered_files_view;
-pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_width_bits, tree_width_generation};
+pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_bytes, tree_width_bits, tree_width_generation};
 pub(crate) use scroll::retain_tree_state;
 
 const TREE_ROW_H: f32 = chrome::ROW_H;

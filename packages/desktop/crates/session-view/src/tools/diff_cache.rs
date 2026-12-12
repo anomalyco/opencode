@@ -12,21 +12,22 @@
 //! or row count alone — while palette colours, font metrics, wrap width, selection, and virtual
 //! rows remain resolved fresh per view.
 
+mod chunks;
 mod key;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::ops::Range;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use rune_kit::diff::{FileDiff, Hunk, LineKind};
-use rune_kit::syntax::{Highlight, Highlighter, LEXER_DIGEST, web_ready_generation};
+use rune_kit::diff::{FileDiff, Hunk};
+use rune_kit::syntax::{Highlight, LEXER_DIGEST, web_ready_generation};
 
 pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
@@ -40,254 +41,6 @@ const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
 /// Monotonic unique identifier assigned to each [`PreparedDiff`] so virtualized row `rune::memo`
 /// versions invalidate cleanly if a diff is evicted and rebuilt.
 static NEXT_PREPARED_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Flat per-line syntax highlight slices for one hunk, stored in original line UTF-8 byte offsets
-/// (before tab expansion) and resolved to theme colours fresh per view.
-pub(super) struct PreparedHunk {
-    line_highlights: Box<[Highlight]>,
-    line_token_ranges: Box<[Range<usize>]>,
-}
-
-impl PreparedHunk {
-    fn build(h: &Hunk, lang: Option<&'static str>) -> Self {
-        let n = h.lines.len();
-        if n == 0 || lang.is_none_or(|l| !rune_kit::syntax::known(l)) {
-            return Self {
-                line_highlights: Box::default(),
-                line_token_ranges: Box::default(),
-            };
-        }
-        let mut old_cap: usize = 0;
-        let mut new_cap: usize = 0;
-        let mut has_removed = false;
-        let mut has_new_side = false;
-        for l in &h.lines {
-            let line_bytes = l.text.len().saturating_add(1);
-            match l.kind {
-                LineKind::Context => {
-                    old_cap = old_cap.saturating_add(line_bytes);
-                    new_cap = new_cap.saturating_add(line_bytes);
-                    has_new_side = true;
-                }
-                LineKind::Added => {
-                    new_cap = new_cap.saturating_add(line_bytes);
-                    has_new_side = true;
-                }
-                LineKind::Removed => {
-                    old_cap = old_cap.saturating_add(line_bytes);
-                    has_removed = true;
-                }
-            }
-        }
-        let mut old = if has_removed { String::with_capacity(old_cap) } else { String::new() };
-        let mut new = if has_new_side { String::with_capacity(new_cap) } else { String::new() };
-        let mut starts = Vec::with_capacity(n);
-        for l in &h.lines {
-            match l.kind {
-                LineKind::Removed => {
-                    starts.push(old.len());
-                    old.push_str(&l.text);
-                    old.push('\n');
-                }
-                LineKind::Added => {
-                    starts.push(new.len());
-                    new.push_str(&l.text);
-                    new.push('\n');
-                }
-                LineKind::Context => {
-                    starts.push(new.len());
-                    new.push_str(&l.text);
-                    new.push('\n');
-                    if has_removed {
-                        old.push_str(&l.text);
-                        old.push('\n');
-                    }
-                }
-            }
-        }
-        let hl = Highlighter::builtin();
-        let old_tokens: Rc<[Highlight]> = if has_removed && !old.is_empty() {
-            hl.highlight(lang, &old)
-        } else {
-            Rc::from([])
-        };
-        let new_tokens: Rc<[Highlight]> = if has_new_side && !new.is_empty() {
-            hl.highlight(lang, &new)
-        } else {
-            Rc::from([])
-        };
-        drop(old);
-        drop(new);
-        if old_tokens.is_empty() && new_tokens.is_empty() {
-            return Self {
-                line_highlights: Box::default(),
-                line_token_ranges: Box::default(),
-            };
-        }
-        slice_tokens_by_line(h, &starts, &old_tokens, &new_tokens)
-    }
-
-    fn build_gap(fd: &FileDiff, gap: GapSpan, lang: Option<&'static str>) -> Self {
-        let n = gap.len as usize;
-        if n == 0 || lang.is_none_or(|l| !rune_kit::syntax::known(l)) {
-            return Self {
-                line_highlights: Box::default(),
-                line_token_ranges: Box::default(),
-            };
-        }
-        let mut cap: usize = 0;
-        for off in 0..gap.len {
-            let line = fd
-                .context_line(
-                    gap.old_start.saturating_add(off),
-                    gap.new_start.saturating_add(off),
-                )
-                .unwrap_or("");
-            cap = cap.saturating_add(line.len().saturating_add(1));
-        }
-        let mut text = String::with_capacity(cap);
-        let mut starts = Vec::with_capacity(n);
-        let mut lens = Vec::with_capacity(n);
-        for off in 0..gap.len {
-            let line = fd
-                .context_line(
-                    gap.old_start.saturating_add(off),
-                    gap.new_start.saturating_add(off),
-                )
-                .unwrap_or("");
-            starts.push(text.len());
-            lens.push(line.len());
-            text.push_str(line);
-            text.push('\n');
-        }
-        let tokens: Rc<[Highlight]> = if !text.is_empty() {
-            Highlighter::builtin().highlight(lang, &text)
-        } else {
-            Rc::from([])
-        };
-        drop(text);
-        if tokens.is_empty() {
-            return Self {
-                line_highlights: Box::default(),
-                line_token_ranges: Box::default(),
-            };
-        }
-        slice_single_side_tokens(&starts, &lens, &tokens)
-    }
-
-    pub(super) fn line_highlights(&self, li: usize) -> &[Highlight] {
-        self.line_token_ranges
-            .get(li)
-            .and_then(|r| self.line_highlights.get(r.clone()))
-            .unwrap_or(&[])
-    }
-
-    fn heap_bytes(&self) -> usize {
-        self.line_highlights
-            .len()
-            .saturating_mul(std::mem::size_of::<Highlight>())
-            .saturating_add(
-                self.line_token_ranges
-                    .len()
-                    .saturating_mul(std::mem::size_of::<Range<usize>>()),
-            )
-    }
-}
-
-/// Slices strictly forward, non-overlapping full-side syntax tokens into per-line relative ranges
-/// in a single linear pass (`O(lines + tokens)`).
-fn slice_tokens_by_line(
-    h: &Hunk,
-    starts: &[usize],
-    old_tokens: &[Highlight],
-    new_tokens: &[Highlight],
-) -> PreparedHunk {
-    let mut line_highlights = Vec::with_capacity(old_tokens.len().max(new_tokens.len()));
-    let mut line_token_ranges = Vec::with_capacity(h.lines.len());
-    let mut old_cursor = 0usize;
-    let mut new_cursor = 0usize;
-
-    for (l, &at) in h.lines.iter().zip(starts.iter()) {
-        let tok_start = line_highlights.len();
-        let end = at + l.text.len();
-        if at < end {
-            let (tokens, cursor) = if l.kind == LineKind::Removed {
-                (old_tokens, &mut old_cursor)
-            } else {
-                (new_tokens, &mut new_cursor)
-            };
-            while *cursor < tokens.len() && tokens[*cursor].0.end <= at {
-                *cursor += 1;
-            }
-            let mut idx = *cursor;
-            while idx < tokens.len() {
-                let (r, paint) = &tokens[idx];
-                if r.start >= end {
-                    break;
-                }
-                let s = r.start.max(at) - at;
-                let e = r.end.min(end) - at;
-                if s < e {
-                    line_highlights.push((s..e, *paint));
-                }
-                if r.end <= end {
-                    *cursor = idx + 1;
-                }
-                idx += 1;
-            }
-        }
-        line_token_ranges.push(tok_start..line_highlights.len());
-    }
-
-    PreparedHunk {
-        line_highlights: line_highlights.into_boxed_slice(),
-        line_token_ranges: line_token_ranges.into_boxed_slice(),
-    }
-}
-
-/// Slices strictly forward, non-overlapping tokens for one joined unchanged gap into per-line
-/// relative ranges in a single linear pass (`O(lines + tokens)`).
-fn slice_single_side_tokens(
-    starts: &[usize],
-    lens: &[usize],
-    tokens: &[Highlight],
-) -> PreparedHunk {
-    let mut line_highlights = Vec::with_capacity(tokens.len());
-    let mut line_token_ranges = Vec::with_capacity(starts.len());
-    let mut cursor = 0usize;
-
-    for (&at, &len) in starts.iter().zip(lens.iter()) {
-        let tok_start = line_highlights.len();
-        let end = at + len;
-        if at < end {
-            while cursor < tokens.len() && tokens[cursor].0.end <= at {
-                cursor += 1;
-            }
-            let mut idx = cursor;
-            while idx < tokens.len() {
-                let (r, paint) = &tokens[idx];
-                if r.start >= end {
-                    break;
-                }
-                let s = r.start.max(at) - at;
-                let e = r.end.min(end) - at;
-                if s < e {
-                    line_highlights.push((s..e, *paint));
-                }
-                if r.end <= end {
-                    cursor = idx + 1;
-                }
-                idx += 1;
-            }
-        }
-        line_token_ranges.push(tok_start..line_highlights.len());
-    }
-
-    PreparedHunk {
-        line_highlights: line_highlights.into_boxed_slice(),
-        line_token_ranges: line_token_ranges.into_boxed_slice(),
-    }
-}
 
 /// Width- and palette-independent prepared state for a single [`FileDiff`].
 pub(super) struct PreparedDiff {
@@ -426,41 +179,84 @@ impl PreparedDiff {
         &self.gaps
     }
 
-    pub(super) fn hunk(&self, hi: usize, h: &Hunk) -> Option<&PreparedHunk> {
-        let slot = self.hunks.get(hi)?;
-        if let Some(prepared) = slot.get() {
-            return Some(prepared);
-        }
-        let mut built_bytes = 0usize;
-        let prepared = slot.get_or_init(|| {
-            let built = PreparedHunk::build(h, self.key.lang);
-            built_bytes = built.heap_bytes();
-            built
-        });
-        if built_bytes > 0 {
-            self.hunk_bytes.fetch_add(built_bytes, Ordering::Relaxed);
+    fn record_hunk_bytes(&self, bytes: usize) {
+        if bytes > 0 {
+            self.hunk_bytes.fetch_add(bytes, Ordering::Relaxed);
             enforce_budget();
         }
-        Some(prepared)
     }
 
-    pub(super) fn gap_hunk(&self, gi: usize, fd: &FileDiff) -> Option<&PreparedHunk> {
-        let gap = *self.gaps.get(gi)?;
-        let slot = self.gap_hunks.get(gi)?;
-        if let Some(prepared) = slot.get() {
-            return Some(prepared);
+    pub(super) fn hunk_line_highlights(&self, hi: usize, h: &Hunk, li: usize) -> &[Highlight] {
+        let Some(hunk_slot) = self.hunks.get(hi) else {
+            return &[];
+        };
+        let prepared_hunk = if let Some(existing) = hunk_slot.get() {
+            existing
+        } else {
+            let mut shell = 0usize;
+            let built = hunk_slot.get_or_init(|| {
+                let ph = PreparedHunk::for_hunk(h, self.key.lang);
+                shell = ph.shell_bytes();
+                ph
+            });
+            self.record_hunk_bytes(shell);
+            built
+        };
+        let Some((ci, range, local_li)) = prepared_hunk.chunk_for_line(li) else {
+            return &[];
+        };
+        let Some(chunk_slot) = prepared_hunk.chunks.get(ci) else {
+            return &[];
+        };
+        if let Some(chunk) = chunk_slot.get() {
+            return chunk.line_highlights(local_li);
         }
         let mut built_bytes = 0usize;
-        let prepared = slot.get_or_init(|| {
-            let built = PreparedHunk::build_gap(fd, gap, self.key.lang);
+        let chunk = chunk_slot.get_or_init(|| {
+            let built = PreparedChunk::build_hunk_slice(h, range, self.key.lang);
             built_bytes = built.heap_bytes();
             built
         });
-        if built_bytes > 0 {
-            self.hunk_bytes.fetch_add(built_bytes, Ordering::Relaxed);
-            enforce_budget();
+        self.record_hunk_bytes(built_bytes);
+        chunk.line_highlights(local_li)
+    }
+
+    pub(super) fn gap_line_highlights(&self, gi: usize, fd: &FileDiff, off: usize) -> &[Highlight] {
+        let Some(&gap) = self.gaps.get(gi) else {
+            return &[];
+        };
+        let Some(hunk_slot) = self.gap_hunks.get(gi) else {
+            return &[];
+        };
+        let prepared_hunk = if let Some(existing) = hunk_slot.get() {
+            existing
+        } else {
+            let mut shell = 0usize;
+            let built = hunk_slot.get_or_init(|| {
+                let ph = PreparedHunk::for_gap(fd, gap, self.key.lang);
+                shell = ph.shell_bytes();
+                ph
+            });
+            self.record_hunk_bytes(shell);
+            built
+        };
+        let Some((ci, range, local_off)) = prepared_hunk.chunk_for_line(off) else {
+            return &[];
+        };
+        let Some(chunk_slot) = prepared_hunk.chunks.get(ci) else {
+            return &[];
+        };
+        if let Some(chunk) = chunk_slot.get() {
+            return chunk.line_highlights(local_off);
         }
-        Some(prepared)
+        let mut built_bytes = 0usize;
+        let chunk = chunk_slot.get_or_init(|| {
+            let built = PreparedChunk::build_gap_slice(fd, gap, range, self.key.lang);
+            built_bytes = built.heap_bytes();
+            built
+        });
+        self.record_hunk_bytes(built_bytes);
+        chunk.line_highlights(local_off)
     }
 
     fn retained_bytes(&self) -> usize {

@@ -23,6 +23,27 @@ pub struct SlabFind {
 }
 
 impl SlabFind {
+    /// Approximate heap bytes retained by the folded text buffer, row-end table, and non-ASCII map.
+    pub fn estimated_bytes(&self) -> usize {
+        let mapped_vec = self
+            .mapped
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(usize, Box<str>, Folded)>());
+        let mapped_inner = self.mapped.iter().fold(0usize, |acc, (_, raw, folded)| {
+            acc.saturating_add(raw.len())
+                .saturating_add(folded.estimated_bytes())
+        });
+        self.text
+            .capacity()
+            .saturating_add(
+                self.ends
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(mapped_vec)
+            .saturating_add(mapped_inner)
+    }
+
     pub fn push(&mut self, row: &str) {
         let start = self.text.len();
         if row.is_ascii() {

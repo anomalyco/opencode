@@ -146,6 +146,20 @@ impl FileVideo {
         Some(clip)
     }
 
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self._temp_file
+                .as_ref()
+                .and_then(|t| t.path_str())
+                .map_or(0, str::len)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
     /// Whether this clip's signed read URL has reached its refresh margin and should be re-issued
     /// on the next plain load (`content.expired`, `opencode#68279`, `opencode#68381`).
     pub fn ticket_expired(&self) -> bool {

@@ -153,6 +153,22 @@ fn scroll_slot(key: &str, sid: &str) -> String {
     format!("{key}\0{sid}")
 }
 
+/// Approximate UI-thread heap bytes retained by tree scroll and width TLS maps
+/// (`TREE_SCROLLS`, `TREE_VIEWPORT_W`, `TREE_WIDTHS`).
+pub fn tree_scroll_tls_bytes() -> usize {
+    fn map_bytes<V>(m: &FxHashMap<String, V>) -> usize {
+        let table = m
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, V)>() + 1);
+        m.keys()
+            .fold(table, |acc, k| acc.saturating_add(k.capacity()))
+    }
+    let scrolls = TREE_SCROLLS.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
+    let viewports = TREE_VIEWPORT_W.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
+    let widths = TREE_WIDTHS.with(|c| c.try_borrow().map_or(0, |m| map_bytes(&m)));
+    scrolls.saturating_add(viewports).saturating_add(widths)
+}
+
 /// Drops scroll/width entries for closed sessions when memory reclamation runs.
 pub(crate) fn retain_tree_state(keep: &impl Fn(&str) -> bool) {
     let retain_key = |slot: &String| slot.rsplit_once('\0').is_none_or(|(_, sid)| keep(sid));

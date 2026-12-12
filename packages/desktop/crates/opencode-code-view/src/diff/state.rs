@@ -263,7 +263,14 @@ impl DiffDocState {
 
     pub fn estimated_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let files = if !self.files().is_empty() && seen.insert(self.files_ptr()) { files_bytes(self.files()) } else { 0 };
-        files.saturating_add(self.syntax.attached_bytes()).saturating_add(self.syntax.chunks_bytes()).saturating_add(self.state.row_count() * 48).saturating_add(self.overview.estimated_bytes())
+        files
+            .saturating_add(self.syntax.attached_bytes())
+            .saturating_add(self.syntax.chunks_bytes())
+            .saturating_add(self.syntax.source_fingerprints_bytes())
+            .saturating_add(self.state.row_count() * 48)
+            .saturating_add(self.heights.estimated_bytes())
+            .saturating_add(self.find.estimated_bytes())
+            .saturating_add(self.overview.estimated_bytes())
     }
 }
 

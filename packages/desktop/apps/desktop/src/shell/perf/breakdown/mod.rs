@@ -46,6 +46,7 @@
 //!   `rune::ImageId`, and `Rc<Half>` handles (including `app.projects` across active + parked
 //!   `ServerData::projects` and `app.inbox` across `SidebarInboxState` + per-server `Branches`).
 
+mod caches;
 mod stores;
 mod tool_outputs;
 
@@ -178,9 +179,9 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         .saturating_add(crate::connect::catalogs_estimated_bytes(app));
     push("app.connect.catalogs", connect_catalogs);
 
-    push("app.prompts.history", slots.try_untracked(&crate::prompt_history::PROMPTS).map_or(0, prompt_history_bytes));
     push("app.diag.capture_viewer", slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER).map_or(0, |v| v.estimated_bytes()));
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
+    caches::collect(app, &mut push);
     stores::collect(app, has_rune_rewind, &mut seen_bytes, &mut push);
 
     BreakdownReport { rows: out, diagnostics: srv.diagnostics }
@@ -780,17 +781,3 @@ fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
     total
 }
 
-fn prompt_history_bytes(prompts: &crate::prompt_history::PromptHistory) -> usize {
-    let mut total = 0usize;
-    for shell in [false, true] {
-        let entries = prompts.entries(shell);
-        total = total.saturating_add(entries.len().saturating_mul(size_of::<crate::prompt_history::Entry>()));
-        for e in entries {
-            total = total
-                .saturating_add(e.text.capacity())
-                .saturating_add(e.pills.capacity().saturating_mul(size_of::<(std::ops::Range<usize>, String)>()))
-                .saturating_add(e.pills.iter().fold(0usize, |a, (_, id)| a.saturating_add(id.capacity())));
-        }
-    }
-    total
-}

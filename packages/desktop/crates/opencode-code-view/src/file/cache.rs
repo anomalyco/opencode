@@ -55,20 +55,34 @@ impl CodeDocState {
         }
     }
 
-    /// Approximate heap bytes held by this document (source text, line index, line IDs,
-    /// cached highlight chunks, Find slab, and active Find matches).
+    /// Approximate heap bytes held by this document (path, source text, line index, line IDs,
+    /// cached highlight chunks, Find slab, active Find matches, per-line match buckets, and
+    /// sparse laid-out row heights).
     pub fn resident_bytes(&self) -> usize {
         let line_id_bytes = self.line_ids.len().saturating_mul(std::mem::size_of::<u32>());
         let match_bytes = self
             .matches
             .capacity()
             .saturating_mul(std::mem::size_of::<(u32, Range<usize>)>());
-        self.source
-            .estimated_bytes()
+        let by_line_bytes = self
+            .by_line_matches
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(u32, Vec<(Range<usize>, bool)>)>() + 1)
+            .saturating_add(self.by_line_matches.values().fold(0usize, |acc, v| {
+                acc.saturating_add(
+                    v.capacity()
+                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
+                )
+            }));
+        self.path
+            .capacity()
+            .saturating_add(self.source.estimated_bytes())
             .saturating_add(line_id_bytes)
             .saturating_add(self.highlight_bytes())
             .saturating_add(self.find_slab_bytes())
             .saturating_add(match_bytes)
+            .saturating_add(by_line_bytes)
+            .saturating_add(self.heights.estimated_bytes())
     }
 
     /// Drops all cached 128-line syntax highlight chunks and shrinks the map to `0` buckets,

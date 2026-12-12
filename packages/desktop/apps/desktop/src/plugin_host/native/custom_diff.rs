@@ -46,6 +46,44 @@ pub struct CustomDiffStore {
 /// Kernel-registered slot owning all plugin-created custom diff documents.
 pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
+impl CustomDiffStore {
+    /// Approximate heap bytes retained by all active and pending custom plugin diff documents.
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        fn entry_bytes(e: &CustomDiffEntry, seen: &mut std::collections::HashSet<usize>) -> usize {
+            let applied = e
+                .applied_props
+                .as_ref()
+                .and_then(|(_, _, p)| p.as_ref())
+                .map_or(0, String::capacity);
+            e.plugin
+                .capacity()
+                .saturating_add(e.active_path.as_ref().map_or(0, String::capacity))
+                .saturating_add(applied)
+                .saturating_add(e.diffs.estimated_bytes_dedup(seen))
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut total = self
+            .entries
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(u64, CustomDiffEntry)>() + 1)
+            .saturating_add(self.empty.estimated_bytes_dedup(&mut seen));
+        for e in self.entries.values() {
+            total = total.saturating_add(entry_bytes(e, &mut seen));
+        }
+        if let Ok(pending) = self.pending.try_borrow() {
+            total = total.saturating_add(
+                pending
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<CustomDiffEntry>()),
+            );
+            for e in pending.iter() {
+                total = total.saturating_add(entry_bytes(e, &mut seen));
+            }
+        }
+        total
+    }
+}
+
 impl CustomDiffEntry {
     fn into_send_drop(self) -> Box<dyn Send + 'static> {
         Box::new((self.plugin, self.active_path, self.diffs.into_send_drop()))

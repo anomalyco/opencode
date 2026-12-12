@@ -7,6 +7,7 @@
 //! conservative lower-bound row heights. Small and unsegmentable documents stay eager.
 
 pub(super) mod fences;
+mod headings;
 
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -23,11 +24,11 @@ use super::blocks::{
 };
 use super::tables::{MIN_SPLIT_TABLE_BODY_ROWS, SplitTableMeta, try_push_split_table};
 use crate::frontmatter::{self, Property};
-pub(super) use fences::source_heading_offset;
+pub(super) use headings::source_heading_offset;
 use fences::{
-    Slugger, SplitFenceKind, SplitFenceMeta, extract_ref_defs, is_splittable_fence_block,
-    scan_eager_headings, try_push_split_fence,
+    SplitFenceKind, SplitFenceMeta, is_splittable_fence_block, try_push_split_fence,
 };
+use headings::{Slugger, extract_ref_defs, scan_eager_headings};
 
 /// Default threshold for ordinary prose. Large bodies and tall tables/fences can
 /// amortize the index with fewer independently renderable rows.

@@ -172,6 +172,14 @@ impl Folded {
         &self.text
     }
 
+    pub fn estimated_bytes(&self) -> usize {
+        self.text.capacity().saturating_add(
+            self.spans
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(usize, Range<usize>)>()),
+        )
+    }
+
     /// An expansion such as `ß` → `ss` still highlights exactly one source grapheme.
     pub fn source_range(&self, range: Range<usize>) -> Option<Range<usize>> {
         if range.is_empty() || self.text.get(range.clone()).is_none() {

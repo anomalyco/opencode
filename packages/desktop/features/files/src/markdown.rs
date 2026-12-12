@@ -348,8 +348,9 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
     let mut md = md
         .dialect(DIALECT)
-        // Outside the timeline, so not its selection colour (`quote-highlight.css`).
-        .style(markdown_style(p, p.text, read_w).selection(p.selection))
+        // Outside the timeline, so not its selection colour (`quote-highlight.css`); Files
+        // Markdown renders with `scroll_wide == false`, so disable unused horizontal table fade.
+        .style(markdown_style(p, p.text, read_w).selection(p.selection).table_fade(0.0))
         .highlights(highlights)
         .block_keys(block_keys)
         .selectable(true)

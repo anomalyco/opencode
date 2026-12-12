@@ -531,12 +531,12 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
                 Item::GapLine(gi, off) => {
                     let gap = prepared.gaps()[gi];
                     let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
-                    let highlights: &[Highlight] = prepared.gap_hunk(gi, &fd).map_or(&[], |c| c.line_highlights(off));
+                    let highlights = prepared.gap_line_highlights(gi, &fd, off);
                     look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights)
                 }
                 Item::Line(hi, li) => {
                     let h = &fd.hunks[hi];
-                    let highlights: &[Highlight] = prepared.hunk(hi, h).map_or(&[], |c| c.line_highlights(li));
+                    let highlights = prepared.hunk_line_highlights(hi, h, li);
                     look.line_el(&h.lines[li], highlights, row_r)
                 }
             };
@@ -608,14 +608,14 @@ fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItem
                         let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
                         let key = StackRowKey::scoped(scope, item);
                         rune::memo(key.as_str(), (prepared_id, gi, off, look.pal_stamp, new_no, row_r.to_bits()), || {
-                            let highlights: &[Highlight] = rows.prepared.gap_hunk(gi, &fd).map_or(&[], |c| c.line_highlights(off));
+                            let highlights = rows.prepared.gap_line_highlights(gi, &fd, off);
                             round_non_line(look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights))
                         })
                     }
                     Item::GapLine(gi, off) => {
                         let gap = rows.prepared.gaps()[gi];
                         let (old_no, new_no) = (gap.old_start.saturating_add(off as u32), gap.new_start.saturating_add(off as u32));
-                        let highlights: &[Highlight] = rows.prepared.gap_hunk(gi, &fd).map_or(&[], |c| c.line_highlights(off));
+                        let highlights = rows.prepared.gap_line_highlights(gi, &fd, off);
                         round_non_line(look.context_line_el(fd.context_line(old_no, new_no).unwrap_or(""), Some(new_no), highlights))
                     }
                     Item::Line(hi, li) if memoize_rows => {
@@ -623,13 +623,13 @@ fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItem
                         let number = if l.kind == LineKind::Removed { l.old } else { l.new };
                         let key = StackRowKey::scoped(scope, item);
                         rune::memo(key.as_str(), (prepared_id, hi, li, look.pal_stamp, look.plain_add, number, l.changes.as_slice(), row_r.to_bits()), || {
-                            let highlights: &[Highlight] = rows.prepared.hunk(hi, h).map_or(&[], |c| c.line_highlights(li));
+                            let highlights = rows.prepared.hunk_line_highlights(hi, h, li);
                             look.line_el(l, highlights, row_r)
                         })
                     }
                     Item::Line(hi, li) => {
                         let h = &fd.hunks[hi];
-                        let highlights: &[Highlight] = rows.prepared.hunk(hi, h).map_or(&[], |c| c.line_highlights(li));
+                        let highlights = rows.prepared.hunk_line_highlights(hi, h, li);
                         look.line_el(&h.lines[li], highlights, row_r)
                     }
                 }

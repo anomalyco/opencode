@@ -102,12 +102,47 @@ impl FilesPane {
                     .saturating_add(k.capacity())
                     .saturating_add(pdf.estimated_bytes(&mut seen_pdfs));
             }
+            docs = docs.saturating_add(ws.diagram.estimated_bytes());
+            if ws.videos.capacity() > 0 {
+                docs = docs.saturating_add(
+                    ws.videos
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, crate::video::FileVideo)>() + 1),
+                );
+            }
+            for (k, video) in &ws.videos {
+                docs = docs
+                    .saturating_add(k.capacity())
+                    .saturating_add(video.estimated_bytes());
+            }
             for (k, img) in &ws.images {
                 images = images.saturating_add(k.capacity()).saturating_add(img.decoded_bytes());
             }
+            let btree_set_bytes = |set: &std::collections::BTreeSet<String>| -> usize {
+                set.iter().fold(0usize, |a, s| {
+                    a.saturating_add(std::mem::size_of::<String>())
+                        .saturating_add(s.capacity())
+                })
+            };
+            let tree_bytes = tree_model_bytes(&ws.tree);
+            let search_bytes = search_state_bytes(&ws.search);
+            let mut code_paths_bytes = ws
+                .code_paths
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, crate::code_paths::CodePaths)>() + 1);
+            for (k, cp) in &ws.code_paths {
+                code_paths_bytes = code_paths_bytes
+                    .saturating_add(k.capacity())
+                    .saturating_add(cp.estimated_bytes());
+            }
             paths = paths
                 .saturating_add(count_packed(&ws.known_files))
-                .saturating_add(count_set(&ws.known_dirs));
+                .saturating_add(count_set(&ws.known_dirs))
+                .saturating_add(btree_set_bytes(&ws.expanded_dirs))
+                .saturating_add(btree_set_bytes(&ws.listed_dirs))
+                .saturating_add(tree_bytes)
+                .saturating_add(search_bytes)
+                .saturating_add(code_paths_bytes);
             match &ws.dir_binding {
                 crate::path_index::DirBinding::Unbound(lp) => {
                     paths = paths.saturating_add(lp.estimated_bytes_with(&mut count_packed));
@@ -316,6 +351,38 @@ impl SessionFiles {
         crate::shrink_if_empty(&mut self.pdfs);
         crate::shrink_if_empty(&mut self.doc_last_used);
         pdf.bytes
+    }
+}
+
+fn tree_model_bytes(tree: &rune_kit::TreeModel<rune_kit::FileNode<bool>>) -> usize {
+    if tree.is_empty() {
+        return 0;
+    }
+    let mut total = tree
+        .len()
+        .saturating_mul(std::mem::size_of::<rune_kit::FileNode<bool>>().saturating_add(64));
+    let mut stack: Vec<&str> = tree.children(None).collect();
+    while let Some(id) = stack.pop() {
+        total = total.saturating_add(id.len());
+        if let Some(node) = tree.get(id) {
+            total = total.saturating_add(node.label().len());
+        }
+        stack.extend(tree.children(Some(id)));
+    }
+    total
+}
+
+fn search_state_bytes(search: &crate::Search) -> usize {
+    match search {
+        crate::Search::Idle => 0,
+        crate::Search::Searching { query, previous } => query
+            .capacity()
+            .saturating_add(previous.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(previous.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
+        crate::Search::Ready { query, files } => query
+            .capacity()
+            .saturating_add(files.capacity().saturating_mul(std::mem::size_of::<String>()))
+            .saturating_add(files.iter().fold(0usize, |a, s| a.saturating_add(s.capacity()))),
     }
 }
 

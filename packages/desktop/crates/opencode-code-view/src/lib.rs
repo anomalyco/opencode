@@ -39,7 +39,7 @@ pub use highlight::{
     sweep_syntax_pool, syntax_pool_overhead_bytes,
 };
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
-pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, drop_off_ui, ensure_band_keys, fresh_line_ids};
+pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, band_keys_bytes, drop_off_ui, ensure_band_keys, fresh_line_ids};
 pub use look::{CodeLook, DiffTints};
 pub(crate) use scroll::ScrollMetrics;
 pub use scroll::{scroll_bar, scroll_gutter};
@@ -240,6 +240,18 @@ pub struct RowHeights(std::cell::RefCell<HashMap<String, f32>>);
 impl RowHeights {
     pub fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
+    }
+
+    /// Approximate heap bytes retained by sparse laid-out row height overrides.
+    pub fn estimated_bytes(&self) -> usize {
+        let Ok(map) = self.0.try_borrow() else {
+            return 0;
+        };
+        let table = map
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, f32)>() + 1);
+        map.keys()
+            .fold(table, |acc, k| acc.saturating_add(k.capacity()))
     }
 
     pub fn get(&self, key: &str) -> Option<f32> {

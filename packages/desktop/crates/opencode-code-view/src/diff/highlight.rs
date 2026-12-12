@@ -372,6 +372,13 @@ impl DiffSyntax {
         let Ok(g) = self.0.try_borrow() else { return 0 };
         g.1.chunks.values().fold(g.1.chunks.capacity() * size_of::<((u32, Side, u32), Arc<HighlightChunk>)>(), |a, ch| a.saturating_add(ch.estimated_bytes()))
     }
+
+    pub(crate) fn source_fingerprints_bytes(&self) -> usize {
+        let Ok(g) = self.0.try_borrow() else { return 0 };
+        g.1.source_fingerprints
+            .capacity()
+            .saturating_mul(size_of::<(usize, u64, usize)>())
+    }
 }
 
 impl DiffHighlightProvider for DiffSyntax {

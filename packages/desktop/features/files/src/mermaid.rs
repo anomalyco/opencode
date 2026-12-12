@@ -49,6 +49,23 @@ impl Diagram {
         self.keys.len()
     }
 
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let keys_b = self
+            .keys
+            .capacity()
+            .saturating_mul(std::mem::size_of::<String>())
+            .saturating_add(self.keys.iter().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+        let ids_b = self
+            .ids
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, usize)>() + 1)
+            .saturating_add(self.ids.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
+        std::mem::size_of::<Self>()
+            .saturating_add(keys_b)
+            .saturating_add(ids_b)
+            .saturating_add(self.slab.estimated_bytes())
+    }
+
     pub(crate) fn reveal(&self, sid: &str, path: &str, hit: &SlabMatch, tx: &mut Tx) {
         if let Some(key) = self.keys.get(hit.row) {
             tx.scroll_center_in_instant(scroll_key(sid, path), key);
@@ -110,6 +127,16 @@ struct Layout {
 impl Stage {
     pub(crate) fn has_any(&self) -> bool {
         self.0.borrow().is_some()
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let Ok(guard) = self.0.try_borrow() else {
+            return 0;
+        };
+        guard
+            .as_ref()
+            .and_then(|l| l.diagram.as_ref())
+            .map_or(0, |d| d.estimated_bytes())
     }
 
     pub(crate) fn clear_all(&mut self) {

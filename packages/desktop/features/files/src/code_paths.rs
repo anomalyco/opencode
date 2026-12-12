@@ -34,6 +34,16 @@ pub struct CodePaths {
 }
 
 impl CodePaths {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let table = self
+            .checks
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(String, PathCheck)>() + 1);
+        self.checks
+            .keys()
+            .fold(table, |acc, k| acc.saturating_add(k.capacity()))
+    }
+
     /// The code naming files that exist.
     pub fn found(&self) -> impl Iterator<Item = &str> {
         self.checks
