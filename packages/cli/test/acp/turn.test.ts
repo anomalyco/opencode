@@ -7,12 +7,15 @@ import {
   delivered,
   durableEvent,
   ephemeralEvent,
+  makeSession,
   permissionAsked,
   shellNotice,
   startSession,
+  startWire,
   succeeded,
   textDelta,
   toolCalled,
+  toolProgress,
   toolStarted,
   toolSucceeded,
   turn,
@@ -23,6 +26,44 @@ const grandchild = {
 }
 
 describe("acp turn events over the wire", () => {
+  test("reports a resumed child of a loaded parent without a new session.created event", async () => {
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_resume", "subagent"),
+          toolCalled(sessionID, "call_resume", { sessionID: "ses_existing" }),
+          toolProgress(sessionID, "call_resume", { sessionID: "ses_existing", status: "running" }),
+          toolSucceeded(sessionID, "call_resume", { sessionID: "ses_existing", status: "running" }, "Resumed"),
+          toolStarted(sessionID, "call_foreign", "subagent"),
+          toolCalled(sessionID, "call_foreign", { sessionID: "ses_unrelated" }),
+          toolProgress(sessionID, "call_foreign", { sessionID: "ses_unrelated", status: "running" }),
+          durableEvent("session.execution.started", { sessionID: "ses_unrelated" }),
+          succeeded("ses_unrelated"),
+        ),
+    })
+    acp.server.sessions.set("ses_parent", makeSession("ses_parent"))
+    acp.server.sessions.set("ses_existing", makeSession("ses_existing", { parentID: "ses_parent" }))
+    acp.server.sessions.set("ses_unrelated", makeSession("ses_unrelated", { parentID: "ses_other_parent" }))
+    await acp.initialize({ childSessionUpdates: true })
+    await acp.request("session/load", { sessionId: "ses_parent", cwd: "/workspace", mcpServers: [] })
+
+    expect((await acp.prompt("ses_parent", "resume the earlier child")).stopReason).toBe("end_turn")
+    expect(acp.childUpdates).toEqual([])
+    acp.server.send(
+      durableEvent("session.execution.started", { sessionID: "ses_existing" }),
+      textDelta("ses_existing", "msg_child", "resumed child output"),
+      succeeded("ses_existing"),
+    )
+    await acp.until(() => acp.childUpdates.length === 3, "resumed child lifecycle")
+    expect(acp.childUpdates).toMatchObject([
+      { childSessionId: "ses_existing", parentSessionId: "ses_parent", depth: 1, type: "status", status: "running" },
+      { childSessionId: "ses_existing", type: "update", update: { sessionUpdate: "agent_message_chunk" } },
+      { childSessionId: "ses_existing", type: "status", status: "completed" },
+    ])
+  })
+
   test.each([
     {
       childSessionUpdates: false,
