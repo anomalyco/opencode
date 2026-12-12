@@ -2,16 +2,97 @@
 //! it. Office pages (`office::compositor`) and the new-session Easter egg (`egg::gpu`) each own
 //! their marks. A frame with neither on screen is exactly Rune's default frame.
 
+#[cfg(feature = "office")]
+use rune::compose::DeviceKey;
 use rune::compose::Frame;
 
 use crate::App;
+
+#[cfg(feature = "office")]
+type OfficeMarkStamp = (u32, (u64, [u32; 2]));
+
+#[cfg(feature = "office")]
+#[derive(Clone, Copy, PartialEq)]
+struct OfficeEnvStamp {
+    device: DeviceKey,
+    format: rune::wgpu::TextureFormat,
+    srgb_blend: bool,
+    clear: [f32; 4],
+    theme_gen: u64,
+    theme_active: usize,
+    raised_contrast: bool,
+}
 
 #[derive(Default)]
 pub struct AppCompositor {
     #[cfg(feature = "office")]
     office: crate::office::OfficeCompositor,
+    #[cfg(feature = "office")]
+    office_marks: Vec<OfficeMarkStamp>,
+    #[cfg(feature = "office")]
+    office_env: Option<OfficeEnvStamp>,
     #[cfg(not(target_arch = "wasm32"))]
     egg: crate::egg::gpu::EggGpu,
+    #[cfg(not(target_arch = "wasm32"))]
+    had_egg: bool,
+}
+
+impl AppCompositor {
+    #[cfg(feature = "office")]
+    fn sync_office_marks(&mut self, f: &Frame<'_, App>, office_active: bool) -> bool {
+        if !office_active {
+            self.office_marks.clear();
+            if self.office_marks.capacity() > 16 {
+                self.office_marks.shrink_to(16);
+            }
+            self.office_env = None;
+            return false;
+        }
+        let env = OfficeEnvStamp {
+            device: f.device_key(),
+            format: f.format,
+            srgb_blend: f.srgb_blend(),
+            clear: f.rt.clear_color(),
+            theme_gen: crate::themes::generation(),
+            theme_active: crate::themes::active(),
+            raised_contrast: crate::themes::raised_contrast(),
+        };
+        let mut clean = self.office_env == Some(env);
+        self.office_env = Some(env);
+
+        let mut next = Vec::with_capacity(self.office_marks.len().max(4));
+        for slot in f.effect_slots() {
+            if !crate::office::registry::is_mark(slot.mark) {
+                clean = false;
+                continue;
+            }
+            let Some(draw) = crate::office::registry::bitmap(slot.mark) else {
+                // Pending/unloaded Office mark: never treat as clean.
+                clean = false;
+                continue;
+            };
+            let bmp = draw.bitmap();
+            let snap = (draw.version(), [bmp.pixel_width, bmp.pixel_height]);
+            // Require `slot.mark` to have already been drawn with identical `(version, size)` on
+            // the previous frame; newly encountered marks always force one full draw first.
+            if clean
+                && !self
+                    .office_marks
+                    .iter()
+                    .any(|&(prev_mark, prev_snap)| prev_mark == slot.mark && prev_snap == snap)
+            {
+                clean = false;
+            }
+            if !next.iter().any(|&(m, _)| m == slot.mark) {
+                next.push((slot.mark, snap));
+            }
+        }
+        if next.is_empty() {
+            clean = false;
+        }
+        self.office_marks = next;
+        clean
+    }
 }
 
 impl rune::Compositor<App> for AppCompositor {
@@ -27,6 +108,14 @@ impl rune::Compositor<App> for AppCompositor {
         false
     }
 
+    fn partial_frames(&self) -> bool {
+        true
+    }
+
+    fn release_gpu(&mut self) {
+        *self = Self::default();
+    }
+
     fn render(&mut self, f: &mut Frame<'_, App>) {
         #[cfg(any(feature = "office", not(target_arch = "wasm32")))]
         {
@@ -34,12 +123,28 @@ impl rune::Compositor<App> for AppCompositor {
             let office = self.office.prepare(f);
             #[cfg(not(feature = "office"))]
             let office = false;
+            #[cfg(feature = "office")]
+            let office_clean = self.sync_office_marks(f, office);
+            #[cfg(not(feature = "office"))]
+            let office_clean = false;
+
             #[cfg(not(target_arch = "wasm32"))]
-            let egg = self.egg.prepare(f);
+            let (egg, egg_blocking) = {
+                use crate::egg::EggHost as _;
+                let drew = self.egg.prepare(f);
+                let live_active = drew || f.rt.state.egg().live.is_some();
+                let blocking = live_active || self.had_egg;
+                self.had_egg = live_active;
+                (drew, blocking)
+            };
             #[cfg(target_arch = "wasm32")]
-            let egg = false;
+            let (egg, egg_blocking) = (false, false);
+
             if !office && !egg {
                 return f.draw_ui();
+            }
+            if office_clean && !egg_blocking {
+                f.effects_unchanged();
             }
             let clear = f.rt.clear_color();
             f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);

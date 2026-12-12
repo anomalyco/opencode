@@ -8,12 +8,66 @@ use crate::protocol::HostMsg;
 use super::super::BrowserHost;
 
 /// Bounded host-authoritative hidden-tab snapshot LRU (evictions emit `HostMsg::DropHiddenFrame`).
-const MAX_RETAINED_HIDDEN_SURFACES: usize = 6;
+const MAX_RETAINED_HIDDEN_SURFACES: usize = 2;
 
 impl BrowserHost {
     /// Currently tracked visible browser tab ids (read-only fast path for callers behind `Tracked`).
     pub fn visible_tabs(&self) -> &[u64] {
         &self.visible_tabs
+    }
+
+    /// Whether any non-focused background tab currently holds a retained hidden surface snapshot.
+    pub fn has_retained_hidden_surfaces(&self) -> bool {
+        self.retained_hidden.iter().any(|&id| self.focused_tab != Some(id))
+            || self.tabs.iter().any(|t| {
+                self.focused_tab != Some(t.id)
+                    && matches!(
+                        t.residency,
+                        crate::residency::TabResidency::Hidden {
+                            snapshot: crate::residency::HiddenSnapshot::Retained,
+                            ..
+                        }
+                    )
+            })
+    }
+
+    /// Drops one non-active background tab's retained last-frame surface snapshot, releasing its
+    /// host surface, CPU SHM slots, Linux dmabuf pool, and engine-side retained GPU texture.
+    /// Preserves `self.focused_tab` so temporarily occluded active tabs never flash blank on return.
+    pub fn drop_hidden_surface(&mut self, tab_id: u64) -> bool {
+        if self.visible_tabs.contains(&tab_id)
+            || self.unthrottled_tabs.contains(&tab_id)
+            || self.focused_tab == Some(tab_id)
+        {
+            return false;
+        }
+        let was_queued = self.retained_hidden.contains(&tab_id);
+        self.retained_hidden.retain(|&x| x != tab_id);
+        let mut was_retained = false;
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            was_retained = matches!(
+                t.residency,
+                crate::residency::TabResidency::Hidden {
+                    snapshot: crate::residency::HiddenSnapshot::Retained,
+                    ..
+                }
+            );
+            if was_queued || was_retained {
+                t.surface.clear();
+                crate::residency::step(
+                    &mut t.residency,
+                    crate::residency::ResidencyEvent::DropHiddenSnapshot,
+                );
+            }
+        }
+        if !was_queued && !was_retained {
+            return false;
+        }
+        self.forget_dmabuf_pool(tab_id);
+        if self.is_connected() && self.caps.tab_lifecycle() && self.caps.retain_hidden_frame() {
+            self.send(HostMsg::DropHiddenFrame { tab_id });
+        }
+        true
     }
 
     /// Releases host-owned CPU shared-memory slots and staging buffer for `tab_id`.

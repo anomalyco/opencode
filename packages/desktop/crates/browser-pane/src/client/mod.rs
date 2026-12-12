@@ -30,6 +30,71 @@ use crate::protocol::{
 };
 use crate::site_zoom::SiteZoom;
 
+#[cfg(all(feature = "engine", windows))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WinStartupTier {
+    #[default]
+    Untracked,
+    AwaitingHandover,
+    HardwareGpu,
+    Software,
+}
+
+#[cfg(all(feature = "engine", windows))]
+mod win_startup_luid {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+
+    use super::WinStartupTier;
+
+    static FAST_TIER: AtomicU8 = AtomicU8::new(0);
+    static GATE: OnceLock<(Mutex<WinStartupTier>, Condvar)> = OnceLock::new();
+
+    const fn encode(tier: WinStartupTier) -> u8 {
+        match tier {
+            WinStartupTier::Untracked => 0,
+            WinStartupTier::AwaitingHandover => 1,
+            WinStartupTier::HardwareGpu => 2,
+            WinStartupTier::Software => 3,
+        }
+    }
+
+    pub(crate) fn gate() -> &'static (Mutex<WinStartupTier>, Condvar) {
+        GATE.get_or_init(|| (Mutex::new(WinStartupTier::Untracked), Condvar::new()))
+    }
+
+    #[inline]
+    pub(super) fn note_render_tier(tier: Option<rune::RenderTier>) {
+        let want = match tier {
+            None => 1,
+            Some(t) if t.is_software() => 3,
+            Some(_) => 2,
+        };
+        let cur = FAST_TIER.load(Ordering::Relaxed);
+        if cur == want || (tier.is_none() && cur != 0) {
+            return;
+        }
+        let (lock, cvar) = gate();
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = match tier {
+            None if *state == WinStartupTier::Untracked => WinStartupTier::AwaitingHandover,
+            None => *state,
+            Some(t) if t.is_software() => WinStartupTier::Software,
+            Some(_) => WinStartupTier::HardwareGpu,
+        };
+        let changed = *state != next;
+        *state = next;
+        FAST_TIER.store(encode(next), Ordering::Release);
+        drop(state);
+        if changed {
+            cvar.notify_all();
+        }
+    }
+}
+
+#[cfg(all(feature = "engine", windows))]
+pub(crate) use win_startup_luid::gate as win_startup_tier_gate;
+
 #[derive(Clone, Debug)]
 pub struct BrowserTab {
     pub device: Option<crate::device::Device>,
@@ -411,6 +476,8 @@ impl BrowserHost {
     /// Cheap to call every frame (one atomic load when unchanged).
     pub fn set_render_tier(&self, tier: Option<rune::RenderTier>) {
         use std::sync::atomic::Ordering;
+        #[cfg(all(feature = "engine", windows))]
+        win_startup_luid::note_render_tier(tier);
         let encoded = rune::RenderTier::encode_opt(tier);
         if self.render_tier.load(Ordering::Relaxed) == encoded {
             return;

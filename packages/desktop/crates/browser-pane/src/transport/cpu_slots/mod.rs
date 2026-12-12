@@ -17,7 +17,7 @@ pub(super) use os::{WinOwnedHandle, resolve_verified_peer_process};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering, fence};
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::Surfaces;
 use crate::frame;
@@ -85,11 +85,165 @@ fn next_shm_generation() -> u64 {
     counter.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Exact pixel coherence relationship between `buffers[1 - active]` (spare) and `buffers[active]`.
+#[derive(Default)]
+enum SpareSync {
+    /// Spare buffer is unallocated or differs outside tracked sub-rectangles (requires full sync).
+    #[default]
+    Unsynced,
+    /// Spare buffer is byte-identical to `buffers[active]` everywhere outside `rects`.
+    BehindBy(Vec<[u32; 4]>),
+}
+
+/// Alternating double-buffered BGRA staging slots for `NativeSurface` software fallback
+/// (`pixels_mode == false`).
+///
+/// Keeps both `Arc<Vec<u8>>` slots resident across frames, cloning only the `Arc` handle when
+/// publishing and reusing whichever slot has `Arc::get_mut` (`strong_count == 1`) once
+/// `NativeSurface` releases the prior frame while preserving full-frame coherence across swaps.
+#[derive(Default)]
+struct DoubleBgra {
+    buffers: [Option<Arc<Vec<u8>>>; 2],
+    active: usize,
+    initialized: bool,
+    spare_sync: SpareSync,
+}
+
+impl DoubleBgra {
+    fn reset(&mut self) {
+        self.buffers = [None, None];
+        self.active = 0;
+        self.initialized = false;
+        self.spare_sync = SpareSync::Unsynced;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_frame(
+        &mut self,
+        slot: &HostShmSlot,
+        width: u32,
+        height: u32,
+        stride: u32,
+        frame_bytes: usize,
+        full: bool,
+        rects: &[[u32; 4]],
+    ) -> Option<Arc<Vec<u8>>> {
+        if self.buffers.iter().flatten().any(|b| b.len() != frame_bytes) {
+            self.reset();
+        }
+        let spare = 1 - self.active;
+        if full {
+            // Full-frame repaint overwrites every pixel: reuse `spare` or `active` in place via
+            // `Arc::get_mut` when exclusively owned, or allocate a fresh buffer if both are held.
+            let target = if self.buffers[spare].as_mut().and_then(Arc::get_mut).is_some() {
+                Some(spare)
+            } else if self.buffers[self.active].as_mut().and_then(Arc::get_mut).is_some() {
+                Some(self.active)
+            } else {
+                None
+            };
+            if let Some(idx) = target {
+                let dst = Arc::get_mut(self.buffers[idx].as_mut()?)?;
+                if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
+                    self.buffers[idx] = None;
+                    if idx == self.active {
+                        self.initialized = false;
+                    }
+                    self.spare_sync = SpareSync::Unsynced;
+                    return None;
+                }
+                self.active = idx;
+                self.initialized = true;
+                self.spare_sync = SpareSync::Unsynced;
+                return self.buffers[idx].clone();
+            }
+            let mut fresh = vec![0u8; frame_bytes];
+            if !copy_bgra_rects(&mut fresh, slot, width, height, stride, rects) {
+                return None;
+            }
+            let arc = Arc::new(fresh);
+            self.buffers[spare] = Some(Arc::clone(&arc));
+            self.active = spare;
+            self.initialized = true;
+            self.spare_sync = SpareSync::Unsynced;
+            return Some(arc);
+        }
+
+        // Partial delta update: requires a valid initialized `active` baseline (Frame N-1).
+        if !self.initialized || self.buffers[self.active].is_none() {
+            return None;
+        }
+        // Fast path 1: `active` (Frame N-1) is already exclusively owned (`strong_count == 1`),
+        // so apply Frame N's dirty rects directly in place and accumulate `spare`'s behind-delta.
+        if self.buffers[self.active].as_mut().and_then(Arc::get_mut).is_some() {
+            let dst = Arc::get_mut(self.buffers[self.active].as_mut()?)?;
+            if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
+                self.buffers[self.active] = None;
+                self.initialized = false;
+                self.spare_sync = SpareSync::Unsynced;
+                return None;
+            }
+            match &mut self.spare_sync {
+                SpareSync::BehindBy(prev)
+                    if prev.len().saturating_add(rects.len()) <= CPU_SHM_MAX_DIRTY_RECTS =>
+                {
+                    prev.extend_from_slice(rects);
+                }
+                SpareSync::BehindBy(_) | SpareSync::Unsynced => {
+                    self.spare_sync = SpareSync::Unsynced;
+                }
+            }
+            return self.buffers[self.active].clone();
+        }
+
+        let active_arc = Arc::clone(self.buffers[self.active].as_ref()?);
+        // Fast path 2: `spare` (Frame N-2) is exclusively owned (`strong_count == 1`). Sync
+        // `spare` up to Frame N-1 coherence (via `BehindBy` dirty rects or full baseline copy)
+        // strictly BEFORE applying Frame N's dirty rects.
+        if self.buffers[spare].as_mut().and_then(Arc::get_mut).is_some() {
+            let prior_sync = std::mem::take(&mut self.spare_sync);
+            let dst = Arc::get_mut(self.buffers[spare].as_mut()?)?;
+            match prior_sync {
+                SpareSync::BehindBy(prev) => {
+                    if !copy_bgra_subrects(dst, active_arc.as_slice(), width, height, &prev) {
+                        self.buffers[spare] = None;
+                        self.spare_sync = SpareSync::Unsynced;
+                        return None;
+                    }
+                }
+                SpareSync::Unsynced => {
+                    dst.copy_from_slice(active_arc.as_slice());
+                }
+            }
+            if !copy_bgra_rects(dst, slot, width, height, stride, rects) {
+                self.buffers[spare] = None;
+                self.spare_sync = SpareSync::Unsynced;
+                return None;
+            }
+            self.active = spare;
+            self.spare_sync = SpareSync::BehindBy(rects.to_vec());
+            return self.buffers[spare].clone();
+        }
+
+        // Safe fallback: neither slot is exclusively owned (`strong_count > 1` on both); clone
+        // Frame N-1 (`active_arc`), apply Frame N's dirty rects, and install into `spare`.
+        let mut cloned = active_arc.as_ref().clone();
+        if !copy_bgra_rects(&mut cloned, slot, width, height, stride, rects) {
+            return None;
+        }
+        let arc = Arc::new(cloned);
+        self.buffers[spare] = Some(Arc::clone(&arc));
+        self.active = spare;
+        self.spare_sync = SpareSync::BehindBy(rects.to_vec());
+        Some(arc)
+    }
+}
+
 /// Strictly single-mode per-tab staging buffer (never retains both RGBA and BGRA copies).
 enum StagingBuffer {
     None,
     Rgba(Vec<u8>),
-    Bgra(Vec<u8>),
+    Bgra(DoubleBgra),
 }
 
 struct TabCpuSlots {
@@ -181,6 +335,43 @@ fn copy_bgra_rects(
     rects: &[[u32; 4]],
 ) -> bool {
     for_each_dirty_row_from_shm(dst, slot, width, height, src_stride, rects, |_| {})
+}
+
+/// Syncs checked `[x, y, w, h]` sub-rectangles between two tightly packed `width × height × 4`
+/// local BGRA staging buffers so alternating buffers never copy untouched background pixels.
+fn copy_bgra_subrects(
+    dst: &mut [u8],
+    src: &[u8],
+    width: u32,
+    height: u32,
+    rects: &[[u32; 4]],
+) -> bool {
+    let Some(stride) = (width as usize).checked_mul(4) else { return false };
+    let Some(total) = stride.checked_mul(height as usize) else { return false };
+    if dst.len() != total || src.len() != total {
+        return false;
+    }
+    for &[rx, ry, rw, rh] in rects {
+        let Some(x1) = rx.checked_add(rw) else { return false };
+        let Some(y1) = ry.checked_add(rh) else { return false };
+        if rw == 0 || rh == 0 || x1 > width || y1 > height {
+            return false;
+        }
+        let Some(x_bytes) = (rx as usize).checked_mul(4) else { return false };
+        let Some(row_bytes) = (rw as usize).checked_mul(4) else { return false };
+        for row in 0..(rh as usize) {
+            let y = ry as usize + row;
+            let Some(off) = y.checked_mul(stride).and_then(|o| o.checked_add(x_bytes)) else {
+                return false;
+            };
+            let Some(end) = off.checked_add(row_bytes) else { return false };
+            if end > total {
+                return false;
+            }
+            dst[off..end].copy_from_slice(&src[off..end]);
+        }
+    }
+    true
 }
 
 struct CpuSlotsState {
@@ -473,27 +664,24 @@ impl SharedCpuSlots {
             }
             frame::push_shm_rgba(&surface, width, height, rgba, rects, seq, full)
         } else {
-            let has_bgra = matches!(&tab.staging, StagingBuffer::Bgra(buf) if buf.len() == frame_bytes);
-            if !has_bgra {
-                if !full {
-                    send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
-                    return false;
-                }
-                tab.staging = StagingBuffer::Bgra(vec![0u8; frame_bytes]);
+            if !matches!(&tab.staging, StagingBuffer::Bgra(_)) {
+                tab.staging = StagingBuffer::Bgra(DoubleBgra::default());
             }
-            let StagingBuffer::Bgra(bgra) = &mut tab.staging else {
+            let StagingBuffer::Bgra(double_bgra) = &mut tab.staging else {
                 send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
                 return false;
             };
             let slot = &tab.slots[slot_idx as usize];
-            if !copy_bgra_rects(bgra, slot, width, height, stride, rects) {
+            let Some(bgra_arc) = double_bgra.stage_frame(
+                slot, width, height, stride, frame_bytes, full, rects,
+            ) else {
                 send_ack(&tx, tab_id, generation, slot_idx, seq, false, true);
                 return false;
-            }
+            };
             if downscale_pixels {
-                frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra, seq)
+                frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra_arc.as_slice(), seq)
             } else {
-                frame::push_bgra(&surface, width, height, bgra.clone(), seq, false)
+                frame::push_shm_bgra(&surface, width, height, bgra_arc, rects, seq, full)
             }
         };
         if accepted {

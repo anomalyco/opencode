@@ -24,6 +24,56 @@ const LISTEN_TIMEOUT: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 static SPAWN_SOCK_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Waits on Windows `CpuFirst` async DX12 handover before spawning the sidecar so hybrid
+/// iGPU + dGPU systems never launch with `adapter_luid == None` onto DXGI Adapter 0.
+#[cfg(windows)]
+fn wait_win_launch_target(
+    initial_software: bool,
+    is_current: impl Fn() -> bool,
+) -> Option<(bool, Option<(i32, u32)>)> {
+    use crate::client::{WinStartupTier, win_startup_tier_gate};
+    const HANDOVER_TIMEOUT: Duration = Duration::from_secs(10);
+    const POLL_SLICE: Duration = Duration::from_millis(16);
+
+    if initial_software {
+        return Some((true, None));
+    }
+    if let Some(luid) = rune::native_surface::windows::adapter_luid() {
+        return Some((false, Some(luid)));
+    }
+    let started = Instant::now();
+    let (lock, cvar) = win_startup_tier_gate();
+    let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if !is_current() {
+            return None;
+        }
+        if let Some(luid) = rune::native_surface::windows::adapter_luid() {
+            return Some((false, Some(luid)));
+        }
+        match *state {
+            WinStartupTier::Software => return Some((true, None)),
+            WinStartupTier::HardwareGpu => {
+                let luid = rune::native_surface::windows::adapter_luid();
+                return Some((luid.is_none(), luid));
+            }
+            WinStartupTier::Untracked | WinStartupTier::AwaitingHandover
+                if started.elapsed() >= HANDOVER_TIMEOUT =>
+            {
+                let luid = rune::native_surface::windows::adapter_luid();
+                // Never spawn accelerated D3D11 mode without a settled DX12 adapter LUID.
+                return Some((luid.is_none(), luid));
+            }
+            WinStartupTier::Untracked | WinStartupTier::AwaitingHandover => {
+                let (next, _) = cvar
+                    .wait_timeout(state, POLL_SLICE)
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = next;
+            }
+        }
+    }
+}
+
 /// The engine at `bin`, serving `sock` and keeping its sign-ins in `profile`, in the app's
 /// language. On settled software tiers (`software_frames == true`), passes `--cpu-frames` and
 /// omits GPU adapter / dmabuf render-node hints so the sidecar launches directly in supported
@@ -34,6 +84,7 @@ fn engine_command(
     profile: &Path,
     extension_args: &[String],
     software_frames: bool,
+    #[cfg(windows)] adapter_luid: Option<(i32, u32)>,
 ) -> Command {
     let mut cmd = Command::new(bin);
     cmd.arg("--socket")
@@ -66,7 +117,7 @@ fn engine_command(
     #[cfg(any(windows, target_os = "linux"))]
     if !software_frames {
         #[cfg(windows)]
-        if let Some((high, low)) = rune::native_surface::windows::adapter_luid() {
+        if let Some((high, low)) = adapter_luid {
             cmd.arg("--adapter-luid").arg(format!("{high},{low}"));
         }
         #[cfg(target_os = "linux")]
@@ -279,6 +330,12 @@ pub(crate) fn spawn_and_attach(
     if !link.current() {
         return;
     }
+    #[cfg(windows)]
+    let Some((resolved_software, win_adapter_luid)) =
+        wait_win_launch_target(link.software_frames, || link.current())
+    else {
+        return;
+    };
     profile::wait_until_free(profile, profile::UNLOCK_WAIT);
     if !link.current() {
         return;
@@ -286,6 +343,10 @@ pub(crate) fn spawn_and_attach(
     let spawn_sock = prepare_spawn_socket(sock, profile);
     let mut link = link.clone();
     link.sock = spawn_sock.clone();
+    #[cfg(windows)]
+    {
+        link.software_frames = resolved_software;
+    }
     crate::prompts::scrub_chromium_preferences_for_older_engine(profile, &link.profile_permissions);
     #[cfg(windows)]
     if let Some(dir) = engine.bin.parent()
@@ -306,7 +367,15 @@ pub(crate) fn spawn_and_attach(
             link.software_frames,
         ),
     );
-    let mut cmd = engine_command(&engine.bin, &spawn_sock, profile, &link.extension_args, link.software_frames);
+    let mut cmd = engine_command(
+        &engine.bin,
+        &spawn_sock,
+        profile,
+        &link.extension_args,
+        link.software_frames,
+        #[cfg(windows)]
+        win_adapter_luid,
+    );
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

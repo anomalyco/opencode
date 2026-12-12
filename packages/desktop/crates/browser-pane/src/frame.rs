@@ -454,6 +454,23 @@ pub(crate) fn push_bgra(
     publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled)
 }
 
+/// Publishes a software-fallback BGRA8 SHM frame (`Arc<Vec<u8>>`) without cloning when uniquely
+/// owned (`Arc::unwrap_or_clone`), preserving `(rects, full)` ready to wire into `ByteFrame`
+/// dirty-rect uploads once `W7-R1` lands in `rune`.
+#[cfg(feature = "engine")]
+pub(crate) fn push_shm_bgra(
+    surface: &TabSurface,
+    width: u32,
+    height: u32,
+    bgra: Arc<Vec<u8>>,
+    rects: &[[u32; 4]],
+    frame_id: u64,
+    full: bool,
+) -> bool {
+    let _ = (rects, full);
+    publish_cpu_frame(surface, width, height, Arc::unwrap_or_clone(bgra), frame_id, false)
+}
+
 /// True when `(width, height)` exceeds `rune::image::pixels::max_side()` and must be
 /// box-downscaled in premultiplied BGRA space before unpremultiplying to straight RGBA.
 #[cfg(feature = "engine")]

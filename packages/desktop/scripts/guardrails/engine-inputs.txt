@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 56
+revision 57
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 d6986d16addff224c664849e24b8117fea27140f apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -28,8 +28,9 @@ dc62c70cba103c0e68687c6d6a008894c5937d1e apps/browser-engine/src/context/mod.rs
 ad740c4b87a394581adf64553d4ca9392295304b apps/browser-engine/src/cookies.rs
 efc6cc28eb94da52274181fa3968d39bd02847b3 apps/browser-engine/src/cpu_transport/mod.rs
 4ae9bdd04bd779c9c56a9cc20947748ad01d67d7 apps/browser-engine/src/cpu_transport/slot.rs
-a03090b65e406afc8a6e2a64f0592a3861f3f9a1 apps/browser-engine/src/d3d_frames.rs
-9e03d178e8e881a53935e1cc53bd2ce1c4bf8085 apps/browser-engine/src/d3d_frames/probe.rs
+99c53dc12173f0163b5bb155f7e892b42d372965 apps/browser-engine/src/d3d_frames.rs
+a441479d80642651f509a1c4bcd281371e823559 apps/browser-engine/src/d3d_frames/popup.rs
+af81503653746234651041ecc077c535cbb8c35e apps/browser-engine/src/d3d_frames/probe.rs
 28ee51e2c48eb44b7a02101aa0c1c8550891a537 apps/browser-engine/src/diagnostics.rs
 dc33d3286385c9b3c89c155fbf6edb9145c73723 apps/browser-engine/src/dmabuf_frames/cpu_upload.rs
 a79fe0c7779af73de8bf82ef2c88f4e99cbc9de7 apps/browser-engine/src/dmabuf_frames/egl.rs
@@ -51,7 +52,7 @@ fb70ef29d4a5cc7d7b209d37a787a3e4cad45f0b apps/browser-engine/src/engine/guards.r
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 ea993c726d56023699913c965db92b4b47832790 apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
-b2cf1aba1f38acd72f1b287f752cd4c1296b3b1a apps/browser-engine/src/engine/software_mode.rs
+fdcffe10270efeffe929010af5c507afa442eaef apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
 6b1109b641d99e2c013aa5320f5f2028e9c80454 apps/browser-engine/src/extensions/cdp/mod.rs
 95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs

@@ -9,8 +9,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_SHARED_RESOURCE_READ,
-    DXGI_SHARED_RESOURCE_WRITE, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory4, IDXGIResource1,
+    CreateDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIAdapter1,
+    IDXGIFactory4, IDXGIResource1,
 };
 use windows::core::{Interface, PCWSTR};
 
@@ -68,14 +68,8 @@ pub(super) fn probe_shared_import(device: &ID3D11Device5) -> Option<()> {
     unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.ok()?;
     let tex: ID3D11Texture2D = tex?;
     let tex_resource: IDXGIResource1 = tex.cast().ok()?;
-    let tex_handle = unsafe {
-        tex_resource.CreateSharedHandle(
-            None,
-            DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0,
-            PCWSTR::null(),
-        )
-    }
-    .ok()?;
+    let tex_handle =
+        unsafe { tex_resource.CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null()) }.ok()?;
     let opened: Result<ID3D11Texture2D, _> =
         unsafe { dev1.OpenSharedResource1::<ID3D11Texture2D>(tex_handle) };
     unsafe {
