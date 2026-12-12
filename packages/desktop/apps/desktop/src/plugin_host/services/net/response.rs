@@ -4,10 +4,14 @@
 use opencode_plugin_runtime::bindings::EncodeData as _;
 use opencode_plugin_spec as spec;
 
+use std::sync::Arc;
+
 use super::super::{Completer, Data, JsError, JsResult, json_to_data, map};
 use super::ServerReqParams;
-use crate::App;
 use crate::plugin_host::cx;
+use crate::plugin_host::runtime::event_wakes::GoalSettlementQueue;
+
+type GoalProbe = (String, String, u64, Arc<GoalSettlementQueue>);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_server_response(
@@ -35,7 +39,7 @@ pub(super) fn dispatch_server_response(
             match super::super::session::live_server(app, &key) {
                 Some(srv) => {
                     crate::plugin_host::tasks::run(move || {
-                        let _ = finish_server_request(&srv, &method, &clean, body, &params, done, false);
+                        finish_server_request(&srv, &method, &clean, body, &params, done, None);
                     });
                 }
                 None => done.complete(server_err(format!("Server {target:?} is not connected"))),
@@ -53,11 +57,21 @@ pub(super) fn dispatch_server_response(
         match (stripped, own) {
             (Some(local), Some(own)) => {
                 crate::plugin_host::tasks::run(move || {
-                    let _ = finish_server_request(&own, &method, &local, body, &params, done, false);
+                    finish_server_request(&own, &method, &local, body, &params, done, None);
                 });
             }
             (local, _) => {
+                let is_local = local.is_some();
                 let path = local.unwrap_or(path);
+                let Some(srv) = app.live_server_cloned() else {
+                    let error = if is_local {
+                        "This app has no local server"
+                    } else {
+                        "This window has no server"
+                    };
+                    done.complete(server_err(error.into()));
+                    return;
+                };
                 let goal_probe = (is_builtin_goal
                     && normalize_method(&method) == "POST"
                     && (path == "/api/rpc/opencode.goal/get"
@@ -72,18 +86,12 @@ pub(super) fn dispatch_server_response(
                         .to_owned();
                     let srv_id = super::super::session::server_id(crate::servers::runtime::active(app));
                     let epoch = crate::plugin_host::dormant::goal_epoch(app);
-                    Some((srv_id, sid, epoch))
+                    let queue = crate::plugin_host::runtime::event_wakes::goal_settlement_queue(app);
+                    Some((srv_id, sid, epoch, queue))
                 })
                 .flatten();
-                app.job(move |srv| {
-                    let settled = finish_server_request(srv, &method, &path, body, &params, done, goal_probe.is_some());
-                    if let (Some((srv_id, sid, epoch)), Some(is_empty)) = (goal_probe, settled) {
-                        Box::new(move |app: &mut App, _: &mut rune::Tx| {
-                            crate::plugin_host::dormant::note_goal_settled(app, &srv_id, &sid, epoch, is_empty);
-                        }) as crate::jobs::Apply
-                    } else {
-                        Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
-                    }
+                crate::plugin_host::tasks::run(move || {
+                    finish_server_request(&srv, &method, &path, body, &params, done, goal_probe);
                 });
             }
         }
@@ -138,8 +146,8 @@ fn finish_server_request(
     body: Option<serde_json::Value>,
     params: &ServerReqParams,
     done: Completer,
-    check_goal: bool,
-) -> Option<bool> {
+    goal_probe: Option<GoalProbe>,
+) {
     let m = normalize_method(method);
     let custom =
         params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();
@@ -157,7 +165,7 @@ fn finish_server_request(
             ]),
             Err(e) => server_err(e),
         });
-        return None;
+        return;
     }
     match srv.plugin_request(
         m,
@@ -169,7 +177,12 @@ fn finish_server_request(
     ) {
         Ok((status, json, text)) => {
             let ok = (200..300).contains(&status);
-            let goal_empty = (check_goal && ok).then(|| goal_response_is_empty(json.as_ref())).flatten();
+            if ok
+                && let Some((srv_id, sid, epoch, queue)) = goal_probe
+                && let Some(is_empty) = goal_response_is_empty(json.as_ref())
+            {
+                queue.push(srv_id, sid, epoch, is_empty);
+            }
             let err = (!ok).then(|| {
                 json.as_ref()
                     .and_then(|v| v["message"].as_str().or_else(|| v["error"].as_str()))
@@ -182,11 +195,9 @@ fn finish_server_request(
                 ("text", Data::String(text)),
                 ("error", err.map_or(Data::Nil, Data::String)),
             ]));
-            goal_empty
         }
         Err(e) => {
             done.complete(server_err(e));
-            None
         }
     }
 }

@@ -37,8 +37,7 @@ pub(crate) use super::dormant_sweep::poll_active_sleep;
 pub use super::dormant_sweep::{note_in_use, sleep_unused, wake_settings};
 pub(crate) use super::event_wakes::{
     buffer_deferred_event, bump_goal_epoch, goal_epoch, goal_needs_wake, invalidate_goal_server,
-    launchers_visible, note_badge_scope, note_goal_settled, on_server_event, prune_mismatched_badges,
-    wake_for_pane,
+    launchers_visible, note_badge_scope, on_server_event, prune_mismatched_badges, wake_for_pane,
 };
 use super::dormant_sweep::ActiveSleep;
 use super::plugin::Contribs;

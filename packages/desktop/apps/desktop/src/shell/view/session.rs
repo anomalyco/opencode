@@ -64,7 +64,7 @@ pub(crate) fn session_page(s: &App, p: &Pal, id: &str) -> El {
 /// subtree whole. Inside, the per-session cold timeline region (`session-content-{target}` /
 /// `conversation-content-{target}`) strictly excludes `header_overlay` (which subscribes to
 /// `checkout.state`), `composer_dock` (which subscribes to window-scoped picker state),
-/// `location_missing` (which reads `s.route`), and `goal_wake` (which reads `checkout.state`) so
+/// and `location_missing` (which reads `s.route`) so
 /// returning to a parked tab — even across server switches — reuses the timeline subtree whole
 /// while preserving `"session"` / `"conversation"` and `"timeline-area"` layout keys.
 ///
@@ -170,18 +170,36 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     });
     let web_gen = (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation());
     let timeline_pose = pose::timeline_owns_pose(s).is_some();
-    // Evaluate `location_missing` (reads `&*s.route`) and `goal_wake` (reads `checkout.state`)
-    // outside the per-session cold timeline region so tab and cross-server switches never attach
-    // route or checkout subscriptions to `session-content-{target}`.
+    // Evaluate `location_missing` (reads `&*s.route`) outside the per-session cold timeline region
+    // so tab and cross-server switches never attach route subscriptions to `session-content-{target}`.
     let location_missing = crate::location_missing::replaces_composer(s);
-    let goal_wake = crate::plugin_host::dormant::goal_needs_wake(s, id);
+    // Keep dormant `goal` wake checks strictly outside `timeline_area_inputs` and `pills_inputs`:
+    // once `goal` is running, settling `{ output: null }` never changes the timeline or pills;
+    // while dormant, waking it only needs `dormant::want_now` until the VM starts and bumps
+    // `composer_surfaces_ver`.
+    let plugins_untracked = rune::Tracked::untracked(&s.plugins);
+    let dormant_goal_wake = !plugins_untracked.is_builtin_plugin("goal")
+        && !plugins_untracked.is_disabled("goal")
+        && (plugins_untracked
+            .dormant
+            .asleep
+            .get("goal")
+            .is_some_and(|a| a.wait < crate::plugin_host::dormant::Wait::Next)
+            || plugins_untracked.is_deferred("goal"))
+        && displayed.is_some()
+        && !location_missing
+        && !s.session_untracked(id).is_some_and(|i| i.parent.is_some())
+        && crate::plugin_host::dormant::goal_needs_wake(s, id);
+    if dormant_goal_wake {
+        crate::plugin_host::dormant::want_now(s, "goal");
+    }
     let timeline_area_inputs = (
         (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose, shown_far),
         palette_key,
         locale_id,
         chrome_now,
         (content_w.to_bits(), session_view::style::dock_w().to_bits(), device_scale),
-        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing, goal_wake),
+        (hover_none, settled_software, speech_listening, session_view::timeline::projection_wanted(), web_gen, location_missing),
         (session_surfaces_ver, session_tip_ver, composer_surfaces_ver, pill_tip_ver),
         (s.own_transcript_version(id), shown_stamp, shown_fx, shown_extras, capsule_seen, capsule_stamp, (sessions_lineage, children_stamp, id_children_stamp)),
         (session_chrome_id, crate::keymap::overrides::version(), s.narrow(), s.layout.narrow.sm()),
@@ -203,7 +221,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 // Nor does a session whose folder is gone (`region.tsx`: `above` hides while `missing()`).
                 let pills_inputs = (
                     (id, palette_key, locale_id, hover_none, settled_software, device_scale),
-                    (s.narrow(), s.layout.narrow.sm(), composer_surfaces_ver, pill_tip_ver, goal_wake),
+                    (s.narrow(), s.layout.narrow.sm(), composer_surfaces_ver, pill_tip_ver),
                     (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
                     id_children_stamp.or_else(|| children_stamp.map(|(c, _)| c)),
                     (

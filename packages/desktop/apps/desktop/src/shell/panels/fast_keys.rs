@@ -191,28 +191,178 @@ pub(super) fn capture_panels_poll_fast_key(app: &App) -> PanelsPollFastKey {
     }
 }
 
-/// Allocation-free, zero-hash guard key covering every input hashed by
-/// [`plugin_watched_stamp`] so steady frames bypass hashing and `RefCell` borrows.
+const WATCH_SESSIONS: u32 = 1 << 0;
+const WATCH_ROUTED: u32 = 1 << 1;
+const WATCH_MODELS: u32 = 1 << 2;
+const WATCH_PICKER: u32 = 1 << 3;
+const WATCH_COMPOSER_TEXT: u32 = 1 << 4;
+const WATCH_COMPOSER_FOCUS: u32 = 1 << 5;
+const WATCH_TIMELINE: u32 = 1 << 6;
+const WATCH_TIMELINE_ACTIVE: u32 = 1 << 7;
+const WATCH_COMMENTS: u32 = 1 << 8;
+const WATCH_TABS: u32 = 1 << 9;
+const WATCH_DIFF: u32 = 1 << 10;
+const WATCH_CUSTOM_DIFF: u32 = 1 << 11;
+const WATCH_THEME: u32 = 1 << 12;
+const WATCH_LOCALE: u32 = 1 << 13;
+const WATCH_REDUCED_MOTION: u32 = 1 << 14;
+const WATCH_VISIBILITY: u32 = 1 << 15;
+const WATCH_SERVER_CONNECTED: u32 = 1 << 16;
+const WATCH_SERVERS: u32 = 1 << 17;
+const WATCH_WINDOW_FOCUS: u32 = 1 << 18;
+const WATCH_UPDATER: u32 = 1 << 19;
+const WATCH_BROWSER: u32 = 1 << 20;
+const WATCH_EDITORS: u32 = 1 << 21;
+const WATCH_STORES: u32 = 1 << 22;
+const WATCH_EMBEDS: u32 = 1 << 23;
+const WATCH_WINDOWS: u32 = 1 << 24;
+
+const WATCH_CHECKOUT_MASK: u32 =
+    WATCH_SESSIONS | WATCH_MODELS | WATCH_TABS | WATCH_SERVER_CONNECTED | WATCH_TIMELINE | WATCH_BROWSER;
+const WATCH_ROUTE_MASK: u32 = WATCH_ROUTED
+    | WATCH_COMPOSER_FOCUS
+    | WATCH_TIMELINE
+    | WATCH_TIMELINE_ACTIVE
+    | WATCH_COMMENTS
+    | WATCH_TABS
+    | WATCH_DIFF
+    | WATCH_BROWSER;
+const WATCH_SESSIONS_STAMP_MASK: u32 =
+    WATCH_SESSIONS | WATCH_TABS | WATCH_TIMELINE | WATCH_ROUTED | WATCH_DIFF | WATCH_BROWSER;
+
+fn watch_signal_bit(name: &str) -> u32 {
+    match name {
+        "Sessions.Changed" => WATCH_SESSIONS,
+        "Sessions.RoutedChanged" => WATCH_ROUTED,
+        "Models.Changed" => WATCH_MODELS,
+        "Composer.PickerChanged" => WATCH_PICKER,
+        "Composer.TextChanged" => WATCH_COMPOSER_TEXT,
+        "Composer.FocusChanged" => WATCH_COMPOSER_FOCUS,
+        "Timeline.Changed" => WATCH_TIMELINE,
+        "Timeline.ActiveMessageChanged" => WATCH_TIMELINE_ACTIVE,
+        "Comments.Changed" => WATCH_COMMENTS,
+        "Tabs.Changed" => WATCH_TABS,
+        "Diff.Changed" => WATCH_DIFF,
+        "Theme.Changed" => WATCH_THEME,
+        "I18n.Changed" | "App.LocaleChanged" => WATCH_LOCALE,
+        "App.ReducedMotionChanged" => WATCH_REDUCED_MOTION,
+        "App.VisibilityChanged" => WATCH_VISIBILITY,
+        "Server.Connected" => WATCH_SERVER_CONNECTED,
+        "Servers.Changed" => WATCH_SERVERS,
+        "ctx.FocusChanged" => WATCH_WINDOW_FOCUS,
+        "Updater.StateChanged" => WATCH_UPDATER,
+        "Browser.Changed" => WATCH_BROWSER,
+        "Browser.AddressSelectionChanged" => WATCH_EDITORS,
+        "Embeds.Changed" => WATCH_EMBEDS,
+        "Windows.Changed" => WATCH_WINDOWS,
+        n if n.starts_with("Diff.custom.") && n.ends_with(".Changed") => WATCH_CUSTOM_DIFF,
+        n if n.starts_with("Diff.") && n.ends_with(".Changed") => WATCH_DIFF,
+        n if n.starts_with("editor.")
+            && (n.ends_with(".Changed") || n.ends_with(".FocusChanged")) =>
+        {
+            WATCH_EDITORS
+        }
+        n if (n.starts_with("Store.")
+            || n.starts_with("MemoryStore.")
+            || n.starts_with("Contracts."))
+            && n.ends_with(".Changed") =>
+        {
+            WATCH_STORES
+        }
+        _ => 0,
+    }
+}
+
+#[inline]
+fn slot_stamp<T: 'static>(app: &App, slot: &'static Slot<T>) -> (u64, u64) {
+    let slots = &app.kernel.slots;
+    (slots.cell_id(slot), slots.version(slot))
+}
+
+#[inline]
+fn embeds_stamp(app: &App) -> (u64, u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.kernel
+            .slots
+            .try_tracked(&crate::plugin_host::native::embeds::machine::EMBEDS)
+            .map_or((0, 0), tracked_stamp)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        (0, 0)
+    }
+}
+
+#[inline]
+fn pdf_previews_stamp(app: &App) -> (u64, u64) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.kernel
+            .slots
+            .try_tracked(&crate::surfaces::files::pdf::PDF_PREVIEWS)
+            .map_or((0, 0), tracked_stamp)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = app;
+        (0, 0)
+    }
+}
+
+#[inline]
+fn aux_windows_stamp(app: &App) -> (u64, u64) {
+    app.kernel
+        .slots
+        .try_tracked(&crate::plugin_host::aux_windows::AUX_MANAGER)
+        .map_or((0, 0), tracked_stamp)
+}
+
+/// Allocation-free, zero-hash guard key covering only the host inputs watched by active plugin
+/// signals (`signal_mask`) so streaming mutations to unsubscribed state leave the key clean.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct WatchedFastKey {
+    plugins: (u64, u64),
+    plugin_epoch: u64,
+    contrib_epoch: u64,
+    signal_epoch: u64,
     checkout: (u64, u64),
-    base_cells: [(u64, u64); 14],
+    route: (u64, u64),
     sessions: (u64, u64),
+    projects: (u64, u64),
+    running: (u64, u64),
+    inboxes: (u64, u64),
+    stops: (u64, u64),
+    starts: (u64, u64),
+    context_windows: (u64, u64),
+    tabs: (u64, u64),
+    review: (u64, u64),
+    server_links: (u64, u64),
+    reduced_motion: (u64, u64),
+    requests: (u64, u64),
+    pending: (u64, u64),
+    permission_sent: (u64, u64),
+    window_visibility: (u64, u64),
     browser: (u64, u64),
     settings: (u64, u64),
     new_worktree: (u64, u64),
     catalog: (u64, u64),
+    catalogs_stamp: (u64, u64),
+    picker_open: Option<&'static str>,
     source: (u64, u64),
     composer: (u64, u64),
     line_comments: (u64, u64),
+    embeds: (u64, u64),
+    pdf_previews: (u64, u64),
+    side_struct: (u64, u64),
+    aux_windows: (u64, u64),
     servers: (u64, u64, u64, u64, u64),
     theme_active: usize,
     theme_gen: u64,
     locale: usize,
     updater_rev: u64,
-    plugin_epoch: u64,
     store_gen: u64,
-    signal_epoch: u64,
     sandboxes_ver: u64,
     timeline_anchor: u64,
     custom_diff: u64,
@@ -222,7 +372,7 @@ pub(super) struct WatchedFastKey {
 #[derive(Clone, Copy)]
 pub(super) struct CachedWatchedStamp {
     pub(super) fast_key: WatchedFastKey,
-    pub(super) signal_mask: u8,
+    pub(super) signal_mask: u32,
     pub(super) base: u64,
     pub(super) transcript: (u64, u64),
 }
@@ -234,208 +384,257 @@ pub(super) struct PluginWatchedStamp(pub(super) Cell<Option<CachedWatchedStamp>>
 
 pub(super) static PLUGIN_WATCHED_STAMP: Slot<PluginWatchedStamp> = Slot::new();
 
-fn watched_base_cells(app: &App) -> [(u64, u64); 14] {
-    let slots = &app.kernel.slots;
-    [
-        tracked_stamp(&app.projects),
-        tracked_stamp(&app.running),
-        tracked_stamp(&app.inboxes),
-        tracked_stamp(&app.context_windows),
-        tracked_stamp(&app.route),
-        tracked_stamp(&app.tabs),
-        (
-            slots.cell_id(&crate::review::REVIEW),
-            slots.version(&crate::review::REVIEW),
-        ),
-        tracked_stamp(&app.services.server_links),
-        tracked_stamp(&app.plugins),
-        tracked_stamp(&app.appearance_state.reduced_motion),
-        tracked_stamp(&app.requests),
-        tracked_stamp(&app.pending),
-        (
-            slots.cell_id(&crate::permission::PERMISSION_SENT),
-            slots.version(&crate::permission::PERMISSION_SENT),
-        ),
-        (
-            slots.cell_id(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY),
-            slots.version(&crate::plugin_host::services::app_meta::WINDOW_VISIBILITY),
-        ),
-    ]
-}
-
 #[inline]
-fn sessions_watched_stamp(app: &App, signal_mask: u8) -> (u64, u64) {
-    if signal_mask & crate::plugin_host::Half::SIG_SESSIONS_CHANGED != 0 {
+fn sessions_watched_stamp(app: &App, signal_mask: u32) -> (u64, u64) {
+    if signal_mask & WATCH_SESSIONS != 0 {
         tracked_stamp(&app.sessions)
-    } else {
+    } else if signal_mask & (WATCH_TABS | WATCH_TIMELINE) != 0 {
         crate::session_cost::sessions_structural_version(app)
+    } else if signal_mask & (WATCH_ROUTED | WATCH_DIFF | WATCH_BROWSER) != 0 {
+        crate::session_cost::sessions_lineage_version(app)
+    } else {
+        (0, 0)
     }
 }
 
-pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u8) -> WatchedFastKey {
-    use crate::plugin_host::Half;
-    let slots = &app.kernel.slots;
+pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFastKey {
     let plugins = Tracked::untracked(&app.plugins);
-    let watch_sessions = signal_mask & Half::SIG_SESSIONS_CHANGED != 0;
-    let watch_focus = signal_mask & Half::SIG_COMPOSER_FOCUS != 0;
-    let browser = if signal_mask & Half::SIG_BROWSER_CHANGED != 0 {
-        tracked_stamp(&app.workspace_panes.browser)
-    } else {
-        (0, 0)
-    };
-    let settings = if watch_sessions {
-        tracked_stamp(&app.settings)
-    } else {
-        (0, 0)
-    };
-    let new_worktree = if watch_sessions {
-        (
-            slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
-            slots.version(&crate::new_worktree::NEW_WORKTREE),
-        )
-    } else {
-        (0, 0)
-    };
-    let sandboxes_ver = if watch_sessions {
-        opencode_kit::model::project_sandboxes_version()
-    } else {
-        0
-    };
-    let composer = if signal_mask & (Half::SIG_COMPOSER_TEXT | Half::SIG_COMPOSER_FOCUS) != 0 {
-        tracked_stamp(&app.composer)
-    } else {
-        (0, 0)
-    };
-    let line_comments = if signal_mask & Half::SIG_COMMENTS != 0 {
-        (
-            slots.cell_id(&crate::line_comments::LINE_COMMENTS),
-            slots.version(&crate::line_comments::LINE_COMMENTS),
-        )
-    } else {
-        (0, 0)
-    };
-    let timeline_anchor = if signal_mask & Half::SIG_TIMELINE_ACTIVE != 0 {
-        crate::plugin_host::services::timeline::active_anchor_stamp(app)
-    } else {
-        0
-    };
-    let custom_diff = if signal_mask & Half::SIG_CUSTOM_DIFF != 0 {
-        crate::plugin_host::native::custom_diff::watched_stamp(app)
-    } else {
-        0
-    };
-    let flags = u8::from(plugins.dark.get())
-        | (u8::from(plugins.window_blurred.get()) << 1)
-        | (u8::from(app.settings_open()) << 2)
+    let watch_sessions = signal_mask & WATCH_SESSIONS != 0;
+    let watch_models = signal_mask & WATCH_MODELS != 0;
+    let watch_focus = signal_mask & WATCH_COMPOSER_FOCUS != 0;
+    let watch_theme = signal_mask & WATCH_THEME != 0;
+    let watch_window_focus = signal_mask & WATCH_WINDOW_FOCUS != 0;
+    let flags = u8::from(watch_theme && plugins.dark.get())
+        | (u8::from(watch_window_focus && plugins.window_blurred.get()) << 1)
+        | (u8::from(watch_focus && app.settings_open()) << 2)
         | (u8::from(watch_focus && app.has_composer()) << 3)
         | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4);
     WatchedFastKey {
-        checkout: (Tracked::id(app.checkout.tracked()), app.checkout.version()),
-        base_cells: watched_base_cells(app),
-        sessions: sessions_watched_stamp(app, signal_mask),
-        browser,
-        settings,
-        new_worktree,
-        catalog: tracked_stamp(&app.composer_ext.pickers.catalog),
-        source: tracked_stamp(&app.source),
-        composer,
-        line_comments,
-        servers: crate::plugin_host::services::servers_version_parts(app),
-        theme_active: crate::themes::active(),
-        theme_gen: crate::themes::generation(),
-        locale: opencode_i18n::I18N.locale_untracked(),
-        updater_rev: crate::updater::revision_untracked(app),
+        plugins: tracked_stamp(&app.plugins),
         plugin_epoch: crate::plugin_host::epoch(),
-        store_gen: crate::plugin_host::services::store::generation(),
+        contrib_epoch: crate::plugin_host::contrib::epoch(),
         signal_epoch: crate::plugin_host::signal_epoch(),
-        sandboxes_ver,
-        timeline_anchor,
-        custom_diff,
+        checkout: if signal_mask & WATCH_CHECKOUT_MASK != 0 {
+            (Tracked::id(app.checkout.tracked()), app.checkout.version())
+        } else {
+            (0, 0)
+        },
+        route: if signal_mask & WATCH_ROUTE_MASK != 0 {
+            tracked_stamp(&app.route)
+        } else {
+            (0, 0)
+        },
+        sessions: sessions_watched_stamp(app, signal_mask),
+        projects: if watch_sessions { tracked_stamp(&app.projects) } else { (0, 0) },
+        running: if signal_mask & (WATCH_SESSIONS | WATCH_TIMELINE) != 0 {
+            tracked_stamp(&app.running)
+        } else {
+            (0, 0)
+        },
+        inboxes: if signal_mask & (WATCH_SESSIONS | WATCH_TIMELINE) != 0 {
+            tracked_stamp(&app.inboxes)
+        } else {
+            (0, 0)
+        },
+        stops: if signal_mask & WATCH_TIMELINE != 0 {
+            tracked_stamp(&app.stops)
+        } else {
+            (0, 0)
+        },
+        starts: if signal_mask & WATCH_TIMELINE != 0 {
+            tracked_stamp(&app.queue.starts)
+        } else {
+            (0, 0)
+        },
+        context_windows: if watch_sessions { tracked_stamp(&app.context_windows) } else { (0, 0) },
+        tabs: if signal_mask & (WATCH_TABS | WATCH_BROWSER) != 0 {
+            tracked_stamp(&app.tabs)
+        } else {
+            (0, 0)
+        },
+        review: if signal_mask & WATCH_DIFF != 0 { slot_stamp(app, &crate::review::REVIEW) } else { (0, 0) },
+        server_links: if signal_mask & WATCH_SERVER_CONNECTED != 0 {
+            tracked_stamp(&app.services.server_links)
+        } else {
+            (0, 0)
+        },
+        reduced_motion: if signal_mask & WATCH_REDUCED_MOTION != 0 {
+            tracked_stamp(&app.appearance_state.reduced_motion)
+        } else {
+            (0, 0)
+        },
+        requests: if watch_sessions { tracked_stamp(&app.requests) } else { (0, 0) },
+        pending: if watch_sessions { tracked_stamp(&app.pending) } else { (0, 0) },
+        permission_sent: if watch_sessions {
+            slot_stamp(app, &crate::permission::PERMISSION_SENT)
+        } else {
+            (0, 0)
+        },
+        window_visibility: if signal_mask & WATCH_VISIBILITY != 0 {
+            slot_stamp(app, &crate::plugin_host::services::app_meta::WINDOW_VISIBILITY)
+        } else {
+            (0, 0)
+        },
+        browser: if signal_mask & WATCH_BROWSER != 0 {
+            tracked_stamp(&app.workspace_panes.browser)
+        } else {
+            (0, 0)
+        },
+        settings: if watch_sessions { tracked_stamp(&app.settings) } else { (0, 0) },
+        new_worktree: if watch_sessions {
+            slot_stamp(app, &crate::new_worktree::NEW_WORKTREE)
+        } else {
+            (0, 0)
+        },
+        catalog: if watch_models { tracked_stamp(&app.composer_ext.pickers.catalog) } else { (0, 0) },
+        catalogs_stamp: if watch_models { app.catalogs_stamp() } else { (0, 0) },
+        picker_open: if signal_mask & WATCH_PICKER != 0 {
+            app.composer_ext.pickers.open().map(crate::pickers::Kind::key)
+        } else {
+            None
+        },
+        source: if signal_mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
+            tracked_stamp(&app.source)
+        } else {
+            (0, 0)
+        },
+        composer: if signal_mask & (WATCH_COMPOSER_TEXT | WATCH_COMPOSER_FOCUS) != 0 {
+            tracked_stamp(&app.composer)
+        } else {
+            (0, 0)
+        },
+        line_comments: if signal_mask & WATCH_COMMENTS != 0 {
+            slot_stamp(app, &crate::line_comments::LINE_COMMENTS)
+        } else {
+            (0, 0)
+        },
+        embeds: if signal_mask & (WATCH_EMBEDS | WATCH_BROWSER) != 0 {
+            embeds_stamp(app)
+        } else {
+            (0, 0)
+        },
+        pdf_previews: if signal_mask & WATCH_BROWSER != 0 {
+            pdf_previews_stamp(app)
+        } else {
+            (0, 0)
+        },
+        side_struct: if signal_mask & WATCH_BROWSER != 0 {
+            structural_version(app)
+        } else {
+            (0, 0)
+        },
+        aux_windows: if signal_mask & WATCH_WINDOWS != 0 { aux_windows_stamp(app) } else { (0, 0) },
+        servers: if signal_mask & WATCH_SERVERS != 0 {
+            crate::plugin_host::services::servers_version_parts(app)
+        } else {
+            (0, 0, 0, 0, 0)
+        },
+        theme_active: if watch_theme { crate::themes::active() } else { 0 },
+        theme_gen: if watch_theme { crate::themes::generation() } else { 0 },
+        locale: if signal_mask & WATCH_LOCALE != 0 { opencode_i18n::I18N.locale_untracked() } else { 0 },
+        updater_rev: if signal_mask & WATCH_UPDATER != 0 { crate::updater::revision_untracked(app) } else { 0 },
+        store_gen: if signal_mask & WATCH_STORES != 0 {
+            crate::plugin_host::services::store::generation()
+        } else {
+            0
+        },
+        sandboxes_ver: if watch_sessions { opencode_kit::model::project_sandboxes_version() } else { 0 },
+        timeline_anchor: if signal_mask & WATCH_TIMELINE_ACTIVE != 0 {
+            crate::plugin_host::services::timeline::active_anchor_stamp(app)
+        } else {
+            0
+        },
+        custom_diff: if signal_mask & WATCH_CUSTOM_DIFF != 0 {
+            crate::plugin_host::native::custom_diff::watched_stamp(app)
+        } else {
+            0
+        },
         flags,
     }
 }
 
-/// Stamp of every host input watched by plugin signals (`plugin_host::services::watch`):
-/// `Sessions.Changed`, `Sessions.RoutedChanged`, `Browser.Changed`, `Models.Changed`,
-/// `Theme.Changed`, `I18n.Changed`, `App.LocaleChanged`, `Server.Connected`, `Servers.Changed`,
-/// `ctx.FocusChanged`, `Updater.StateChanged`, `editor.*.{Changed,FocusChanged}`,
-/// `Store.*.Changed`, `Diff.*.Changed`, and `Contracts.*.Changed`.
-pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u8) {
-    use crate::plugin_host::Half;
-    let slots = &app.kernel.slots;
-    let mut h = DefaultHasher::new();
-    (Tracked::id(app.checkout.tracked()), app.checkout.version()).hash(&mut h);
-    watched_base_cells(app).hash(&mut h);
-    let pickers = app.composer_ext.pickers.catalog_untracked();
-    (
-        pickers.models.len(),
-        pickers.limits.len(),
-        pickers.paid.len(),
-    )
-        .hash(&mut h);
-    match Tracked::untracked(&app.source) {
-        crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
-        crate::Source::Fixture => (false, "").hash(&mut h),
-    }
+/// Stamp of the host inputs watched by currently subscribed plugin signals
+/// (`plugin_host::services::watch`), scoped by the active VMs' exact `watch_signal_bit` mask so
+/// unsubscribed streaming state never dirties plugin quiescence.
+pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     let plugins = Tracked::untracked(&app.plugins);
+    let mut h = DefaultHasher::new();
     (
-        crate::themes::active(),
-        crate::themes::generation(),
-        plugins.dark.get(),
-        opencode_i18n::I18N.locale_untracked(),
-        crate::plugin_host::services::servers_version(app),
-        plugins.window_blurred.get(),
-        crate::updater::revision_untracked(app),
+        tracked_stamp(&app.plugins),
         crate::plugin_host::epoch(),
-        crate::plugin_host::services::store::generation(),
+        crate::plugin_host::contrib::epoch(),
         crate::plugin_host::signal_epoch(),
     )
         .hash(&mut h);
-    // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
-    // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
-    let editors = plugins.editors.borrow();
-    if !editors.is_empty() {
-        let mut editor_focus = 0u64;
-        for (key, edit) in editors.iter() {
-            let mut eh = DefaultHasher::new();
-            (key, edit.focused).hash(&mut eh);
-            editor_focus ^= eh.finish();
-        }
-        editor_focus.hash(&mut h);
-    }
-    drop(editors);
-    // Lazily created or removed signals (`Store`, `Contracts`, `editor`, `Browser.Changed`)
-    // bump `signal_epoch()` above without bumping `epoch()`, so `fire_watched` baselines new
-    // signals without borrowing every plugin's `RefCell` map in a loop.
-    let mut mask = 0u8;
+    let mut mask = 0u32;
     for p in &plugins.list {
-        if p.script()
-            .and_then(rune_psychoscript::Script::vm_id)
-            .is_some()
-        {
-            mask |= p.half.signal_mask.get();
+        if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
+            let signals = p.half.signals.borrow();
+            for (v, name) in signals.keys() {
+                if *v == vm {
+                    mask |= watch_signal_bit(name);
+                }
+            }
         }
     }
     mask.hash(&mut h);
-    if mask & Half::SIG_BROWSER_CHANGED != 0 {
-        tracked_stamp(&app.workspace_panes.browser).hash(&mut h);
+    if mask & WATCH_CHECKOUT_MASK != 0 {
+        (Tracked::id(app.checkout.tracked()), app.checkout.version()).hash(&mut h);
     }
-    sessions_watched_stamp(app, mask).hash(&mut h);
-    if mask & Half::SIG_SESSIONS_CHANGED != 0 {
+    if mask & WATCH_ROUTE_MASK != 0 {
+        tracked_stamp(&app.route).hash(&mut h);
+    }
+    if mask & WATCH_SESSIONS_STAMP_MASK != 0 {
+        sessions_watched_stamp(app, mask).hash(&mut h);
+    }
+    if mask & (WATCH_SESSIONS | WATCH_TIMELINE) != 0 {
+        (tracked_stamp(&app.running), tracked_stamp(&app.inboxes)).hash(&mut h);
+    }
+    if mask & WATCH_TIMELINE != 0 {
+        (tracked_stamp(&app.stops), tracked_stamp(&app.queue.starts)).hash(&mut h);
+    }
+    if mask & WATCH_SESSIONS != 0 {
         (
+            tracked_stamp(&app.projects),
+            tracked_stamp(&app.context_windows),
+            tracked_stamp(&app.requests),
+            tracked_stamp(&app.pending),
             tracked_stamp(&app.settings),
-            (
-                slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
-                slots.version(&crate::new_worktree::NEW_WORKTREE),
-            ),
+            slot_stamp(app, &crate::permission::PERMISSION_SENT),
+            slot_stamp(app, &crate::new_worktree::NEW_WORKTREE),
             opencode_kit::model::project_sandboxes_version(),
         )
             .hash(&mut h);
     }
-    if mask & (Half::SIG_COMPOSER_TEXT | Half::SIG_COMPOSER_FOCUS) != 0 {
+    if mask & (WATCH_TABS | WATCH_BROWSER) != 0 {
+        tracked_stamp(&app.tabs).hash(&mut h);
+    }
+    if mask & WATCH_DIFF != 0 {
+        slot_stamp(app, &crate::review::REVIEW).hash(&mut h);
+    }
+    if mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
+        match Tracked::untracked(&app.source) {
+            crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
+            crate::Source::Fixture => (false, "").hash(&mut h),
+        }
+    }
+    if mask & WATCH_SERVER_CONNECTED != 0 {
+        tracked_stamp(&app.services.server_links).hash(&mut h);
+    }
+    if mask & WATCH_MODELS != 0 {
+        (
+            tracked_stamp(&app.composer_ext.pickers.catalog),
+            app.catalogs_stamp(),
+        )
+            .hash(&mut h);
+    }
+    if mask & WATCH_PICKER != 0 {
+        app.composer_ext.pickers.open().map(crate::pickers::Kind::key).hash(&mut h);
+    }
+    if mask & (WATCH_COMPOSER_TEXT | WATCH_COMPOSER_FOCUS) != 0 {
         tracked_stamp(&app.composer).hash(&mut h);
     }
-    if mask & Half::SIG_COMPOSER_FOCUS != 0 {
+    if mask & WATCH_COMPOSER_FOCUS != 0 {
         (
             app.has_composer(),
             app.settings_open(),
@@ -443,18 +642,66 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u8) {
         )
             .hash(&mut h);
     }
-    if mask & Half::SIG_TIMELINE_ACTIVE != 0 {
+    if mask & WATCH_TIMELINE_ACTIVE != 0 {
         crate::plugin_host::services::timeline::active_anchor_stamp(app).hash(&mut h);
     }
-    if mask & Half::SIG_COMMENTS != 0 {
+    if mask & WATCH_COMMENTS != 0 {
+        slot_stamp(app, &crate::line_comments::LINE_COMMENTS).hash(&mut h);
+    }
+    if mask & WATCH_CUSTOM_DIFF != 0 {
+        crate::plugin_host::native::custom_diff::watched_stamp(app).hash(&mut h);
+    }
+    if mask & WATCH_THEME != 0 {
+        (crate::themes::active(), crate::themes::generation(), plugins.dark.get()).hash(&mut h);
+    }
+    if mask & WATCH_LOCALE != 0 {
+        opencode_i18n::I18N.locale_untracked().hash(&mut h);
+    }
+    if mask & WATCH_REDUCED_MOTION != 0 {
+        tracked_stamp(&app.appearance_state.reduced_motion).hash(&mut h);
+    }
+    if mask & WATCH_VISIBILITY != 0 {
+        slot_stamp(app, &crate::plugin_host::services::app_meta::WINDOW_VISIBILITY).hash(&mut h);
+    }
+    if mask & WATCH_SERVERS != 0 {
+        crate::plugin_host::services::servers_version(app).hash(&mut h);
+    }
+    if mask & WATCH_WINDOW_FOCUS != 0 {
+        plugins.window_blurred.get().hash(&mut h);
+    }
+    if mask & WATCH_UPDATER != 0 {
+        crate::updater::revision_untracked(app).hash(&mut h);
+    }
+    if mask & WATCH_BROWSER != 0 {
         (
-            slots.cell_id(&crate::line_comments::LINE_COMMENTS),
-            slots.version(&crate::line_comments::LINE_COMMENTS),
+            tracked_stamp(&app.workspace_panes.browser),
+            pdf_previews_stamp(app),
+            structural_version(app),
         )
             .hash(&mut h);
     }
-    if mask & Half::SIG_CUSTOM_DIFF != 0 {
-        crate::plugin_host::native::custom_diff::watched_stamp(app).hash(&mut h);
+    if mask & WATCH_STORES != 0 {
+        crate::plugin_host::services::store::generation().hash(&mut h);
+    }
+    if mask & (WATCH_EMBEDS | WATCH_BROWSER) != 0 {
+        embeds_stamp(app).hash(&mut h);
+    }
+    if mask & WATCH_WINDOWS != 0 {
+        aux_windows_stamp(app).hash(&mut h);
+    }
+    if mask & WATCH_EDITORS != 0 {
+        // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
+        // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
+        let editors = plugins.editors.borrow();
+        if !editors.is_empty() {
+            let mut editor_focus = 0u64;
+            for (key, edit) in editors.iter() {
+                let mut eh = DefaultHasher::new();
+                (key, edit.focused).hash(&mut eh);
+                editor_focus ^= eh.finish();
+            }
+            editor_focus.hash(&mut h);
+        }
     }
     (h.finish(), mask)
 }

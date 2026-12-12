@@ -27,6 +27,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
     const Server = ctx.GetService("Server");
+    const Servers = ctx.GetService("Servers");
     const Toast = ctx.GetService("Toast");
     const Popover = ctx.GetService("Popover");
     const state = machine.new();
@@ -36,6 +37,14 @@ module.exports = plugin.defineWindow((ctx) => {
     let disposed = false;
     // Attempt numbers are unique across snapshots, retries, and independent user commands.
     const timers = new Map();
+
+    function currentServer() {
+        return Servers && typeof Servers.Current === "function" ? Servers.Current() || "" : "";
+    }
+
+    function keyFor(sessionId) {
+        return machine.sessionKey(currentServer(), sessionId);
+    }
 
     function cancelTimer(attempt) {
         const handle = timers.get(attempt);
@@ -51,6 +60,10 @@ module.exports = plugin.defineWindow((ctx) => {
                 dispatch(event);
             }
         }));
+    }
+
+    function nowSeconds() {
+        return Date.now() / 1000;
     }
 
     function cancelAttachTimer() {
@@ -101,17 +114,34 @@ module.exports = plugin.defineWindow((ctx) => {
                     machine.SNAPSHOT_TIMEOUT,
                     () => Server.RequestAsync("POST", path, body),
                     (res) => {
-                        if (!res.ok) {
+                        if (!res.ok || res.json === null || typeof res.json !== "object") {
                             return { type: "snapshot.failed", attempt };
                         }
-                        const json = res.json !== null && typeof res.json === "object" ? res.json : {};
-                        const output =
-                            json.output !== undefined
-                                ? json.output
-                                : json.data !== null && typeof json.data === "object"
-                                  ? json.data.output
-                                  : null;
-                        return { type: "snapshot.loaded", attempt, goal: machine.parse(output) };
+                        const json = res.json;
+                        let hasOutput = false;
+                        let output;
+                        if (Object.prototype.hasOwnProperty.call(json, "output")) {
+                            hasOutput = true;
+                            output = json.output;
+                        } else if (
+                            json.data !== null &&
+                            typeof json.data === "object" &&
+                            Object.prototype.hasOwnProperty.call(json.data, "output")
+                        ) {
+                            hasOutput = true;
+                            output = json.data.output;
+                        }
+                        if (!hasOutput) {
+                            return { type: "snapshot.failed", attempt };
+                        }
+                        if (output === null) {
+                            return { type: "snapshot.loaded", attempt, goal: null };
+                        }
+                        const parsed = machine.parse(output);
+                        if (parsed === null) {
+                            return { type: "snapshot.failed", attempt };
+                        }
+                        return { type: "snapshot.loaded", attempt, goal: parsed };
                     },
                     { type: "snapshot.failed", attempt }
                 );
@@ -120,7 +150,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 const token = effect.token;
                 attachTimer = task.delay(effect.delay, () => {
                     attachTimer = null;
-                    dispatch({ type: "attach.due", token });
+                    dispatch({ type: "attach.due", token, now: nowSeconds() });
                 });
             } else if (effect.type === "cancel-attach") {
                 cancelAttachTimer();
@@ -131,12 +161,13 @@ module.exports = plugin.defineWindow((ctx) => {
                 cancelTimer(effect.attempt);
             } else if (effect.type === "command") {
                 const attempt = effect.attempt;
-                const key = effect.session;
+                const key = effect.key;
+                const session = effect.session;
                 const body = { name: "goal", text: effect.action };
                 guard(
                     attempt,
                     machine.COMMAND_TIMEOUT,
-                    () => Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(key)}/command`, body),
+                    () => Server.RequestAsync("POST", `/api/session/${Server.EncodeUri(session)}/command`, body),
                     (res) => ({
                         type: "command.settled",
                         key,
@@ -189,34 +220,72 @@ module.exports = plugin.defineWindow((ctx) => {
     // fields (title, cost, messages) leave the goal as it is without triggering a session sweep.
     function attach(session) {
         if (session && session.id !== "") {
+            const server = currentServer();
+            const key = machine.sessionKey(server, session.id);
             // The machine keeps an attach to its own target as it is (`machine.step`).
             const t = state.target;
-            if (t && t.key === session.id && t.directory === session.directory) {
+            if (t && t.key === key && t.directory === session.directory) {
                 return;
             }
-            dispatch({ type: "attach", key: session.id, directory: session.directory });
+            dispatch({
+                type: "attach",
+                server,
+                session: session.id,
+                directory: session.directory,
+                now: nowSeconds(),
+            });
         } else if (state.target != null || state.pace.kind !== "idle") {
             dispatch({ type: "detach" });
         }
     }
     Sessions.RoutedChanged.Connect(attach);
+    if (Server.Connected != null) {
+        Server.Connected.Connect((up) => {
+            const server = currentServer();
+            const routed = Sessions.Routed();
+            dispatch({
+                type: "server.connected",
+                up: Boolean(up),
+                server,
+                now: nowSeconds(),
+                routedSession: routed && routed.id !== "" ? routed.id : null,
+                routedDirectory: routed && routed.id !== "" ? routed.directory : null,
+            });
+            if (up) {
+                attach(routed);
+            }
+        });
+    }
     attach(Sessions.Routed());
 
     Server.OnEvent("rpc.opencode.goal.changed").Connect((event) => {
+        const srv = typeof event.serverId === "string" ? event.serverId : currentServer();
         const payload = event.data;
         const data =
             payload !== null && typeof payload === "object" && payload.sessionID == null
                 ? payload.data
                 : payload;
-        if (data !== null && typeof data === "object" && typeof data.sessionID === "string") {
-            dispatch({ type: "changed", key: data.sessionID, goal: machine.parse(data.goal) });
+        if (data === null || typeof data !== "object" || typeof data.sessionID !== "string" || data.sessionID === "") {
+            dispatch({ type: "invalidate", server: srv, key: null, now: nowSeconds() });
+            return;
         }
+        const key = machine.sessionKey(srv, data.sessionID);
+        if (data.goal === null) {
+            dispatch({ type: "changed", key, goal: null });
+            return;
+        }
+        const parsed = machine.parse(data.goal);
+        if (parsed !== null) {
+            dispatch({ type: "changed", key, goal: parsed });
+            return;
+        }
+        dispatch({ type: "invalidate", server: srv, key, now: nowSeconds() });
     });
 
     ctx.AddComposerPill({
         id: "goal",
         show(props) {
-            const goal = machine.goal(state, props.sessionId);
+            const goal = machine.goal(state, keyFor(props.sessionId));
             if (goal == null) {
                 return null;
             }
@@ -229,12 +298,14 @@ module.exports = plugin.defineWindow((ctx) => {
         // waiting while one runs.
         renderMenu(view, props) {
             const sid = props.sessionId;
-            return view.Memo(`goal-menu-${sid}`, `${changed.Version()}:${I18n.Locale().id}`, () => {
-                const goal = machine.goal(state, sid);
+            const server = currentServer();
+            const skey = machine.sessionKey(server, sid);
+            return view.Memo(`goal-menu-${sid}`, `${changed.Version()}:${I18n.Locale().id}:${server}`, () => {
+                const goal = machine.goal(state, skey);
                 if (goal == null) {
                     return null;
                 }
-                const busy = machine.busy(state, sid);
+                const busy = machine.busy(state, skey);
                 function button(action, labelKey, variant) {
                     const btnProps = {
                         key: `goal-${labelKey}`,
@@ -243,7 +314,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         disabled: busy,
                         onPress: () => {
                             Popover.Close();
-                            dispatch({ type: "command", key: sid, action });
+                            dispatch({ type: "command", key: skey, session: sid, action });
                         },
                     };
                     if (variant != null) {
@@ -301,19 +372,27 @@ module.exports = plugin.defineWindow((ctx) => {
         requiresSession: true,
         hidden: () => {
             const session = Sessions.Routed();
-            return session == null || machine.goal(state, session.id) == null;
+            return session == null || machine.goal(state, keyFor(session.id)) == null;
         },
         enabled: () => {
             const session = Sessions.Routed();
-            return session != null && machine.goal(state, session.id) != null && !machine.busy(state, session.id);
+            if (session == null) {
+                return false;
+            }
+            const skey = keyFor(session.id);
+            return machine.goal(state, skey) != null && !machine.busy(state, skey);
         },
         run: () => {
             const session = Sessions.Routed();
-            if (session == null || machine.goal(state, session.id) == null) {
+            if (session == null) {
+                return false;
+            }
+            const skey = keyFor(session.id);
+            if (machine.goal(state, skey) == null) {
                 return false;
             }
             Popover.Close();
-            dispatch({ type: "command", key: session.id, action: "clear" });
+            dispatch({ type: "command", key: skey, session: session.id, action: "clear" });
             return null;
         },
     });

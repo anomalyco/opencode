@@ -4,6 +4,8 @@
 //! events so live `/goal` pills and `opencode#66845` low-credit / Go usage indicators stay current.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::App;
 use crate::plugin_host::services;
@@ -36,15 +38,87 @@ impl EmptyGoalEntry {
     }
 }
 
-/// Confirmed no-goal `(server_id, session_id)` entries suppressing the dormant `goal` window VM.
+#[derive(Debug)]
+struct PendingGoalSettlement {
+    server_id: String,
+    session_id: String,
+    epoch: u64,
+    is_empty: bool,
+}
+
+/// Thread-safe, untracked completion queue delivering background `opencode.goal/get` outcomes
+/// into `GoalDormancy` during `poll_plugins` or `goal_needs_wake` with zero redraw-forcing jobs.
 #[derive(Default)]
-pub(super) enum GoalDormancy {
+pub(crate) struct GoalSettlementQueue {
+    has_pending: AtomicBool,
+    pending: Mutex<Vec<PendingGoalSettlement>>,
+}
+
+impl GoalSettlementQueue {
+    pub(crate) fn push(&self, server_id: String, session_id: String, epoch: u64, is_empty: bool) {
+        if let Ok(mut queue) = self.pending.lock() {
+            if queue.len() >= MAX_GOAL_EMPTY_ENTRIES {
+                queue.remove(0);
+            }
+            queue.push(PendingGoalSettlement { server_id, session_id, epoch, is_empty });
+            self.has_pending.store(true, Ordering::Release);
+        }
+    }
+
+    fn drain(&self) -> Vec<PendingGoalSettlement> {
+        if !self.has_pending.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let Ok(mut queue) = self.pending.lock() else {
+            return Vec::new();
+        };
+        self.has_pending.store(false, Ordering::Release);
+        std::mem::take(&mut *queue)
+    }
+
+    fn clear(&self) {
+        if !self.has_pending.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut queue) = self.pending.lock() {
+            self.has_pending.store(false, Ordering::Release);
+            queue.clear();
+        }
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        if !self.has_pending.load(Ordering::Relaxed) {
+            return 0;
+        }
+        let Ok(queue) = self.pending.try_lock() else {
+            return 0;
+        };
+        queue.iter().fold(
+            queue.capacity().saturating_mul(std::mem::size_of::<PendingGoalSettlement>()),
+            |acc, item| {
+                acc.saturating_add(item.server_id.capacity())
+                    .saturating_add(item.session_id.capacity())
+            },
+        )
+    }
+}
+
+#[derive(Default)]
+enum GoalDormancyState {
     #[default]
     Empty,
     Tracking {
         entries: VecDeque<EmptyGoalEntry>,
         bytes: usize,
     },
+}
+
+/// Confirmed no-goal `(server_id, session_id)` state machine and background settlement queue
+/// suppressing the dormant `goal` window VM.
+#[derive(Default)]
+pub(super) struct GoalDormancy {
+    state: GoalDormancyState,
+    queue: Arc<GoalSettlementQueue>,
 }
 
 pub(super) enum GoalEvent<'a> {
@@ -60,8 +134,8 @@ pub(super) enum GoalEffect {
     Changed,
 }
 
-impl GoalDormancy {
-    pub(super) fn is_confirmed_empty(&self, server_id: &str, session_id: &str, now: f64) -> bool {
+impl GoalDormancyState {
+    fn is_confirmed_empty(&self, server_id: &str, session_id: &str, now: f64) -> bool {
         match self {
             Self::Empty => false,
             Self::Tracking { entries, .. } => entries
@@ -70,7 +144,7 @@ impl GoalDormancy {
         }
     }
 
-    pub(super) fn step(&mut self, event: GoalEvent<'_>) -> GoalEffect {
+    fn step(&mut self, event: GoalEvent<'_>) -> GoalEffect {
         match event {
             GoalEvent::Clear => match std::mem::take(self) {
                 Self::Empty => GoalEffect::None,
@@ -140,7 +214,7 @@ impl GoalDormancy {
         GoalEffect::Changed
     }
 
-    pub(super) fn estimated_bytes(&self) -> usize {
+    fn estimated_bytes(&self) -> usize {
         match self {
             Self::Empty => 0,
             Self::Tracking { entries, bytes } => {
@@ -148,6 +222,25 @@ impl GoalDormancy {
                 bytes.saturating_add(spare.saturating_mul(std::mem::size_of::<EmptyGoalEntry>()))
             }
         }
+    }
+}
+
+impl GoalDormancy {
+    pub(super) fn is_confirmed_empty(&self, server_id: &str, session_id: &str, now: f64) -> bool {
+        self.state.is_confirmed_empty(server_id, session_id, now)
+    }
+
+    pub(super) fn step(&mut self, event: GoalEvent<'_>) -> GoalEffect {
+        if matches!(event, GoalEvent::Clear) {
+            self.queue.clear();
+        }
+        self.state.step(event)
+    }
+
+    pub(super) fn estimated_bytes(&self) -> usize {
+        self.state
+            .estimated_bytes()
+            .saturating_add(self.queue.estimated_bytes())
     }
 }
 
@@ -190,10 +283,32 @@ fn push_unique(ids: &mut Vec<String>, id: &str) {
     }
 }
 
+/// Clones this window's thread-safe background `opencode.goal/get` settlement queue.
+pub(crate) fn goal_settlement_queue(app: &App) -> Arc<GoalSettlementQueue> {
+    Arc::clone(&rune::Tracked::untracked(&app.plugins).dormant.active.goal_empty.borrow().queue)
+}
+
+/// Drains any background `opencode.goal/get` outcomes into `GoalDormancy` without touching
+/// tracked cells or forcing a redraw.
+pub(crate) fn drain_goal_settlements(app: &App) {
+    let queue = {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        let empty = plugins.dormant.active.goal_empty.borrow();
+        if !empty.queue.has_pending.load(Ordering::Acquire) {
+            return;
+        }
+        Arc::clone(&empty.queue)
+    };
+    for item in queue.drain() {
+        note_goal_settled(app, &item.server_id, &item.session_id, item.epoch, item.is_empty);
+    }
+}
+
 /// Whether dormant bundled `goal` needs to wake to probe `session` on the active server: not
 /// offline, disconnected, while route side effects settle, or with a fresh no-goal entry (until an
 /// SSE event, reconnect, settle timer, or TTL expiry invalidates it).
 pub(crate) fn goal_needs_wake(app: &App, session: &str) -> bool {
+    drain_goal_settlements(app);
     if !connected(app) {
         return false;
     }
@@ -208,7 +323,7 @@ pub(crate) fn goal_needs_wake(app: &App, session: &str) -> bool {
 
 /// Records a settled `opencode.goal/get` RPC outcome at once (no 45 s active-sleep sweep wait),
 /// keeping the `reconnect::down` gate, active-server scope, TTL, caps, and epoch guard.
-pub(crate) fn note_goal_settled(
+fn note_goal_settled(
     app: &App,
     server_id: &str,
     session_id: &str,

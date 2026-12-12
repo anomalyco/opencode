@@ -143,11 +143,21 @@ fn dispatch_server(
                 crate::plugin_host::tasks::run(move || work(&own, local));
             }
             (local, _) => {
+                let is_local = local.is_some();
                 let path = local.unwrap_or(path);
-                app.job(move |srv| {
-                    work(srv, path);
-                    Box::new(|_: &mut App, _: &mut rune::Tx| {}) as crate::jobs::Apply
-                });
+                match app.live_server_cloned() {
+                    Some(srv) => {
+                        crate::plugin_host::tasks::run(move || work(&srv, path));
+                    }
+                    None => {
+                        let error = if is_local {
+                            "This app has no local server"
+                        } else {
+                            "This window has no server"
+                        };
+                        on_unavailable(error.into());
+                    }
+                }
             }
         }
     })

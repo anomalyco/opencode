@@ -634,6 +634,7 @@ impl App {
     }
 
     pub(crate) fn poll_plugins(&mut self, tx: &mut Tx) -> bool {
+        crate::plugin_host::runtime::event_wakes::drain_goal_settlements(self);
         let has_running_vm =
             crate::plugin_host::runtime::lifecycle::running_vm_count(self) > 0;
         let transcript = fast_keys::tracked_stamp(&self.transcripts);

@@ -8,6 +8,7 @@
 
 mod quiescence;
 
+use quiescence::QuiescentCleanEntry;
 pub(crate) use quiescence::{
     ZeroVmStamp, check_quiescent, check_zero_vm_quiescent, is_plugins_quiescent, settle,
 };
@@ -463,6 +464,7 @@ pub(crate) struct PluginPollSlot {
     state: Cell<PluginPollState>,
     timer_wake: Cell<TimerWakeState>,
     app_clock_offset: Cell<Option<f64>>,
+    clean_cert: Cell<Option<QuiescentCleanEntry>>,
     pub(super) last_polled_wake_seq: Cell<u64>,
     last_vm_ver: RefCell<Vec<(u64, u64)>>,
 }
@@ -529,6 +531,7 @@ pub(crate) fn mark_dirty(app: &App) {
         let mut st = slot.state.get();
         let _ = step(&mut st, PollEvent::MarkDirty);
         slot.state.set(st);
+        slot.clean_cert.set(None);
     }
 }
 
