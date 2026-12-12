@@ -187,10 +187,14 @@ export const googleVertex = (
     Location &
     // Gemini, Interactions, images, speech, transcription and embeddings take project credentials or an Express Mode API key.
     (| { readonly accessToken?: ApiKeyInput; readonly apiKey?: never }
-      | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput }
+      | { readonly accessToken?: never; readonly apiKey?: ApiKeyInput | false }
     ) = {},
 ) => {
-  const { accessToken, apiKey, baseURL, location, project, ...settings } = input
+  const { accessToken, apiKey: configuredKey, baseURL, location, project, ...settings } = input
+  // `apiKey: false` sends no credential, not even Application Default Credentials: the caller authenticates the
+  // request itself, e.g. with an identity's `Authorization` header.
+  const keyless = configuredKey === false
+  const apiKey = keyless ? undefined : configuredKey
   const invalid =
     apiKey !== undefined && accessToken !== undefined
       ? "Google Vertex apiKey cannot be combined with accessToken or auth"
@@ -205,7 +209,7 @@ export const googleVertex = (
   // Same precedence as Google's Gen AI SDK: an explicit project or location selects Google credentials, so an
   // ambient API key cannot replace them.
   const key: Lazy<string | undefined> =
-    accessToken !== undefined
+    accessToken !== undefined || keyless
       ? undefined
       : apiKey !== undefined
         ? Secret.value(apiKey)
@@ -218,7 +222,7 @@ export const googleVertex = (
         value ? url(value, resolved) : fail("Google Vertex requires a project when baseURL is not configured"),
       ),
     )
-  const oauth = accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
+  const oauth = keyless ? Auth.none : accessToken === undefined ? adc(scope) : Auth.bearer(accessToken)
   const expressKey = Provider.apiKey([], { header: "x-goog-api-key" })
   const apiKeyAuth = (credential: Auth.Credential) => Auth.fromApiKey(expressKey, credential)
   const auth = Auth.withKey(

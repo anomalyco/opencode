@@ -652,6 +652,32 @@ describe("AzurePlugin requests", () => {
       expect(handshake.headers).not.toHaveProperty("api-key")
     }),
   )
+
+  it.live("leaves an identity's token in place of a saved Azure CLI connection", () =>
+    Effect.gen(function* () {
+      const cli = yield* fakeAzureCli()
+      yield* connect(cliCredential())
+      yield* addPlugin().pipe(cli.provide)
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
+        editor.update(Provider.ID.azure, (provider) => {
+          provider.experimental = { identity: "corp" }
+        })
+      })
+      const hooks = yield* PluginHooks.Service
+
+      const azure = yield* hooks.trigger("session", "http.request", {
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ providerID: Provider.ID.azure, id: Model.ID.make("gpt-5-mini") }),
+        kind: "primary" as const,
+        sessionID: Session.ID.make("ses_azure_identity"),
+        request: new Request("https://test-resource.openai.azure.com/openai/v1/responses", {
+          headers: { authorization: "Bearer identity" },
+        }),
+      })
+      expect(azure.request.headers.get("authorization")).toBe("Bearer identity")
+    }),
+  )
 })
 
 describe("AzurePlugin resource name", () => {

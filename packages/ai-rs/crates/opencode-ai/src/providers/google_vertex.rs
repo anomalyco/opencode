@@ -311,6 +311,13 @@ impl GoogleVertexBuilder {
         self
     }
 
+    /// Keep caller-provided authorization without looking up an Express key or application default credentials.
+    pub fn no_auth(mut self) -> Self {
+        self.api_key = None;
+        self.access_token = None;
+        self.auth(AuthSource::None)
+    }
+
     /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
         self.custom_auth = Some(auth);
@@ -1911,4 +1918,22 @@ impl LanguageProtocol for VertexMistralProtocol {
             Ok(())
         }
     }
+}
+
+#[test]
+fn vertex_keeps_caller_authorization_without_default_credentials() {
+    let model = GoogleVertex::builder()
+        .project("demo")
+        .no_auth()
+        .header("authorization", "Bearer identity")
+        .build()
+        .gemini("gemini-2.5-flash")
+        .unwrap();
+    let request = crate::Request::prompt(model, "Hi");
+    let headers = crate::client::compile_request_standalone(&request)
+        .unwrap()
+        .http_request
+        .headers;
+    assert_eq!(headers["authorization"], "Bearer identity");
+    assert!(!headers.contains_key("x-goog-api-key"));
 }
