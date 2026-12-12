@@ -125,8 +125,14 @@ const ReasoningDetail = Schema.Union([
 ])
 type ReasoningDetail = Schema.Schema.Type<typeof ReasoningDetail>
 const decodeReasoningDetail = Schema.decodeUnknownOption(ReasoningDetail)
+// Legacy Go-backend entries (`format: "nested-reasoning-summary"`, emitted before
+// 2026-12-09) are rejected by every current surface when replayed across
+// protocols (anomalyco/opencode#69516); drop them at this boundary instead of
+// bricking the session. No current emitter produces this format.
 const knownReasoningDetails = (details: ReadonlyArray<unknown>) =>
-  details.flatMap((detail) => Option.toArray(decodeReasoningDetail(detail)))
+  details
+    .flatMap((detail) => Option.toArray(decodeReasoningDetail(detail)))
+    .filter((detail) => !("format" in detail) || detail.format !== "nested-reasoning-summary")
 
 type OpenAIChatTextContent = {
   readonly type: "text"
