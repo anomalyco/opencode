@@ -397,11 +397,17 @@ export const toModelContent = (
     ] as const
 
   if (output.type === "directory") {
-    const start = offset || 1
+    const requested = offset || 1
+    const start = output.offset ?? requested
+    const pastEnd = start < requested
+    const total = start + output.entries.length - 1
     const content = [
       output.entries.length === 0
         ? `Read directory ${path}, 0 entries`
-        : `Read directory ${path}, entries ${start}-${start + output.entries.length - 1}`,
+        : `Read directory ${path}, entries ${start}-${total}` +
+          (pastEnd
+            ? ` (offset ${offset} is past the end; the listing has ${total} ${total === 1 ? "entry" : "entries"})`
+            : ""),
       ...output.entries,
     ]
     if (output.next !== undefined) content.push(`[Output truncated. Continue reading with offset: ${output.next}]`)
