@@ -90,10 +90,11 @@ export const Picker = {
 
 /** On Desktop, OpenCode Go is listed before it's connected and opens the Go dialog. */
 export const PickerGoListed = {
-  args: { killed: false, arm: "on", desktop: true },
-  render: (args: { killed: boolean; arm: "on" | "off"; desktop: boolean }) => (
+  args: { killed: false, flagsPending: false, arm: "on", desktop: true },
+  render: (args: { killed: boolean; flagsPending: boolean; arm: "on" | "off"; desktop: boolean }) => (
     <DialogLabRuntime
       flags={args.killed ? ["desktop_go_onboarding_kill"] : []}
+      flagsPending={args.flagsPending}
       arm={args.arm}
       desktop={args.desktop}
     >

@@ -38,6 +38,7 @@ function SettingsLab(props: {
   locked?: boolean
   usage?: UsageLimitsInfo
   flags?: string[]
+  flagsPending?: boolean
   arm?: "on" | "off"
   desktop?: boolean
   firstRun?: boolean
@@ -57,6 +58,7 @@ function SettingsLab(props: {
       integrations={props.usage ? [goIntegration] : undefined}
       usageLimits={props.usage}
       flags={props.flags}
+      flagsPending={props.flagsPending}
       arm={props.arm}
       desktop={props.desktop}
       firstRun={props.firstRun}
@@ -117,12 +119,13 @@ export const Plugins = {
 
 /** Nothing connected yet: on Desktop, OpenCode Go is listed first under Popular. */
 export const ProvidersGoListed = {
-  args: { killed: false, arm: "on", desktop: true },
-  render: (args: { killed: boolean; arm: "on" | "off"; desktop: boolean }) => (
+  args: { killed: false, flagsPending: false, arm: "on", desktop: true },
+  render: (args: { killed: boolean; flagsPending: boolean; arm: "on" | "off"; desktop: boolean }) => (
     <SettingsLab
       tab="providers"
       firstRun
       flags={args.killed ? ["desktop_go_onboarding_kill"] : []}
+      flagsPending={args.flagsPending}
       arm={args.arm}
       desktop={args.desktop}
     />

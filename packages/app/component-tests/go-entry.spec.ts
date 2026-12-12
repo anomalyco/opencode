@@ -46,6 +46,13 @@ test("with the remote kill switch on, a treatment first run keeps the provider t
   await expect(component.locator(card)).toHaveCount(0)
 })
 
+test("with flags unresolved, a treatment first run keeps the provider tip and shows no choice", async ({ mount }) => {
+  const component = await mount("app-new-session-draft--first-run-choice", { args: { flagsPending: true } })
+
+  await expect(component.locator(tip)).toBeVisible()
+  await expect(component.locator(card)).toHaveCount(0)
+})
+
 test("on web, a first run keeps the provider tip and is never bucketed", async ({ mount, page }) => {
   const component = await mount("app-new-session-draft--first-run-choice", { args: { desktop: false } })
 
@@ -115,6 +122,13 @@ test("with the remote kill switch on, the provider picker hides Go until it's co
   await expect(page.locator('[data-provider-id="opencode-go"]')).toHaveCount(0)
 })
 
+test("with flags unresolved, the provider picker hides Go until it's connected", async ({ mount, page }) => {
+  await mount("app-dialog-connect-provider--picker-go-listed", { args: { flagsPending: true } })
+
+  await expect(page.locator('[data-provider-id="opencode"]')).toBeVisible()
+  await expect(page.locator('[data-provider-id="opencode-go"]')).toHaveCount(0)
+})
+
 test("on web, the provider picker hides Go until it's connected", async ({ mount, page }) => {
   await mount("app-dialog-connect-provider--picker-go-listed", { args: { desktop: false } })
 
@@ -144,6 +158,13 @@ test("with the control arm, Settings hides Go until it's connected", async ({ mo
 
 test("with the remote kill switch on, Settings hides Go until it's connected", async ({ mount }) => {
   const component = await mount("app-dialog-settings--providers-go-listed", { args: { killed: true } })
+
+  await expect(component.locator(popular).first()).toContainText("OpenCode Console")
+  await expect(component.locator(popular, { hasText: "OpenCode Go" })).toHaveCount(0)
+})
+
+test("with flags unresolved, Settings hides Go until it's connected", async ({ mount }) => {
+  const component = await mount("app-dialog-settings--providers-go-listed", { args: { flagsPending: true } })
 
   await expect(component.locator(popular).first()).toContainText("OpenCode Console")
   await expect(component.locator(popular, { hasText: "OpenCode Go" })).toHaveCount(0)

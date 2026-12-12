@@ -5,7 +5,7 @@ import { createEffect, createRoot, type Accessor } from "solid-js"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { usePlatform, type Platform } from "@/runtime/platform/platform"
-import { useServerFlag } from "@/runtime/server/flag"
+import { useServerFlag, useServerFlagsReady } from "@/runtime/server/flag"
 
 /** The A/B key mixed into the install id, so one install can sit in different arms in different experiments. */
 export const GO_ONBOARDING_EXPERIMENT = "desktop-go-onboarding"
@@ -54,9 +54,13 @@ export function goOnboardingArmFor(desktop: boolean, installID: string | undefin
   return desktop && installID ? goOnboardingArm(installID) : undefined
 }
 
-/** Whether the new Go onboarding surfaces appear: Desktop, not killed, and this install in the treatment arm. */
-export function goOnboardingEnabled(desktop: boolean, killed: boolean, installID: string | undefined) {
-  return !killed && goOnboardingArmFor(desktop, installID) === "on"
+/**
+ * Whether the new Go onboarding surfaces appear: Desktop, this install in the treatment arm, and a kill switch the
+ * server has answered `false` for. `killed` is undefined until the flag list resolves, and a failed sync leaves it
+ * unresolved, so neither shows the surfaces: a models.dev rollback can't fail open while the kill is unknown.
+ */
+export function goOnboardingEnabled(desktop: boolean, killed: boolean | undefined, installID: string | undefined) {
+  return killed === false && goOnboardingArmFor(desktop, installID) === "on"
 }
 
 /**
@@ -87,10 +91,11 @@ export function useGoOnboardingArm(): Accessor<GoArm | undefined> {
  */
 export function useGoOnboardingEnabled(directory?: Accessor<string | undefined>): Accessor<boolean> {
   const platform = usePlatform()
+  const ready = useServerFlagsReady(directory)
   const killed = useServerFlag("desktop_go_onboarding_kill", directory)
   const installID = useInstallID(platform)
 
-  return () => goOnboardingEnabled(platform.platform === "desktop", killed(), installID?.())
+  return () => goOnboardingEnabled(platform.platform === "desktop", ready() ? killed() : undefined, installID?.())
 }
 
 /** Desktop only: web never mints an install id, so it stays out of the experiment entirely. */

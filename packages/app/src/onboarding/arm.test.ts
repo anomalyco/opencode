@@ -33,10 +33,15 @@ describe("goOnboardingArm", () => {
 })
 
 describe("goOnboardingEnabled", () => {
-  test("needs Desktop and this install in the treatment arm", () => {
+  test("needs Desktop, an answered kill switch, and this install in the treatment arm", () => {
     expect(goOnboardingEnabled(true, false, on)).toBe(true)
     expect(goOnboardingEnabled(true, false, off)).toBe(false)
     expect(goOnboardingEnabled(true, false, undefined)).toBe(false)
+  })
+
+  test("fails closed while the kill switch is unresolved, so a rollback can't show the surfaces before the flag list answers", () => {
+    expect(goOnboardingEnabled(true, undefined, on)).toBe(false)
+    expect(goOnboardingEnabled(true, undefined, off)).toBe(false)
   })
 
   test("the remote kill switch forces the control arm's UI, even in the treatment arm", () => {
@@ -46,6 +51,7 @@ describe("goOnboardingEnabled", () => {
 
   test("keeps web out of the experiment", () => {
     expect(goOnboardingEnabled(false, false, on)).toBe(false)
+    expect(goOnboardingEnabled(false, undefined, on)).toBe(false)
   })
 
   test("reports no arm while the app isn't Desktop or the install id is still loading", () => {

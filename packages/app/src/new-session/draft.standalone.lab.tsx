@@ -31,6 +31,7 @@ type DraftArgs = {
   prompt: string
   firstRun: boolean
   killed: boolean
+  flagsPending: boolean
   arm: "on" | "off"
   desktop: boolean
 }
@@ -202,6 +203,7 @@ export default {
     prompt: "",
     firstRun: false,
     killed: false,
+    flagsPending: false,
     arm: "on",
     desktop: false,
   },
@@ -214,6 +216,7 @@ export default {
     <DialogLabRuntime
       firstRun={args.firstRun}
       flags={args.killed ? ["desktop_go_onboarding_kill"] : []}
+      flagsPending={args.flagsPending}
       arm={args.arm}
       desktop={args.desktop}
     >

@@ -517,6 +517,8 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
   /** Flags the location reports as on; every flag is off by default. */
   flags?: string[]
+  /** Leaves the flag request unanswered, so a page renders while the kill switch is still unknown. */
+  flagsPending?: boolean
   /** Pins the Go onboarding experiment for a Desktop platform; Desktop defaults to `on`. */
   arm?: GoArm
   /** Runs as the Desktop app, where the Go onboarding experiment buckets installs. Web is the default. */
@@ -561,7 +563,7 @@ const labPlugins: PluginInfo[] = [
 ]
 
 export function createLabFetch(
-  options: Pick<DialogLabRuntimeOptions, "integrations" | "usageLimits" | "flags" | "firstRun"> = {},
+  options: Pick<DialogLabRuntimeOptions, "integrations" | "usageLimits" | "flags" | "flagsPending" | "firstRun"> = {},
 ): typeof fetch {
   const overrides = options.integrations ?? []
 
@@ -799,7 +801,11 @@ export function createLabFetch(
 
     if (pathname.startsWith("/api/experimental/media/")) return new Response(null, { status: 404 })
 
-    if (pathname === "/api/experimental/flag") return jsonResponse({ location, data: flags })
+    if (pathname === "/api/experimental/flag") {
+      if (options.flagsPending) return new Promise<Response>(() => {})
+
+      return jsonResponse({ location, data: flags })
+    }
 
     return jsonResponse({ location, data: [] })
   }
