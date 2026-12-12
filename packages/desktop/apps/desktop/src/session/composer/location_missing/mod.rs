@@ -22,7 +22,6 @@ use opencode_kernel::{Feature, KernelBuilder, Slot};
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Tx;
 use rune::machine::{Attempt, Effects, Seq};
-use serde_json::{Value, json};
 
 use crate::jobs::Apply;
 use crate::projects::ProjectsHost;
@@ -33,12 +32,8 @@ pub(crate) use view::panel;
 
 pub(crate) static LOCATION_MISSING: Slot<LocationMissing> = Slot::new();
 
-/// Desktop's global storage name: every window's, all of it in the boot record, so a launch has
-/// it before its first frame with no read of its own.
-const GLOBAL: &str = "opencode.global.dat";
-const KEY: &str = "rune.location.missing";
-/// The folders (and background moves) kept; the oldest goes first.
-const KNOWN_MAX: usize = 32;
+/// Running moves kept after their card leaves the screen, oldest first.
+const RUNNING_MAX: usize = 32;
 
 /// The buttons' keys: Choose worktree, Choose directory, and Move to the project's own checkout.
 const WORKTREE: &str = "session-location-worktree";
@@ -56,17 +51,13 @@ pub(crate) struct Subject {
 
 #[derive(Default)]
 pub struct LocationMissing {
-    /// Folders their servers last said don't exist, oldest first, kept for the next launch.
-    known: Vec<sync::Location>,
     /// The open session's folder and where asking about it stands; none off a session's page.
     sync: Option<sync::Check>,
-    /// Whether the server's stream was up when the folder was last looked at (`connected`).
-    connected: bool,
     /// Window-wide fencing sequence so unmounting or switching sessions never reuses an `Attempt`.
     issued: Seq,
     /// The card's steps while it shows, and what it shows for.
     card: Option<(Subject, card::Card)>,
-    /// Running moves whose card left the screen before finishing, oldest first (`<= KNOWN_MAX`).
+    /// Running moves whose card left the screen before finishing, oldest first (`<= RUNNING_MAX`).
     running: Vec<(Subject, card::Card)>,
 }
 
@@ -89,8 +80,7 @@ fn folder(s: &App) -> Option<(&str, &str, &str)> {
 fn gone(s: &App) -> Option<(&str, &str)> {
     let (id, server, directory) = folder(s)?;
     let check = s.kernel.slots.get(&LOCATION_MISSING).sync.as_ref()?;
-    let here = check.location.server == server && check.location.directory == directory;
-    (here && check.missing(&check.location) && !s.dock_shown()).then_some((id, directory))
+    (check.location.matches(id, server, directory) && check.missing() && !s.dock_shown()).then_some((id, directory))
 }
 
 /// Whether the card stands in the composer's place (`region.tsx`: `missing()`).
@@ -140,55 +130,35 @@ fn connected(s: &App, server: &str) -> bool {
 fn retarget(s: &mut App, connected: Option<bool>) -> Effects<sync::Effect> {
     let now = *s.clock;
     let st = s.kernel.slots.get(&LOCATION_MISSING);
-    let target = folder(s).map(|(_, server, directory)| (server, directory, connected.unwrap_or_else(|| self::connected(s, server))));
-    let same = match (&st.sync, target) {
-        (None, None) => true,
-        (Some(y), Some((server, directory, up))) => y.location.server == server && y.location.directory == directory && st.connected == up,
-        _ => false,
+    let Some((session, server, directory)) = folder(s) else {
+        if st.sync.is_some() {
+            s.kernel.slots.get_mut(&LOCATION_MISSING).sync = None;
+        }
+        return Effects::none();
     };
-    if same {
+    let connected = connected.unwrap_or_else(|| self::connected(s, server));
+    let current = st.sync.as_ref().filter(|check| check.location.matches(session, server, directory));
+    if current.is_some_and(|check| check.connected() == connected) {
         return Effects::none();
     }
-    let target = target.map(|(server, directory, up)| (sync::Location { server: server.to_owned(), directory: directory.to_owned() }, up));
+    let new = current.is_none().then(|| sync::Location {
+        session: session.to_owned(),
+        server: server.to_owned(),
+        directory: directory.to_owned(),
+    });
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
-    let Some((location, up)) = target else {
-        st.sync = None;
-        return Effects::none();
-    };
-    let known_missing = st.known.contains(&location);
-    st.connected = up;
-    let check = st.sync.get_or_insert_with(|| sync::Check::new(location.clone(), known_missing));
-    sync::step(check, sync::Event::Target { location, connected: up, known_missing, now })
+    if let Some(location) = new {
+        st.sync = Some(sync::Check::new(location));
+    }
+    let Some(check) = st.sync.as_mut() else { return Effects::none() };
+    sync::step(check, &mut st.issued, sync::Event::Connection { connected, now })
 }
 
-/// Before a launch's first frame: the folders known gone, and the saved page's among them shows
-/// its card at once. Its server is asked when its stream opens (`poll`).
-pub(crate) fn restore(s: &mut App) {
-    if !s.persists() {
-        return;
-    }
-    let known: Vec<sync::Location> = crate::storage::json(GLOBAL, KEY)
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|v| Some(sync::Location { server: v["server"].as_str()?.to_owned(), directory: v["directory"].as_str()?.to_owned() }))
-        .collect();
-    if known.is_empty() {
-        return;
-    }
-    s.kernel.slots.get_mut(&LOCATION_MISSING).known = known;
-    // Not connected yet, so nothing is asked.
-    let _ = retarget(s, Some(false));
-    if matches!(mount(s), Some(Mounted::Came)) {
-        s.composer.focused = false;
-    }
-}
-
-/// Whether the window is checked out on the page's server, the only one that can say whether the
-/// page's folder exists. A turn runs there except while another server's events and replies are
-/// taken (`servers::runtime::with_server`), when `s.source` is that other server.
-fn on_page_server(s: &App) -> bool {
-    folder(s).is_some_and(|(_, server, _)| server == crate::servers::runtime::active(s).as_str())
+/// Desktop's location provider uses the page's server (`packages/app/src/workspaces/location.tsx`).
+/// Here `s.job` uses the current checkout, which can differ during navigation or a background
+/// server's turn. Wait for the page's checkout before consuming a target change or retry.
+fn off_page_server(s: &App) -> bool {
+    matches!(&*s.route, Route::Session { server, .. } if server != s.checkout.active_untracked())
 }
 
 /// The stream came back (`Incoming::Reconnected`): the folder is asked about again, the card
@@ -197,9 +167,9 @@ fn on_page_server(s: &App) -> bool {
 /// Every listed server's stream reports back here, each while the window is checked out on it.
 /// Only the page's own server is asked: another one would answer about its own disk (a remote
 /// server has no such folder of this computer), and its `LocationNotFoundError` would show the
-/// card over a folder that is there and be kept for the next launch.
+/// card over a folder that is there until the next check.
 pub(crate) fn reconnected(s: &mut App, tx: &mut Tx) {
-    if !on_page_server(s) {
+    if off_page_server(s) || folder(s).is_none() {
         return;
     }
     let _ = retarget(s, Some(false));
@@ -232,13 +202,17 @@ fn run_sync(s: &mut App, effects: Effects<sync::Effect>, tx: &mut Tx) {
                     Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Answer::Missing,
                     Err(_) => Answer::Failed,
                 };
-                Box::new(move |s: &mut App, tx: &mut Tx| answered(s, attempt, answer, tx)) as Apply
+                Box::new(move |s: &mut App, tx: &mut Tx| answered(s, &location, attempt, answer, tx)) as Apply
             }),
         }
     }
 }
 
-fn answered(s: &mut App, attempt: Attempt, answer: Answer, tx: &mut Tx) {
+fn answered(s: &mut App, location: &sync::Location, attempt: Attempt, answer: Answer, tx: &mut Tx) {
+    // Server jobs can drain after navigation, before poll has retargeted the window's check.
+    if !folder(s).is_some_and(|(id, server, directory)| location.matches(id, server, directory)) {
+        return;
+    }
     let now = *s.clock;
     let event = match answer {
         Answer::Found => sync::Event::Found { attempt },
@@ -248,36 +222,32 @@ fn answered(s: &mut App, attempt: Attempt, answer: Answer, tx: &mut Tx) {
     step_sync(s, event, tx);
 }
 
-/// Feeds the folder's check `event`, runs what it asks for, and keeps what it learned.
+/// Feeds the folder's check `event` and runs what it asks for.
 fn step_sync(s: &mut App, event: sync::Event, tx: &mut Tx) -> bool {
-    let Some(before) = s.kernel.slots.get(&LOCATION_MISSING).sync.as_ref().map(|y| y.state) else { return false };
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
     let Some(check) = st.sync.as_mut() else { return false };
-    let effects = sync::step(check, event);
-    let (state, location) = (check.state, check.location.clone());
-    if state == before {
+    let before = check.state;
+    let effects = sync::step(check, &mut st.issued, event);
+    if check.state == before {
         return false;
-    }
-    let listed = st.known.iter().position(|l| *l == location);
-    let changed = match (state, listed) {
-        (sync::State::Missing, None) => {
-            st.known.push(location);
-            let over = st.known.len().saturating_sub(KNOWN_MAX);
-            st.known.drain(..over);
-            true
-        }
-        (sync::State::Synced, Some(at)) => {
-            st.known.remove(at);
-            true
-        }
-        _ => false,
-    };
-    if changed && s.persists() {
-        let known: Vec<Value> = s.kernel.slots.get(&LOCATION_MISSING).known.iter().map(|l| json!({ "server": l.server, "directory": l.directory })).collect();
-        crate::storage::set_json(GLOBAL, KEY, &Value::Array(known));
     }
     tx.instant();
     run_sync(s, effects, tx);
+    true
+}
+
+/// The server validates the destination before accepting the move
+/// (`packages/core/src/session/move.ts`). Re-selecting the original folder is a successful
+/// recovery too: waiting for a different path, as in Desktop's location-missing.tsx, leaves
+/// the old warning over the composer indefinitely. Either the event or the HTTP reply can win.
+pub(crate) fn moved(s: &mut App, session: &str, directory: &str) -> bool {
+    let server = s.checkout.active_untracked().as_str();
+    let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
+    let Some(check) = st.sync.as_mut() else { return false };
+    if !check.location.matches(session, server, directory) || check.state == sync::State::Synced {
+        return false;
+    }
+    let _ = sync::step(check, &mut st.issued, sync::Event::Moved);
     true
 }
 
@@ -326,7 +296,7 @@ fn mount(s: &mut App) -> Option<Mounted> {
         if keep_old {
             st.running.retain(|(k, _)| k.session != old_sub.session);
             st.running.push((old_sub, old_card));
-            let over = st.running.len().saturating_sub(KNOWN_MAX);
+            let over = st.running.len().saturating_sub(RUNNING_MAX);
             st.running.drain(..over);
         }
     }
@@ -349,6 +319,9 @@ fn mount(s: &mut App) -> Option<Mounted> {
 /// Each tick: the page's folder (asked about when it changes or its server's stream comes up),
 /// the timers, and the card coming and going.
 fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
+    if off_page_server(s) {
+        return false;
+    }
     let effects = retarget(s, None);
     let mut changed = !effects.is_empty();
     run_sync(s, effects, tx);
@@ -530,17 +503,18 @@ fn run_create(s: &mut App, subject: &Subject, attempt: Attempt) {
 
 /// `move.run`: the session moves (`POST /api/session/:id/move`), and its info is read again so
 /// the card gives way even when the server's event lags. The card goes as soon as the session's
-/// folder changes here (that event or this read), not when the new folder has been checked.
+/// folder changes here, or the server accepts the very same folder again.
 fn run_move(s: &mut App, subject: &Subject, attempt: Attempt, directory: String) {
     let session = subject.session.clone();
     if !s.live() {
         return fail_later(s, session, attempt);
     }
     s.job(move |srv| {
-        let moved = srv.move_session_within(&session, &directory, Duration::from_secs_f64(card::MOVE_TIMEOUT));
+        let result = srv.move_session_within(&session, &directory, Duration::from_secs_f64(card::MOVE_TIMEOUT));
         Box::new(move |s: &mut App, tx: &mut Tx| {
-            let event = match moved {
+            let event = match result {
                 Ok(()) => {
+                    moved(s, &session, &directory);
                     s.fetch_info(&session);
                     card::Event::MoveSucceeded { attempt, now: *s.clock }
                 }
@@ -652,14 +626,16 @@ pub(crate) fn scene(s: &mut App, shown: Shown) {
         x.directory = opencode_kit::model::intern_directory(&directory);
     }
     // The project is a Git checkout, so Choose worktree shows.
-    let _ = opencode_kit::model::parse_project(&json!({ "id": info.project, "canonical": root, "name": name, "vcs": "git" }));
+    let _ = opencode_kit::model::parse_project(&serde_json::json!({ "id": info.project, "canonical": root, "name": name, "vcs": "git" }));
     let made: Vec<String> = (1..=3).map(|n| format!("{}/.worktrees/feature-{n:02}", root.trim_end_matches('/'))).collect();
     s.worktrees_listed(info.project.as_str().to_owned(), made.clone(), made);
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);
-    st.connected = false;
     st.running = Vec::new();
     st.card = None;
-    st.sync = Some(sync::Check::new(sync::Location { server: server.as_str().to_owned(), directory }, true));
+    st.sync = Some(sync::Check {
+        location: sync::Location { session: id, server: server.as_str().to_owned(), directory },
+        state: sync::State::Offline { missing: true },
+    });
     let _ = mount(s);
     s.composer.focused = false;
     let st = s.kernel.slots.get_mut(&LOCATION_MISSING);

@@ -271,10 +271,15 @@ impl App {
             self.selected_landed(sid, selected);
         }
         changed |= done.info || (done.usage_only && self.shows_session_usage(sid));
-        // What the tab saved of its session (its folder) follows the move.
-        if ty == "session.moved" && done.info {
-            self.note_tab_titles();
-            self.ensure_session_worktrees(sid, true);
+        if ty == "session.moved" {
+            // Re-selecting a restored folder leaves both directory and project unchanged.
+            if let Some(directory) = data["location"]["directory"].as_str() {
+                changed |= crate::location_missing::moved(self, sid, directory);
+            }
+            if done.info {
+                self.note_tab_titles();
+                self.ensure_session_worktrees(sid, true);
+            }
         }
         if matches!(ty, "session.archived" | "session.unarchived" | "session.deleted") {
             self.session_search.invalidate();
