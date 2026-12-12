@@ -262,7 +262,7 @@ export const Plugin = {
         if (!enabled || imageGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,

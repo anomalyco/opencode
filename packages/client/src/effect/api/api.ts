@@ -2279,6 +2279,7 @@ export type EventSubscribeInput = {
         | "shell.exited"
         | "shell.deleted"
         | "experimental.job.updated"
+        | "experimental.video.progress"
         | "form.created"
         | "form.replied"
         | "form.cancelled"

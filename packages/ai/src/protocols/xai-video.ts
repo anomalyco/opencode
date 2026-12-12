@@ -43,10 +43,20 @@ const StartResponse = Schema.Struct({ request_id: Schema.String })
 const VideoStatus = Schema.Struct({
   status: Schema.String,
   progress: optionalNull(Schema.Number),
+  window: optionalNull(Schema.Number),
+  total_windows: optionalNull(Schema.Number),
+  rendered_s: optionalNull(Schema.Number),
+  eta_s: optionalNull(Schema.Number),
+  phase: optionalNull(Schema.String),
+  refine_step: optionalNull(Schema.Number),
+  refine_total: optionalNull(Schema.Number),
+  preview_urls: optionalNull(Schema.Array(Schema.String)),
   video: optionalNull(
     Schema.Struct({
       url: optionalNull(Schema.String),
       duration: optionalNull(Schema.Number),
+      width: optionalNull(Schema.Number),
+      height: optionalNull(Schema.Number),
       respect_moderation: optionalNull(Schema.Boolean),
     }),
   ),
@@ -63,6 +73,7 @@ const VideoStatus = Schema.Struct({
 const STATUS = {
   pending: "running",
   done: "completed",
+  completed: "completed",
   failed: "failed",
   expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
@@ -158,7 +169,27 @@ const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
 ) {
   const status = yield* jobStatus(output)
   if (status.status !== "running") return status
-  return { status: "running" as const, progress: fraction(output.value.progress) }
+  const progress = fraction(output.value.progress)
+  const window = output.value.window ?? undefined
+  const totalWindows = output.value.total_windows ?? undefined
+  const renderedSeconds = output.value.rendered_s ?? undefined
+  const etaSeconds = output.value.eta_s ?? undefined
+  const phase = output.value.phase ?? undefined
+  const refineStep = output.value.refine_step ?? undefined
+  const refineTotal = output.value.refine_total ?? undefined
+  const previewUrls = output.value.preview_urls ?? undefined
+  return {
+    status: "running" as const,
+    ...(progress === undefined ? {} : { progress }),
+    ...(window === undefined ? {} : { window }),
+    ...(totalWindows === undefined ? {} : { totalWindows }),
+    ...(renderedSeconds === undefined ? {} : { renderedSeconds }),
+    ...(etaSeconds === undefined ? {} : { etaSeconds }),
+    ...(phase === undefined ? {} : { phase }),
+    ...(refineStep === undefined ? {} : { refineStep }),
+    ...(refineTotal === undefined ? {} : { refineTotal }),
+    ...(previewUrls === undefined ? {} : { previewUrls }),
+  }
 })
 
 const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
@@ -173,11 +204,17 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
     return yield* output.contentPolicy(`${route.name} withheld the video for moderation`)
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = decoded.video?.duration ?? undefined
+  const width = decoded.video?.width ?? undefined
+  const height = decoded.video?.height ?? undefined
+  const info =
+    duration === undefined && width === undefined && height === undefined
+      ? undefined
+      : { durationSeconds: duration, width, height }
   return new VideoResponse({
     videos: [
       Media.url(url, {
         mediaType: "video/mp4",
-        info: duration === undefined ? undefined : { durationSeconds: duration },
+        info,
       }),
     ],
     // xAI reports a USD cost (`cost_in_usd_ticks`) rather than tokens or seconds.

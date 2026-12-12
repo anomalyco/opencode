@@ -199,7 +199,13 @@ export const layer = (options?: Options) =>
           return {
             description: "Video generation",
             text: VideoGenerateTool.notice({ id: background.id, state, body }),
-            metadata: { source: VideoGenerateTool.name, jobID: background.id, state, path: recovery.path },
+            metadata: {
+              source: VideoGenerateTool.name,
+              jobID: background.id,
+              state,
+              path: recovery.path,
+              ...(recovery.model !== undefined ? { model: recovery.model } : {}),
+            },
           }
         }
         const body =
@@ -302,6 +308,8 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           videoID: recovery.videoID,
           path: recovery.path,
+          model: recovery.model,
+          durationSeconds: recovery.durationSeconds,
         }
         if (!recovery.target) return yield* VideoGenerateTool.track({ ...trackBase, files: environment.files })
         if (!environments || !access || !permission) return yield* recoverToolJob(background, recovery)

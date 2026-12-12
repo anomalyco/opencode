@@ -171,6 +171,8 @@ export type BackgroundAllInput = {
 
 export interface Interface {
   readonly get: (id: string) => Effect.Effect<Info | undefined>
+  /** Merge live tool-specific state into a job and publish its updated listing. */
+  readonly updateMetadata: (id: string, metadata: Record<string, unknown>) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
@@ -375,6 +377,21 @@ export const make = Effect.gen(function* () {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
     if (!job) return undefined
     return snapshot(job)
+  })
+
+  const updateMetadata: Interface["updateMetadata"] = Effect.fnUntraced(function* (id, metadata) {
+    const result = yield* SynchronizedRef.modify(state.jobs, (jobs) => {
+      const job = jobs.get(id)
+      if (!job) return [undefined, jobs] as const
+      const next = {
+        ...job,
+        info: { ...job.info, metadata: { ...job.info.metadata, ...metadata } },
+      }
+      const change = { info: snapshot(next), recovery: job.recovery }
+      return [change, new Map(jobs).set(id, next)] as const
+    })
+    if (result) yield* updated(listed(result.info, result.recovery))
+    return result?.info
   })
 
   const start: Interface["start"] = Effect.fnUntraced(function* (input) {
@@ -791,6 +808,7 @@ export const make = Effect.gen(function* () {
 
   return Service.of({
     get,
+    updateMetadata,
     start,
     wait,
     block,

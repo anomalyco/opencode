@@ -260,6 +260,8 @@ export type BlobMetadata = { [x: string]: JsonValue }
 
 export type BlobSize = { width: number; height: number }
 
+export type GenerateVideoFile = { mime: string; durationSeconds?: number; width?: number; height?: number }
+
 export type GenerateVideoErrorReason = "failed" | "cancelled" | "expired" | "unknown"
 
 export type GeneratePredicateAnswer = { type: "predicate"; name: string; probability: number }
@@ -917,7 +919,19 @@ export type GenerateTranscriptionResult = {
   native?: GenerateNative
 }
 
-export type GenerateVideoRunning = { id: GenerateVideoID; status: "running" }
+export type GenerateVideoRunning = {
+  id: GenerateVideoID
+  status: "running"
+  progress?: number
+  window?: number
+  totalWindows?: number
+  renderedSeconds?: number
+  etaSeconds?: number
+  phase?: string
+  refineStep?: number
+  refineTotal?: number
+  previewUrls?: Array<string>
+}
 
 export type BlobAudio = {
   type: "audio"
@@ -1121,6 +1135,7 @@ export type JobShell = {
   status: JobStatus
   title?: string
   time: JobTime
+  metadata?: { [x: string]: JsonValue }
   shellID: string
   command: string
 }
@@ -1132,6 +1147,7 @@ export type JobSubagent = {
   status: JobStatus
   title?: string
   time: JobTime
+  metadata?: { [x: string]: JsonValue }
   childSessionID: SessionID
   agent: string
   description: string
@@ -1144,6 +1160,7 @@ export type JobImage = {
   status: JobStatus
   title?: string
   time: JobTime
+  metadata?: { [x: string]: JsonValue }
   path: string
   model: string
 }
@@ -1155,6 +1172,7 @@ export type JobVideo = {
   status: JobStatus
   title?: string
   time: JobTime
+  metadata?: { [x: string]: JsonValue }
   path: string
 }
 
@@ -1165,6 +1183,7 @@ export type JobCodeMode = {
   status: JobStatus
   title?: string
   time: JobTime
+  metadata?: { [x: string]: JsonValue }
 }
 
 export type FormStringField1 = {
@@ -2338,6 +2357,26 @@ export type ShellDeleted = {
   data: { id: ShellID }
 }
 
+export type ExperimentalVideoProgress = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "experimental.video.progress"
+  location?: LocationRef
+  data: {
+    id: GenerateVideoID
+    progress?: number
+    window?: number
+    totalWindows?: number
+    renderedSeconds?: number
+    etaSeconds?: number
+    phase?: string
+    refineStep?: number
+    refineTotal?: number
+    previewUrls?: Array<string>
+  }
+}
+
 export type FormCancelled = {
   id: EventID
   created: number
@@ -3200,7 +3239,12 @@ export type SessionMessageAssistantTool1 = {
   time: { created: number; ran?: number; completed?: number }
 }
 
-export type GenerateVideoCompleted = { id: GenerateVideoID; status: "completed"; blobs: Array<BlobInfo> }
+export type GenerateVideoCompleted = {
+  id: GenerateVideoID
+  status: "completed"
+  blobs: Array<BlobInfo>
+  files?: Array<GenerateVideoFile>
+}
 
 export type BlobListResponse = {
   data: Array<BlobInfo>
@@ -3543,6 +3587,7 @@ export type V2Event =
   | ShellExited
   | ShellDeleted
   | ExperimentalJobUpdated
+  | ExperimentalVideoProgress
   | FormCreated
   | FormReplied
   | FormCancelled
@@ -5173,6 +5218,7 @@ export type EventSubscribeInput = {
         | "shell.exited"
         | "shell.deleted"
         | "experimental.job.updated"
+        | "experimental.video.progress"
         | "form.created"
         | "form.replied"
         | "form.cancelled"

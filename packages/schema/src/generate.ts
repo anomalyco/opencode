@@ -3,6 +3,7 @@ export * as Generate from "./generate.js"
 import { Schema } from "effect"
 import { BlobStore } from "./blob-store.js"
 import { descending } from "./identifier.js"
+import { ephemeral, inventory } from "./event.js"
 import { Model } from "./model.js"
 import { Money } from "./money.js"
 import { Base64 } from "./prompt.js"
@@ -137,11 +138,35 @@ export const VideoErrorReason = Schema.Literals(["failed", "cancelled", "expired
 })
 export type VideoErrorReason = typeof VideoErrorReason.Type
 
+export interface VideoProgress extends Schema.Schema.Type<typeof VideoProgress> {}
+export const VideoProgress = Schema.Struct({
+  progress: Schema.optionalKey(Schema.Finite).annotate(description("Normalized render progress from 0 to 1")),
+  window: Schema.optionalKey(Schema.Finite),
+  totalWindows: Schema.optionalKey(Schema.Finite),
+  renderedSeconds: Schema.optionalKey(Schema.Finite),
+  etaSeconds: Schema.optionalKey(Schema.Finite),
+  phase: Schema.optionalKey(Schema.String).annotate(description("Provider-defined render phase, such as refining")),
+  refineStep: Schema.optionalKey(Schema.Finite),
+  refineTotal: Schema.optionalKey(Schema.Finite),
+  previewUrls: Schema.optionalKey(Schema.Array(Schema.String)).annotate(
+    description("Progressive preview videos that can be played before the final render completes"),
+  ),
+}).annotate({ identifier: "Generate.VideoProgress" })
+
 export interface VideoRunning extends Schema.Schema.Type<typeof VideoRunning> {}
 export const VideoRunning = Schema.Struct({
   id: VideoID,
   status: Schema.Literal("running"),
+  ...VideoProgress.fields,
 }).annotate({ identifier: "Generate.VideoRunning" })
+
+export interface VideoFile extends Schema.Schema.Type<typeof VideoFile> {}
+export const VideoFile = Schema.Struct({
+  mime: Schema.String,
+  durationSeconds: Schema.optionalKey(Schema.Finite),
+  width: Schema.optionalKey(Schema.Finite),
+  height: Schema.optionalKey(Schema.Finite),
+}).annotate({ identifier: "Generate.VideoFile" })
 
 export interface VideoCompleted extends Schema.Schema.Type<typeof VideoCompleted> {}
 export const VideoCompleted = Schema.Struct({
@@ -149,6 +174,9 @@ export const VideoCompleted = Schema.Struct({
   status: Schema.Literal("completed"),
   blobs: Schema.Array(BlobStore.Info).annotate(
     description("The finished videos, usually one. Read each with GET /api/experimental/blob/:blobID/content"),
+  ),
+  files: Schema.optionalKey(Schema.Array(VideoFile)).annotate(
+    description("Provider-reported metadata for each finished video, in blob order"),
   ),
 }).annotate({ identifier: "Generate.VideoCompleted" })
 
@@ -164,6 +192,13 @@ export type VideoJob = VideoRunning | VideoCompleted | VideoError
 export const VideoJob = Schema.Union([VideoRunning, VideoCompleted, VideoError]).annotate({
   identifier: "Generate.VideoJob",
 })
+
+/** Live provider render progress for clients watching a background video job. */
+const VideoProgressUpdated = ephemeral({
+  type: "experimental.video.progress",
+  schema: { id: VideoID, ...VideoProgress.fields },
+})
+export const Event = { VideoProgressUpdated, Definitions: inventory(VideoProgressUpdated) }
 
 // ---------------------------------------------------------------------------
 // Transcription

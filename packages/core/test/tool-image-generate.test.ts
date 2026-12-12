@@ -170,7 +170,14 @@ const configuredModel = (providerID: string, model: string) => ({
 })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === ImageGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) =>
+    tools.some(
+      (tool) =>
+        tool.name === ImageGenerateTool.name &&
+        typeof tool.options?.codemode === "object" &&
+        tool.options.codemode.pinned === true,
+    ),
+  ),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>

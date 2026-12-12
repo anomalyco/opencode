@@ -62,6 +62,7 @@ export function videoInput(input: VideoRequest): VideoInput {
 /** A finished video. `stream` downloads it as it is read, so a long video is never held in memory. */
 export interface VideoFile {
   readonly mime: string
+  readonly durationSeconds?: number
   readonly width?: number
   readonly height?: number
   readonly stream: Stream.Stream<Uint8Array, Error>
@@ -372,6 +373,7 @@ export const layer = Layer.effect(
       return response.videos.map(
         (file): VideoFile => ({
           mime: file.mediaType,
+          durationSeconds: file.info?.durationSeconds,
           width: file.info?.width,
           height: file.info?.height,
           stream: ai.chunks(file).pipe(

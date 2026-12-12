@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import type { Media } from "@opencode/ai/effect"
+import type { Media, VideoStatus } from "@opencode/ai/effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -26,9 +26,11 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { DecisionRequest } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
+import { eventually } from "./lib/eventually"
 import { permissionLayer } from "./lib/permission"
 import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
@@ -45,6 +47,7 @@ const fixture = {
   denyResource: undefined as RegExp | undefined,
   /** How many videos a finished job returns. */
   videos: 1,
+  status: { status: "completed" } as VideoStatus,
 }
 
 const it = testEffect(
@@ -99,12 +102,15 @@ const it = testEffect(
           status: (model, id) =>
             Effect.sync(() => {
               fixture.reads.push({ model, id })
-              return { status: "completed" } as const
+              return fixture.status
             }),
           result: () =>
             Effect.sync(() =>
               Array.from({ length: fixture.videos }, (_, index) => ({
                 mime: "video/mp4",
+                durationSeconds: 6,
+                width: 1280,
+                height: 720,
                 stream: Stream.make(MP4, Uint8Array.of(index)),
               })),
             ),
@@ -134,6 +140,7 @@ const setup = (providerID = "test") =>
     fixture.denyAction = undefined
     fixture.denyResource = undefined
     fixture.videos = 1
+    fixture.status = { status: "completed" }
     const plugins = yield* Plugin.Service
     const sessions = yield* Session.Service
     const location = yield* Location.Service
@@ -168,7 +175,12 @@ const setup = (providerID = "test") =>
       yield* advance(() => find() !== undefined)
       return find()?.text
     })
-    return { session, run, notice, directory: location.directory }
+    const noticeMetadata = Effect.fnUntraced(function* (result: { readonly metadata?: Record<string, unknown> }) {
+      const find = () => notices.find((item) => item.metadata?.jobID === result.metadata?.jobID)
+      yield* advance(() => find() !== undefined)
+      return find()?.metadata
+    })
+    return { session, run, notice, noticeMetadata, directory: location.directory }
   })
 
 const configure = (video_generate: ConfigExperimental.Info["video_generate"], machines?: boolean) =>
@@ -185,7 +197,14 @@ const configure = (video_generate: ConfigExperimental.Info["video_generate"], ma
   })
 
 const registered = Tool.Service.use((registry) => registry.list()).pipe(
-  Effect.map((tools) => tools.some((tool) => tool.name === VideoGenerateTool.name && tool.options?.codemode === true)),
+  Effect.map((tools) =>
+    tools.some(
+      (tool) =>
+        tool.name === VideoGenerateTool.name &&
+        typeof tool.options?.codemode === "object" &&
+        tool.options.codemode.pinned === true,
+    ),
+  ),
 )
 // Catalog and config changes reach the tool through events, so wait for them instead of a fixed delay.
 const until = (expected: boolean) =>
@@ -213,7 +232,7 @@ describe("generate_video", () => {
   it.effect("starts the job, saves every video it returns and lists them all in the notice", () =>
     Effect.gen(function* () {
       yield* videoModel("test", "director")
-      const { run, notice, directory, session } = yield* setup()
+      const { run, notice, noticeMetadata, directory, session } = yield* setup()
       fixture.videos = 2
       yield* Effect.promise(() => fs.writeFile(path.join(directory, "first.png"), Buffer.from(PNG, "base64")))
 
@@ -232,7 +251,7 @@ describe("generate_video", () => {
       const second = path.join(directory, "kite-1.mp4")
       const id = String(result.metadata?.jobID)
       expect(id).toStartWith("video_")
-      expect(result.metadata).toEqual({ jobID: id, path: file, model: "test/director" })
+      expect(result.metadata).toEqual({ jobID: id, path: file, model: "test/director", durationSeconds: 6 })
       expect(result.output).toBe(
         [
           `Video job ${id} started in the background with test/director. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
@@ -244,6 +263,20 @@ describe("generate_video", () => {
       expect(yield* notice(result)).toBe(
         `<background-result kind="video" id="${id}" state="completed">\nVideo request finished. Saved 2 videos: ${file}, ${second}.\n</background-result>`,
       )
+      expect(yield* noticeMetadata(result)).toMatchObject({
+        jobID: id,
+        state: "completed",
+        paths: [file, second],
+        mimeTypes: ["video/mp4", "video/mp4"],
+        model: "test/director",
+        durationSeconds: 6,
+        width: 1280,
+        height: 720,
+        attachments: [
+          { type: "video", path: file, mimeType: "video/mp4" },
+          { type: "video", path: second, mimeType: "video/mp4" },
+        ],
+      })
       expect(new Uint8Array(yield* Effect.promise(() => fs.readFile(file)))).toEqual(Uint8Array.of(...MP4, 0))
       expect(new Uint8Array(yield* Effect.promise(() => fs.readFile(second)))).toEqual(Uint8Array.of(...MP4, 1))
       const blobs = yield* BlobStore.Service
@@ -280,6 +313,74 @@ describe("generate_video", () => {
         ["webfetch", ["https://example.test/motion.mp4"]],
       ])
       expect(fixture.assertions[0]?.sessionID).toBe(session.id)
+    }),
+  )
+
+  it.effect("publishes live window progress and previews through the background job listing", () =>
+    Effect.gen(function* () {
+      yield* videoModel("test", "director")
+      const { run, notice } = yield* setup()
+      fixture.status = {
+        status: "running",
+        progress: 0.43,
+        window: 2,
+        totalWindows: 5,
+        renderedSeconds: 13,
+        etaSeconds: 82,
+        phase: "refining",
+        refineStep: 2,
+        refineTotal: 4,
+        previewUrls: ["https://video.test/window-1.mp4"],
+      }
+      const result = yield* run({ prompt: "render five windows", duration: 30 })
+      const jobs = yield* Job.Service
+      const listed = yield* eventually(
+        jobs.backgroundJobs.pipe(Effect.tap(() => TestClock.adjust("5 seconds"))),
+        (items) => items.find((item) => item.id === result.metadata?.jobID)?.metadata?.window === 2,
+      )
+      const job = listed.find((item) => item.id === result.metadata?.jobID)
+      expect(job).toMatchObject({
+        kind: "video",
+        status: "running",
+        metadata: {
+          model: "test/director",
+          durationSeconds: 30,
+          progress: 0.43,
+          window: 2,
+          totalWindows: 5,
+          renderedSeconds: 13,
+          etaSeconds: 82,
+          phase: "refining",
+          refineStep: 2,
+          refineTotal: 4,
+          previewUrls: ["https://video.test/window-1.mp4"],
+        },
+      })
+      fixture.status = { status: "completed" }
+      expect(yield* notice(result)).toContain('state="completed"')
+    }),
+  )
+
+  it.effect("passes explicit video model variants through to VideoGeneration", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((editor) =>
+        editor.models.update(Provider.ID.make("test"), Model.ID.make("director"), (model) => {
+          model.type = "video"
+          model.variants = [{ id: Model.VariantID.make("draft"), body: { quality: "draft" } }]
+        }),
+      )
+      const { run, notice } = yield* setup()
+      const result = yield* run({ prompt: "draft preview", duration: 30, model: "test/director#draft" })
+      expect(result.metadata).toMatchObject({ model: "test/director#draft", durationSeconds: 30 })
+      expect(fixture.starts[0]?.model).toEqual(
+        Model.Ref.make({
+          providerID: Provider.ID.make("test"),
+          id: Model.ID.make("director"),
+          variant: Model.VariantID.make("draft"),
+        }),
+      )
+      expect(yield* notice(result)).toContain('state="completed"')
     }),
   )
 
