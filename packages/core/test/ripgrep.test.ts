@@ -8,6 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Location } from "@opencode/core/location"
 import { Ripgrep } from "@opencode/core/ripgrep"
 import { RipgrepBinary } from "@opencode/core/ripgrep/binary"
+import { RipgrepJsonLine } from "@opencode/core/ripgrep/json-line"
 import { RelativePath } from "@opencode/core/schema"
 import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { tmpdirScoped, withTempDir } from "./fixture/tmpdir"
@@ -246,6 +247,67 @@ describe("Ripgrep", () => {
           `...${"x".repeat(999)}tail${"x".repeat(997)}...`,
           `...${"x".repeat(1_000)}tail${"x".repeat(995)}...`,
         ])
+      }),
+    ),
+  )
+
+  test("skims oversized rg --json lines across split escapes and caps submatches", () => {
+    const encoder = new TextEncoder()
+    const filler = encoder.encode('{\\"k\\":\\"v\\"},'.repeat(1_024))
+    const submatches = Array.from(
+      { length: Ripgrep.MAX_SUBMATCHES + 25 },
+      (_, i) => `{"match":{"text":"needle"},"start":${i * 10},"end":${i * 10 + 6}}`,
+    ).join(",")
+    const reader = RipgrepJsonLine.createReader(Ripgrep.MAX_SUBMATCHES)
+    const parsed = [
+      // Split an escaped quote across chunk boundaries to exercise cross-chunk escape tracking.
+      ...reader.push(encoder.encode('{"type":"match","data":{"path":{"text":"bundle.json"},"lines":{"text":"HEAD\\')),
+      ...reader.push(encoder.encode('"')),
+      ...Array.from({ length: 256 }, () => reader.push(filler)).flat(),
+      ...reader.push(encoder.encode(`"},"line_number":1,"absolute_offset":0,"submatches":[${submatches}]}}\n`)),
+      ...reader.finish(),
+    ]
+
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0]?.kind).toBe("skimmed")
+    if (parsed[0]?.kind !== "skimmed") return
+    expect(parsed[0].match.lines.truncated).toBe(true)
+    expect(parsed[0].match.lines.bytes.byteLength).toBeLessThan(filler.byteLength * 2)
+    expect(RipgrepJsonLine.decodeCaptured(parsed[0].match.lines)?.text.startsWith('HEAD"{"k":"v"},')).toBe(true)
+    expect(parsed[0].match.submatches).toHaveLength(Ripgrep.MAX_SUBMATCHES)
+  })
+
+  it.live("centers previews on oversized multi-byte UTF-8 and non-UTF-8 lines", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            fs.writeFile(
+              path.join(tmp.path, "cjk.txt"),
+              `${"中".repeat(12_000)}needle${"中".repeat(12_000)}${"needle".repeat(Ripgrep.MAX_SUBMATCHES)}\n`,
+            ),
+            fs.writeFile(
+              path.join(tmp.path, "latin1-long.txt"),
+              Buffer.concat([
+                Buffer.alloc(36 * 1024, 0xe9),
+                Buffer.from("needle", "ascii"),
+                Buffer.alloc(36 * 1024, 0xe9),
+                Buffer.from("\n", "ascii"),
+              ]),
+            ),
+          ]),
+        )
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const matches = yield* ripgrep.grep({ environment, cwd: tmp.path, pattern: "needle", limit: 10 })
+        const byPath = new Map(matches.map((match) => [match.entry.path, match]))
+        const cjk = byPath.get(RelativePath.make("cjk.txt"))
+        expect(cjk?.text).toBe(`...${"中".repeat(1_000)}needle${"中".repeat(994)}...`)
+        expect(cjk?.submatches).toHaveLength(Ripgrep.MAX_SUBMATCHES)
+        expect(GrepTool.toModelContent(cjk ? [cjk] : [])).toContain("Line 1 (100+ matches, showing the first):")
+        expect(byPath.get(RelativePath.make("latin1-long.txt"))?.text).toBe(
+          `...${"\uFFFD".repeat(1_000)}needle${"\uFFFD".repeat(994)}...`,
+        )
       }),
     ),
   )
