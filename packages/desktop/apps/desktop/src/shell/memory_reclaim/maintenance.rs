@@ -73,8 +73,8 @@
 //!     `HeapSetInformation(NULL, HeapOptimizeResources, ...)` plus gated
 //!     `HeapCompact(GetProcessHeap(), 0)` under a shared 90 s process-wide compaction cooldown
 //!     (coordinated with `App::on_rest`) when user input has been quiet for `>= 2.0 s` and
-//!     either `Maintenance` excess `(anon - live)` `>= 16 MiB` / excess `(private_commit - live)`
-//!     `>= 48 MiB` / live drop `>= 8 MiB` or `Active` sharp live drop `>= 16 MiB` / excess
+//!     either `Maintenance` excess `(anon - live)` `>= 8 MiB` / excess `(private_commit - live)`
+//!     `>= 48 MiB` / live drop `>= 4 MiB` or `Active` sharp live drop `>= 16 MiB` / excess
 //!     `(anon - live)` `> 24 MiB` / excess `(private_commit - live)` `>= 48 MiB`.
 //!
 //! Intentionally kept strictly `full_rest`-only:
@@ -486,6 +486,12 @@ pub(super) fn note_windows_input_activity() {
 #[cfg(target_os = "windows")]
 pub(super) fn can_windows_rest_compact() -> bool {
     win_optimize::can_rest_compact()
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn poll_windows_post_boot(s: &App, now: f64, input_waiting: bool) {
+    let launch_ready = matches!(s.checkout.boot, crate::servers::runtime::Boot::Ready);
+    win_optimize::poll_post_boot(launch_ready, windows_input_quiet(s, now, input_waiting));
 }
 
 #[cfg(target_os = "windows")]

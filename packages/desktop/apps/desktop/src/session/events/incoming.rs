@@ -239,7 +239,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.revert() != info.revert()
                         || old.outcome_str() != info.outcome_str()
                         || old.archived() != info.archived()
-                        || old.metadata() != info.metadata()
                         || old.browser != info.browser
                         || old.model != info.model
                         || old.agent != info.agent;

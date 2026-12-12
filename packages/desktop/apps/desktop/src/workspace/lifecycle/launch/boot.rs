@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
+mod evict;
+
 use opencode_kit::client::{Request, Server};
-use opencode_kit::model::Transcript;
 use rune::Tx;
 use rune::time::Instant;
 use serde_json::Value;
 
-use crate::{App, Route, Source, arg, headless, session_pages};
+use crate::{App, Route, Source, session_pages};
 
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 
@@ -375,7 +376,7 @@ pub struct Ready {
 }
 
 /// The path of session `id`'s newest page, as its reader asks for it.
-fn newest_page(id: &str) -> String { format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST) }
+pub(super) fn newest_page(id: &str) -> String { format!("/api/session/{id}/message?limit={}&order=desc", session_pages::LATEST) }
 
 /// Asks `server` for the restored session's newest page (`page`, its path) without waiting for
 /// it. On `wasm32`, `Pages::live` reads with `X-OpenCode-Capabilities: experimental-media-uri`
@@ -715,80 +716,8 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
         // A window that started in its opener's copy was woken plainly until now.
         crate::windows::peer::set_waker(s, inbox_wake);
-        // Home's provider tip waits for the default location's integrations (`home::tip`), which
-        // are otherwise read only when Connect or Settings opens: with only the free models, read
-        // them now on synchronous launches (deferred launches hydrate Tier-1 catalogs below).
-        if !deferred() && !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() != "opencode") {
-            s.sync_catalogs(None);
-        }
-        super::onboarding::first_launch(s, tx);
-        #[cfg(not(target_arch = "wasm32"))]
-        super::drive::connected(s, tx);
-        // The session open at last quit (see `restore`) subscribes first so its inbox, children,
-        // pending requests, and worktree land ahead of background tab metadata lookups.
-        if let Route::Session { id, server } = (*s.route).clone() && server == active_srv {
-            rune::marks::mark("session.server.answered");
-            crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
-            s.open(&id, tx);
-        }
-        if let Source::Live { requests: Some(r), .. } = &*s.source {
-            for id in missing_tabs.into_iter().chain(missing) { r.send(Request::Info(id)).ok(); }
-        }
+        evict::on_live_connected(s, &active_srv, missing_tabs, missing, tx);
     }
 
-    // `--session <id or title words>` opens a session of the app's own server at start; in a
-    // browser, of the page's server (`?session=`, the address a session's page has).
-    if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
-        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == active_srv);
-        let q = raw.to_lowercase();
-        let found = s.sessions.iter().find(|x| x.id == raw)
-            .or_else(|| s.sessions.iter().find(|x| x.title.to_lowercase().contains(&q)))
-            .map(|x| x.id.clone());
-        if let Some(id) = found {
-            if !already(&id) { s.open(&id, tx); }
-        } else if let Some(id) = crate::switcher::parse_session_id(&raw).map(str::to_owned) && !already(&id) {
-            if let Source::Live { requests: Some(r), .. } = &*s.source { r.send(Request::Lookup(id.clone())).ok(); }
-            s.open(&id, tx);
-        }
-    }
-    // Deferred launches connect on Tier-0 reads alone; kick off Tier-1 composer catalogs
-    // (`/api/provider`, `/api/config`, `/api/model`, `/api/agent`) non-blocking off-UI now.
-    if deferred() && matches!(*s.source, Source::Live { .. }) {
-        crate::connect::picker_reads::refresh_lists(s, &crate::connect::PickerList::ALL);
-    }
-    // What the server lists now is kept for the next launch's first frame, after this frame
-    // and the next ones have drawn it (`launch::saved_write`).
-    s.launch.saved_write = super::SavedWrite::Owed { at: *s.clock + super::SAVED_WRITE_AFTER.as_secs_f64() };
-    tx.wake_after(super::SAVED_WRITE_AFTER);
-    // Small newest pages, on the speculative lane after foreground startup work is queued
-    // (strictly for the window's foreground/desired server so parked servers do not prefetch).
-    if crate::servers::runtime::desired(s) == active_srv {
-        let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
-        recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
-        for session in recent.into_iter().take(session_pages::WARM) { s.prefetch_page(&session.id); }
-    }
-    // Deterministic headless snapshots have no wall-clock event loop to await the worker, so
-    // they read the open session inline. A `--realtime` probe stands in for a window and has
-    // one: `open` above already asked for both on the fetch thread, and a read here held its
-    // frame for a whole round trip, twice (5 and 10 s behind a server that answers in 5 s),
-    // which no window does.
-    let inline = headless() && !crate::realtime();
-    if inline
-        && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
-        && *on == active_srv
-    {
-        let (id, server) = (id.clone(), server.clone());
-        if !s.transcripts.contains_key(&id)
-            && let Ok((page, _)) = server.read_message_page(&newest_page(&id), true, false)
-        {
-            s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
-        }
-        // And what waits in its inbox: steers, and shells and subagents that came back.
-        if let Ok(v) = server.read(&format!("/api/session/{id}/inbox")) {
-            let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
-            s.inbox_listed(&id, &items);
-            if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
-            crate::subagents::jobs::list(s, &id);
-        }
-    }
+    evict::finish_connect(s, &active_srv, tx);
 }

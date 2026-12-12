@@ -2,23 +2,20 @@
 //! reads, and single-session `/api/session/:id` responses.
 //!
 //! Avoids building intermediate `serde_json::Value` (`IndexMap`) DOMs for 500-session lists and
-//! single-session lookups: unread fields drain via `IgnoredAny` with zero heap allocations,
-//! scalar fields decode directly into interned/packed `SessionInfo` slots, and `"metadata"` is
-//! borrowed as `&RawValue` (fast-pathing `null` and `{}` with zero allocations and canonicalizing
-//! non-empty objects one session at a time into compressed `ColdStr` [`SessionMetadata`]).
+//! single-session lookups: unread fields (including `"metadata"`) drain via `IgnoredAny` with zero
+//! heap allocations, and scalar fields decode directly into interned/packed `SessionInfo` slots.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::value::RawValue;
 
 use super::lenient::{Atom, KeyStr, drain_seq, lenient_arms, map_visitor, seq_visitor};
 use crate::model::intern::intern_model_parts_opt;
 use crate::model::{
     BrowserGrant, InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SessionCold,
-    SessionInfo, SessionMetadata, SessionOutcome, SharedStr, intern_agent_opt, intern_directory,
-    intern_parent_opt, intern_project,
+    SessionInfo, SessionOutcome, SharedStr, intern_agent_opt, intern_directory, intern_parent_opt,
+    intern_project,
 };
 
 #[inline]
@@ -182,7 +179,7 @@ map_visitor!('de, WireCursor, WireCursor(None), |map| {
     Ok(WireCursor(next))
 });
 
-struct SessionFields<'de> {
+struct SessionFields {
     id: SharedStr,
     parent: OptParentId,
     project: OptInternedStr,
@@ -195,11 +192,10 @@ struct SessionFields<'de> {
     outcome: SessionOutcome,
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
-    metadata_raw: Option<&'de RawValue>,
     browser: BrowserGrant,
 }
 
-impl Default for SessionFields<'_> {
+impl Default for SessionFields {
     fn default() -> Self {
         Self {
             id: SharedStr::default(),
@@ -214,14 +210,13 @@ impl Default for SessionFields<'_> {
             outcome: SessionOutcome::None,
             custom_outcome: None,
             revert: None,
-            metadata_raw: None,
             browser: BrowserGrant::Free,
         }
     }
 }
 
-impl<'de> SessionFields<'de> {
-    fn read_field<A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
+impl SessionFields {
+    fn read_field<'de, A: MapAccess<'de>>(&mut self, key: &str, map: &mut A) -> Result<(), A::Error> {
         match key {
             "id" => {
                 self.id = map
@@ -268,7 +263,7 @@ impl<'de> SessionFields<'de> {
                 self.revert = map.next_value::<WireRevert>()?.0;
             }
             "metadata" => {
-                self.metadata_raw = Some(map.next_value::<&'de RawValue>()?);
+                map.next_value::<IgnoredAny>()?;
             }
             "permissions" => {
                 self.browser = map.next_value::<WirePermissions>()?.0;
@@ -280,15 +275,7 @@ impl<'de> SessionFields<'de> {
         Ok(())
     }
 
-    fn finish<E: de::Error>(self) -> Result<SessionInfo, E> {
-        let metadata = match self.metadata_raw {
-            None => SessionMetadata::EMPTY,
-            Some(raw) => SessionMetadata::try_from_raw_json(raw.get()).map_err(E::custom)?,
-        };
-        Ok(self.finish_with_metadata(metadata))
-    }
-
-    fn finish_with_metadata(self, metadata: SessionMetadata) -> SessionInfo {
+    fn finish(self) -> SessionInfo {
         SessionInfo {
             id: self.id,
             parent: self.parent,
@@ -304,15 +291,15 @@ impl<'de> SessionFields<'de> {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, metadata),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived),
             browser: self.browser,
         }
     }
 }
 
-struct WireSessionRaw<'de>(SessionFields<'de>);
+struct WireSessionRaw(SessionFields);
 
-map_visitor!('de, WireSessionRaw<'de>, WireSessionRaw(SessionFields::default()), |map| {
+map_visitor!('de, WireSessionRaw, WireSessionRaw(SessionFields::default()), |map| {
     let mut fields = SessionFields::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         fields.read_field(&k, &mut map)?;
@@ -322,26 +309,8 @@ map_visitor!('de, WireSessionRaw<'de>, WireSessionRaw(SessionFields::default()),
 
 fn decode_session_seq<'de, A: SeqAccess<'de>>(seq: &mut A) -> Result<Vec<SessionInfo>, A::Error> {
     let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-    let mut last_meta: Option<(&'de str, SessionMetadata)> = None;
-    while let Some(WireSessionRaw(fields)) = seq.next_element::<WireSessionRaw<'de>>()? {
-        let metadata = match fields.metadata_raw {
-            None => SessionMetadata::EMPTY,
-            Some(raw) => {
-                let s = raw.get();
-                if let Some((prev, prev_meta)) = &last_meta
-                    && *prev == s
-                {
-                    prev_meta.clone()
-                } else {
-                    let meta = SessionMetadata::try_from_raw_json(s).map_err(de::Error::custom)?;
-                    if !meta.is_empty() {
-                        last_meta = Some((s, meta.clone()));
-                    }
-                    meta
-                }
-            }
-        };
-        out.push(fields.finish_with_metadata(metadata));
+    while let Some(WireSessionRaw(fields)) = seq.next_element::<WireSessionRaw>()? {
+        out.push(fields.finish());
     }
     out.shrink_to_fit();
     Ok(out)
@@ -394,7 +363,7 @@ impl<'de> de::Deserialize<'de> for OptWireSession {
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     fields.read_field(&k, &mut map)?;
                 }
-                Ok(OptWireSession(Some(fields.finish()?)))
+                Ok(OptWireSession(Some(fields.finish())))
             }
         }
         d.deserialize_any(V)
@@ -425,7 +394,7 @@ impl<'de> Visitor<'de> for SingleSessionVisitor {
                 fields.read_field(&k, &mut map)?;
             }
         }
-        Ok(if has_data { data_session } else { Some(fields.finish()?) })
+        Ok(if has_data { data_session } else { Some(fields.finish()) })
     }
 }
 

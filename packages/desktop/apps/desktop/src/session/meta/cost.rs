@@ -438,6 +438,5 @@ pub(crate) fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         && a.outcome_str() == b.outcome_str()
         && a.revert() == b.revert()
         && a.archived() == b.archived()
-        && a.metadata() == b.metadata()
         && *browser == b.browser
 }

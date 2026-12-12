@@ -112,6 +112,15 @@ pub(crate) fn save(s: &App) {
     crate::storage::set_json(GLOBAL, &storage_key, &value);
 }
 
+/// Evicts the consumed `rune.launch.list` boot row from storage RAM once post-boot reads
+/// complete, keeping its persisted SQLite/`localStorage` copy intact for the next launch.
+pub(crate) fn evict(server_base: &str) {
+    let (storage_key, _) = super::scope(server_base, KEY);
+    crate::storage::with_storage(move |st| {
+        let _ = st.evict_cold_state(GLOBAL, &storage_key);
+    });
+}
+
 /// A session as the server lists it (`opencode_kit::model::parse_session` reads it back).
 fn session_json(x: &SessionInfo) -> Value {
     let mut time = json!({ "created": x.created, "updated": x.updated });
@@ -142,9 +151,6 @@ fn session_json(x: &SessionInfo) -> Value {
     }
     if let Some(message) = x.revert() {
         v["revert"] = json!({ "messageID": message });
-    }
-    if !x.metadata().is_empty() {
-        v["metadata"] = x.metadata().to_value();
     }
     v
 }

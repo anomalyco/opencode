@@ -28,7 +28,9 @@ pub struct StateStore<'a> {
 impl StateStore<'_> {
     pub fn get(&self, name: &str, key: &str) -> Lookup {
         let lookup = self.storage.cache().get(name, key);
-        if matches!(lookup, Lookup::Pending) && crate::cache::is_cold_boot_row(name, key) {
+        let read_cold = crate::cache::is_cold_boot_row(name, key)
+            || (cfg!(target_arch = "wasm32") && crate::cache::is_launch_boot_row(name, key));
+        if matches!(lookup, Lookup::Pending) && read_cold {
             #[cfg(not(target_arch = "wasm32"))]
             if std::thread::current().name() == Some(crate::WRITER_THREAD) {
                 return Lookup::Pending;
@@ -117,7 +119,9 @@ impl StateStore<'_> {
         }
         cache.set(name, key.to_owned(), Some(claim_value.clone()));
         let seq = if self.storage.tracks_dirty_state()
-            && (crate::is_lazy_plugin_namespace(name) || crate::cache::is_cold_boot_row(name, key))
+            && (crate::is_lazy_plugin_namespace(name)
+                || crate::cache::is_cold_boot_row(name, key)
+                || crate::cache::is_launch_boot_row(name, key))
         {
             cache.mark_state_dirty(name, key)
         } else {
@@ -149,7 +153,9 @@ impl StateStore<'_> {
         }
         cache.set(name, key.to_owned(), None);
         let seq = if self.storage.tracks_dirty_state()
-            && (crate::is_lazy_plugin_namespace(name) || crate::cache::is_cold_boot_row(name, key))
+            && (crate::is_lazy_plugin_namespace(name)
+                || crate::cache::is_cold_boot_row(name, key)
+                || crate::cache::is_launch_boot_row(name, key))
         {
             cache.mark_state_dirty(name, key)
         } else {
@@ -175,7 +181,9 @@ impl StateStore<'_> {
         }
         let revision = cache.set(name, key.to_owned(), value.clone());
         let seq = if self.storage.tracks_dirty_state()
-            && (crate::is_lazy_plugin_namespace(name) || crate::cache::is_cold_boot_row(name, key))
+            && (crate::is_lazy_plugin_namespace(name)
+                || crate::cache::is_cold_boot_row(name, key)
+                || crate::cache::is_launch_boot_row(name, key))
         {
             cache.mark_state_dirty(name, key)
         } else {

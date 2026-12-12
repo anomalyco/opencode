@@ -47,7 +47,7 @@ pub use go_refusal::{GoAction, GoActionKind, GoFundingSource, GoProduct, GoReaso
 pub use inbox::{Delivery, Inbox, InboxChange, InboxItem, NoticeEffect, NoticeEvent, NoticeState, forget_inbox_payload, inbox_payload, parse_inbox_item, step_notice};
 pub use intern::{
     InternedDir, InternedStr, InternedToolName, OptInternedStr, OptParentId, OptSharedStr,
-    OptTimestamp, PackedTokens, SessionMetadata, SharedStr, intern_agent, intern_agent_opt,
+    OptTimestamp, PackedTokens, SharedStr, intern_agent, intern_agent_opt,
     intern_directory, intern_model, intern_model_opt, intern_parent, intern_parent_opt,
     intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };

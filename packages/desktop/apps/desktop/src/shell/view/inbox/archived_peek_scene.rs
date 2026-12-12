@@ -23,7 +23,7 @@ fn open_archived_peek(s: &mut App) {
         updated,
         idle: opencode_kit::model::OptTimestamp::some(updated),
         viewed: opencode_kit::model::OptTimestamp::some(updated),
-        cold: opencode_kit::model::SessionCold::pack(None, None, opencode_kit::model::OptTimestamp::from_option(archived), opencode_kit::model::SessionMetadata::EMPTY),
+        cold: opencode_kit::model::SessionCold::pack(None, None, opencode_kit::model::OptTimestamp::from_option(archived)),
         ..SessionInfo::default()
     };
     *s.sessions = vec![make("ses_peek_active", "Active session", t0, None)];

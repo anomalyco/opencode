@@ -126,3 +126,12 @@ pub(crate) fn save(s: &App) {
     // An unchanged catalog writes nothing (`storage::set`).
     crate::storage::set_json(GLOBAL, &storage_key, &value);
 }
+
+/// Evicts the consumed `rune.launch.catalog` boot row from storage RAM once post-boot reads
+/// complete, keeping its persisted SQLite/`localStorage` copy intact for the next launch.
+pub(crate) fn evict(server_base: &str) {
+    let (storage_key, _) = super::scope(server_base, KEY);
+    crate::storage::with_storage(move |st| {
+        let _ = st.evict_cold_state(GLOBAL, &storage_key);
+    });
+}

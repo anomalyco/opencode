@@ -104,12 +104,12 @@ fn pack_body(count: usize, body: &[u8]) -> Vec<u8> {
         Some((tag, c)) => (*tag, c.as_slice()),
         None => (CODEC_RAW, body),
     };
-    let mut w = W(Vec::with_capacity(HEADER_FIXED + varint_len(count) + slice.len()));
-    w.0.push(VERSION);
+    let mut w = W::with_capacity(HEADER_FIXED + varint_len(count) + slice.len());
+    w.push(VERSION);
     w.n(count);
-    w.0.push(codec);
-    w.0.extend_from_slice(slice);
-    w.0
+    w.push(codec);
+    w.extend_slice(slice);
+    w.into_inner()
 }
 
 /// Uncompressed wire-format preview (`[VERSION, count_varint, CODEC_RAW, body...]`) serialized
@@ -182,9 +182,9 @@ fn finish_packed(raw: Vec<u8>, header_len: usize) -> Vec<u8> {
 /// Encodes `messages`, oldest first.
 pub fn encode(messages: &[Message]) -> Vec<u8> {
     if messages.is_empty() { return vec![VERSION, 0, CODEC_RAW]; }
-    let mut body = W(Vec::with_capacity(4096));
+    let mut body = W::with_capacity(4096);
     for m in messages { message(&mut body, m); }
-    pack_body(messages.len(), &body.0)
+    pack_body(messages.len(), &body.into_inner())
 }
 
 /// Serializes the longest suffix of `messages` whose uncompressed length fits in `max_bytes`
@@ -196,41 +196,43 @@ pub fn encode_suffix_raw_within(messages: &[Message], max_bytes: usize) -> RawEn
         return RawEncoded { raw: vec![VERSION, 0, CODEC_RAW], header_len: HEADER_FIXED + 1, count: 0 };
     }
     let max_header = HEADER_FIXED + varint_len(messages.len());
-    let mut scratch = W(Vec::with_capacity(4096.min(max_bytes).max(max_header)));
-    scratch.0.resize(max_header, 0);
+    let mut buf = Vec::with_capacity(4096.min(max_bytes).max(max_header));
+    buf.resize(max_header, 0);
+    let mut scratch = W::from_vec(buf);
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     for m in messages.iter().rev() {
         let next_count = ranges.len() + 1;
-        let body_len = scratch.0.len() - max_header;
+        let body_len = scratch.len() - max_header;
         if !ranges.is_empty() && HEADER_FIXED.saturating_add(varint_len(next_count)).saturating_add(body_len) >= max_bytes {
             break;
         }
-        let start = scratch.0.len();
+        let start = scratch.len();
         message(&mut scratch, m);
-        let end = scratch.0.len();
+        let end = scratch.len();
         if !ranges.is_empty() && HEADER_FIXED.saturating_add(varint_len(next_count)).saturating_add(end - max_header) > max_bytes {
-            scratch.0.truncate(start);
+            scratch.truncate(start);
             break;
         }
         ranges.push((start, end));
     }
+    let mut scratch = scratch.into_inner();
     let count = ranges.len();
     let header_len = HEADER_FIXED + varint_len(count);
-    let body_len = scratch.0.len() - max_header;
+    let body_len = scratch.len() - max_header;
     if count == 1 {
         if header_len < max_header {
-            scratch.0.copy_within(max_header.., header_len);
-            scratch.0.truncate(header_len + body_len);
+            scratch.copy_within(max_header.., header_len);
+            scratch.truncate(header_len + body_len);
         }
-        write_raw_header(&mut scratch.0[..header_len], 1);
-        return RawEncoded { raw: scratch.0, header_len, count: 1 };
+        write_raw_header(&mut scratch[..header_len], 1);
+        return RawEncoded { raw: scratch, header_len, count: 1 };
     }
-    let mut w = W(Vec::with_capacity(header_len + body_len));
-    w.0.push(VERSION);
+    let mut w = W::with_capacity(header_len + body_len);
+    w.push(VERSION);
     w.n(count);
-    w.0.push(CODEC_RAW);
-    for &(start, end) in ranges.iter().rev() { w.0.extend_from_slice(&scratch.0[start..end]); }
-    RawEncoded { raw: w.0, header_len, count }
+    w.push(CODEC_RAW);
+    for &(start, end) in ranges.iter().rev() { w.extend_slice(&scratch[start..end]); }
+    RawEncoded { raw: w.into_inner(), header_len, count }
 }
 
 /// Encodes the longest suffix of `messages` whose uncompressed serialized length fits in
@@ -246,32 +248,34 @@ pub fn encode_suffix_within(messages: &[Message], max_bytes: usize) -> Vec<u8> {
 pub fn encode_prefix_raw_within(messages: &[Message], min_count: usize, grow_limit: usize, hard_limit: usize) -> Option<RawEncoded> {
     let min_count = min_count.min(messages.len());
     let max_header = HEADER_FIXED + varint_len(messages.len());
-    let mut w = W(Vec::with_capacity(4096.min(hard_limit).max(max_header)));
-    w.0.resize(max_header, 0);
+    let mut buf = Vec::with_capacity(4096.min(hard_limit).max(max_header));
+    buf.resize(max_header, 0);
+    let mut w = W::from_vec(buf);
     for m in &messages[..min_count] {
         message(&mut w, m);
-        if HEADER_FIXED.saturating_add(varint_len(min_count)).saturating_add(w.0.len() - max_header) > hard_limit { return None; }
+        if HEADER_FIXED.saturating_add(varint_len(min_count)).saturating_add(w.len() - max_header) > hard_limit { return None; }
     }
     let mut count = min_count;
     for m in &messages[min_count..] {
-        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.0.len() - max_header) >= grow_limit { break; }
-        let prev = w.0.len();
+        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.len() - max_header) >= grow_limit { break; }
+        let prev = w.len();
         message(&mut w, m);
-        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.0.len() - max_header) > grow_limit {
-            w.0.truncate(prev);
+        if HEADER_FIXED.saturating_add(varint_len(count + 1)).saturating_add(w.len() - max_header) > grow_limit {
+            w.truncate(prev);
             break;
         }
         count += 1;
     }
-    let body_len = w.0.len() - max_header;
+    let mut raw = w.into_inner();
+    let body_len = raw.len() - max_header;
     let header_len = HEADER_FIXED + varint_len(count);
     if header_len.saturating_add(body_len) > hard_limit { return None; }
     if header_len < max_header {
-        w.0.copy_within(max_header.., header_len);
-        w.0.truncate(header_len + body_len);
+        raw.copy_within(max_header.., header_len);
+        raw.truncate(header_len + body_len);
     }
-    write_raw_header(&mut w.0[..header_len], count);
-    Some(RawEncoded { raw: w.0, header_len, count })
+    write_raw_header(&mut raw[..header_len], count);
+    Some(RawEncoded { raw, header_len, count })
 }
 
 /// Encodes at least `min_count` messages from the start of `messages`, then appends further
@@ -329,29 +333,137 @@ fn read_messages(r: &mut R<'_>, n: usize, version: u8, extras: Extras) -> Option
     r.is_eof().then_some(out)
 }
 
-pub(super) struct W(Vec<u8>);
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Stack-allocated streaming 64-bit word-chunked FNV-1a hasher and byte counter (`0 B` heap
+/// allocation) producing the exact bit-for-bit hash of the contiguous wire byte stream.
+struct ChunkHasher {
+    hash: u64,
+    len: usize,
+    tail: [u8; 8],
+    tail_len: usize,
+}
+
+impl ChunkHasher {
+    const fn new() -> Self {
+        Self { hash: FNV_OFFSET, len: 0, tail: [0; 8], tail_len: 0 }
+    }
+
+    #[inline]
+    fn write_byte(&mut self, b: u8) {
+        self.len += 1;
+        self.tail[self.tail_len] = b;
+        self.tail_len += 1;
+        if self.tail_len == 8 {
+            let w = u64::from_le_bytes(self.tail);
+            self.hash = (self.hash ^ w).wrapping_mul(FNV_PRIME);
+            self.tail_len = 0;
+        }
+    }
+
+    #[inline]
+    fn write_slice(&mut self, mut bytes: &[u8]) {
+        if bytes.is_empty() { return; }
+        self.len += bytes.len();
+        if self.tail_len > 0 {
+            let need = 8 - self.tail_len;
+            if bytes.len() < need {
+                self.tail[self.tail_len..self.tail_len + bytes.len()].copy_from_slice(bytes);
+                self.tail_len += bytes.len();
+                return;
+            }
+            self.tail[self.tail_len..8].copy_from_slice(&bytes[..need]);
+            let w = u64::from_le_bytes(self.tail);
+            self.hash = (self.hash ^ w).wrapping_mul(FNV_PRIME);
+            self.tail_len = 0;
+            bytes = &bytes[need..];
+        }
+        let chunks = bytes.chunks_exact(8);
+        let rem = chunks.remainder();
+        for c in chunks {
+            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            self.hash = (self.hash ^ w).wrapping_mul(FNV_PRIME);
+        }
+        if !rem.is_empty() {
+            self.tail[..rem.len()].copy_from_slice(rem);
+            self.tail_len = rem.len();
+        }
+    }
+
+    #[inline]
+    fn finish(self) -> (usize, u64) {
+        let mut h = self.hash;
+        for &b in &self.tail[..self.tail_len] {
+            h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
+        }
+        (self.len, h ^ (self.len as u64).rotate_left(17))
+    }
+}
+
+/// Fast 64-bit word-chunked FNV-1a over contiguous encoded chunk bytes (identical to [`W::hasher`]).
+#[inline]
+pub(super) fn hash_raw_bytes(bytes: &[u8]) -> u64 {
+    let mut h = ChunkHasher::new();
+    h.write_slice(bytes);
+    h.finish().1
+}
+
+enum WireSink {
+    Buf(Vec<u8>),
+    Hash(ChunkHasher),
+}
+
+pub(super) struct W(WireSink);
 
 impl W {
-    pub(super) fn with_capacity(cap: usize) -> Self { Self(Vec::with_capacity(cap)) }
-    pub(super) fn into_inner(self) -> Vec<u8> { self.0 }
-    pub(super) fn len(&self) -> usize { self.0.len() }
-    pub(super) fn truncate(&mut self, len: usize) { self.0.truncate(len); }
-    pub(super) fn push(&mut self, b: u8) { self.0.push(b); }
+    fn from_vec(v: Vec<u8>) -> Self { Self(WireSink::Buf(v)) }
+    pub(super) fn with_capacity(cap: usize) -> Self { Self(WireSink::Buf(Vec::with_capacity(cap))) }
+    pub(super) fn hasher() -> Self { Self(WireSink::Hash(ChunkHasher::new())) }
+    pub(super) fn into_inner(self) -> Vec<u8> {
+        match self.0 { WireSink::Buf(v) => v, WireSink::Hash(_) => Vec::new() }
+    }
+    pub(super) fn finish_hash(self) -> (usize, u64) {
+        match self.0 {
+            WireSink::Hash(h) => h.finish(),
+            WireSink::Buf(v) => (v.len(), hash_raw_bytes(&v)),
+        }
+    }
+    pub(super) fn len(&self) -> usize {
+        match &self.0 { WireSink::Buf(v) => v.len(), WireSink::Hash(h) => h.len }
+    }
+    pub(super) fn truncate(&mut self, len: usize) {
+        if let WireSink::Buf(v) = &mut self.0 { v.truncate(len); }
+    }
+    #[inline]
+    pub(super) fn push(&mut self, b: u8) {
+        match &mut self.0 {
+            WireSink::Buf(v) => v.push(b),
+            WireSink::Hash(h) => h.write_byte(b),
+        }
+    }
+    #[inline]
+    fn extend_slice(&mut self, bytes: &[u8]) {
+        match &mut self.0 {
+            WireSink::Buf(v) => v.extend_from_slice(bytes),
+            WireSink::Hash(h) => h.write_slice(bytes),
+        }
+    }
 
     pub(super) fn u64(&mut self, mut v: u64) {
         loop {
             let byte = (v & 0x7f) as u8;
             v >>= 7;
-            if v == 0 { self.0.push(byte); return; }
-            self.0.push(byte | 0x80);
+            if v == 0 { self.push(byte); return; }
+            self.push(byte | 0x80);
         }
     }
     pub(super) fn n(&mut self, v: usize) { self.u64(v as u64); }
     pub(super) fn i(&mut self, v: i64) { self.u64(((v << 1) ^ (v >> 63)) as u64); }
-    pub(super) fn b(&mut self, v: bool) { self.0.push(u8::from(v)); }
-    pub(super) fn f(&mut self, v: f64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    pub(super) fn b(&mut self, v: bool) { self.push(u8::from(v)); }
+    pub(super) fn f(&mut self, v: f64) { self.extend_slice(&v.to_le_bytes()); }
     pub(super) fn s(&mut self, v: &str) { self.bytes(v.as_bytes()); }
-    pub(super) fn bytes(&mut self, v: &[u8]) { self.n(v.len()); self.0.extend_from_slice(v); }
+    pub(super) fn bytes(&mut self, v: &[u8]) { self.n(v.len()); self.extend_slice(v); }
     pub(super) fn os(&mut self, v: Option<&str>) { self.b(v.is_some()); if let Some(v) = v { self.s(v); } }
     pub(super) fn oi(&mut self, v: Option<i64>) { self.b(v.is_some()); if let Some(v) = v { self.i(v); } }
 }
@@ -395,11 +507,11 @@ impl<'a> R<'a> {
 
 fn message(w: &mut W, m: &Message) {
     match m {
-        Message::User { id, text } => { w.0.push(0); w.s(id); w.s(&text.as_cow()); user_extras(w, id); }
-        Message::Assistant(a) => { w.0.push(1); write_assistant_core(w, a, false); }
-        Message::Note { id, text, failed, step } => { w.0.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, false); }
-        Message::Compaction(c) => { w.0.push(3); write_compaction(w, c); }
-        Message::Notice(n) => { w.0.push(4); write_notice_core(w, n, false); }
+        Message::User { id, text } => { w.push(0); w.s(id); w.s(&text.as_cow()); user_extras(w, id); }
+        Message::Assistant(a) => { w.push(1); write_assistant_core(w, a, false); }
+        Message::Note { id, text, failed, step } => { w.push(2); w.s(id); w.s(text); w.b(*failed); write_assistant_core(w, step, false); }
+        Message::Compaction(c) => { w.push(3); write_compaction(w, c); }
+        Message::Notice(n) => { w.push(4); write_notice_core(w, n, false); }
     }
 }
 
@@ -440,7 +552,7 @@ fn user_extras(w: &mut W, id: &str) {
     for m in mentions.iter() {
         w.n(m.range.start);
         w.n(m.range.end);
-        w.0.push(match m.kind {
+        w.push(match m.kind {
             MentionKind::Agent => 0,
             MentionKind::Skill => 1,
             MentionKind::File => 2,

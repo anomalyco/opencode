@@ -1,9 +1,8 @@
 //! O(1) weak-reference interners and compact value wrappers for hot model structs.
 //!
-//! Keeps [`SessionMetadata`] at 8 B inline (deduplicated canonical UTF-8 JSON across parent
-//! sessions and subagent children instead of `Box<serde_json::Value>` + `IndexMap`), interns
-//! repeated [`ModelRef`] and agent strings across assistant steps, and provides 8 B
-//! [`OptTimestamp`] (`i64::MIN` sentinel) and 24 B inline [`PackedTokens`].
+//! Interns repeated [`ModelRef`], agent, project, directory, tool-name, and parent-ID strings
+//! across sessions and assistant steps, and provides 8 B [`OptTimestamp`] (`i64::MIN` sentinel)
+//! and 24 B inline [`PackedTokens`].
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -15,12 +14,9 @@ use std::sync::Arc;
 
 use super::ModelRef;
 
-mod metadata;
 mod packed;
 mod strings;
 mod table;
-
-pub use metadata::SessionMetadata;
 pub use packed::{OptTimestamp, PackedTokens};
 pub use strings::{InternedDir, InternedToolName, OptInternedStr, OptParentId, OptSharedStr, SharedStr};
 
@@ -150,7 +146,6 @@ pub fn intern_parent_opt(parent: Option<&str>) -> OptParentId {
 
 /// Sweeps dead weak slots from all model interners and trims excess slot-table slack.
 pub fn prune_interners() {
-    metadata::prune();
     MODEL_INTERNER.prune();
     AGENT_INTERNER.prune();
     PROJECT_INTERNER.prune();
@@ -161,8 +156,8 @@ pub fn prune_interners() {
 
 /// Approximate heap bytes reserved by the model interner weak-slot tables.
 pub fn interner_table_bytes() -> usize {
-    metadata::table_bytes()
-        .saturating_add(MODEL_INTERNER.table_bytes())
+    MODEL_INTERNER
+        .table_bytes()
         .saturating_add(AGENT_INTERNER.table_bytes())
         .saturating_add(PROJECT_INTERNER.table_bytes())
         .saturating_add(DIR_INTERNER.table_bytes())

@@ -47,16 +47,17 @@ pub(super) fn encode_turns_prefix(messages: &[Message]) -> (usize, Vec<u8>) {
     (count, buf)
 }
 
-/// Encodes the exact slice `messages` using the identical wire layout as [`encode_turns_prefix`]
-/// so commit-time validation can verify bit-for-bit equality against the prepared chunk's bytes.
-pub(super) fn encode_exact_prefix(messages: &[Message], cap_hint: usize) -> Vec<u8> {
-    let mut out = W::with_capacity(cap_hint.min(COLD_CHUNK_MAX_MULTI_BYTES));
+/// Streams the exact slice `messages` using the identical wire layout as [`encode_turns_prefix`]
+/// directly into a stack FNV-1a hasher and byte counter (`0 B` heap allocation) so commit-time
+/// validation verifies bit-for-bit equality against the prepared chunk's bytes without allocating.
+pub(super) fn hash_exact_prefix(messages: &[Message]) -> (usize, u64) {
+    let mut out = W::hasher();
     let [lo, hi] = (messages.len() as u16).to_le_bytes();
     out.push(COLD_VERSION);
     out.push(lo);
     out.push(hi);
     for m in messages { write_message(&mut out, m); }
-    out.into_inner()
+    out.finish_hash()
 }
 
 pub(super) fn decode_messages(bytes: &[u8]) -> Option<Vec<Message>> {

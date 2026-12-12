@@ -415,6 +415,15 @@ impl Storage {
         freed
     }
 
+    /// Evicts one clean cold boot row (`name`, `key`) from the in-memory read cache back to
+    /// `StateVal::Stored`, preserving its key and backing storage copy for future launches.
+    pub fn evict_cold_state(&self, name: &str, key: &str) -> usize {
+        if !self.inner.backend.evictable_state() {
+            return 0;
+        }
+        self.inner.cache.try_lock().map_or(0, |mut c| c.evict_cold_row(name, key))
+    }
+
     pub(crate) fn tracks_dirty_docs(&self) -> bool {
         self.inner.backend.tracks_dirty_docs()
     }

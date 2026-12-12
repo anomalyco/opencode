@@ -1,0 +1,119 @@
+//! Post-connect launch completion and RAM eviction of consumed `rune.launch.*` boot rows.
+
+use opencode_kit::model::Transcript;
+use opencode_kit::servers::ServerKey;
+use rune::Tx;
+
+use super::{deferred, newest_page};
+use crate::{App, Route, Source, arg, headless, session_pages};
+
+/// Evicts consumed `rune.launch.{list,catalog,gutters}` boot rows from storage RAM once post-boot
+/// server reads complete, leaving their persisted SQLite/`localStorage` copies intact for the next
+/// launch.
+pub(super) fn evict_consumed_launch_rows(s: &App) {
+    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() {
+        return;
+    }
+    let Source::Live { server, .. } = &*s.source else { return };
+    super::super::saved_list::evict(&server.base);
+    super::super::saved_catalog::evict(&server.base);
+    super::super::saved_gutters::evict();
+}
+
+/// Runs post-subscribe live-connection setup once the event stream and peer inbox are attached:
+/// hydrates synchronous fallback catalogs, fires onboarding/drive hooks, opens the restored
+/// session, and fetches metadata for missing background tabs and running subagent ancestors.
+pub(super) fn on_live_connected(
+    s: &mut App,
+    active_srv: &ServerKey,
+    missing_tabs: Vec<String>,
+    missing: Vec<String>,
+    tx: &mut Tx,
+) {
+    // Home's provider tip waits for the default location's integrations (`home::tip`), which
+    // are otherwise read only when Connect or Settings opens: with only the free models, read
+    // them now on synchronous launches (deferred launches hydrate Tier-1 catalogs below).
+    if !deferred() && !s.composer_ext.pickers.catalog.models.iter().any(|m| m.provider() != "opencode") {
+        s.sync_catalogs(None);
+    }
+    super::super::onboarding::first_launch(s, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    super::super::drive::connected(s, tx);
+    // The session open at last quit (see `restore`) subscribes first so its inbox, children,
+    // pending requests, and worktree land ahead of background tab metadata lookups.
+    if let Route::Session { id, server } = (*s.route).clone() && server == *active_srv {
+        rune::marks::mark("session.server.answered");
+        crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
+        s.open(&id, tx);
+    }
+    if let Source::Live { requests: Some(r), .. } = &*s.source {
+        for id in missing_tabs.into_iter().chain(missing) {
+            r.send(opencode_kit::client::Request::Info(id)).ok();
+        }
+    }
+}
+
+/// Finishes `boot::connect` once the event stream and restored session have subscribed: opens
+/// `--session`, starts deferred Tier-1 catalog reads, schedules `saved_write`, evicts consumed
+/// `rune.launch.*` boot rows from RAM, warms newest session pages, and runs deterministic inline
+/// headless reads when needed.
+pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
+    // `--session <id or title words>` opens a session of the app's own server at start; in a
+    // browser, of the page's server (`?session=`, the address a session's page has).
+    if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
+        let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, server } if cur == id && *server == *active_srv);
+        let q = raw.to_lowercase();
+        let found = s.sessions.iter().find(|x| x.id == raw)
+            .or_else(|| s.sessions.iter().find(|x| x.title.to_lowercase().contains(&q)))
+            .map(|x| x.id.clone());
+        if let Some(id) = found {
+            if !already(&id) { s.open(&id, tx); }
+        } else if let Some(id) = crate::switcher::parse_session_id(&raw).map(str::to_owned) && !already(&id) {
+            if let Source::Live { requests: Some(r), .. } = &*s.source { r.send(opencode_kit::client::Request::Lookup(id.clone())).ok(); }
+            s.open(&id, tx);
+        }
+    }
+    // Deferred launches connect on Tier-0 reads alone; kick off Tier-1 composer catalogs
+    // (`/api/provider`, `/api/config`, `/api/model`, `/api/agent`) non-blocking off-UI now.
+    if deferred() && matches!(*s.source, Source::Live { .. }) {
+        crate::connect::picker_reads::refresh_lists(s, &crate::connect::PickerList::ALL);
+    }
+    // What the server lists now is kept for the next launch's first frame, after this frame
+    // and the next ones have drawn it (`launch::saved_write`).
+    s.launch.saved_write = super::super::SavedWrite::Owed { at: *s.clock + super::super::SAVED_WRITE_AFTER.as_secs_f64() };
+    tx.wake_after(super::super::SAVED_WRITE_AFTER);
+    // Consumed `rune.launch.{list,catalog,gutters}` boot rows are no longer needed in RAM now that
+    // live first reads landed; evict them back to `StateVal::Stored` while keeping disk intact.
+    evict_consumed_launch_rows(s);
+    // Small newest pages, on the speculative lane after foreground startup work is queued
+    // (strictly for the window's foreground/desired server so parked servers do not prefetch).
+    if crate::servers::runtime::desired(s) == *active_srv {
+        let mut recent: Vec<_> = s.sessions.iter().filter(|s| s.parent.is_none()).collect();
+        recent.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        for session in recent.into_iter().take(session_pages::WARM) { s.prefetch_page(&session.id); }
+    }
+    // Deterministic headless snapshots have no wall-clock event loop to await the worker, so
+    // they read the open session inline. A `--realtime` probe stands in for a window and has
+    // one: `open` above already asked for both on the fetch thread, and a read here held its
+    // frame for a whole round trip, twice (5 and 10 s behind a server that answers in 5 s),
+    // which no window does.
+    let inline = headless() && !crate::realtime();
+    if inline
+        && let (Route::Session { id, server: on }, Source::Live { server, .. }) = (&*s.route, &*s.source)
+        && *on == *active_srv
+    {
+        let (id, server) = (id.clone(), server.clone());
+        if !s.transcripts.contains_key(&id)
+            && let Ok((page, _)) = server.read_message_page(&newest_page(&id), true, false)
+        {
+            s.transcripts.insert(id.clone(), Transcript::new(id.clone(), page.messages));
+        }
+        // And what waits in its inbox: steers, and shells and subagents that came back.
+        if let Ok(v) = server.read(&format!("/api/session/{id}/inbox")) {
+            let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
+            s.inbox_listed(&id, &items);
+            if let Some(dir) = s.session(&id).map(|i| i.directory.clone()) { crate::subagents::shells::list(s, &dir); }
+            crate::subagents::jobs::list(s, &id);
+        }
+    }
+}

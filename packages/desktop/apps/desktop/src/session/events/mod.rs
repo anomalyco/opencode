@@ -522,12 +522,6 @@ impl App {
             model: opencode_kit::model::intern_model_opt(opencode_kit::model::ModelRef::parse(&data["model"])),
             agent: opencode_kit::model::intern_agent_opt(data["agent"].as_str().unwrap_or("")),
             created,
-            cold: opencode_kit::model::SessionCold::pack(
-                None,
-                None,
-                opencode_kit::model::OptTimestamp::NONE,
-                opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]),
-            ),
             browser: opencode_kit::model::BrowserGrant::of(&data["permissions"]),
             ..Default::default()
         });
@@ -535,19 +529,12 @@ impl App {
         true
     }
 
-    /// Archives and metadata changed from other clients (`inbox-archive.ts`, `opencode#67546`).
+    /// Archives changed from other clients (`inbox-archive.ts`, `opencode#67546`).
     fn apply_archive(&mut self, ty: &str, data: &Value, sid: &str) -> bool {
         match ty {
             "session.unarchived" => {
                 self.unarchive_session_locally(sid);
                 if self.session(sid).is_none() { self.fetch_info(sid); return false; }
-                true
-            }
-            "session.metadata.updated" => {
-                let Some(idx) = self.session_index(sid) else { return false };
-                let next = opencode_kit::model::SessionMetadata::from_ref(&data["metadata"]);
-                if *rune::Tracked::untracked(&self.sessions)[idx].metadata() == next { return false; }
-                self.write_session_meta_at(idx, |s| s.set_metadata(next));
                 true
             }
             "session.archived" => {

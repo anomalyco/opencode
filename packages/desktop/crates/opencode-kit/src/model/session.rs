@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::{
-    InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SessionMetadata, SharedStr,
-};
+use super::{InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SharedStr};
 
 /// How a session's latest run ended (`outcome`: `"succeeded"`, `"failed"`, `"interrupted"`).
 /// Rare non-standard values spill losslessly to [`SessionRare::custom_outcome`].
@@ -68,37 +66,30 @@ impl SessionRare {
     }
 }
 
-/// Rarely populated per-session fields boxed out of [`SessionInfo`] (`8 B` when `None`, `24 B` boxed).
+/// Rarely populated per-session fields boxed out of [`SessionInfo`] (`8 B` when `None`, `16 B` boxed).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionCold {
     /// When the session was archived (`time.archived`).
     pub archived: OptTimestamp,
-    /// The session's `metadata`, which the server copies onto every child it starts.
-    pub metadata: SessionMetadata,
     /// Staged revert boundary and non-standard outcome fallback (`8 B` when `None`).
     pub rare: Option<Box<SessionRare>>,
 }
 
 impl SessionCold {
     pub const fn is_empty(&self) -> bool {
-        self.archived.is_none() && self.metadata.is_empty() && self.rare.is_none()
+        self.archived.is_none() && self.rare.is_none()
     }
 
     pub fn pack(
         revert: Option<Box<str>>,
         custom_outcome: Option<Box<str>>,
         archived: OptTimestamp,
-        metadata: SessionMetadata,
     ) -> Option<Box<Self>> {
         let rare = SessionRare::pack(revert, custom_outcome);
-        if archived.is_none() && metadata.is_empty() && rare.is_none() {
+        if archived.is_none() && rare.is_none() {
             None
         } else {
-            Some(Box::new(Self {
-                archived,
-                metadata,
-                rare,
-            }))
+            Some(Box::new(Self { archived, rare }))
         }
     }
 }
@@ -123,7 +114,7 @@ pub struct SessionInfo {
     /// (`outcome`: "succeeded", "failed", "interrupted").
     pub agent: OptInternedStr,
     pub created: i64,
-    /// Rarely populated fields (`archived`, `metadata`, plus boxed `rare` revert/custom outcome),
+    /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
     pub outcome: SessionOutcome,
@@ -156,9 +147,8 @@ impl Clone for SessionInfo {
 
 #[cfg(target_pointer_width = "64")]
 const _: () = {
-    assert!(size_of::<SessionMetadata>() == 8);
     assert!(size_of::<SessionRare>() == 32);
-    assert!(size_of::<SessionCold>() == 24);
+    assert!(size_of::<SessionCold>() == 16);
     assert!(size_of::<SessionInfo>() == 136);
 };
 
@@ -240,13 +230,6 @@ impl SessionInfo {
     }
 
     #[inline]
-    pub fn metadata(&self) -> &SessionMetadata {
-        self.cold
-            .as_deref()
-            .map_or(&SessionMetadata::EMPTY, |c| &c.metadata)
-    }
-
-    #[inline]
     pub fn cold(&self) -> Option<&SessionCold> {
         self.cold.as_deref()
     }
@@ -299,17 +282,6 @@ impl SessionInfo {
             self.cold.get_or_insert_with(Default::default).archived = archived;
         } else if let Some(cold) = self.cold.as_deref_mut() {
             cold.archived = OptTimestamp::NONE;
-            if cold.is_empty() {
-                self.cold = None;
-            }
-        }
-    }
-
-    pub fn set_metadata(&mut self, metadata: SessionMetadata) {
-        if !metadata.is_empty() {
-            self.cold.get_or_insert_with(Default::default).metadata = metadata;
-        } else if let Some(cold) = self.cold.as_deref_mut() {
-            cold.metadata = SessionMetadata::EMPTY;
             if cold.is_empty() {
                 self.cold = None;
             }

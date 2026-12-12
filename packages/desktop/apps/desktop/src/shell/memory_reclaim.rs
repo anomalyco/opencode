@@ -123,6 +123,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx, changed: bool) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let last_input = record_input_activity(s, InputEvent::Poll { now, input_waiting });
+    #[cfg(target_os = "windows")]
+    maintenance::poll_windows_post_boot(s, now, input_waiting);
     let prev = s.kernel.slots.try_untracked(&SWEEP).map_or(MemorySweep::Rested, |sl| sl.phase);
     let mut next = prev;
     let effect = step_sweep(&mut next, SweepEvent::Poll {
@@ -257,6 +259,7 @@ pub(crate) fn drop_transcripts_now(transcripts: Vec<opencode_kit::model::Transcr
 /// opening hold, or running job still needs it.
 pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown: bool) {
     let id = id.to_owned();
+    let is_active_srv = *server == *crate::servers::runtime::active(s);
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
     let mut dropped_ids = Vec::new();
     if crate::servers::runtime::with_server(s, server, |s| {
@@ -295,6 +298,20 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
         // `trim_media_after_tab_close` so `prune_orphan_inline` reclaims closed inline pixels now.
         offload_transcripts(dropped_transcripts);
         trim_media_after_tab_close(s, was_shown, !dropped_ids.is_empty());
+        if !other_unreported && !dropped_ids.is_empty() {
+            let any_tab_here = Tracked::untracked(&s.tabs).iter().any(|t| t.server == active_server);
+            let route_here =
+                matches!(Tracked::untracked(&s.route), Route::Session { server, .. } if *server == active_server);
+            let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
+                matches!(&o.from, Route::Session { server, .. } if *server == active_server)
+            });
+            let parked_zero_tab = !is_active_srv
+                && !any_tab_here
+                && !route_here
+                && !opening_here
+                && other_shown.is_empty();
+            let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+        }
     }).is_none()
         && !s.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
         && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
@@ -418,6 +435,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     run_tail_hooks(s, mode, &acc.kept_ids, now, input_waiting);
     if mode.is_rest_or_maintenance() {
+        opencode_kit::model::prune_interners();
         opencode_kit::model::release_tls_zstd_contexts();
     }
     end_maintenance_reclaim(mode);
@@ -433,11 +451,14 @@ fn sweep_current_server(
 ) {
     let active_server = crate::servers::runtime::active(s).clone();
     let other_shown = windows::other_windows_shown(&Tracked::untracked(&s.window).id, &active_server);
-    let (any_tab_here, route_here, draft_route_here, gone) = {
+    let (any_tab_here, route_here, draft_route_here, opening_here, gone) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
         let any_tab_here = tabs.iter().any(|t| t.server == active_server);
         let route_here = matches!(route, Route::Session { server, .. } if *server == active_server);
         let draft_route_here = is_initial && matches!(route, Route::Draft(_));
+        let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
+            matches!(&o.from, Route::Session { server, .. } if *server == active_server)
+        });
         let transcripts = Tracked::untracked(&s.transcripts);
         let keep = ServerKeep::new(
             &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
@@ -498,7 +519,7 @@ fn sweep_current_server(
             }
             let _ = s.jobs.server.picker_reads.trim_parked(&keep_dirs);
         }
-        (any_tab_here, route_here, draft_route_here, gone)
+        (any_tab_here, route_here, draft_route_here, opening_here, gone)
     };
     if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
         s.composer_ext.pickers.catalog.clear_inactive_lru();
@@ -513,6 +534,11 @@ fn sweep_current_server(
     }
     #[cfg(not(target_arch = "wasm32"))]
     offload_transcripts(dropped_transcripts);
+    if mode.is_rest_or_maintenance() && !other_unreported {
+        let parked_zero_tab =
+            !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
+        let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+    }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
 }

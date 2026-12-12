@@ -1,4 +1,4 @@
-//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], [`crate::model::ProseText`], and [`crate::model::SessionMetadata`] fields.
+//! Compact on-demand zstd/deflate string storage for settled [`super::ToolPayload`], [`crate::model::ReasoningText`], and [`crate::model::ProseText`] fields.
 //!
 //! Settled strings (`>= 512 B` by default, or caller threshold via `from_str_min_len`) that shrink below `7/8` of their raw length are compressed once
 //! (`zstd -1` on native via thread-local contexts, `flate2` fast deflate on `wasm32`, matching
@@ -361,23 +361,6 @@ impl ColdStr {
     #[inline]
     pub(crate) fn is_compressed(&self) -> bool {
         matches!(self, Self::Compressed { .. })
-    }
-
-    /// Lock-safe equality comparing identical representations without decompressing.
-    #[inline]
-    pub(crate) fn eq_encoded(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Empty, Self::Empty) => true,
-            (
-                Self::Plain(a) | Self::Incompressible(a),
-                Self::Plain(b) | Self::Incompressible(b),
-            ) => Arc::ptr_eq(a, b) || a == b,
-            (
-                Self::Compressed { raw_len: la, data: da },
-                Self::Compressed { raw_len: lb, data: db },
-            ) => la == lb && (Arc::ptr_eq(da, db) || da == db),
-            _ => false,
-        }
     }
 }
 

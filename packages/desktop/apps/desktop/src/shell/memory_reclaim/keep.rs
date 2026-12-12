@@ -60,23 +60,18 @@ impl<'a> ServerKeep<'a> {
         map.get(id).copied().flatten()
     }
 
-    fn has_shown_ancestor<'s>(&self, mut cur: &'s str, max_steps: usize) -> bool where 'a: 's {
-        for _ in 0..max_steps {
-            if self.shown.contains(cur) { return true; }
-            let Some(parent) = self.parent_of(cur) else { return false };
-            cur = parent;
-        }
-        false
+    fn has_shown_ancestor<'s>(&self, cur: &'s str) -> bool where 'a: 's {
+        crate::recent_page::has_ancestor_in(cur, &self.shown, |id| self.parent_of(id))
     }
 
     pub(super) fn is_kept(&self, id: &str) -> bool {
-        self.starts.has(id) || (!self.shown.is_empty() && self.has_shown_ancestor(id, 33))
+        self.starts.has(id) || (!self.shown.is_empty() && self.has_shown_ancestor(id))
     }
 
     fn is_session_kept(&self, sess: &SessionInfo) -> bool {
         self.starts.has(&sess.id) || (!self.shown.is_empty() && (
             self.shown.contains(sess.id.as_str())
-                || sess.parent.as_deref().is_some_and(|p| self.has_shown_ancestor(p, 32))
+                || sess.parent.as_deref().is_some_and(|p| self.has_shown_ancestor(p))
         ))
     }
 

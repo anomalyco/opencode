@@ -31,8 +31,8 @@ pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
     write_notice_core,
 };
-use self::codec::{decode_messages, encode_exact_prefix, encode_turns_prefix};
-use super::preview::{R, W, compress_smaller};
+use self::codec::{decode_messages, encode_turns_prefix, hash_exact_prefix};
+use super::preview::{R, W, compress_smaller, hash_raw_bytes};
 use super::{Message, Transcript};
 
 /// Uncompressed payload target per cold chunk (`~38–79 µs` p50 `zstd -1` decompress on native).
@@ -193,22 +193,6 @@ impl PreparedColdPack {
     }
 }
 
-/// Fast 64-bit word-chunked FNV-1a over the exact lossless binary-encoded chunk bytes.
-#[inline]
-fn hash_raw_bytes(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    let chunks = bytes.chunks_exact(8);
-    let rem = chunks.remainder();
-    for c in chunks {
-        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
-        h = (h ^ w).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    for &b in rem {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h ^ (bytes.len() as u64).rotate_left(17)
-}
-
 /// Explicit packing state machine for older off-viewport messages of a [`Transcript`].
 ///
 /// Invariant: [`Packing::Tiered`] always holds a non-empty `cold` vector (oldest chunk first)
@@ -359,14 +343,14 @@ impl Transcript {
         (1..=raw_avail).rev().find(|&i| matches!(self.messages[i], Message::User { .. }))
     }
 
-    /// Exact encoded-byte `(len, hash)` of `self.messages[..count]` using the lossless cold codec,
-    /// verifying every field of every `Message` variant before committing an off-UI [`ColdChunk`].
-    pub fn prefix_exact_hash(&self, count: usize, cap_hint: usize) -> Option<(usize, u64)> {
+    /// Exact encoded-byte `(len, hash)` of `self.messages[..count]` streamed directly into a stack
+    /// FNV-1a hasher (`0 B` heap allocation), verifying every field of every `Message` variant
+    /// before committing an off-UI [`ColdChunk`].
+    pub fn prefix_exact_hash(&self, count: usize, _cap_hint: usize) -> Option<(usize, u64)> {
         if count == 0 || count > self.messages.len() || count > usize::from(u16::MAX) {
             return None;
         }
-        let encoded = encode_exact_prefix(&self.messages[..count], cap_hint);
-        Some((encoded.len(), hash_raw_bytes(&encoded)))
+        Some(hash_exact_prefix(&self.messages[..count]))
     }
 
     /// Step 1 of two-phase off-UI cold packing: snapshots and binary-encodes one `~64 KiB`

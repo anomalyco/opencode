@@ -36,3 +36,11 @@ pub(crate) fn save(s: &App) {
     // An unchanged list writes nothing (`storage::set`).
     crate::storage::set_json(GLOBAL, KEY, &json!(keys));
 }
+
+/// Evicts the consumed `rune.launch.gutters` boot row from storage RAM once post-boot reads
+/// complete, keeping its persisted SQLite/`localStorage` copy intact for the next launch.
+pub(crate) fn evict() {
+    crate::storage::with_storage(|st| {
+        let _ = st.evict_cold_state(GLOBAL, KEY);
+    });
+}
