@@ -1630,3 +1630,51 @@ describe("CodeMode globalThis", () => {
     expect(() => runtime.experimental.session()).toThrow("already a global")
   })
 })
+
+describe("CodeMode typed arrays", () => {
+  test("exposes all standard typed array views over shared ArrayBuffers", async () => {
+    const result = await Effect.runPromise(
+      CodeMode.execute({
+        code: `
+          const buf = new ArrayBuffer(16)
+          const u32 = new Uint32Array(buf, 0, 2)
+          const i32 = new Int32Array(buf, 0, 2)
+          const u16 = new Uint16Array(buf, 0, 4)
+          const f64 = new Float64Array(buf, 8, 1)
+          const bi = new BigInt64Array([10n, -20n])
+          u32[0] = 0x00020001
+          i32[1] = -7
+          f64[0] = 3.5
+          return [u16[0], u16[1], u32[1], i32[1], f64[0], String(bi)]
+        `,
+      }),
+    )
+    expect(result).toMatchObject({
+      ok: true,
+      value: [1, 2, 0xfffffff9, -7, 3.5, "10,-20"],
+    })
+  })
+
+  test("refuses passing typed arrays to tools", async () => {
+    const echo = Tool.make({
+      description: "Echo input",
+      input: Schema.Struct({ v: Schema.Unknown }),
+      output: Schema.Unknown,
+      execute: (input) => Effect.succeed(input),
+    })
+    const runtime = CodeMode.make({ tools: { echo } })
+    for (const [expr, expected] of [
+      ["new Uint8Array([1, 2])", "A Uint8Array cannot cross to a tool"],
+      ["new Float32Array([1, 2])", "A Float32Array cannot cross to a tool"],
+      ["new Int32Array([1, 2])", "An Int32Array cannot cross to a tool"],
+      ["new BigInt64Array([1n, 2n])", "A BigInt64Array cannot cross to a tool"],
+    ] as const) {
+      const result = await Effect.runPromise(runtime.execute(`await tools.echo({ v: ${expr} })`))
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.error.kind).toBe("InvalidDataValue")
+        expect(result.error.message).toContain(expected)
+      }
+    }
+  })
+})
