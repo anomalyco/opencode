@@ -140,7 +140,12 @@ const layer = Layer.effect(
     const selectTitle = Effect.fn("SessionContext.selectTitle")(function* (session: SessionSchema.Info) {
       const agent = yield* agents.get(Agent.ID.make("title"))
       if (!agent) return
-      const primary = yield* resolveModel(session, { kind: "title", agent: agent.id }).pipe(
+      // Never use persistent reasoning just to generate a session title.
+      const titleSession =
+        session.model?.variant === "persistent"
+          ? { ...session, model: Model.Ref.make({ id: session.model.id, providerID: session.model.providerID }) }
+          : session
+      const primary = yield* resolveModel(titleSession, { kind: "title", agent: agent.id }).pipe(
         Effect.orElseSucceed(() => undefined),
       )
       const candidate = yield* Effect.gen(function* () {
