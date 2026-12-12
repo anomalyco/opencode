@@ -170,13 +170,14 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         });
     let live = s.kernel.slots.untracked(&LIVE);
     let scroll_pos = live.scroll_pos.clone();
+    let [top_fade, bot_fade] = scroll_fades(std::rc::Rc::as_ptr(&scroll_pos).addr());
+    let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
     let viewport = col()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .ml(-GUTTER)
         .focus_inset(p)
-        .scroll_fade(rune::ScrollFade::feather(FADE))
         .scroll_margin(FADE)
         .drawn_rect_into(&live.scroll_rect)
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
@@ -186,10 +187,73 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
             s.preview_pointer_moved([p.window_x, p.window_y], tx);
         })
-        .on_scroll_offset(move |at| scroll_pos.set(at))
+        .on_scroll_offset(move |at| {
+            scroll_pos.set(at);
+            let top_dist = if at.max[1] > 0.0 { at.offset[1] } else { 0.0 };
+            let bot_dist = if at.max[1] > 0.0 { at.max[1] - at.offset[1] } else { 0.0 };
+            top_cb.set(fade_height_frac(top_dist));
+            bot_cb.set(fade_height_frac(bot_dist));
+        })
         .chain_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::Sections));
     let scroll = session_view::scroller::scroller(sec::SCROLL_KEY)
         .bar(session_view::scroller::Bar::Hidden)
         .build::<App>(p, viewport, col().key("gutter").w_full().pl(GUTTER).child(content));
-    col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(scroll).children(picked.then(|| bar::bar(s, p)))
+    // Stationary edge-pinned gradient overlays over `p.bg_deep` replace `ScrollFade::feather`
+    // so vertical tab scrolling stays in the main render pass with zero offscreen `Kind::Layer`.
+    // `live_h_frac` scales each scrim's height proportionally to hidden scroll distance (`0..=FADE`).
+    let clear = p.bg_deep.alpha(0.0);
+    let top_scrim = el()
+        .key("sections-fade-top")
+        .pin(Some(-GUTTER), Some(0.0), Some(0.0), None)
+        .h(FADE)
+        .origin(0.5, 0.0)
+        .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_deep), (1.0, clear)])
+        .live_h_frac(&top_fade)
+        .inert()
+        .a11y_hidden();
+    let bot_scrim = el()
+        .key("sections-fade-bottom")
+        .pin(Some(-GUTTER), None, Some(0.0), Some(0.0))
+        .h(FADE)
+        .origin(0.5, 1.0)
+        .linear_gradient(0.0, [(0.0, p.bg_deep), (1.0, clear)])
+        .live_h_frac(&bot_fade)
+        .inert()
+        .a11y_hidden();
+    let frame = col()
+        .key("sidebar-sections-frame")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(scroll)
+        .child(top_scrim)
+        .child(bot_scrim);
+    col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(frame).children(picked.then(|| bar::bar(s, p)))
+}
+
+/// Height fraction (`0.0..=1.0`) matching `ScrollFade::feather`'s partial-scroll height ramp;
+/// omits the scrim completely when `dist <= 0.5 pt`.
+#[inline]
+fn fade_height_frac(dist: f32) -> f32 {
+    if dist <= 0.5 { 0.0 } else { (dist / FADE).clamp(0.0, 1.0) }
+}
+
+/// Bounded per-window `Live<f32>` pair driving top/bottom edge scrim height fraction.
+fn scroll_fades(key: usize) -> [rune::Live<f32>; 2] {
+    const CAP: usize = 32;
+    thread_local! {
+        static FADES: std::cell::RefCell<Vec<(usize, [rune::Live<f32>; 2])>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    FADES.with_borrow_mut(|entries| {
+        if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
+            return pair.clone();
+        }
+        if entries.len() >= CAP {
+            entries.remove(0);
+        }
+        let pair = [rune::Live::new(0.0), rune::Live::new(0.0)];
+        entries.push((key, pair.clone()));
+        pair
+    })
 }

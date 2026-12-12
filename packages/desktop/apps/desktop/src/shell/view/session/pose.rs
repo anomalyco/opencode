@@ -17,8 +17,13 @@ pub(crate) fn on_near_top(app: &mut App, session: &str, near_top: bool) -> bool 
 
 /// Returns the displayed session ID when the session timeline owns this window's single
 /// `PoseOnly` retained scroll layer (`POSE_MAX_ARMED_LAYERS == 1`), declining fail-closed during
-/// loading, Settings, fixture stages, assistive speech, settled pure-CPU software mode, active
-/// panel/sidebar resizes or flights, narrow non-conversation tabs, or empty transcripts.
+/// loading, Settings, fixture stages, assistive speech, settled pure-CPU software mode, narrow
+/// non-conversation tabs, or empty transcripts.
+///
+/// Keeps `RetainedLayerSpec` attached across sidebar/panel flights and resizes: Rune already
+/// declines `PoseOnly` live during active animations, layout changes, and pointer captures, so
+/// staying attached avoids dropping/reallocating the timeline layer and triggering double
+/// `timeline-area` + `timeline-fade` rebuilds on toggle/resize boundaries.
 pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     let Route::Session { id, .. } = rune::Tracked::untracked(&app.route) else {
         return None;
@@ -32,21 +37,6 @@ pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
         || app.fixture_run.stage.is_some()
         || crate::speech::listening(app)
         || session_view::TimelineHost::is_settled_software(app)
-    {
-        return None;
-    }
-    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
-    if side.chat_resize.dragging()
-        || side.split_resize.dragging()
-        || side.bottom_resize.dragging()
-        || side.pane_flight.get() != crate::panels::state::flight::PaneFlight::Idle
-        || side.closing.session().is_some()
-        || side.pane_drag.active()
-        || matches!(
-            rune::Tracked::untracked(&app.gestures.sidebar_drag),
-            crate::view::sidebar::Resize::Dragging(_)
-        )
-        || rune::Tracked::untracked(&app.workspace_panes.panel_sidebar).is_dragging()
     {
         return None;
     }

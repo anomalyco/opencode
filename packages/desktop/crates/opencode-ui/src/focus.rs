@@ -31,8 +31,9 @@ pub fn color(p: &Pal) -> Color {
 /// edge, so the ring follows them where the group's clip would cut an outside ring
 /// (`split-button.css`, opencode#65783). `trailing` is the menu trigger's half.
 pub fn split_half(half: El, p: &Pal, radius: f32, trailing: bool) -> El {
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    let corners = if trailing == rtl { [radius, 0.0, 0.0, radius] } else { [0.0, radius, radius, 0.0] };
+    // Rune mirrors non-uniform `corners` automatically in RTL (`el/direction.rs:mirror_visual`),
+    // so pass logical LTR outer corners (`leading`: [r, 0, 0, r], `trailing`: [0, r, r, 0]).
+    let corners = if trailing { [0.0, radius, radius, 0.0] } else { [radius, 0.0, 0.0, radius] };
     half.corners(corners).focus_inset(p)
 }
 

@@ -259,11 +259,14 @@ fn render_selected_panel(
 fn empty_pane_view(p: &Pal) -> El {
     // `Mark` on its 16 by 20 grid at 3.5x: the O in `icon-strong-base`, its shadow in `icon-weak-base`.
     let u = 3.5;
-    let bar = |x: f32, y: f32, w: f32, h: f32, c: Color| el().absolute(x * u, y * u).size(w * u, h * u).fill(c);
+    // The 5 bars are pairwise disjoint, so premultiplying 0.1 into each fill matches container
+    // `.opacity(0.1)` pixel-for-pixel in the main render pass with zero offscreen `Kind::Layer`.
+    let bar = |x: f32, y: f32, w: f32, h: f32, c: Color| {
+        el().absolute(x * u, y * u).size(w * u, h * u).fill(c.alpha(c.a * 0.1))
+    };
     let mark = el()
         .key("side-empty-mark")
         .size(16.0 * u, 20.0 * u)
-        .opacity(0.1)
         .child(bar(4.0, 8.0, 8.0, 8.0, p.v1_icon_weak))
         .child(bar(0.0, 0.0, 16.0, 4.0, p.v1_icon_strong))
         .child(bar(0.0, 16.0, 16.0, 4.0, p.v1_icon_strong))

@@ -3,7 +3,7 @@
 //! colored rails, direct tab rows (no shared-`TabDragState` cross-group bleed, no 0-height first-frame
 //! collapse), full 4-intent drag indicators/shifts, and horizontal tear-out support.
 
-use rune_kit::shell::{TabItemStatus, TabOrientation};
+use rune_kit::shell::TabOrientation;
 
 use super::*;
 use crate::popup::{self, Item, Menu, MenuButton as _};
@@ -12,7 +12,9 @@ use opencode_i18n::t;
 
 pub(crate) mod look;
 pub(crate) mod preview;
+mod row;
 use look::{color_label, tint};
+use row::tab_row;
 
 pub(super) const CHIP: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
 pub(super) const COUNT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
@@ -27,11 +29,11 @@ fn clear_filter(s: &mut App) {
     filter.focused = true;
 }
 
-fn hide_for_overlay(node: El) -> El {
+pub(super) fn hide_for_overlay(node: El) -> El {
     node.opacity(0.0).opacity_motion(Spring::NONE).offset(0.0, 0.0).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT)
 }
 
-fn record_rect(s: &App, key: &str, r: [f32; 4], tx: &mut Tx) {
+pub(super) fn record_rect(s: &App, key: &str, r: [f32; 4], tx: &mut Tx) {
     tx.live_only();
     s.kernel.slots.untracked(&tg::LAYOUT).rects.borrow_mut().insert(key.to_owned(), r);
 }
@@ -143,14 +145,16 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                         .a11y_hidden(),
                 );
             }
-            // `titlebar.css`'s vertical tabs: a linear mask feathers each edge by what's hidden under it,
-            // up to 16px, so an edge with nothing past it stays hard; keyboard reveals stop clear of it.
+            // `titlebar.css`'s vertical tabs: stationary edge-pinned gradient scrims over `p.bg_deep`
+            // feather each edge proportionally to what is scrolled past it (up to 16 pt) without
+            // isolating the scroller into an offscreen `Kind::Layer`; keyboard reveals stop clear of it.
+            let [top_fade, bot_fade] = scroll_fades(s.kernel.slots.cell_id(&tg::LAYOUT));
+            let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
             let viewport = col()
                 .grow(1.0)
                 .shrink()
                 .min_h(0.0)
                 .focus_inset(p)
-                .scroll_fade(rune::ScrollFade::feather(FADE))
                 .scroll_margin(FADE)
                 .on_wheel(|s: &mut App, _, tx: &mut Tx| {
                     s.preview_scroll_wheel(tx);
@@ -159,8 +163,43 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                 .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
                     s.preview_pointer_moved([p.window_x, p.window_y], tx);
                 })
-                .on_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
-            session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections)
+                .on_scroll_offset(move |at| {
+                    let top_dist = if at.max[1] > 0.0 { at.offset[1] } else { 0.0 };
+                    let bot_dist = if at.max[1] > 0.0 { at.max[1] - at.offset[1] } else { 0.0 };
+                    top_cb.set(fade_height_frac(top_dist));
+                    bot_cb.set(fade_height_frac(bot_dist));
+                })
+                .chain_scroll_offset(crate::view::tab_preview::watch_scroll(s, crate::view::tab_preview::ScrollSurface::TabGroups));
+            let scroll = session_view::scroller::scroller("tab-groups-scroll").build::<App>(p, viewport, sections);
+            let clear = p.bg_deep.alpha(0.0);
+            let gutter = opencode_ui::scroller::gutter("tab-groups-scroll");
+            let top_scrim = el()
+                .key("tab-groups-fade-top")
+                .pin(Some(0.0), Some(0.0), Some(gutter), None)
+                .h(FADE)
+                .origin(0.5, 0.0)
+                .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_deep), (1.0, clear)])
+                .live_h_frac(&top_fade)
+                .inert()
+                .a11y_hidden();
+            let bot_scrim = el()
+                .key("tab-groups-fade-bottom")
+                .pin(Some(0.0), None, Some(gutter), Some(0.0))
+                .h(FADE)
+                .origin(0.5, 1.0)
+                .linear_gradient(0.0, [(0.0, p.bg_deep), (1.0, clear)])
+                .live_h_frac(&bot_fade)
+                .inert()
+                .a11y_hidden();
+            col()
+                .key("tab-groups-frame")
+                .w_full()
+                .grow(1.0)
+                .shrink()
+                .min_h(0.0)
+                .child(scroll)
+                .child(top_scrim)
+                .child(bot_scrim)
         }
     }
 }
@@ -309,168 +348,32 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
     head
 }
 
-fn tab_row(s: &App, p: &Pal, g: &Group, t: &crate::tabs::Tab, tab_index: usize, nav_order: &[String], show_hints: bool) -> El {
-    let uid = t.uid();
-    let tkey = tg::tab_key(t);
-    let draft = t.is_draft();
-    let face = crate::view::tab_strip::face(s, t);
-    let target = crate::view::tab_strip::target(s, t);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
-    let active = !s.settings_open() && s.current_tab().as_deref() == Some(uid.as_str());
-    let mark = crate::view::tab_strip::status(s, t);
-    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
-    let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
-    let avatar = match (draft, shortcut) {
-        (true, Some(n)) => crate::view::tab_strip::draft_avatar(p, active, n, show_hints),
-        (true, None) => icon(&crate::view::tab_strip::DRAFT_PENCIL, 16.0).color(if active { p.icon } else { p.icon_muted }),
-        (false, _) => crate::icons::tab_badge(s, p, face.project, &project_or_dir(face.project, face.dir), shortcut, show_hints),
-    };
-    let status_el = if muted {
-        Some(super::pins::muted_mark(p))
-    } else {
-        match mark {
-            Some(m @ (TabItemStatus::Busy | TabItemStatus::Attention)) => Some(super::sections::status_mark(p, m)),
-            Some(m @ (TabItemStatus::Unread | TabItemStatus::Failed)) if !active => Some(super::sections::status_mark(p, m)),
-            _ => None,
-        }
-    };
-    let sel_key = format!("tab:{uid}");
-    let multi_selected = super::selection::is_selected(s, &sel_key);
-    let highlighted = active || multi_selected;
-    let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
-    let is_editing = editing.is_some();
-    let ink = if highlighted || (!muted && mark.is_some()) { p.text } else { p.muted };
-    let make_title = || text(face.title.clone()).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
-    let title_el = match editing {
-        Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
-        None if status_el.is_some() || session_view::style::hover_none() => row()
-            .key("title")
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(28.0)
-            .center_y()
-            .mr(24.0)
-            .clip_fade_x_linear(0.0, 16.0)
-            .child(make_title().truncate_fade_width(0.0).mr(-24.0)),
-        None => {
-            let rest = row().key("rest").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center_y().child(make_title().truncate_fade_width(16.0 / UI.size)).group_opacity(1.0, 0.0);
-            let hov = row()
-                .key("emph")
-                .pin(Some(0.0), Some(0.0), Some(24.0), Some(0.0))
-                .center_y()
-                .clip_fade_x_linear(0.0, 16.0)
-                .child(make_title().truncate_fade_width(0.0).mr(-24.0))
-                .group_opacity(0.0, 1.0);
-            el().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).child(rest).child(hov)
-        }
-    };
-    let tail = (!is_editing).then(|| {
-        let close_uid = uid.clone();
-        let close_btn = row().key(format!("tg-close-{uid}")).role("button").label_static(t!("common.closeTab")).focusable(true)
-            .absolute(0.0, 0.0).size(20.0, 20.0).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&close_uid, tx))
-            .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-        // Status mark and close button share the same out-of-flow 20×20 slot pinned 4 pt from
-        // the row's end (matching `sections/row.rs`) so idle titles lose zero width.
-        let mark_el = status_el.map(|m| row().key("mark").absolute(0.0, 0.0).size(20.0, 20.0).center().a11y_hidden().group_opacity(1.0, 0.0).child(m));
-        el().key("tail").pin(None, Some(4.0), Some(4.0), None).size(20.0, 20.0).children(mark_el).child(session_view::style::hover_reveal(close_btn))
-    });
+/// Height fraction (`0.0..=1.0`) matching `ScrollFade::feather`'s partial-scroll height ramp;
+/// omits the scrim completely when `dist <= 0.5 pt`.
+#[inline]
+fn fade_height_frac(dist: f32) -> f32 {
+    if dist <= 0.5 { 0.0 } else { (dist / FADE).clamp(0.0, 1.0) }
+}
 
-    let press_uid = uid.clone();
-    let middle_uid = uid.clone();
-    let dbl_target = target.clone();
-    let hover_uid = uid.clone();
-    let anchor_key = format!("tg-tab-{uid}");
-    let hover_anchor = anchor_key.clone();
-    let layout_key = format!("tab:{tkey}");
-    let drag_tkey = tkey.clone();
-    let drag_uid = uid.clone();
-    let drag_gk = (g.kind != Kind::Ungrouped).then(|| g.key.clone());
-    let drag_mid = g.manual_id().map(str::to_owned);
-
-    let drag_st = &tg::state(s).drag;
-    let combine = drag_st.combine_tab(&tkey);
-    let dragging = drag_st.dragging_tab(&tkey);
-
-    let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
-    let mut slot = row()
-        .key(anchor_key)
-        .role("tab")
-        .label(face.title.clone())
-        .focus_selected(active)
-        .w_full()
-        .h(28.0)
-        .px(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .fill(if highlighted || dragging.is_some() { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
-        .hover(if highlighted || dragging.is_some() || marked { Color::TRANSPARENT } else { p.hover })
-        .hover_group()
-        .hover_motion(INSTANT, INSTANT)
-        .motion(GLIDE)
-        .transition(tab_transition(*s.appearance_state.reduced_motion))
-        .matched(format!("{}-{uid}", crate::view::tab_strip::MATCHED))
-        .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if super::selection::handle_press(s, &sel_press, tx) {
-                return;
-            }
-            tg::tab_press(s, &press_uid, tx);
-        })
-        .closable_tab(move |s: &mut App, tx: &mut Tx| s.close_tab_animated(&middle_uid, tx))
-        .on_double_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            s.begin_rename(&dbl_target);
-        })
-        .on_pointer_move_local(|s: &mut App, p: rune::PointerEvent, tx: &mut Tx| {
-            s.preview_pointer_moved([p.window_x, p.window_y], tx);
-        })
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            s.hover_prefetch(&hover_uid, inside, tx);
-            s.preview_hover_at(&hover_uid, &hover_anchor, inside, tx);
-        })
-        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
-            tab_drag(s, &drag_tkey, &drag_uid, tab_index, drag_gk.clone(), drag_mid.clone(), d, tx);
-        })
-        .child(el().size(16.0, 16.0).center().child(avatar))
-        .child(title_el)
-        .children(tail);
-
-    if let Some((color, _)) = combine {
-        let c = tint(color, p.dark);
-        slot = slot.fill(c.bg).box_shadow(Pal::ring_in(c.rail));
+/// Bounded per-window `Live<f32>` pair driving top/bottom edge scrim height fraction.
+fn scroll_fades(key: u64) -> [rune::Live<f32>; 2] {
+    const CAP: usize = 32;
+    thread_local! {
+        static FADES: std::cell::RefCell<Vec<(u64, [rune::Live<f32>; 2])>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    if let Some((dy, lane)) = dragging {
-        slot = if preview::has_overlay_box(s) {
-            hide_for_overlay(slot)
-        } else {
-            let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-            let dx = match lane {
-                Some(drag::LaneShift::In) => if rtl { -16.0 } else { 16.0 },
-                Some(drag::LaneShift::Out) => if rtl { 16.0 } else { -16.0 },
-                None => 0.0,
-            };
-            slot.raise().opacity(0.92).offset(dx, dy).offset_motion(rune::Anim::INSTANT)
-        };
-    } else {
-        let shift = drag_st.tab_shift(&tkey);
-        if shift != 0.0 {
-            slot = slot.offset(0.0, shift);
+    FADES.with_borrow_mut(|entries| {
+        if let Some((_, pair)) = entries.iter().find(|(k, _)| *k == key) {
+            return pair.clone();
         }
-    }
-    if muted {
-        slot = slot.description(super::pins::muted_description(mark));
-    }
-    slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-        if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
-            return;
+        if entries.len() >= CAP {
+            entries.remove(0);
         }
-        crate::session_menu::open(s, target.clone(), press, tx);
+        let pair = [rune::Live::new(0.0), rune::Live::new(0.0)];
+        entries.push((key, pair.clone()));
+        pair
     })
 }
+
 
 fn open_group_menu(s: &mut App, key: &str, at: rune::PopupAnchor, tx: &mut Tx) {
     let items = tg::metas(s);
@@ -572,7 +475,7 @@ fn header_drag(s: &mut App, key: &str, d: &mut Drag, tx: &mut Tx) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn tab_drag(s: &mut App, tkey: &str, uid: &str, tab_index: usize, group_key: Option<String>, manual_id: Option<String>, d: &mut Drag, tx: &mut Tx) {
+pub(super) fn tab_drag(s: &mut App, tkey: &str, uid: &str, tab_index: usize, group_key: Option<String>, manual_id: Option<String>, d: &mut Drag, tx: &mut Tx) {
     if d.phase == Phase::Down && super::selection::enabled(s) && super::selection::is_modifier(tx.mods()) {
         return;
     }
