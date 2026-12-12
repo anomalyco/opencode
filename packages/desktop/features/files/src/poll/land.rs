@@ -101,6 +101,13 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             let cleared = ws.pdfs.remove(&path).is_some().then_some(None);
             match body {
                 content::Body::Text(text) | content::Body::Svg { text, .. } => doc.refresh(text),
+                content::Body::Markdown(text, plan) => {
+                    doc.refresh(text);
+                    let forced_source = ws.md.get(&path).is_some_and(|m| m.mode.is_forced_source());
+                    if !forced_source && doc.content().is_text() {
+                        crate::markdown::install_prebuilt_plan(&sid, &path, doc.keys_rev, doc.rev, *plan);
+                    }
+                }
                 content::Body::Html(text, document) => {
                     doc.refresh(text);
                     ws.html.insert(path.clone(), document);

@@ -384,8 +384,13 @@ fn build_narrow_line<S: 'static>(
     if let Some(at) = line_no.map(|n| LineRef::new(side, n)) { num = bind_narrow_drag(num, r.get_mut.clone(), r.notes.clone(), meta.file, idx, at, path.to_owned()); }
     let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
     let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
-    let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
-    let mut ct = rich(shown, spans).font(l.mono).color(l.plain).span_radius(3.0).w_full().wrap_anywhere().selectable(true).selection_color(l.selection);
+    let mut ct = if bgs.is_empty() && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
+        let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
+        if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+    } else {
+        let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
+        rich(shown, spans)
+    }.font(l.mono).color(l.plain).span_radius(3.0).w_full().wrap_anywhere().selectable(true).selection_color(l.selection);
     if let Some(n) = line_no { ct = ct.key(crate::notes::text_key(meta.file, Some(side), n)); }
     let code = col().key("code").grow(1.0).min_w(0.0).px(l.adv).child(ct).children(no_nl.then(|| text(opencode_i18n::t!("rune.diff.noNewline")).font(l.mono).color(l.plain).opacity(0.6).key("eof")));
     let mut line_el = row().w_full().min_h(LINE_H).items_start().fill(bg).child(num).child(code);

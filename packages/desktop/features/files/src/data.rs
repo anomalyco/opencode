@@ -29,6 +29,7 @@ impl crate::FilesPane {
             || self.shown != self.shown_watched
             || !self.pending_mounted_images.borrow().is_empty()
             || !self.pending_script_reads.borrow().is_empty()
+            || crate::markdown::has_pending_fence_syntax()
             || self.sessions.values().any(|ws| {
                 ws.videos.values().any(crate::video::FileVideo::has_pending_work)
                     || ws.images.values().any(crate::image::FileImage::lands)

@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 
-use rune::Span;
+use rune::{ColorSpan, Span};
 
 use crate::TAB;
 
@@ -23,20 +23,7 @@ pub fn visual_columns(line: &str) -> u32 {
     col
 }
 
-/// Expands `\t` to the next [`TAB`] stop and shifts `spans` byte offsets accordingly.
-///
-/// Zero-width Unicode combining marks (`Mn` / `Me`) do not increment the visual column counter, so
-/// decomposed sequences such as `e\u{0301}\tX` align with precomposed `é\tX` while preserving the
-/// byte-offset map for syntax and highlight spans.
-///
-/// Span endpoints map through one checkpoint per tab ([`TabStops`]) instead of a dense
-/// `line.len() + 1` offset table: `O(T)` auxiliary storage, held on the stack for up to
-/// [`INLINE_TAB_STOPS`] tabs, and `O(log(T + 1))` per endpoint. See [`map_offset`] for the
-/// exact endpoint semantics, which match the former dense table byte for byte.
-pub fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
-    if !line.contains('\t') {
-        return (line.to_owned(), spans);
-    }
+fn expand_line_tabs(line: &str) -> (String, TabStops) {
     let mut out = String::with_capacity(line.len() + 8);
     let mut stops = TabStops::new();
     let mut extra = 0usize;
@@ -59,6 +46,24 @@ pub fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
             }
         }
     }
+    (out, stops)
+}
+
+/// Expands `\t` to the next [`TAB`] stop and shifts `spans` byte offsets accordingly.
+///
+/// Zero-width Unicode combining marks (`Mn` / `Me`) do not increment the visual column counter, so
+/// decomposed sequences such as `e\u{0301}\tX` align with precomposed `é\tX` while preserving the
+/// byte-offset map for syntax and highlight spans.
+///
+/// Span endpoints map through one checkpoint per tab ([`TabStops`]) instead of a dense
+/// `line.len() + 1` offset table: `O(T)` auxiliary storage, held on the stack for up to
+/// [`INLINE_TAB_STOPS`] tabs, and `O(log(T + 1))` per endpoint. See [`map_offset`] for the
+/// exact endpoint semantics, which match the former dense table byte for byte.
+pub fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
+    if !line.contains('\t') {
+        return (line.to_owned(), spans);
+    }
+    let (out, stops) = expand_line_tabs(line);
     let stops = stops.as_slice();
     let shifted = spans
         .into_iter()
@@ -73,6 +78,38 @@ pub fn expand_tabs(line: &str, spans: Vec<Span>) -> (String, Vec<Span>) {
         })
         .collect();
     (out, shifted)
+}
+
+/// Like [`expand_tabs`], operating on compact 24-byte [`ColorSpan`]s and borrowing `line` when it
+/// contains no `\t` so short lines stay inline in `rune::TextStr` without heap allocation.
+pub fn expand_tabs_color_cow<'a>(
+    line: &'a str,
+    spans: Vec<ColorSpan>,
+) -> (std::borrow::Cow<'a, str>, Vec<ColorSpan>) {
+    if !line.contains('\t') {
+        return (std::borrow::Cow::Borrowed(line), spans);
+    }
+    let (out, stops) = expand_line_tabs(line);
+    let stops = stops.as_slice();
+    let shifted = spans
+        .into_iter()
+        .filter_map(|mut sp| {
+            let s = map_offset(line, stops, sp.start as usize)?;
+            let e = map_offset(line, stops, sp.end as usize)?;
+            (s < e).then(|| {
+                sp.start = s as u32;
+                sp.end = e as u32;
+                sp
+            })
+        })
+        .collect();
+    (std::borrow::Cow::Owned(out), shifted)
+}
+
+/// Owned-string variant of [`expand_tabs_color_cow`] for compact 24-byte [`ColorSpan`]s.
+pub fn expand_tabs_color(line: &str, spans: Vec<ColorSpan>) -> (String, Vec<ColorSpan>) {
+    let (shown, spans) = expand_tabs_color_cow(line, spans);
+    (shown.into_owned(), spans)
 }
 
 /// Tabs recorded on the stack before [`TabStops`] spills to the heap.

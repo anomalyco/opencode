@@ -360,6 +360,7 @@ fn list_virtual<H: ReviewHost + 'static>(
     };
     let list = list
         .virtual_rows(total_rows, LINE_H, key_fn, build_fn)
+        .virtual_overscan(0.5, 0.25)
         .virtual_rows_version(keys_version)
         .virtual_row_estimates(estimate_fn)
         .virtual_row_estimates_version(keys_version);

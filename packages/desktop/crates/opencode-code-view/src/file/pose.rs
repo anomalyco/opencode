@@ -113,6 +113,7 @@ impl CodeDocState {
             self.rev,
             self.keys_rev,
             self.pose_epoch,
+            self.hovered_line,
             self.wrap(),
             self.line_count(),
             self.digits(),

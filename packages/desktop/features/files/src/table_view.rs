@@ -115,6 +115,7 @@ pub(crate) fn view<H: 'static>(
                     })
             },
         )
+        .virtual_overscan(0.5, 0.25)
         // A row's key is its index's alone (`row_key`), so no list of this count ever keys
         // differently.
         .virtual_rows_version(());

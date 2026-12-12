@@ -6,38 +6,43 @@
 //! source/diff/task counters, GitHub-style duplicate-disambiguated heading anchors, and
 //! conservative lower-bound row heights. Small and unsegmentable documents stay eager.
 
+pub(super) mod fences;
+
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::size_of;
 use std::ops::Range;
 use std::rc::Rc;
 
 use rune::Direction;
-use rune_kit::markdown::{Block, Inline, parse_cached_with, parse_with};
+use rune_kit::markdown::{Block, parse_cached_with, parse_with};
 
 use super::blocks::{
-    LineMeta, block_dir, block_min_height, candidate_spans, collapsed_bottom, collapsed_top,
-    count_sub_counters, fence_open, is_atx_heading, is_fence_close, scan_atx_or_setext_offsets,
-    scan_lines, unpad_inline,
+    block_dir, block_min_height, collapsed_bottom, collapsed_top, count_sub_counters,
+    scan_atx_or_setext_offsets, scan_lines, unpad_inline,
 };
-use super::tables::{
-    MIN_SPLIT_TABLE_BODY_ROWS, SplitTableMeta, TABLE_BODY_MIN_H, TABLE_HEADER_MIN_H,
-    split_table_row_ranges,
+use super::tables::{MIN_SPLIT_TABLE_BODY_ROWS, SplitTableMeta, try_push_split_table};
+use crate::frontmatter::{self, Property};
+pub(super) use fences::source_heading_offset;
+use fences::{
+    Slugger, SplitFenceKind, SplitFenceMeta, extract_ref_defs, is_splittable_fence_block,
+    scan_eager_headings, try_push_split_fence,
 };
-use crate::links::slug;
 
 /// Default threshold for ordinary prose. Large bodies and tall tables/fences can
 /// amortize the index with fewer independently renderable rows.
-pub const MIN_VIRTUAL_BLOCKS: usize = 24;
-const LARGE_BODY_BYTES: usize = 12 * 1024;
-const LARGE_BODY_BLOCKS: usize = 8;
+pub const MIN_VIRTUAL_BLOCKS: usize = 6;
+const LARGE_BODY_BYTES: usize = 4 * 1024;
+const LARGE_BODY_BLOCKS: usize = 4;
 const TALL_ROWS: usize = 64;
 
 /// Use the same floor for parsed blocks, candidate spans and verified rows. Tall splittable
-/// tables (`>= MIN_SPLIT_TABLE_BODY_ROWS` body rows) virtualize even as a single top-level block.
+/// tables and fences virtualize even as a single top-level block.
 fn virtual_row_floor(bytes: usize, blocks: &[Block]) -> usize {
-    if blocks.iter().any(|b| matches!(b, Block::Table(t) if t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS)) {
+    if blocks.iter().any(|b| {
+        matches!(b, Block::Table(t) if t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS)
+            || is_splittable_fence_block(b)
+    }) {
         return 1;
     }
     let floor = if bytes >= LARGE_BODY_BYTES { LARGE_BODY_BLOCKS } else { MIN_VIRTUAL_BLOCKS };
@@ -59,16 +64,12 @@ fn virtual_row_floor(bytes: usize, blocks: &[Block]) -> usize {
     floor
 }
 
-/// Avoid indexing a document dominated by one giant indivisible block.
-const GIANT_BLOCK_GUARD_ROWS: usize = 128;
-const GIANT_BLOCK_NUM: usize = 15;
-const GIANT_BLOCK_DEN: usize = 16;
-
 const FLAG_USES_REF_DEFS: u8 = 1 << 0;
 const DIR_MASK: u8 = 0b11 << 1;
 const DIR_NONE: u8 = 0 << 1;
 const DIR_LTR: u8 = 1 << 1;
 const DIR_RTL: u8 = 2 << 1;
+const FLAG_SPLIT_FENCE: u8 = 1 << 3;
 
 #[inline]
 pub(super) fn uses_ref_defs_flag(flags: u8) -> bool {
@@ -103,11 +104,11 @@ pub(super) struct RowEntry {
     pub task_idx: u32,
     /// First index in `VirtualDoc::headings` belonging to this row, or `u32::MAX` when none.
     pub heading_idx: u32,
-    /// Ordinal inside a split table (`0` = header, `1..=N` = body row); `0` for prose rows.
-    pub table_ordinal: u32,
-    /// Index in `VirtualDoc::split_tables`, or `u16::MAX` for non-split prose rows.
-    pub table_idx: u16,
-    /// Bitflags: `FLAG_USES_REF_DEFS` and inherited `Direction` (`DIR_*`).
+    /// Ordinal inside a split table (`0` = header, `1..=N` = body) or split fence (`0..bands`).
+    pub piece_ordinal: u32,
+    /// Index in `VirtualDoc::split_tables` or `split_fences` (`FLAG_SPLIT_FENCE`), or `NO_PIECE`.
+    pub piece_idx: u16,
+    /// Bitflags: `FLAG_USES_REF_DEFS`, inherited `Direction` (`DIR_*`), and `FLAG_SPLIT_FENCE`.
     pub flags: u8,
 }
 
@@ -115,7 +116,7 @@ pub(super) struct RowEntry {
 const _: () = assert!(size_of::<RowEntry>() <= 40);
 
 impl RowEntry {
-    pub(super) const NO_TABLE: u16 = u16::MAX;
+    pub(super) const NO_PIECE: u16 = u16::MAX;
 
     #[inline]
     pub(super) fn src_range(&self) -> Range<usize> {
@@ -134,7 +135,14 @@ impl RowEntry {
 
     #[inline]
     pub(super) fn table_piece(&self) -> Option<(u16, u32)> {
-        (self.table_idx != Self::NO_TABLE).then_some((self.table_idx, self.table_ordinal))
+        (self.piece_idx != Self::NO_PIECE && (self.flags & FLAG_SPLIT_FENCE) == 0)
+            .then_some((self.piece_idx, self.piece_ordinal))
+    }
+
+    #[inline]
+    pub(super) fn fence_piece(&self) -> Option<(u16, u32)> {
+        (self.piece_idx != Self::NO_PIECE && (self.flags & FLAG_SPLIT_FENCE) != 0)
+            .then_some((self.piece_idx, self.piece_ordinal))
     }
 }
 
@@ -164,7 +172,7 @@ impl HeadingEntry {
     }
 }
 
-/// Resolved rendering plan for a Markdown file revision.
+/// Resolved rendering plan for a Markdown file revision (UI-thread shared handle).
 #[derive(Clone)]
 pub(super) enum DocPlan {
     /// Low-cost document or unsegmentable fallback: flat `Markdown` path.
@@ -173,18 +181,17 @@ pub(super) enum DocPlan {
     Virtual(Rc<VirtualDoc>),
 }
 
-/// Resolves a GitHub-disambiguated heading slug directly against `raw_after_frontmatter`
-/// (`&doc.text()[split.rest..]`), returning its byte offset within `raw_after_frontmatter` so
-/// Source-mode jumps never shift when `frontmatter::split` synthesizes an owned YAML fence.
-pub(super) fn source_heading_offset(raw_after_frontmatter: &str, want: &str) -> Option<usize> {
-    if raw_after_frontmatter.is_empty() {
-        return None;
-    }
-    let blocks = parse_cached_with(raw_after_frontmatter, super::DIALECT);
-    scan_eager_headings(raw_after_frontmatter, &blocks)
-        .into_iter()
-        .find(|h| h.slug.as_ref() == want)
-        .map(|h| h.body_offset as usize)
+/// `Send` Markdown plan precomputed on the background `file-read` worker alongside `Prepared::new`.
+pub(super) enum RawDocPlan {
+    Eager(Box<[HeadingEntry]>),
+    Virtual(Box<VirtualDoc>),
+}
+
+/// Background-built frontmatter + structure plan handed to `poll/land.rs` on read completion.
+pub(crate) struct PrebuiltPlan {
+    pub(super) raw_len: usize,
+    pub(super) properties: Option<Vec<Property>>,
+    pub(super) plan: RawDocPlan,
 }
 
 /// Immutable per-revision structure index for a virtualized Markdown document.
@@ -206,19 +213,26 @@ pub(super) struct VirtualDoc {
     pub root_dir: Option<Direction>,
     /// Independently renderable top-level block rows in document order.
     pub rows: Box<[RowEntry]>,
-    /// Split tall-table metadata referenced by `RowEntry::table_idx`.
+    /// Split tall-table metadata referenced by `RowEntry::piece_idx`.
     pub split_tables: Box<[SplitTableMeta]>,
+    /// Split tall-fence metadata referenced by `RowEntry::piece_idx` when `FLAG_SPLIT_FENCE` is set.
+    pub split_fences: Box<[SplitFenceMeta]>,
     /// Disambiguated top-level headings in document order.
     pub headings: Box<[HeadingEntry]>,
 }
 
 impl VirtualDoc {
     pub(super) fn estimated_bytes(&self) -> usize {
+        let fences_b = self
+            .split_fences
+            .iter()
+            .fold(0usize, |a, f| a.saturating_add(f.estimated_bytes()));
         let rows_b = self
             .rows
             .len()
             .saturating_mul(size_of::<RowEntry>())
-            .saturating_add(self.split_tables.len().saturating_mul(size_of::<SplitTableMeta>()));
+            .saturating_add(self.split_tables.len().saturating_mul(size_of::<SplitTableMeta>()))
+            .saturating_add(fences_b);
         let head_b = self
             .headings
             .len()
@@ -329,29 +343,21 @@ pub(super) fn pane_tag(sid: &str, path: &str) -> u64 {
     h.finish()
 }
 
-/// GitHub-compatible heading slug disambiguator (`usage`, `usage-1`, `usage-2`, ...).
-#[derive(Default)]
-struct Slugger {
-    used: HashSet<String>,
-    counts: HashMap<String, usize>,
-}
-
-impl Slugger {
-    fn next(&mut self, raw: &str) -> String {
-        let base = slug(raw);
-        let count = self.counts.entry(base.clone()).or_insert(0);
-        let mut cand = if *count == 0 {
-            base.clone()
-        } else {
-            format!("{base}-{count}")
-        };
-        *count += 1;
-        while !self.used.insert(cand.clone()) {
-            cand = format!("{base}-{}", *count);
-            *count += 1;
+/// Precomputes frontmatter + Markdown virtualization plan off the UI thread (`file-read` worker)
+/// using uncached `parse_with` so short-lived workers never populate thread-local parse caches.
+pub(crate) fn precompute_plan(sid: &str, path: &str, raw_text: &str) -> PrebuiltPlan {
+    let split = frontmatter::split(raw_text);
+    let src: &str = split.body.as_ref();
+    let plan = if src.is_empty() || u32::try_from(src.len()).is_err() {
+        RawDocPlan::Eager(Box::from([]))
+    } else {
+        let full_blocks = parse_with(src, super::DIALECT);
+        match try_build_virtual(sid, path, 0, 0, split.rest, &split.body, &full_blocks) {
+            Some(vdoc) => RawDocPlan::Virtual(Box::new(vdoc)),
+            None => RawDocPlan::Eager(scan_eager_headings(src, &full_blocks).into_boxed_slice()),
         }
-        cand
-    }
+    };
+    PrebuiltPlan { raw_len: raw_text.len(), properties: split.properties, plan }
 }
 
 /// Builds either [`DocPlan::Eager`] or [`DocPlan::Virtual`] for `(sid, path)`'s split Markdown body.
@@ -390,7 +396,7 @@ fn try_build_virtual(
         return None;
     }
     let lines = scan_lines(src);
-    let cands = candidate_spans(src, &lines);
+    let cands = super::blocks::candidate_spans(src, &lines);
     if cands.len() < floor {
         return None;
     }
@@ -470,37 +476,8 @@ fn try_build_virtual(
     if bi != full_blocks.len() || raw_rows.len() < floor {
         return None;
     }
-    if raw_rows.len() < GIANT_BLOCK_GUARD_ROWS {
-        let max_indivisible_len = raw_rows
-            .iter()
-            .filter(|(_, br, _)| {
-                !(br.len() == 1
-                    && matches!(
-                        full_blocks.get(br.start),
-                        Some(Block::Table(t)) if t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS
-                    ))
-            })
-            .map(|(r, _, _)| r.len())
-            .max()
-            .unwrap_or(0);
-        if max_indivisible_len.saturating_mul(GIANT_BLOCK_DEN)
-            > src.len().saturating_mul(GIANT_BLOCK_NUM)
-        {
-            return None;
-        }
-    }
 
-    assemble_virtual_doc(
-        sid,
-        path,
-        keys_rev,
-        doc_rev,
-        body_rest,
-        body,
-        full_blocks,
-        ref_defs,
-        raw_rows,
-    )
+    assemble_virtual_doc(sid, path, keys_rev, doc_rev, body_rest, body, full_blocks, ref_defs, raw_rows)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -521,6 +498,7 @@ fn assemble_virtual_doc(
 
     let mut rows = Vec::with_capacity(raw_rows.len());
     let mut split_tables = Vec::new();
+    let mut split_fences = Vec::new();
     let mut headings = Vec::new();
     let mut slugger = Slugger::default();
 
@@ -544,48 +522,34 @@ fn assemble_virtual_doc(
             }
         };
 
-        let inherited_dir = last_dir;
-        let mut flags = encode_dir_flag(inherited_dir);
+        let mut flags = encode_dir_flag(last_dir);
         if used_refs {
             flags |= FLAG_USES_REF_DEFS;
         }
 
+        let counters = (cum_sources, cum_diffs, cum_tasks);
         if blk_range.len() == 1
             && let Block::Table(t) = first_b
-            && t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS
-            && split_tables.len() < u16::MAX as usize
-            && let Some(piece_ranges) = split_table_row_ranges(src, src_range.clone(), t.rows.len())
+            && try_push_split_table(src, src_range.clone(), t.rows.len(), top_margin, flags, counters, &mut split_tables, &mut rows)
         {
-            if let Some(d) = block_dirs[blk_range.start] {
-                last_dir = Some(d);
-            }
-            let table_idx = split_tables.len() as u16;
-            split_tables.push(SplitTableMeta {
-                src_start: src_range.start as u32,
-                src_end: src_range.end as u32,
-                body_rows: t.rows.len() as u32,
-                flags,
-            });
-            for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
-                let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
-                let piece_min = if ordinal == 0 {
-                    (piece_top + TABLE_HEADER_MIN_H).max(1.0)
-                } else {
-                    TABLE_BODY_MIN_H
-                };
-                rows.push(RowEntry {
-                    src_start: piece.start as u32,
-                    src_end: piece.end as u32,
-                    top_margin: piece_top,
-                    min_height: piece_min,
-                    source_idx: cum_sources,
-                    diff_idx: cum_diffs,
-                    task_idx: cum_tasks,
-                    heading_idx: u32::MAX,
-                    table_ordinal: ordinal as u32,
-                    table_idx,
-                    flags,
-                });
+            if let Some(d) = block_dirs[blk_range.start] { last_dir = Some(d); }
+            prev_mb = collapsed_bottom(first_b);
+            after_heading = false;
+            continue;
+        }
+
+        let fence_kind = match first_b {
+            Block::Code(_) => Some(SplitFenceKind::Code),
+            Block::Diff(_) => Some(SplitFenceKind::Diff),
+            _ => None,
+        };
+        if blk_range.len() == 1
+            && let Some(kind) = fence_kind
+            && try_push_split_fence(src, src_range.clone(), kind, top_margin, flags, FLAG_SPLIT_FENCE, counters, &mut split_fences, &mut rows)
+        {
+            match kind {
+                SplitFenceKind::Code => cum_sources = cum_sources.saturating_add(1),
+                SplitFenceKind::Diff => cum_diffs = cum_diffs.saturating_add(1),
             }
             prev_mb = collapsed_bottom(first_b);
             after_heading = false;
@@ -647,8 +611,8 @@ fn assemble_virtual_doc(
             diff_idx: cum_diffs,
             task_idx: cum_tasks,
             heading_idx: first_heading_idx,
-            table_ordinal: 0,
-            table_idx: RowEntry::NO_TABLE,
+            piece_ordinal: 0,
+            piece_idx: RowEntry::NO_PIECE,
             flags,
         });
 
@@ -674,123 +638,7 @@ fn assemble_virtual_doc(
         root_dir,
         rows: rows.into_boxed_slice(),
         split_tables: split_tables.into_boxed_slice(),
+        split_fences: split_fences.into_boxed_slice(),
         headings: headings.into_boxed_slice(),
     })
-}
-
-/// Extracts verified 0-block CommonMark §4.7 link reference definitions from `src`.
-fn extract_ref_defs(src: &str, lines: &[LineMeta]) -> Box<str> {
-    if !src.contains("]:") {
-        return Box::from("");
-    }
-    let mut defs = String::new();
-    let mut i = 0usize;
-    let mut fence: Option<(u8, usize)> = None;
-    while i < lines.len() {
-        let l = &lines[i];
-        if l.is_blank() {
-            i += 1;
-            continue;
-        }
-        let r = &src[l.first_non_ws..l.trimmed_end];
-        if let Some((ch, len)) = fence {
-            if l.indent < 4 && is_fence_close(r, ch, len) {
-                fence = None;
-            }
-            i += 1;
-            continue;
-        }
-        if l.indent < 4
-            && let Some(spec) = fence_open(r)
-        {
-            fence = Some(spec);
-            i += 1;
-            continue;
-        }
-        let stripped = r.trim_start_matches(['>', ' ', '\t']);
-        if stripped.starts_with('[') {
-            let max_end = (i + 3).min(lines.len());
-            let mut matched_span = None;
-            for end_i in (i + 1..=max_end).rev() {
-                if lines[i..end_i].iter().any(LineMeta::is_blank) {
-                    continue;
-                }
-                let raw = &src[lines[i].first_non_ws..lines[end_i - 1].end];
-                if !raw.contains("]:") {
-                    continue;
-                }
-                let normalized: String = raw
-                    .lines()
-                    .map(|ln| ln.trim_start_matches(['>', ' ', '\t']))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if parse_with(&normalized, super::DIALECT).is_empty() {
-                    matched_span = Some((end_i, normalized));
-                    break;
-                }
-            }
-            if let Some((next_i, def_text)) = matched_span {
-                if !defs.is_empty() {
-                    defs.push('\n');
-                }
-                defs.push_str(&def_text);
-                i = next_i;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    defs.into_boxed_str()
-}
-
-pub(super) fn scan_eager_headings(src: &str, blocks: &[Block]) -> Vec<HeadingEntry> {
-    let offsets = scan_atx_or_setext_offsets(src, 0);
-    let ast_headings: Vec<&Inline> = blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Heading(_, inl) => Some(inl),
-            _ => None,
-        })
-        .collect();
-    let mut slugger = Slugger::default();
-    if offsets.len() == ast_headings.len() {
-        return offsets
-            .into_iter()
-            .zip(ast_headings)
-            .map(|(at, inl)| HeadingEntry {
-                body_offset: at as u32,
-                row_idx: 0,
-                slug: slugger.next(&unpad_inline(&inl.text)).into_boxed_str(),
-            })
-            .collect();
-    }
-    let mut out = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
-    let mut at = 0usize;
-    for line in src.split_inclusive('\n') {
-        let t = line.trim_end_matches(['\n', '\r']);
-        let lead = t.trim_start();
-        if fence.is_none()
-            && let Some((ch, run)) = fence_open(lead)
-        {
-            fence = Some((ch, run));
-            at += line.len();
-            continue;
-        }
-        if let Some((open, len)) = fence {
-            if is_fence_close(lead, open, len) {
-                fence = None;
-            }
-        } else if is_atx_heading(lead) {
-            let n = lead.bytes().take_while(|&b| b == b'#').count();
-            let raw = lead[n..].trim().trim_end_matches('#').trim();
-            out.push(HeadingEntry {
-                body_offset: at as u32,
-                row_idx: 0,
-                slug: slugger.next(raw).into_boxed_str(),
-            });
-        }
-        at += line.len();
-    }
-    out
 }

@@ -20,18 +20,11 @@ use super::{HighlightChunk, SessionKey, SessionLease, diff_byte_range, sanitize_
 use crate::CHUNK_LINES;
 
 /// Largest source opened synchronously on the UI thread before delegating staging to the worker.
-#[cfg(not(target_arch = "wasm32"))]
-const UI_SYNC_OPEN_MAX_BYTES: usize = 512 * 1024;
-#[cfg(target_arch = "wasm32")]
-const UI_SYNC_OPEN_MAX_BYTES: usize = 64 * 1024;
-/// Bounded UI-thread synchronous catch-up budget (`8,192` lines / `128 KiB` on native so expanding
-/// gaps, go-to-line, Find, and post-rest scrolls settle synchronously without plain-text flashes;
-/// `512` lines / `32 KiB` on `wasm32` so single-threaded highlight slices stay under `< 2.5 ms`
-/// and never stall a `16.6 ms` frame).
-#[cfg(not(target_arch = "wasm32"))]
-const UI_STEP_BUDGET: StepBudget = StepBudget::new(8_192, 128 * 1024);
-#[cfg(target_arch = "wasm32")]
-const UI_STEP_BUDGET: StepBudget = StepBudget::new(512, 32 * 1024);
+const UI_SYNC_OPEN_MAX_BYTES: usize = 16 * 1024;
+/// Bounded UI-thread synchronous viewport-only catch-up budget (`256` lines / `16 KiB` so Frame 1
+/// renders immediately and routes larger unprewarmed files/diffs straight to the `syntax-step`
+/// background worker queue to highlight asynchronously).
+const UI_STEP_BUDGET: StepBudget = StepBudget::new(256, 16 * 1024);
 /// Worker prewarm budget used by `Prepared::new` and `DiffDocState::prewarm_visible_chunks`.
 const PREWARM_STEP_BUDGET: StepBudget = StepBudget::new(8_192, 2 * 1024 * 1024);
 /// Worker step slice executed outside `POOL` so UI `try_lock` calls never contend.

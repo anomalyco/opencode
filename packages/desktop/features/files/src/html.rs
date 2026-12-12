@@ -11,6 +11,7 @@ mod dom_lite;
 mod parse;
 mod style;
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -18,16 +19,19 @@ use std::sync::Arc;
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
 use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
-use rune::{Color, El, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, el, row, text};
 use rune_kit::ScrollBar;
 
 use super::label_find::LabelDoc;
 
 const READ_MAX_W: f32 = 820.0;
+const MIN_VIRTUAL_ITEMS: usize = 24;
+const ITEM_EST_H: f32 = 36.0;
 
 pub struct Page {
     runs: Vec<Run>,
     items: Vec<Item>,
+    run_item: Vec<usize>,
     slab: SlabFind,
 }
 
@@ -108,11 +112,33 @@ impl Page {
         if runs.is_empty() {
             return None;
         }
+        let mut run_item = vec![0usize; runs.len()];
+        for (item_idx, item) in items.iter().enumerate() {
+            match item {
+                Item::Run(n) => {
+                    if let Some(slot) = run_item.get_mut(*n) {
+                        *slot = item_idx;
+                    }
+                }
+                Item::Table { rows, .. } => {
+                    for r in rows {
+                        for cell in &r.cells {
+                            if let Some(n) = cell.run
+                                && let Some(slot) = run_item.get_mut(n)
+                            {
+                                *slot = item_idx;
+                            }
+                        }
+                    }
+                }
+                Item::Rule { .. } => {}
+            }
+        }
         let mut slab = SlabFind::default();
         for run in &runs {
             slab.push(&run.words);
         }
-        Some(Arc::new(Page { runs, items, slab }))
+        Some(Arc::new(Page { runs, items, run_item, slab }))
     }
 
     /// Returns `true` when this parsed static HTML preview belongs to the Astra-certified Phase 1
@@ -156,6 +182,7 @@ impl Page {
             .capacity()
             .saturating_mul(std::mem::size_of::<Run>())
             .saturating_add(self.items.capacity().saturating_mul(std::mem::size_of::<Item>()))
+            .saturating_add(self.run_item.capacity().saturating_mul(std::mem::size_of::<usize>()))
             .saturating_add(runs_bytes)
             .saturating_add(items_bytes)
     }
@@ -169,6 +196,10 @@ fn key(n: usize) -> String {
     format!("html-run-{n}")
 }
 
+fn item_key(n: usize) -> String {
+    format!("html-item-{n}")
+}
+
 impl LabelDoc for Page {
     type Key = usize;
     fn scan(&self, query: &str) -> Vec<SlabMatch> {
@@ -180,7 +211,15 @@ impl LabelDoc for Page {
         (n < self.runs.len()).then_some(n)
     }
     fn reveal_hit(&self, sid: &str, path: &str, hit: &SlabMatch, tx: &mut Tx) {
-        tx.scroll_center_in_instant(scope(sid, path), key(hit.row))
+        let sc = scope(sid, path);
+        if self.items.len() >= MIN_VIRTUAL_ITEMS
+            && let Some(&item_idx) = self.run_item.get(hit.row)
+        {
+            let target = [item_key(item_idx).as_str(), "/", key(hit.row).as_str()].concat();
+            tx.scroll_center_in_instant(sc, target);
+            return;
+        }
+        tx.scroll_center_in_instant(sc, key(hit.row))
     }
 }
 
@@ -365,24 +404,49 @@ pub fn pose_layer_id(
     RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
 }
 
-pub(crate) fn view(
+pub(crate) fn view<H: 'static>(
     sid: &str,
     path: &str,
     p: &Pal,
     doc: &Arc<Page>,
     pose_layer: Option<RetainedLayerId>,
-    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+    marks: impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight> + 'static,
 ) -> El {
     let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
-    let body = doc.items.iter().fold(
+    let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
+        let doc_v = Arc::clone(doc);
+        let pal = *p;
         col()
             .key("html-document")
             .role("document")
             .label(path.to_owned())
             .w_full()
-            .max_w(READ_MAX_W),
-        |body, item| body.child(paint_item(p, doc, item, &marks)),
-    );
+            .max_w(READ_MAX_W)
+            .selection_group(true)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                doc.items.len(),
+                ITEM_EST_H,
+                |_: &H, n| Cow::Owned(item_key(n)),
+                move |_: &H, n| {
+                    doc_v.items.get(n).map_or_else(el, |item| {
+                        col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
+                    })
+                },
+            )
+            .virtual_overscan(0.5, 0.25)
+            .virtual_rows_version(Arc::as_ptr(doc).addr())
+    } else {
+        doc.items.iter().fold(
+            col()
+                .key("html-document")
+                .role("document")
+                .label(path.to_owned())
+                .w_full()
+                .max_w(READ_MAX_W),
+            |body, item| body.child(paint_item(p, doc, item, &marks)),
+        )
+    };
     let content = col()
         .w_full()
         .items_center()

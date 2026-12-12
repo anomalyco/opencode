@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 use opencode_ui::palette::{Pal, kit};
-use rune::{Color, Span, TextStyle};
+use rune::{Color, ColorSpan, Span, TextStyle};
 use rune_kit::syntax::{Paint, Syntax, SyntaxTheme};
 
 use crate::LINE_H;
@@ -124,6 +124,34 @@ impl CodeLook {
     /// `--diffs-min-number-column-width: 3ch`, `index.ts:331`), then 1ch (`padding-inline: 1ch`).
     pub fn number_w(&self, digits: u32) -> f32 {
         (NUMBER_INSET + digits.max(3) as f32 + 1.0) * self.adv
+    }
+
+    /// Compact 24-byte paint-only [`ColorSpan`]s when a line carries only syntax foreground
+    /// colours (`bgs.is_empty()`, `word.is_none()`, and no `Syntax::Heading` bold token); returns
+    /// `None` when full 92-byte [`Span`]s are needed.
+    pub fn color_spans(
+        &self,
+        len: usize,
+        highlights: &[(Range<usize>, Paint)],
+        bgs: &[(Range<usize>, Color)],
+        word: Option<(Color, Color)>,
+    ) -> Option<Vec<ColorSpan>> {
+        if !bgs.is_empty() || word.is_some() {
+            return None;
+        }
+        if highlights.is_empty() {
+            return Some(Vec::new());
+        }
+        if !is_ordered_disjoint_in_bounds(len, highlights)
+            || highlights.iter().any(|(_, p)| *p == Paint::Kind(Syntax::Heading))
+        {
+            return None;
+        }
+        let mut out = Vec::with_capacity(highlights.len());
+        for (r, paint) in highlights {
+            out.push(ColorSpan::new(r.start as u32, r.end as u32, self.syntax.paint(*paint)));
+        }
+        Some(out)
     }
 
     /// `highlights` coloured, with `bgs` (word changes, find matches) under them: a Markdown

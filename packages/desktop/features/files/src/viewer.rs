@@ -368,7 +368,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
             None
         };
         return out.child(over(
-            html::view(session_id, path, p, page, pose_layer, find.painter(p)),
+            html::view::<H>(session_id, path, p, page, pose_layer, find.painter(p)),
             bar,
         ));
     }

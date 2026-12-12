@@ -38,6 +38,16 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if opencode_code_view::any_pending_docs() {
         changed |= poll_syntax_highlights(host, tx);
     }
+    if markdown::has_pending_fence_syntax() {
+        let (settled, still_pending) = markdown::step_pending_fence_syntax();
+        if still_pending {
+            tx.wake_after(std::time::Duration::from_millis(4));
+        }
+        if settled {
+            tx.instant();
+            changed = true;
+        }
+    }
     if host.files().any_paths_building() {
         changed |= host.files_mut().poll_paths();
     }

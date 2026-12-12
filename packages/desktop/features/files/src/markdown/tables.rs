@@ -18,7 +18,7 @@ use rune_kit::Markdown;
 use rune_kit::markdown::TablePlan;
 use rustc_hash::FxHashSet;
 
-use super::index::{VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
+use super::index::{RowEntry, VirtualDoc, decode_dir_flag, uses_ref_defs_flag};
 use super::configure_markdown_slice;
 use crate::FilesHost;
 
@@ -58,6 +58,55 @@ impl SplitTableMeta {
     pub(super) fn inherited_dir(&self) -> Option<Direction> {
         decode_dir_flag(self.flags)
     }
+}
+
+/// Emits split header + body-row [`RowEntry`] items for a tall top-level `Block::Table`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_push_split_table(
+    src: &str,
+    src_range: Range<usize>,
+    body_rows: usize,
+    top_margin: f32,
+    flags: u8,
+    counters: (u32, u32, u32),
+    split_tables: &mut Vec<SplitTableMeta>,
+    rows: &mut Vec<RowEntry>,
+) -> bool {
+    if body_rows < MIN_SPLIT_TABLE_BODY_ROWS || split_tables.len() >= u16::MAX as usize {
+        return false;
+    }
+    let Some(piece_ranges) = split_table_row_ranges(src, src_range.clone(), body_rows) else {
+        return false;
+    };
+    let table_idx = split_tables.len() as u16;
+    split_tables.push(SplitTableMeta {
+        src_start: src_range.start as u32,
+        src_end: src_range.end as u32,
+        body_rows: body_rows as u32,
+        flags,
+    });
+    for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
+        let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
+        let piece_min = if ordinal == 0 {
+            (piece_top + TABLE_HEADER_MIN_H).max(1.0)
+        } else {
+            TABLE_BODY_MIN_H
+        };
+        rows.push(RowEntry {
+            src_start: piece.start as u32,
+            src_end: piece.end as u32,
+            top_margin: piece_top,
+            min_height: piece_min,
+            source_idx: counters.0,
+            diff_idx: counters.1,
+            task_idx: counters.2,
+            heading_idx: u32::MAX,
+            piece_ordinal: ordinal as u32,
+            piece_idx: table_idx,
+            flags,
+        });
+    }
+    true
 }
 
 /// Splits a top-level GFM table's source span into `1 + body_rows` monotonic UTF-8 byte ranges

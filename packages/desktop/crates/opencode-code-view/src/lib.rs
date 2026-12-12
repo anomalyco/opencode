@@ -44,7 +44,8 @@ pub use look::{CodeLook, DiffTints};
 pub(crate) use scroll::ScrollMetrics;
 pub use scroll::{scroll_bar, scroll_gutter};
 pub use spans::layer_spans;
-pub use tabs::{expand_tabs, visual_columns};
+pub(crate) use tabs::expand_tabs_color_cow;
+pub use tabs::{expand_tabs, expand_tabs_color, visual_columns};
 
 /// Desktop's code row: Pierre's line at session-ui's `--diffs-line-height: 24px`
 /// (`session-ui/src/pierre/index.ts:325`), in its 13 px mono (`--font-size-small`, `:324`).

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{EagerSlot, FoundCache, HeightTable, PreparedDoc, VirtualSlot};
 use crate::frontmatter::{self, Property};
-use crate::markdown::index::{DocPlan, HeadingEntry, build_plan};
+use crate::markdown::index::{DocPlan, HeadingEntry, PrebuiltPlan, RawDocPlan, build_plan, pane_tag};
 
 /// Maximum number of Markdown document plans (eager + virtual) retained during active browsing.
 const ACTIVE_MAX_DOCS: usize = 16;
@@ -81,6 +81,7 @@ impl CachedDoc {
                 recall: Rc::default(),
                 found: Rc::default(),
                 tables: Rc::default(),
+                fences: Rc::default(),
                 doc,
             }),
         };
@@ -119,11 +120,13 @@ impl CachedDoc {
             PreparedDoc::Virtual(slot) => {
                 let h_bytes = slot.heights.try_borrow().map_or(0, |h| h.estimated_bytes());
                 let t_bytes = slot.tables.try_borrow().map_or(0, |t| t.estimated_bytes());
+                let f_bytes = slot.fences.try_borrow().map_or(0, |f| f.estimated_bytes());
                 let kind_b = slot
                     .doc
                     .estimated_bytes()
                     .saturating_add(h_bytes)
                     .saturating_add(t_bytes)
+                    .saturating_add(f_bytes)
                     .saturating_add(slot.recall.estimated_bytes())
                     .saturating_add(found_cache_bytes(&slot.found));
                 properties_bytes(slot.properties.as_ref()).saturating_add(kind_b)
@@ -191,6 +194,7 @@ impl MdVirtualCache {
                     !slot.recall.is_mounted()
                         || slot.recall.has_off_viewport_rows()
                         || slot.tables.try_borrow().is_ok_and(|t| !t.is_empty())
+                        || slot.fences.try_borrow().is_ok_and(|f| !f.is_empty())
                 }
             })
     }
@@ -204,6 +208,9 @@ impl MdVirtualCache {
                     slot.recall.trim_on_rest();
                     if let Ok(mut tables) = slot.tables.try_borrow_mut() {
                         tables.clear();
+                    }
+                    if let Ok(mut fences) = slot.fences.try_borrow_mut() {
+                        fences.clear();
                     }
                 }
                 mounted
@@ -294,6 +301,78 @@ pub(in crate::markdown) fn prepare_doc(
         cache.enforce_active_budget(Some((sid, path)));
         prepared
     })
+}
+
+/// Installs a background-precomputed Markdown plan into `MD_VIRTUAL_CACHE` when a file read lands
+/// so Frame 1 `markdown::rendered` hits the cached plan without parsing synchronously on UI.
+pub(crate) fn install_prebuilt_plan(
+    sid: &str,
+    path: &str,
+    keys_rev: u64,
+    doc_rev: u64,
+    prebuilt: PrebuiltPlan,
+) {
+    let properties = prebuilt.properties.map(Rc::<[Property]>::from);
+    let plan = match prebuilt.plan {
+        RawDocPlan::Eager(headings) => DocPlan::Eager(Rc::from(headings)),
+        RawDocPlan::Virtual(mut vdoc) => {
+            vdoc.pane_tag = pane_tag(sid, path);
+            vdoc.keys_rev = keys_rev;
+            vdoc.doc_rev = doc_rev;
+            DocPlan::Virtual(Rc::new(*vdoc))
+        }
+    };
+    ensure_rest_hook();
+    with_cache_mut(|cache| {
+        let key = (sid.to_owned(), path.to_owned());
+        let tick = cache.touch_tick();
+        let mut entry = CachedDoc::new(keys_rev, doc_rev, prebuilt.raw_len, properties, plan);
+        entry.last_used = tick;
+        cache.map.insert(key, entry);
+        cache.enforce_active_budget(Some((sid, path)));
+    });
+}
+
+/// True when any cached virtual Markdown document has a split-fence syntax session still catching
+/// up after a deep jump.
+pub(crate) fn has_pending_fence_syntax() -> bool {
+    MD_VIRTUAL_CACHE
+        .try_with(|cell| {
+            cell.try_borrow().is_ok_and(|c| {
+                c.map.values().any(|entry| match &entry.slot {
+                    PreparedDoc::Virtual(slot) => {
+                        slot.fences.try_borrow().is_ok_and(|f| f.has_pending())
+                    }
+                    PreparedDoc::Eager(_) => false,
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// Advances any pending split-fence syntax sessions by one bounded slice.
+/// Returns `(settled_any, still_pending_any)`.
+pub(crate) fn step_pending_fence_syntax() -> (bool, bool) {
+    MD_VIRTUAL_CACHE
+        .try_with(|cell| {
+            let Ok(cache) = cell.try_borrow() else {
+                return (false, false);
+            };
+            let mut settled_any = false;
+            let mut still_pending_any = false;
+            for entry in cache.map.values() {
+                if let PreparedDoc::Virtual(slot) = &entry.slot
+                    && let Ok(mut fences) = slot.fences.try_borrow_mut()
+                    && fences.has_pending()
+                {
+                    let (settled, pending) = fences.step_pending();
+                    settled_any |= settled;
+                    still_pending_any |= pending;
+                }
+            }
+            (settled_any, still_pending_any)
+        })
+        .unwrap_or((false, false))
 }
 
 /// Evicts a specific cached slot by `slot_id` (invoked on `MdView::clear_find` and `Drop`).

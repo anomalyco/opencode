@@ -146,6 +146,7 @@ impl<S: 'static> CodeViewer<S> {
                 move |s: &S, b| key_get(s).band_key(b),
                 move |s: &S, b| build_inner.band(s, b),
             )
+            .virtual_overscan(0.5, 0.25)
             .virtual_rows_version((sticky_x, a11y_active, rune_kit::syntax::web_ready_generation()));
 
         let gutter_w = if wrap { 0.0 } else { inner.look.number_w(st.digits()) };
@@ -287,9 +288,25 @@ fn row_matches_hash(st: &CodeDocState, n: u32) -> u64 {
     h.finish()
 }
 
+const PREINTERNED_LINE_KEYS: usize = 1024;
+
+fn line_key_rc(n: u32) -> Rc<str> {
+    let idx = n as usize;
+    if idx == 0 || idx > PREINTERNED_LINE_KEYS {
+        return Rc::from(StackKey::line(n).as_str());
+    }
+    thread_local! {
+        static CACHE: Box<[Rc<str>]> = (1..=PREINTERNED_LINE_KEYS as u32)
+            .map(|i| Rc::from(StackKey::line(i).as_str()))
+            .collect();
+    }
+    CACHE.with(|table| Rc::clone(&table[idx - 1]))
+}
+
 fn gutter_base(l: &CodeLook, st: &CodeDocState, n: u32, fill: Color, num_color: Color, sticky_x: bool) -> El {
     // Pierre's number cell, as a diff's: 2ch in, at least 3ch, 1ch after
     // (`--opencode-diffs-number-inset`, session-ui `pierre/index.ts:270-272`).
+    let num = StackKey::decimal(n);
     let mut gutter = row()
         .key("gutter")
         .w(l.number_w(st.digits()))
@@ -298,7 +315,7 @@ fn gutter_base(l: &CodeLook, st: &CodeDocState, n: u32, fill: Color, num_color: 
         .pr(l.adv)
         .justify_end()
         .items_start()
-        .child(text(n.to_string()).font(l.mono).color(num_color));
+        .child(text(num.as_str()).font(l.mono).color(num_color));
     // Keep the opaque fill on all unwrapped gutters so row hover never flips across resize;
     // only attach `sticky_left(0.0)` when horizontal scrolling can actually occur.
     if !st.wrap() {
@@ -312,30 +329,45 @@ fn gutter_base(l: &CodeLook, st: &CodeDocState, n: u32, fill: Color, num_color: 
 
 fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
     let raw = st.line(n).unwrap_or("");
-    let match_bgs: Vec<(Range<usize>, Color)> = st
-        .line_matches(n)
-        .iter()
-        .map(|(r, active)| {
-            (r.clone(), if *active { l.active_match_bg } else { l.match_bg })
-        })
-        .collect();
-    let spans = l.spans(raw.len(), &st.highlights(n), &match_bgs, None);
-    let (shown, spans) = expand_tabs(raw, spans);
-    let mut code_txt = rich(shown, spans)
+    let line_matches = st.line_matches(n);
+    let hl = st.highlights(n);
+    let src_key = StackKey::source_file(n);
+    let mut code_txt = if line_matches.is_empty()
+        && let Some(cspans) = l.color_spans(raw.len(), &hl, &[], None)
+    {
+        let (shown, cspans) = crate::expand_tabs_color_cow(raw, cspans);
+        if cspans.is_empty() {
+            text(shown)
+        } else {
+            text(shown).color_spans_shared(Rc::from(cspans))
+        }
+    } else {
+        let match_bgs: Vec<(Range<usize>, Color)> = line_matches
+            .iter()
+            .map(|(r, active)| {
+                (r.clone(), if *active { l.active_match_bg } else { l.match_bg })
+            })
+            .collect();
+        let spans = l.spans(raw.len(), &hl, &match_bgs, None);
+        let (shown, spans) = expand_tabs(raw, spans);
+        rich(shown, spans)
+    };
+    code_txt = code_txt
         .font(l.mono)
         .color(l.plain)
         .selectable(true)
         .selection_color(l.selection)
-        .key(crate::notes::text_key(0, None, n));
+        .key(src_key.as_str());
     code_txt = if st.wrap() { code_txt.w_full().wrap_anywhere() } else { code_txt.single_line() };
     col().grow(1.0).min_w(0.0).px(l.adv).child(code_txt)
 }
 
-/// Fixed-capacity UTF-8 stack buffer (`"cr"` + decimal `u32`, max 12 bytes) so per-row memo key
-/// formatting avoids allocating a temporary `String` before calling `memo(...)`.
+/// Fixed-capacity UTF-8 stack buffer (`<= 24` bytes, `Copy`) avoiding per-line heap `String`
+/// formatting for `"cr{lid}"`, `"cl{n}"`, decimal line numbers, and `"source:0:file:{n}"`.
+#[derive(Clone, Copy)]
 struct StackKey {
     buf: [u8; 24],
-    len: usize,
+    len: u8,
 }
 
 impl StackKey {
@@ -346,19 +378,41 @@ impl StackKey {
         key
     }
 
+    fn line(n: u32) -> Self {
+        use std::fmt::Write as _;
+        let mut key = Self { buf: [0; 24], len: 0 };
+        write!(key, "cl{n}").ok();
+        key
+    }
+
+    fn decimal(n: u32) -> Self {
+        use std::fmt::Write as _;
+        let mut key = Self { buf: [0; 24], len: 0 };
+        write!(key, "{n}").ok();
+        key
+    }
+
+    fn source_file(n: u32) -> Self {
+        use std::fmt::Write as _;
+        let mut key = Self { buf: [0; 24], len: 0 };
+        write!(key, "source:0:file:{n}").ok();
+        key
+    }
+
     fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
     }
 }
 
 impl std::fmt::Write for StackKey {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let len = self.len as usize;
         let bytes = s.as_bytes();
-        if bytes.len() > self.buf.len().saturating_sub(self.len) {
+        if bytes.len() > self.buf.len().saturating_sub(len) {
             return Err(std::fmt::Error);
         }
-        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
-        self.len += bytes.len();
+        self.buf[len..len + bytes.len()].copy_from_slice(bytes);
+        self.len = (len + bytes.len()) as u8;
         Ok(())
     }
 }
@@ -452,6 +506,7 @@ impl<S: 'static> Inner<S> {
         let hl_hash = st.highlight_hash(n);
         let row_memo_key = StackKey::row(lid);
         let cursor = st.cursor == n;
+        let hovered = st.hovered_line() == Some(n);
         memo(
             row_memo_key.as_str(),
             (
@@ -462,15 +517,16 @@ impl<S: 'static> Inner<S> {
                 hl_hash,
                 matches,
                 notes_version,
-                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor),
+                (st.wrap(), self.sticky_x, self.a11y_active, selected, quiet, cursor, hovered),
             ),
             || {
-                let line_key = format!("cl{n}");
-                let height_key = line_key.clone();
+                let line_key = line_key_rc(n);
+                let height_key = StackKey::line(n);
                 let get_mut = self.v.get_mut.clone();
-                let line = self.line_row(st, n, hl_hash, matches, selected, quiet);
-                let line = self.line_stop(st, n, cursor, line).key(line_key);
                 let items = self.v.notes.as_ref().map_or_else(Vec::new, |notes| notes.annotations(s, &self.pal, &self.path, Side::New, n));
+                let show_plus = hovered || cursor || commented || !items.is_empty();
+                let line = self.line_row(st, n, hl_hash, matches, selected, quiet, show_plus);
+                let line = self.line_stop(st, n, cursor, line).key(line_key);
                 let wrap_row = col().w_full().child(line);
                 let wrap_row = if items.is_empty() {
                     wrap_row
@@ -480,13 +536,14 @@ impl<S: 'static> Inner<S> {
                 // `CodeDocState::heights` is only read by line-number drag gestures (`drag_to_offset`),
                 // never during `view()`, so keep height updates `live_only`.
                 crate::report_height(wrap_row, move |s: &mut S, h| {
-                    let _ = get_mut(s).heights.record(&height_key, h);
+                    let _ = get_mut(s).heights.record(height_key.as_str(), h);
                     false
                 })
             },
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn line_row(
         &self,
         st: &CodeDocState,
@@ -495,6 +552,7 @@ impl<S: 'static> Inner<S> {
         matches: u64,
         selected: bool,
         quiet: bool,
+        show_plus: bool,
     ) -> El {
         let l = &self.look;
         let fill = if selected { l.selected } else { l.bg };
@@ -573,11 +631,26 @@ impl<S: 'static> Inner<S> {
             // The pointer's click, not a control: the keyboard selects and comments by the line's row.
             .child(code_col);
         if let Some(notes) = self.v.notes.as_ref().filter(|_| !quiet) {
-            let notes = notes.clone();
-            let path = self.path.clone();
-            line = line.hover_group().child(crate::notes::plus_button(&self.pal, l.number_w(st.digits()), opencode_i18n::t!("ui.lineComment.submit"), move |s: &mut S, tx: &mut Tx| {
-                notes.plus(s, &path, None, n, tx);
-            }));
+            let hover_mut = self.v.get_mut.clone();
+            line = line.hover_group().on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+                if hover_mut(s).set_hovered_line(n, inside) {
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+            });
+            if show_plus {
+                let notes = notes.clone();
+                let path = self.path.clone();
+                line = line.child(crate::notes::plus_button(
+                    &self.pal,
+                    l.number_w(st.digits()),
+                    opencode_i18n::t!("ui.lineComment.submit"),
+                    move |s: &mut S, tx: &mut Tx| {
+                        notes.plus(s, &path, None, n, tx);
+                    },
+                ));
+            }
         }
         // A selected line keeps its fill under the pointer, as session-ui sets it outright; and
         // a line redrawn under a still pointer has lost its hover until it moves.

@@ -92,6 +92,8 @@ pub(crate) fn step(state: Option<Read>, event: ReadEvent, next: u64) -> (Option<
 /// A read's answer, made ready on its worker.
 pub(crate) enum Body {
     Text(Prepared),
+    /// A Markdown file with its structure/virtualization plan precomputed off the UI thread.
+    Markdown(Prepared, Box<super::markdown::PrebuiltPlan>),
     /// An SVG: its source, byte length, and optional pre-queued decode handle (omitted when
     /// opened in forced source mode so huge SVGs never rasterize eagerly).
     Svg { text: Prepared, len: usize, image: Option<rune::Image> },
@@ -110,6 +112,7 @@ pub(crate) enum Body {
 impl Body {
     /// Everything proportional to the file's size happens here, off the UI thread.
     fn prepare(
+        sid: &str,
         path: &str,
         payload: FilePayload,
         find: Option<String>,
@@ -121,6 +124,12 @@ impl Body {
                 let len = text.len();
                 let image = image_cache.map(|c| c.load(Arc::<[u8]>::from(text.as_bytes())));
                 Body::Svg { text: Prepared::new(text, find, prior), len, image }
+            }
+            FilePayload::Text(text)
+                if super::markdown::is_markdown(path) && text.len() <= super::markdown::RENDER_LIMIT =>
+            {
+                let plan = super::markdown::precompute_plan(sid, path, &text);
+                Body::Markdown(Prepared::new(text, find, prior), Box::new(plan))
             }
             FilePayload::Text(text) => Body::Text(Prepared::new(text, find, prior)),
             FilePayload::Html { source, document } => Body::Html(Prepared::new(source, find, prior), document),
@@ -317,7 +326,7 @@ impl Reads {
                 }
             };
             let fetched = Instant::now();
-            let body = Body::prepare(&path, payload, find, prior, image_cache);
+            let body = Body::prepare(&sid, &path, payload, find, prior, image_cache);
             let times = [started, fetched, Instant::now()];
             if sender.send(Landed { sid, path, attempt, body, times }).is_ok()
                 && let Some(w) = waker
