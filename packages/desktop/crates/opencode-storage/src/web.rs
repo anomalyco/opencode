@@ -10,7 +10,7 @@
 //!   Unreferenced blobs are swept by Desktop's `DraftGc` machine.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -50,6 +50,9 @@ type StateValue = (Value, u64);
 
 pub(crate) struct Web {
     ls: Option<web_sys::Storage>,
+    /// Active server base URL captured from `StorageConfig::app` (`app.sidecar.last()`), used to
+    /// qualify `"sidecar"` IndexedDB preview/cache keys so `?server=A` and `?server=B` never collide.
+    sidecar: Option<String>,
     pub(crate) idb: Idb,
     seq: Seq,
     state: WriteBehindState<StateKey, StateValue>,
@@ -79,29 +82,107 @@ unsafe impl Sync for Backend {}
 
 pub(crate) fn now_ms() -> i64 { js_sys::Date::now() as i64 }
 
+enum ActiveWindows { Empty, Active(HashSet<String>) }
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn active_browser_namespace(sidecar: Option<&str>) -> Option<String> {
+    let base = sidecar?.trim().trim_end_matches('/');
+    if base.is_empty() { return None; }
+    Some(format!("opencode.window.browser.{:016x}.dat", fnv1a_64(base.as_bytes())))
+}
+
+fn parse_window_ids(raw: &str) -> Option<Vec<String>> {
+    let ids = serde_json::from_str::<Vec<String>>(raw).ok()?;
+    Some(ids.into_iter().filter(|id| !id.is_empty()).map(|id| crate::window_namespace(&id)).collect())
+}
+
+fn read_active_windows(ls: Option<&web_sys::Storage>, sidecar: Option<&str>) -> ActiveWindows {
+    let mut active = HashSet::new();
+    active.insert("opencode.window.browser.dat".to_owned());
+    if let Some(ns) = active_browser_namespace(sidecar) {
+        active.insert(ns);
+    }
+    if let Some(raw) = ls.and_then(|ls| ls.get_item("opencode.settings:windowIds").ok().flatten())
+        && let Some(names) = parse_window_ids(&raw)
+    {
+        if names.is_empty() { return ActiveWindows::Empty; }
+        active.extend(names);
+    }
+    ActiveWindows::Active(active)
+}
+
+/// Defers only rows that never break boot-packet plugin coverage or `StateStore::items(&window_ns)`:
+/// truly lazy plugin namespaces (`plugin.terminal`), cold boot rows (`rune.dev:plugins.contributions`),
+/// and inactive other-server `opencode.window.browser.*` namespaces. Active windows and normal
+/// `plugin.*` namespaces stay eager so `restore` and `BootPacket::plugin_value` are always exact.
+fn is_lazy_web_row(name: &str, key: &str, active: &ActiveWindows) -> bool {
+    crate::is_lazy_plugin_namespace(name)
+        || crate::cache::is_cold_boot_row(name, key)
+        || (name.starts_with("opencode.window.browser.") && matches!(active, ActiveWindows::Active(s) if !s.contains(name)))
+}
+
+fn normalize_sidecar(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty())
+}
+
+fn preview_idb_key(sidecar: Option<&str>, server: &str, session: &str) -> String {
+    let scope = match (server, sidecar) { ("sidecar", Some(base)) => base, _ => server };
+    [scope, "\n", session].concat()
+}
+
+fn cache_idb_key(sidecar: Option<&str>, key: &str) -> String {
+    match (sidecar, key.strip_prefix("rune.copy\nsidecar\n")) {
+        (Some(base), Some(rest)) => ["rune.copy\n", base, "\n", rest].concat(),
+        _ => key.to_owned(),
+    }
+}
+
+fn rehydrate_keys(c: &mut crate::cache::Cache, ls: &web_sys::Storage, name: &str, keys: Vec<String>) {
+    let (mut found, mut absent) = (BTreeMap::new(), Vec::new());
+    for key in keys {
+        match ls.get_item(&[name, ":", key.as_str()].concat()) {
+            Ok(Some(v)) => { found.insert(key, Arc::<str>::from(v)); }
+            Ok(None) => absent.push(key),
+            Err(_) => {}
+        }
+    }
+    c.rehydrate_web(name, found, &absent);
+}
+
 impl Storage {
-    /// Opens the browser's stores: `localStorage` read into memory now, IndexedDB opening behind.
-    pub fn open_web() -> (Storage, BootReport) {
+    /// Opens the browser's stores: hot boot keys read from `localStorage` now, cold/lazy rows
+    /// indexed as `StateVal::Stored` without `ls.get_item`, IndexedDB opening behind.
+    pub fn open_web() -> (Storage, BootReport) { Self::open_web_with_sidecar(None) }
+
+    fn open_web_with_sidecar(sidecar: Option<String>) -> (Storage, BootReport) {
         let start = js_sys::Date::now();
         let mut report = BootReport::default();
         let ls = web_sys::window().and_then(|w| w.local_storage().ok().flatten());
+        let active_windows = read_active_windows(ls.as_ref(), sidecar.as_deref());
         let mut cache = crate::cache::Cache { complete: true, docs_index: DocsIndex::Loading, ..Default::default() };
         let mut rows: BTreeMap<String, BTreeMap<String, crate::cache::StateVal>> = BTreeMap::new();
         if let Some(ls) = &ls {
             for i in 0..ls.length().unwrap_or(0) {
                 let Some(full) = ls.key(i).ok().flatten() else { continue };
                 let Some((name, key)) = full.split_once(':') else { continue };
-                if !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) {
+                if !(name.starts_with("opencode.") || name.starts_with("plugin.") || name.starts_with("rune.")) { continue; }
+                if !matches!(name, FRAMES | PLUGINS | TRUST) && is_lazy_web_row(name, key, &active_windows) {
+                    report.keys += 1;
+                    rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Stored);
                     continue;
                 }
                 let Some(value) = ls.get_item(&full).ok().flatten() else { continue };
                 report.keys += 1;
                 match name {
-                    FRAMES => {
-                        if let Some(f) = serde_json::from_str(&value).ok().as_ref().and_then(WindowFrame::from_json) {
-                            cache.windows.insert(key.to_owned(), f);
-                        }
-                    }
+                    FRAMES => if let Some(f) = serde_json::from_str(&value).ok().as_ref().and_then(WindowFrame::from_json) { cache.windows.insert(key.to_owned(), f); },
                     PLUGINS => { cache.plugins.insert(key.to_owned(), value == "1"); }
                     TRUST => { cache.trust.insert(key.to_owned(), value); }
                     _ => { rows.entry(name.to_owned()).or_default().insert(key.to_owned(), crate::cache::StateVal::Present(value.into())); }
@@ -109,16 +190,12 @@ impl Storage {
             }
         }
         for (name, rows) in rows {
-            if crate::is_lazy_plugin_namespace(&name) && !rows.is_empty() {
-                cache.pin_state_load(&name, crate::cache::PostLoadGuard::AwaitingItems);
-                cache.finish_state_load(&name);
-            }
             cache.state.insert(name, crate::cache::Namespace::Loaded { rows, revision: 1 });
         }
         let cache = Arc::new(std::sync::Mutex::new(cache));
         let mut seq = Seq::default();
         let (gc, gc_effects) = draft_gc::initial(&mut seq, now_ms(), STARTUP_COLLECT_DELAY_MS);
-        let web = Rc::new(RefCell::new(Web { ls, idb: Idb::Opening(Vec::new()), seq, state: WriteBehindState::Idle, gc, touched: HashMap::new(), cache: cache.clone() }));
+        let web = Rc::new(RefCell::new(Web { ls, sidecar, idb: Idb::Opening(Vec::new()), seq, state: WriteBehindState::Idle, gc, touched: HashMap::new(), cache: cache.clone() }));
         open_idb(&web);
         gc_run(&web, gc_effects.into_iter().collect());
         report.micros = (js_sys::Date::now() - start) * 1000.0;
@@ -226,16 +303,7 @@ fn handle(web: &Rc<RefCell<Web>>, cmd: Cmd) {
                         continue;
                     }
                     if let Some(ls) = &ls {
-                        let mut found = BTreeMap::new();
-                        let mut absent = Vec::new();
-                        for key in keys {
-                            match ls.get_item(&[name.as_str(), ":", key.as_str()].concat()) {
-                                Ok(Some(v)) => { found.insert(key, Arc::<str>::from(v)); }
-                                Ok(None) => absent.push(key),
-                                Err(_) => {}
-                            }
-                        }
-                        c.rehydrate_web(&name, found, &absent);
+                        rehydrate_keys(&mut c, ls, &name, keys);
                         if crate::is_lazy_plugin_namespace(&name) {
                             c.pin_state_load(&name, PostLoadGuard::JustLoaded);
                             pinned.push(name);
@@ -505,11 +573,13 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
         Cmd::Outbox { op, done } => crate::outbox::web::handle(web, op, done),
         Cmd::Preview { server, session, value } => {
             let v = value.map(|(at, data)| pack_tagged(at, &data));
-            put(web, "previews", &[server.as_str(), "\n", session.as_str()].concat(), v.as_ref(), None);
+            let idb_key = preview_idb_key(web.borrow().sidecar.as_deref(), &server, &session);
+            put(web, "previews", &idb_key, v.as_ref(), None);
         }
         Cmd::Cache { key, value } => {
             let v = value.map(|(version, data)| pack_tagged(version, &data));
-            put(web, "caches", &key, v.as_ref(), None);
+            let idb_key = cache_idb_key(web.borrow().sidecar.as_deref(), &key);
+            put(web, "caches", &idb_key, v.as_ref(), None);
         }
         Cmd::LoadDocs { keys, done } => {
             let left = Rc::new(RefCell::new((keys.len(), Vec::<String>::new(), done)));
@@ -568,10 +638,16 @@ fn idb(web: &Rc<RefCell<Web>>, cmd: Cmd) {
             }
         }
         Cmd::GetBlob { id, done } => get(web, "blobs", &id, move |v| done(bytes(&v))),
-        Cmd::GetPreview { server, session, done } => get(web, "previews", &[server.as_str(), "\n", session.as_str()].concat(), move |v| done(unpack_tagged(&v))),
-        Cmd::GetCache { key, min_version, max_version, done } => get(web, "caches", &key, move |v| {
-            done(unpack_tagged(&v).filter(|(ver, _)| (min_version..=max_version).contains(ver)).map(|(_, data)| data))
-        }),
+        Cmd::GetPreview { server, session, done } => {
+            let idb_key = preview_idb_key(web.borrow().sidecar.as_deref(), &server, &session);
+            get(web, "previews", &idb_key, move |v| done(unpack_tagged(&v)));
+        }
+        Cmd::GetCache { key, min_version, max_version, done } => {
+            let idb_key = cache_idb_key(web.borrow().sidecar.as_deref(), &key);
+            get(web, "caches", &idb_key, move |v| {
+                done(unpack_tagged(&v).filter(|(ver, _)| (min_version..=max_version).contains(ver)).map(|(_, data)| data))
+            });
+        }
         other => offline(other),
     }
 }
@@ -667,13 +743,17 @@ fn collect(web: &Rc<RefCell<Web>>, attempt: rune_core::machine::Attempt, at_ms: 
     });
 }
 
-/// The browser's stores need no configuration: [`StorageConfig::app`] is the one way to ask for them.
-pub struct StorageConfig(());
+/// Browser store configuration captured via [`StorageConfig::app`].
+pub struct StorageConfig {
+    sidecar: Option<String>,
+}
 
 impl StorageConfig {
-    /// The app's storage ([`crate::AppStorage`]): in the browser, its own stores; the folders
-    /// and the import mean nothing here.
-    pub fn app(_app: crate::AppStorage) -> Option<StorageConfig> { Some(StorageConfig(())) }
+    /// The app's storage ([`crate::AppStorage`]): captures the active `sidecar` URL to qualify
+    /// `"sidecar"` IndexedDB preview/cache keys; the native folders and import mean nothing here.
+    pub fn app(app: crate::AppStorage) -> Option<StorageConfig> {
+        Some(StorageConfig { sidecar: normalize_sidecar(app.sidecar.last().cloned()) })
+    }
     /// The native open's packet hook: here the packet is ready at once.
     pub fn on_packet(self, _sent: fn()) -> StorageConfig { self }
     /// The native open's wait for the single-instance claim: one tab, nothing to wait for.
@@ -703,8 +783,8 @@ impl Opening {
 
 impl Storage {
     /// [`Storage::open_web`], as an [`Opening`] whose packet is built from what it read.
-    pub fn open_async(_config: StorageConfig) -> Opening {
-        let (storage, report) = Storage::open_web();
+    pub fn open_async(config: StorageConfig) -> Opening {
+        let (storage, report) = Storage::open_web_with_sidecar(config.sidecar);
         let boot = crate::boot_packet::from_cache(&storage.cache());
         Opening { boot, ready: Some((storage, report)) }
     }

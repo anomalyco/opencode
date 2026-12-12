@@ -20,6 +20,7 @@ const locales = join(root, "crates", "opencode-i18n", "locales")
 const SHARED = ["common.connect", "common.ok"]
 const PAGE_MARKER = '<script id="page" type="application/json">{}</script>'
 const PRELOAD_MARKER = "<!-- modulepreload -->"
+const WASM_PRELOAD_MARKER = "<!-- wasm-preload -->"
 const BODY_MARKER = "/* bounded-response-reader */"
 
 // Verify the packaged wasm bindings match the requested mode so -SkipCargo cannot mix
@@ -52,6 +53,9 @@ if (!htmlTemplate.includes(PAGE_MARKER)) {
 }
 if (!htmlTemplate.includes(PRELOAD_MARKER)) {
   throw new Error("apps/web/index.html is missing the modulepreload placeholder")
+}
+if (!htmlTemplate.includes(WASM_PRELOAD_MARKER)) {
+  throw new Error("apps/web/index.html is missing the wasm-preload placeholder")
 }
 const warmJs = readFileSync(join(root, "apps", "web", "warm.js"), "utf8")
 const swTemplate = readFileSync(join(root, "apps", "web", "sw.js"), "utf8")
@@ -118,18 +122,20 @@ const page = {
 }
 // `</` can't end the script element early: JSON never needs it raw.
 const json = JSON.stringify(page).replaceAll("</", "<\\/")
+const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
 const preloads = snippets
   .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}">`)
   .join("\n")
 const html = (preloads ? htmlTemplate.replace(PRELOAD_MARKER, () => preloads) : htmlTemplate.replace(/\r?\n<!-- modulepreload -->/, ""))
+  .replace(WASM_PRELOAD_MARKER, () => wasmPreload)
   .replace(PAGE_MARKER, () => `<script id="page" type="application/json">${json}</script>`)
 writeFileSync(join(out, "index.html"), html)
 writeFileSync(join(out, "boot.js"), bootJs)
 writeFileSync(join(out, "warm.js"), warmJs)
 
-// Keep install precache minimal: only the lightweight boot shell. Heavy assets (`app_bg.wasm`,
-// `check.js`, `icons/*`, `fonts/*`, `i18n/*`, `spell/*`, `sounds/*`) stay lazy-cached on demand
-// by `sw.js` (and `app_bg.wasm` stays on the browser's HTTP cache online to preserve compiled code).
+// Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install
+// (reusing the browser's byte-0 preload HTTP cache for Wasm), while heavy lazy assets (`check.js`,
+// `icons/*`, `fonts/*`, `i18n/*`, `spell/*`, `sounds/*`) stay cached on demand.
 const shell = [
   "",
   "boot.js",

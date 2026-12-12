@@ -8,7 +8,7 @@
 #![cfg(target_arch = "wasm32")]
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::io::{Cursor, Read};
 use std::marker::PhantomData;
@@ -360,6 +360,35 @@ struct Started {
     auth: String,
     at: Instant,
     entry: JsValue,
+    abort: Option<web_sys::AbortController>,
+}
+
+impl Started {
+    fn is_done(&self) -> bool {
+        field(&self.entry, "done").is_object()
+    }
+}
+
+fn is_message_url(url: &str) -> bool {
+    let path = url.split('?').next().unwrap_or(url);
+    path.contains("/api/session/") && path.contains("/message")
+}
+
+/// Drops expired prefetch entries (past `STARTED_KEEP`), aborting any still-in-flight request so
+/// hung sockets never leak. Within `STARTED_KEEP`, neither settled `done` entries nor still-in-flight
+/// entries are evicted during boot.
+fn prune_expired(started: &mut Vec<Started>) {
+    started.retain(|s| {
+        if s.at.elapsed() < STARTED_KEEP {
+            return true;
+        }
+        if !s.is_done()
+            && let Some(abort) = &s.abort
+        {
+            abort.abort();
+        }
+        false
+    });
 }
 
 #[wasm_bindgen::prelude::wasm_bindgen(module = "/src/body.js")]
@@ -371,40 +400,83 @@ extern "C" {
 
 thread_local! {
     static STARTED: RefCell<Vec<Started>> = const { RefCell::new(Vec::new()) };
+    static SWEEP_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// How long a started GET waits to be taken up before it's dropped, so no read gets old answers.
-const STARTED_KEEP: Duration = Duration::from_secs(10);
+/// How long a started GET waits to be taken up before it's dropped, so slow cold boots never
+/// trigger prefetch eviction cascades while stale unconsumed reads still expire cleanly.
+const STARTED_KEEP: Duration = Duration::from_secs(60);
+
+/// Arms a single `setTimeout` sweep so abandoned `STARTED` entries expire and abort cleanly at
+/// `STARTED_KEEP` (`60 s`) even when no further GET calls arrive.
+fn arm_sweep_after(window: &web_sys::Window, delay: Duration) {
+    if SWEEP_ARMED.replace(true) {
+        return;
+    }
+    let ms = delay.as_millis().min(i32::MAX as u128) as i32;
+    let callback = Closure::once(move || {
+        SWEEP_ARMED.set(false);
+        let remaining = STARTED.with_borrow_mut(|started| {
+            prune_expired(started);
+            started.iter().map(|s| STARTED_KEEP.saturating_sub(s.at.elapsed())).min()
+        });
+        if let (Some(wait), Some(window)) = (remaining, web_sys::window()) {
+            arm_sweep_after(&window, wait.max(Duration::from_millis(50)));
+        }
+    });
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), ms)
+        .is_ok()
+    {
+        let _ = callback.into_js_value();
+    } else {
+        SWEEP_ARMED.set(false);
+    }
+}
 
 /// Starts a GET of `url` now with the headers its request will send: the browser makes it while
 /// the page does other work, and the next GET of `url` from task work takes its answer instead of
 /// asking again (several started at once are answered at once). Not again while one for `url`
 /// waits to be taken up. The first call also takes over what the page asked before the module
-/// loaded (`window.opencodeStarted`, a `Map` of URL to `{ auth, promise, done }`, as [`Started`]).
+/// loaded (`window.opencodeStarted`, a `Map` of URL to `{ auth, controller, promise, done }`).
 pub fn start_get(url: &str, headers: &[(&str, &str)]) {
     let Some(window) = web_sys::window() else { return };
     let auth = authorization(headers).to_owned();
-    STARTED.with_borrow_mut(|started| {
+    let has_entries = STARTED.with_borrow_mut(|started| {
         started.extend(page_started(&window));
-        started.retain(|s| s.at.elapsed() < STARTED_KEEP);
-        if started.iter().any(|s| s.url == url && s.auth == auth) {
-            return;
+        prune_expired(started);
+        if !started.iter().any(|s| s.url == url && s.auth == auth) {
+            let abort = web_sys::AbortController::new().ok();
+            let signal = abort.as_ref().map(web_sys::AbortController::signal);
+            if let Ok(request) = build("GET", url, headers, None, signal.as_ref()) {
+                started.push(Started {
+                    url: url.to_owned(),
+                    auth,
+                    at: Instant::now(),
+                    entry: read_ahead(&window.fetch_with_request(&request), url),
+                    abort,
+                });
+            }
         }
-        if let Ok(request) = build("GET", url, headers, None, None) {
-            started.push(Started { url: url.to_owned(), auth, at: Instant::now(), entry: read_ahead(&window.fetch_with_request(&request), url) });
-        }
+        !started.is_empty()
     });
+    if has_entries {
+        arm_sweep_after(&window, STARTED_KEEP);
+    }
 }
 
-/// What the page started before the module loaded, taken out of the page.
+/// What the page started before the module loaded, taken out of the page with a fresh retention
+/// clock (`at = Instant::now()`) and each entry's per-request `AbortController`.
 fn page_started(window: &web_sys::Window) -> Vec<Started> {
     let name = JsValue::from_str("opencodeStarted");
     let Some(map) = js_sys::Reflect::get(window, &name).ok().and_then(|m| m.dyn_into::<js_sys::Map>().ok()) else { return Vec::new() };
     let _ = js_sys::Reflect::delete_property(window, &name);
+    let now = Instant::now();
     let mut out = Vec::new();
     map.for_each(&mut |entry, url| {
         let (Some(url), Some(auth)) = (url.as_string(), field(&entry, "auth").as_string()) else { return };
-        out.push(Started { url, auth, at: Instant::now(), entry });
+        let abort = field(&entry, "controller").dyn_into::<web_sys::AbortController>().ok();
+        out.push(Started { url, auth, at: now, entry, abort });
     });
     out
 }
@@ -417,9 +489,21 @@ fn authorization<'a>(headers: &[(&str, &'a str)]) -> &'a str {
     headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map_or("", |(_, v)| *v)
 }
 
-/// Drops the GETs [`start_get`] began that nothing took up (no longer wanted: one failed, say).
+/// Drops unsettled non-message GETs [`start_get`] began and aborts their controllers so hung
+/// sockets close immediately, while keeping already-settled responses and prefetched `/message`
+/// reads intact across boot retries.
 pub fn forget_started() {
-    STARTED.with_borrow_mut(Vec::clear);
+    STARTED.with_borrow_mut(|started| {
+        started.retain(|s| {
+            if s.is_done() || is_message_url(&s.url) {
+                return true;
+            }
+            if let Some(abort) = &s.abort {
+                abort.abort();
+            }
+            false
+        });
+    });
 }
 
 /// Whether every GET of `urls` with `headers` was started and has its whole answer in: a read of
@@ -427,20 +511,39 @@ pub fn forget_started() {
 pub fn started_in(urls: &[String], headers: &[(&str, &str)]) -> bool {
     let Some(window) = web_sys::window() else { return false };
     let auth = authorization(headers);
-    STARTED.with_borrow_mut(|started| {
+    let (ready, has_entries) = STARTED.with_borrow_mut(|started| {
         started.extend(page_started(&window));
-        urls.iter().all(|url| started.iter().any(|s| s.url == *url && s.auth == auth && s.at.elapsed() < STARTED_KEEP && field(&s.entry, "done").is_object()))
-    })
+        prune_expired(started);
+        let ready = urls.iter().all(|url| started.iter().any(|s| s.url == *url && s.auth == auth && s.at.elapsed() < STARTED_KEEP && s.is_done()));
+        (ready, !started.is_empty())
+    });
+    if has_entries {
+        arm_sweep_after(&window, STARTED_KEEP);
+    }
+    ready
 }
 
 /// The started GET of `url`, taken up: only one whose answer is in, unless the caller can wait.
-fn take_started(url: &str, headers: &[(&str, &str)], can_wait: bool) -> Option<JsValue> {
+fn take_started(url: &str, headers: &[(&str, &str)], can_wait: bool) -> Option<Started> {
     let auth = authorization(headers);
-    STARTED.with_borrow_mut(|started| {
-        started.retain(|s| s.at.elapsed() < STARTED_KEEP);
-        let i = started.iter().position(|s| s.url == url && s.auth == auth && (can_wait || field(&s.entry, "done").is_object()))?;
-        Some(started.swap_remove(i).entry)
-    })
+    let window = web_sys::window();
+    let (taken, has_entries) = STARTED.with_borrow_mut(|started| {
+        if let Some(window) = &window {
+            started.extend(page_started(window));
+        }
+        prune_expired(started);
+        let taken = started
+            .iter()
+            .position(|s| s.url == url && s.auth == auth && (can_wait || s.is_done()))
+            .map(|i| started.swap_remove(i));
+        (taken, !started.is_empty())
+    });
+    if has_entries
+        && let Some(window) = &window
+    {
+        arm_sweep_after(window, STARTED_KEEP);
+    }
+    taken
 }
 
 /// A started GET's answer (`{ status, headers, body }`, [`Started`]).
@@ -496,12 +599,21 @@ fn arm_timeout(window: &web_sys::Window, abort: &web_sys::AbortController, limit
     Some(TimeoutGuard { window: window.clone(), handle: Some(handle), _callback: Some(callback) })
 }
 
-/// Races a pre-started GET promise against `timeout`, clearing the timer on settlement.
-fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Option<Duration>) -> Option<Result<JsValue, Error>> {
+/// Races a pre-started GET promise against `timeout`, clearing the timer on settlement and
+/// aborting that entry's `AbortController` on timeout so hung sockets never leak.
+fn wait_started(
+    promise: &js_sys::Promise,
+    abort: Option<&web_sys::AbortController>,
+    window: &web_sys::Window,
+    timeout: Option<Duration>,
+) -> Option<Result<JsValue, Error>> {
     let Some(limit) = timeout else {
         return Some(rune_core::task::wait(promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())));
     };
     if limit.is_zero() {
+        if let Some(abort) = abort {
+            abort.abort();
+        }
         return Some(Err(Error::Timeout(Timeout)));
     }
     const SENTINEL: &str = "__ureq_web_timeout__";
@@ -515,7 +627,12 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
     let _clear = TimeoutGuard { window: window.clone(), handle, _callback: None };
     let raced = js_sys::Promise::race(&js_sys::Array::of2(promise, &timer));
     match rune_core::task::wait(&raced)? {
-        Ok(v) if v.as_string().as_deref() == Some(SENTINEL) => Some(Err(Error::Timeout(Timeout))),
+        Ok(v) if v.as_string().as_deref() == Some(SENTINEL) => {
+            if let Some(abort) = abort {
+                abort.abort();
+            }
+            Some(Err(Error::Timeout(Timeout)))
+        }
         Ok(v) => Some(Ok(v)),
         Err(_) => Some(Err(Error::Io(CONN_FAILED.to_owned()))),
     }
@@ -524,13 +641,13 @@ fn wait_started(promise: &js_sys::Promise, window: &web_sys::Window, timeout: Op
 /// A `fetch` task work waits on, or a started GET's answer already in; `None` outside task work.
 fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Option<Result<(u16, Vec<(String, String)>, Vec<u8>), Error>> {
     let can_wait = rune_core::task::can_wait();
-    if let Some(entry) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait)).flatten() {
+    if let Some(started) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait)).flatten() {
         // In already: no wait at all.
-        let done = field(&entry, "done");
+        let done = field(&started.entry, "done");
         if done.is_object() { return Some(Ok(answer(&done))); }
-        let promise: js_sys::Promise = field(&entry, "promise").unchecked_into();
+        let promise: js_sys::Promise = field(&started.entry, "promise").unchecked_into();
         let waited = match web_sys::window() {
-            Some(window) => wait_started(&promise, &window, timeout)?,
+            Some(window) => wait_started(&promise, started.abort.as_ref(), &window, timeout)?,
             None => rune_core::task::wait(&promise)?.map_err(|_| Error::Io(CONN_FAILED.to_owned())),
         };
         return Some(waited.map(|done| answer(&done)));

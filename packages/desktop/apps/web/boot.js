@@ -445,7 +445,7 @@ if (!needsSlash && (rawPassword !== null || rawAuthToken !== null)) {
 // (including Safari/WebKit) compiles Wasm in the background during `/api/info`, sign-in, i18n,
 // and `app.js` loading, while keeping compiled code beside its HTTP cache copy. Nothing else
 // reads or clones the fetch response (a clone kept ~58 MB alive until the next GC).
-const wasmUrl = new URL('app_bg.wasm', import.meta.url);
+const wasmUrl = new URL(PAGE.build ? `app_bg.wasm?v=${PAGE.build}` : 'app_bg.wasm', import.meta.url);
 const download = url => fetch(url);
 const OFFLINE_RELOAD_KEY = 'opencode-rune.offline-module-reload';
 let loadedAppModule = null;
@@ -644,11 +644,22 @@ const basic = pw => `Basic ${btoa(String.fromCharCode(...new TextEncoder().encod
 const authOf = pw => pw?.trim() ? basic(pw) : '';
 const isBlockedHttp = base => location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(URL.parse(base)?.hostname ?? '');
 // Explicit state for pre-started API reads handed off via `window.opencodeStarted`:
-// `{ kind: 'idle' } | { kind: 'active', base, auth, controller, map }`.
+// `{ kind: 'idle' } | { kind: 'active', base, auth, controllers, map }`.
 let firstReads = { kind: 'idle' };
+let lastKnockInfo = null;
+function stashKnockInfo(map, base, auth) {
+  if (!lastKnockInfo || lastKnockInfo.base !== base || lastKnockInfo.auth !== auth) return;
+  const done = lastKnockInfo.done;
+  map.set(`${base}/api/info`, {
+    auth,
+    controller: new AbortController(),
+    promise: Promise.resolve(done),
+    done,
+  });
+}
 function clearFirstReads() {
   if (firstReads.kind === 'active') {
-    firstReads.controller.abort();
+    for (const controller of firstReads.controllers) controller.abort();
     firstReads = { kind: 'idle' };
   }
   delete window.opencodeStarted;
@@ -657,36 +668,41 @@ function clearFirstReads() {
 // buffers (up to 32 MiB) can be garbage-collected instead of pinned for the tab's lifetime.
 function releaseFirstReads() {
   firstReads = { kind: 'idle' };
+  lastKnockInfo = null;
 }
-// The app's first reads (`boot.rs`'s FIRST_READS; keep the session list path in sync with
-// `opencode_kit::client::SESSION_INDEX_PATH`, and the `?session=` page size in sync with
-// `session_pages::LATEST` in `crates/opencode-runtime/src/machines/pages.rs` and `newest_page`
-// in `apps/desktop/src/workspace/lifecycle/launch/boot.rs`). Fired speculatively alongside
-// `knockAny()` when the target server is known and reused in `boot()` if auth matches, or
-// aborted and discarded cleanly on 401/error.
+// Tier-0 lightweight first reads only (3-4 requests, leaving room under HTTP/1.1's 6-socket
+// per-origin limit so `/api/info` and the active session never queue behind `/api/{model,agent,
+// provider,config}`). Keep the session list path in sync with `opencode_kit::client::SESSION_INDEX_PATH`
+// and the `?session=` page size in sync with `session_pages::LATEST` (`crates/opencode-runtime/src/
+// machines/pages.rs`). Fired alongside `knockAny()` (after `knock` claims socket #1) and reused in
+// `boot()` if auth matches, or aborted and discarded cleanly on 401/error.
 function startFirstReads(targetServer = server ?? params.get('server'), targetPassword = password) {
   const base = (targetServer ?? '').trim().replace(/\/+$/, '');
   if (!base || isBlockedHttp(base)) return;
   const auth = authOf(targetPassword);
   if (firstReads.kind === 'active' && firstReads.base === base && firstReads.auth === auth && window.opencodeStarted === firstReads.map) {
+    stashKnockInfo(firstReads.map, base, auth);
     return;
   }
   clearFirstReads();
-  const controller = new AbortController();
   const fetchCredentials = isSameOrigin(base) ? 'include' : 'same-origin';
-  const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/model', '/api/agent', '/api/provider', '/api/session/active', '/api/config'];
+  const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/session/active'];
   const rawSid = (params.get('session')?.trim() ?? '').replace(/^@session:/, '');
   const sessionPath = /^ses_[A-Za-z0-9_-]+$/.test(rawSid) ? `/api/session/${encodeURIComponent(rawSid)}/message?limit=12&order=desc` : null;
   if (sessionPath) paths.push(sessionPath);
+  const controllers = [];
   const map = new Map();
+  stashKnockInfo(map, base, auth);
   for (const path of paths) {
     const url = base + path;
     const headers = auth ? { Authorization: auth } : {};
     // Match `Server::read_message_page(..., explicit_open = true)` (`crates/opencode-kit/src/client/http.rs`).
     if (path === sessionPath) headers['X-OpenCode-Capabilities'] = 'experimental-media-uri';
-    // Read whole as it comes: `done` holds the answer once it's in, so the app takes it at once
-    // (`ureq_web::Started`), usually before its first frame.
-    const entry = { auth, done: undefined };
+    // Per-entry AbortController so timing out one slow endpoint in `ureq_web` never aborts
+    // healthy prefetches. `done` holds the answer once it's in, so Wasm takes it in 0 ms.
+    const controller = new AbortController();
+    controllers.push(controller);
+    const entry = { auth, controller, promise: null, done: undefined };
     entry.promise = fetch(url, { headers, credentials: fetchCredentials, signal: controller.signal }).then(async (r) => {
       // Only discard 401/403 while `map` is still speculative (`window.opencodeStarted === map`).
       // Once Wasm has adopted `map`, preserve `{ status, headers, body }` so `ureq_web` observes
@@ -705,7 +721,7 @@ function startFirstReads(targetServer = server ?? params.get('server'), targetPa
     });
     map.set(url, entry);
   }
-  firstReads = { kind: 'active', base, auth, controller, map };
+  firstReads = { kind: 'active', base, auth, controllers, map };
   window.opencodeStarted = map;
 }
 // True once we know this page is hosted directly by an OpenCode server (same-origin `/api/info`
@@ -1131,9 +1147,13 @@ async function boot() {
   }
   if (!isPlayground) {
     noFrameTimer = setTimeout(() => { if (!drawn) unstarted('no-frame-45s', status?.textContent ?? ''); }, 45000);
-    // Only a head start: reuses an in-flight speculative batch for the same `(server, auth)` or
-    // starts one now before messages finish loading.
-    try { startFirstReads(); } catch {}
+    // Only prefetch when `knock()` validated a 200 OK `/api/info`: never leave speculative
+    // `window.opencodeStarted` entries on an unreachable server.
+    if (serverVerified) {
+      try { startFirstReads(); } catch {}
+    } else {
+      clearFirstReads();
+    }
   }
   try {
     // The app's work waits on the network on fibers (JS Promise Integration).
@@ -1371,33 +1391,58 @@ const hostOf = at => at.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
 // but not as an OpenCode server), 'insecure' (this page is on https and the server's address is
 // http, which the browser won't let a page call) or 'unreachable'. What the last answer looked
 // like stays for `report`.
+const KNOCK_TIMEOUT_MS = 4000;
 let lastKnock = null;
 async function knock(server, pw) {
   const base = server.trim().replace(/\/+$/, '');
   lastKnock = { status: 0, challenge: false, bodyTag: '' };
+  lastKnockInfo = null;
   if (isBlockedHttp(base)) return 'insecure';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), KNOCK_TIMEOUT_MS);
   try {
-    const response = await fetch(`${base}/api/info`, {
-      headers: pw?.trim() ? { Authorization: basic(pw) } : {},
+    const infoUrl = `${base}/api/info`;
+    const auth = authOf(pw);
+    const response = await fetch(infoUrl, {
+      headers: auth ? { Authorization: auth } : {},
       credentials: isSameOrigin(base) ? 'include' : 'same-origin',
       cache: 'no-store',
+      signal: controller.signal,
     });
     lastKnock = { status: response.status, challenge: response.headers.has('www-authenticate'), bodyTag: '' };
     if (response.status === 401 || response.status === 403) {
-      lastKnock.bodyTag = await response.json().then(b => String(b?._tag ?? ''), () => 'not-json');
+      try {
+        const body = await response.json();
+        lastKnock.bodyTag = String(body?._tag ?? '');
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === 'AbortError') throw err;
+        lastKnock.bodyTag = 'not-json';
+      }
       return 'password';
     }
     // Official `packages/server/src/process.ts:223-226, 244-258` returns 503 while starting or
     // stopping (and proxies return 502/504 during restarts): treat as unreachable so `open()`
     // proceeds into the app's retry loop instead of rejecting as `'notServer'`.
-    if (response.status === 502 || response.status === 503 || response.status === 504) return 'unreachable';
+    if (response.status === 502 || response.status === 503 || response.status === 504) { clearFirstReads(); return 'unreachable'; }
     if (!response.ok) return 'notServer';
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType && !/\bjson\b/i.test(contentType)) return 'notServer';
-    const info = await response.json().catch(() => null);
-    return info && typeof info === 'object' && !Array.isArray(info) && typeof info.version === 'string' && info.version.length > 0 ? 'ok' : 'notServer';
+    const done = await readBoundedBody(response, infoUrl);
+    let info = null;
+    try { info = JSON.parse(new TextDecoder().decode(done.body)); } catch {}
+    if (!(info && typeof info === 'object' && !Array.isArray(info) && typeof info.version === 'string' && info.version.length > 0)) {
+      return 'notServer';
+    }
+    lastKnockInfo = { base, auth, done };
+    if (firstReads.kind === 'active' && firstReads.base === base && firstReads.auth === auth && window.opencodeStarted === firstReads.map) {
+      stashKnockInfo(firstReads.map, base, auth);
+    }
+    return 'ok';
   } catch {
+    clearFirstReads();
     return 'unreachable';
+  } finally {
+    clearTimeout(timer);
   }
 }
 // Why the form asks again, for an answer that isn't 'ok' or 'password'.
@@ -1422,8 +1467,11 @@ async function knockWithStoredAuth(at, { recoverOnUnreachable = false } = {}) {
   const triedSilent = !fromUrl && credentials && authHinted(at);
   let kept = fromUrl ? null : await keptPassword(at);
   let given = fromUrl ?? kept;
+  // Fire `knock(/api/info)` ahead of Tier-0 prefetches so it claims socket #1 and never queues
+  // behind slower endpoints under HTTP/1.1's 6-socket per-origin cap.
+  const knockPromise = knockAny(at, given);
   try { startFirstReads(at, given); } catch {}
-  let result = await knockAny(at, given);
+  let result = await knockPromise;
   // If we fast-pathed past `credentials.get()` IPC and the server challenged (`401`/`403`),
   // record the auth hint and try silent browser credentials once before showing `#connect`.
   if (result.answer === 'password' && !given) {
@@ -1434,8 +1482,9 @@ async function knockWithStoredAuth(at, { recoverOnUnreachable = false } = {}) {
       if (silent) {
         kept = silent;
         given = silent;
+        const retryKnock = knockAny(at, given);
         try { startFirstReads(at, given); } catch {}
-        result = await knockAny(at, given);
+        result = await retryKnock;
       }
     }
   } else if (result.answer === 'password') {
@@ -1470,7 +1519,10 @@ async function report(stage, server, pw, source) {
 // How this open signed in: 'offer' (with a password typed or in the address: the page offers to
 // keep it), 'kept' (with the one kept on the device) or 'none'.
 let signIn = 'none';
-let server = isPlayground ? null : (params.get('server') ?? remembered());
+let serverVerified = false;
+const queryServer = params.get('server');
+let server = isPlayground ? null : (queryServer ?? remembered());
+const serverFromRemembered = !isPlayground && !queryServer && !!server;
 // Settings › Server › Sign out (the app calls it): the kept password goes, and the page asks again.
 window.opencodeSignOut = async () => {
   if (server) await forget(server);
@@ -1479,23 +1531,26 @@ window.opencodeSignOut = async () => {
 // Remembered only once it answered, so a mistyped address never becomes the next start.
 function connect(next, answered) {
   server = next;
+  serverVerified = !!answered;
   if (isSameOrigin(next)) hostedByServer = true;
   params.set('server', next);
   history.replaceState(null, '', `${location.pathname}?${params}`);
   if (answered) {
     try { localStorage.setItem(SERVER_KEY, next); } catch {}
     writeCookie(SERVER_COOKIE, next);
+  } else {
+    clearFirstReads();
   }
   boot();
 }
 // When neither `?server=` nor a saved server is present, probe `location.origin` with cookie
 // credentials (`opencode serve` / `opencode pair` after `/auth/connect/<code>`). If it answers
 // 200 JSON as an OpenCode server, auto-connect seamlessly; otherwise fall back to the form.
-async function probeSameOrigin() {
+async function probeSameOrigin({ fallback = true } = {}) {
   const origin = location.origin;
   if (!origin || origin === 'null') {
-    ask(null, null, 'no server');
-    return;
+    if (fallback) ask(null, null, 'no server');
+    return false;
   }
   const { result, given, kept, nextPassword } = await knockWithStoredAuth(origin);
   if (result.answer === 'ok') {
@@ -1503,16 +1558,17 @@ async function probeSameOrigin() {
     password = nextPassword;
     signIn = kept && password === kept ? 'kept' : password ? 'offer' : 'none';
     connect(origin, true);
-    return;
+    return true;
   }
   if (result.answer === 'password') {
     hostedByServer = true;
     if (given) report('open', origin, given, kept ? 'kept' : 'address');
     if (kept) await forget(origin);
     ask(origin, given ? () => refused(origin, given) : () => say('rune.web.connect.needsPassword'), given ? (kept ? 'kept password refused' : 'password in the address refused') : 'needs a password');
-    return;
+    return true;
   }
-  ask(null, null, 'no server');
+  if (fallback) ask(null, null, 'no server');
+  return false;
 }
 // Asks for a server URL and password (offering the page's origin when not on loopback), and
 // starts without reloading so the password never enters an address. A server that wants a
@@ -1555,8 +1611,9 @@ async function ask(at, error, why) {
     const seq = ++submitSeq;
     const next = url.value.trim();
     const typed = field.value.trim() || null;
+    const knockPromise = knockAny(next, typed);
     try { startFirstReads(next, typed); } catch {}
-    const result = await knockAny(next, typed);
+    const result = await knockPromise;
     if (connected || seq !== submitSeq) return;
     const nextPassword = result.pw?.trim() || null;
     if (result.answer !== 'ok' || authOf(nextPassword) !== authOf(typed)) clearFirstReads();
@@ -1585,7 +1642,7 @@ async function ask(at, error, why) {
 // here starts at once; one that turns the credential down asks for its password first (and a
 // kept one it turned down is forgotten). A server that doesn't answer starts too: the app says
 // it can't reach it, and keeps trying.
-async function open(at) {
+async function open(at, { fromRemembered = false } = {}) {
   const { result, given, kept, nextPassword } = await knockWithStoredAuth(at, { recoverOnUnreachable: true });
   if (isSameOrigin(at) && (result.answer === 'ok' || result.answer === 'password')) hostedByServer = true;
   if (result.answer === 'password') {
@@ -1598,6 +1655,11 @@ async function open(at) {
   if (result.answer === 'notServer' || result.answer === 'insecure') {
     ask(at, () => problem(result.answer), result.answer);
     return;
+  }
+  // When a stale cross-origin server came from `remembered()` (not an explicit `?server=`),
+  // probe same-origin before falling into offline retry so a page hosted by a live server recovers.
+  if (fromRemembered && result.answer === 'unreachable' && !isSameOrigin(at)) {
+    if (await probeSameOrigin({ fallback: false })) return;
   }
   password = nextPassword;
   signIn = kept && password === kept ? 'kept' : password ? 'offer' : 'none';
@@ -1614,7 +1676,7 @@ if (!needsSlash) {
   } else if (isPlayground) {
     boot();
   } else if (server) {
-    open(server);
+    open(server, { fromRemembered: serverFromRemembered });
   } else {
     probeSameOrigin();
   }
