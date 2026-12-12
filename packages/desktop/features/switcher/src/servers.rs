@@ -9,8 +9,9 @@
 //! server finds for the query.
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{self, OptTimestamp, Project, SessionInfo};
@@ -20,6 +21,13 @@ use rune::{Latest, Tx};
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
+
+static NEXT_REMOTE_REV: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_remote_rev() -> u64 {
+    NEXT_REMOTE_REV.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Another server's initial snapshot supplied by the host when opening a cross-server session search.
 pub struct RemoteSeed {
@@ -39,25 +47,95 @@ pub struct RemoteSeed {
     pub other: Vec<Project>,
 }
 
+/// Shared zero-clone snapshot of another server's sessions and projects for cross-server search.
+#[derive(Clone)]
+pub struct SharedRemoteSeed {
+    pub server: ServerKey,
+    /// What a row calls its server (`servers.tag`): `None` for the app's own.
+    pub tag: Option<String>,
+    pub conn: Server,
+    /// Shared root sessions snapshot loaded when the search opened.
+    pub known: Arc<[SessionInfo]>,
+    /// Shared clamped recency `(active_ms, idle)` indexed per session id.
+    pub indexed: Arc<HashMap<Arc<str>, (i64, i64)>>,
+    /// Shared projects slice, for each row's name and avatar.
+    pub projects: Arc<[Project]>,
+    /// Shared used projects for Quick Open (empty outside Quick Open).
+    pub used: Arc<[Project]>,
+    /// Shared other projects for Quick Open (empty outside Quick Open).
+    pub other: Arc<[Project]>,
+}
+
+impl From<RemoteSeed> for SharedRemoteSeed {
+    fn from(seed: RemoteSeed) -> Self {
+        Self {
+            server: seed.server,
+            tag: seed.tag,
+            conn: seed.conn,
+            known: Arc::from(seed.known),
+            indexed: Arc::new(seed.indexed),
+            projects: Arc::from(seed.projects),
+            used: Arc::from(seed.used),
+            other: Arc::from(seed.other),
+        }
+    }
+}
+
 /// Another server's source.
 pub(crate) struct Remote {
     pub server: ServerKey,
     /// What a row calls its server (`servers.tag`): None for the app's own.
     pub tag: Option<String>,
     conn: Server,
-    /// Its root sessions loaded when the search opened, and those its server found since.
-    known: Vec<SessionInfo>,
-    /// Clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
-    indexed: HashMap<Arc<str>, (i64, i64)>,
+    /// Shared root sessions snapshot from when the search opened (`O(1)` `Arc::clone`).
+    base_known: Arc<[SessionInfo]>,
+    /// Delta sessions received from live remote search replies or local `set_archived` edits.
+    extra_known: Vec<SessionInfo>,
+    /// Shared clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
+    base_indexed: Arc<HashMap<Arc<str>, (i64, i64)>>,
+    /// Delta recency entries merged from live remote search replies.
+    extra_indexed: HashMap<Arc<str>, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
-    pub projects: Vec<Project>,
+    pub projects: Arc<[Project]>,
     /// Its used projects and the others, for Quick Open.
-    pub used: Vec<Project>,
-    pub other: Vec<Project>,
+    pub used: Arc<[Project]>,
+    pub other: Arc<[Project]>,
     /// Which of its sessions its server is asked for.
     asked: Listed,
     source: search::Source<()>,
     fetch: Latest<Reply<SessionInfo>>,
+    /// Monotonic revision bumped on construction, live answers, and `set_archived` updates.
+    pub(crate) rev: u64,
+}
+
+fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -> usize {
+    p.id.capacity()
+        .saturating_add(p.name.capacity())
+        .saturating_add(p.directory.capacity())
+        .saturating_add(p.icon.url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.override_url.heap_bytes(seen_bytes))
+        .saturating_add(p.icon.color.heap_bytes(seen_bytes))
+}
+
+fn shared_projects_bytes(projects: &Arc<[Project]>, seen_bytes: &mut HashSet<usize>) -> usize {
+    let _: fn(&Vec<Project>, &mut HashSet<usize>) -> usize = crate::bytes::projects_vec_bytes;
+    if projects.is_empty() || !seen_bytes.insert(Arc::as_ptr(projects).cast::<()>().addr()) {
+        return 0;
+    }
+    let base = projects.len().saturating_mul(size_of::<Project>());
+    projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p, seen_bytes)))
+}
+
+fn indexed_map_bytes(map: &HashMap<Arc<str>, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
+    let mut total = map
+        .capacity()
+        .saturating_mul(size_of::<Arc<str>>() + size_of::<(i64, i64)>() + 1);
+    for id in map.keys() {
+        if !id.is_empty() && seen_bytes.insert(Arc::as_ptr(id).cast::<()>().addr()) {
+            total = total.saturating_add(id.len());
+        }
+    }
+    total
 }
 
 impl Remote {
@@ -66,40 +144,61 @@ impl Remote {
     }
 
     pub fn session(&self, id: &str) -> Option<&SessionInfo> {
-        self.known.iter().find(|s| s.id == id)
+        self.extra_known
+            .iter()
+            .find(|s| s.id == id)
+            .or_else(|| self.base_known.iter().find(|s| s.id == id))
     }
 
     pub(crate) fn estimated_bytes(
         &self,
-        seen_bytes: &mut std::collections::HashSet<usize>,
-        session_bytes: fn(&SessionInfo, &mut std::collections::HashSet<usize>) -> usize,
+        seen_bytes: &mut HashSet<usize>,
+        session_bytes: fn(&SessionInfo, &mut HashSet<usize>) -> usize,
     ) -> usize {
         let mut total = self.tag.as_ref().map_or(0, String::capacity);
-        total = total.saturating_add(self.known.capacity().saturating_mul(size_of::<SessionInfo>()));
-        for s in &self.known {
-            total = total.saturating_add(session_bytes(s, seen_bytes));
-        }
-        total = total.saturating_add(
-            self.indexed
-                .capacity()
-                .saturating_mul(size_of::<Arc<str>>() + size_of::<(i64, i64)>() + 1),
-        );
-        for id in self.indexed.keys() {
-            if !id.is_empty() && seen_bytes.insert(Arc::as_ptr(id).cast::<()>().addr()) {
-                total = total.saturating_add(id.len());
+        if !self.base_known.is_empty()
+            && seen_bytes.insert(Arc::as_ptr(&self.base_known).cast::<()>().addr())
+        {
+            total = total.saturating_add(self.base_known.len().saturating_mul(size_of::<SessionInfo>()));
+            for s in self.base_known.iter() {
+                total = total.saturating_add(session_bytes(s, seen_bytes));
             }
         }
+        total = total.saturating_add(self.extra_known.capacity().saturating_mul(size_of::<SessionInfo>()));
+        for s in &self.extra_known {
+            total = total.saturating_add(session_bytes(s, seen_bytes));
+        }
+        if !self.base_indexed.is_empty()
+            && seen_bytes.insert(Arc::as_ptr(&self.base_indexed).cast::<()>().addr())
+        {
+            total = total.saturating_add(indexed_map_bytes(&self.base_indexed, seen_bytes));
+        }
+        total = total.saturating_add(indexed_map_bytes(&self.extra_indexed, seen_bytes));
         total
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.projects, seen_bytes))
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.used, seen_bytes))
-            .saturating_add(crate::bytes::projects_vec_bytes(&self.other, seen_bytes))
+            .saturating_add(shared_projects_bytes(&self.projects, seen_bytes))
+            .saturating_add(shared_projects_bytes(&self.used, seen_bytes))
+            .saturating_add(shared_projects_bytes(&self.other, seen_bytes))
             .saturating_add(self.source.estimated_bytes(|_| 0))
     }
 
     /// Its copy of session `id` says `archived` now.
     pub(crate) fn set_archived(&mut self, id: &str, archived: Option<i64>) {
-        for s in self.known.iter_mut().filter(|s| s.id == id) {
-            s.set_archived(OptTimestamp::from_option(archived));
+        let ts = OptTimestamp::from_option(archived);
+        let mut touched = false;
+        for s in self.extra_known.iter_mut().filter(|s| s.id == id) {
+            s.set_archived(ts);
+            touched = true;
+        }
+        if !touched {
+            for s in self.base_known.iter().filter(|s| s.id == id) {
+                let mut copy = s.clone();
+                copy.set_archived(ts);
+                self.extra_known.push(copy);
+                touched = true;
+            }
+        }
+        if touched {
+            self.rev = next_remote_rev();
         }
     }
 
@@ -108,7 +207,11 @@ impl Remote {
     }
 
     fn active_ms(&self, s: &SessionInfo) -> i64 {
-        match self.indexed.get(s.id.as_str()) {
+        match self
+            .extra_indexed
+            .get(s.id.as_str())
+            .or_else(|| self.base_indexed.get(s.id.as_str()))
+        {
             Some(&(indexed_updated, indexed_idle)) if s.idle.unwrap_or(0) <= indexed_idle => indexed_updated,
             _ => s.active_ms(),
         }
@@ -130,29 +233,39 @@ pub(crate) fn open(host: &mut dyn SwitcherHost) -> Vec<Remote> {
     }
     let asked = Listed::asked(mode);
     let waker = host.waker();
-    host.remote_server_seeds(mode == SwitcherMode::Archived).into_iter().map(|seed| remote(seed, asked, waker.clone())).collect()
+    let include_used = mode == SwitcherMode::QuickOpen;
+    host.shared_remote_server_seeds(mode == SwitcherMode::Archived, include_used)
+        .into_iter()
+        .map(|seed| remote(seed, asked, waker.clone()))
+        .collect()
 }
 
-fn remote(seed: RemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> Remote {
+fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> Remote {
     Remote {
         server: seed.server,
         tag: seed.tag,
         conn: seed.conn,
-        known: seed.known,
-        indexed: seed.indexed,
+        base_known: seed.known,
+        extra_known: Vec::new(),
+        base_indexed: seed.indexed,
+        extra_indexed: HashMap::new(),
         projects: seed.projects,
         used: seed.used,
         other: seed.other,
         asked,
         source: search::Source::default(),
         fetch: waker.map_or_else(Latest::default, Latest::new),
+        rev: next_remote_rev(),
     }
 }
 
 /// Stories: an open search reads `seeds` as its other servers, without asking them anything.
 pub fn stage_remotes(host: &mut dyn SwitcherHost, seeds: Vec<RemoteSeed>) {
     let asked = Listed::asked(host.switcher().mode);
-    host.switcher_mut().remotes = seeds.into_iter().map(|seed| remote(seed, asked, None)).collect();
+    host.switcher_mut().remotes = seeds
+        .into_iter()
+        .map(|seed| remote(SharedRemoteSeed::from(seed), asked, None))
+        .collect();
 }
 
 /// What the window's own server's rows add: its name, once two servers or more are searched.
@@ -177,14 +290,22 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
     let remotes = &host.switcher().remotes;
     let mut out = Vec::new();
     for r in remotes {
-        let mut rows: Vec<&SessionInfo> = r
-            .known
-            .iter()
-            .filter(|i| {
-                let exact = exact_id == Some(i.id.as_str());
-                (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
-            })
-            .collect();
+        let keep = |i: &&SessionInfo| {
+            let exact = exact_id == Some(i.id.as_str());
+            (listed.has(i.is_archived()) || exact) && !(needle.is_empty() && is_automation(&i.title))
+        };
+        let mut rows: Vec<&SessionInfo> = if r.extra_known.is_empty() {
+            r.base_known.iter().filter(keep).collect()
+        } else {
+            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+            let mut merged: Vec<&SessionInfo> = r.extra_known.iter().filter(keep).collect();
+            for s in r.base_known.iter() {
+                if keep(&s) && !extra_ids.contains(s.id.as_str()) {
+                    merged.push(s);
+                }
+            }
+            merged
+        };
         rows.sort_unstable_by_key(|&a| (Reverse(r.active_ms(a)), a.id.as_str()));
         for ses in rows {
             let (project_id, project) = project_of(r, ses);
@@ -244,7 +365,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                         .collect();
                     for s in &roots {
                         let next_idle = s.idle.unwrap_or(0);
-                        r.indexed
+                        let base = r.base_indexed.get(s.id.as_str()).copied();
+                        r.extra_indexed
                             .entry(s.id.clone_arc())
                             .and_modify(|(t, idle)| {
                                 if next_idle > *idle {
@@ -252,9 +374,27 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                                     *idle = next_idle;
                                 }
                             })
-                            .or_insert_with(|| (s.active_ms(), next_idle));
+                            .or_insert_with(|| match base {
+                                Some((bt, bi)) if next_idle <= bi => (bt, bi),
+                                _ => (s.active_ms(), next_idle),
+                            });
                     }
-                    upsert_latest(&mut r.known, roots, |a, b| a.id == b.id, |s| s.updated);
+                    if !roots.is_empty() {
+                        // Seed `extra_known` with any newer base copy so `upsert_latest` preserves newest metadata.
+                        let to_seed: Vec<SessionInfo> = {
+                            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                            let base_by_id: HashMap<&str, &SessionInfo> = r.base_known.iter().map(|b| (b.id.as_str(), b)).collect();
+                            roots
+                                .iter()
+                                .filter(|s| !extra_ids.contains(s.id.as_str()))
+                                .filter_map(|s| base_by_id.get(s.id.as_str()).copied().filter(|b| b.updated > s.updated))
+                                .cloned()
+                                .collect()
+                        };
+                        r.extra_known.extend(to_seed);
+                        upsert_latest(&mut r.extra_known, roots, |a, b| a.id == b.id, |s| s.updated);
+                        r.rev = next_remote_rev();
+                    }
                     search::Event::Answered { attempt: reply.attempt, items: Vec::new() }
                 }
                 Err(()) => search::Event::Failed { attempt: reply.attempt },

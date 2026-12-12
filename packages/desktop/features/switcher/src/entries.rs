@@ -1,11 +1,13 @@
 //! Palette entry construction, ranking, filtering, and keyboard list navigation.
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
-use opencode_search::query::cycle;
+use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
 use rune::{Chord, Key, KeyEvent};
 
@@ -66,6 +68,78 @@ pub struct Entry {
     pub open: bool,
     /// The session is archived: its row dims (`shell/commands/dialog.tsx:261`, `:267`).
     pub archived: bool,
+}
+
+/// Exact structural stamp invalidating [`MatchesCache`] whenever any input to [`matches_for`] moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MatchesStamp {
+    mode: SwitcherMode,
+    is_home: bool,
+    locale: &'static str,
+    sessions_ver: (u64, u64),
+    projects_ver: (u64, u64),
+    search_ver: (u64, u64),
+    host_rev: u64,
+    loaded_rev: u64,
+    files_settled_rev: u64,
+    remotes_hash: u64,
+    loaded_hash: u64,
+}
+
+/// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
+/// eliminating duplicate ranking passes between `poll` and `view::dialog` on the same frame.
+#[derive(Default)]
+pub(crate) struct MatchesCache {
+    stamp: Option<MatchesStamp>,
+    /// Up to 2 cached `(query, ranked_entries)` slots: active query plus any held `shown.held(q)`.
+    matches: Vec<(String, Arc<[Entry]>)>,
+    /// Last presented `(query, selection_anchor, entries)` after `Order::present`.
+    presented: Option<(String, Option<String>, Arc<[Entry]>)>,
+}
+
+impl MatchesCache {
+    pub(crate) fn clear(&mut self) {
+        self.stamp = None;
+        self.matches.clear();
+        self.matches.shrink_to_fit();
+        self.presented = None;
+    }
+
+    fn sync_stamp(&mut self, stamp: MatchesStamp) {
+        if self.stamp != Some(stamp) {
+            self.stamp = Some(stamp);
+            self.matches.clear();
+            self.presented = None;
+        }
+    }
+}
+
+fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
+    let host_rev = host.palette_data_rev()?;
+    let sw = host.switcher();
+    let mut rh = DefaultHasher::new();
+    sw.remotes.len().hash(&mut rh);
+    for r in &sw.remotes {
+        r.rev.hash(&mut rh);
+    }
+    let mut lh = DefaultHasher::new();
+    sw.loaded.len().hash(&mut lh);
+    for s in &sw.loaded {
+        (s.id.as_str(), s.updated, s.is_archived(), &*s.title, s.project.as_str(), &*s.directory).hash(&mut lh);
+    }
+    Some(MatchesStamp {
+        mode: sw.mode,
+        is_home: host.is_home(),
+        locale: opencode_i18n::locale().id(),
+        sessions_ver: host.sessions_version(),
+        projects_ver: host.projects_version(),
+        search_ver: host.session_search().version(),
+        host_rev,
+        loaded_rev: sw.loaded_rev,
+        files_settled_rev: sw.files_settled_rev,
+        remotes_hash: rh.finish(),
+        loaded_hash: lh.finish(),
+    })
 }
 
 /// Which of a server's sessions a search lists (`createServerSessionEntries`' `includeArchived`,
@@ -269,16 +343,76 @@ pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
     if host.switcher().mode == SwitcherMode::All { host.active_session_id() } else { None }
 }
 
+fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
+    let Some(stamp) = stamp else {
+        return Arc::from(matches_for(host, q));
+    };
+    let sw = host.switcher();
+    if let Some(hit) = {
+        let cache = sw.matches_cache.borrow();
+        (cache.stamp == Some(stamp))
+            .then(|| cache.matches.iter().find(|(cq, _)| cq == q).map(|(_, rows)| Arc::clone(rows)))
+            .flatten()
+    } {
+        return hit;
+    }
+    let built: Arc<[Entry]> = Arc::from(matches_for(host, q));
+    let mut cache = sw.matches_cache.borrow_mut();
+    cache.sync_stamp(stamp);
+    if cache.matches.len() >= 2 {
+        cache.matches.remove(0);
+    }
+    cache.matches.push((q.to_owned(), Arc::clone(&built)));
+    built
+}
+
+/// Cached [`matches_for`] keyed on `(q, mode, data_rev / versions)` so `poll` and `view::dialog`
+/// share one ranking pass per frame in `O(1)`.
+pub(crate) fn cached_matches_for(host: &dyn SwitcherHost, q: &str) -> Arc<[Entry]> {
+    cached_matches_with_stamp(host, q, matches_stamp(host))
+}
+
+/// Shared zero-clone view of [`entries`] read directly by `view::dialog` in `O(1)`.
+pub(crate) fn entries_cached(host: &dyn SwitcherHost) -> Arc<[Entry]> {
+    let sw = host.switcher();
+    let q = sw.query();
+    let stamp = matches_stamp(host);
+    let rows = cached_matches_with_stamp(host, q, stamp);
+    if let Some(was) = sw.shown.held(q).filter(|_| rows.is_empty() && searching(host)) {
+        return cached_matches_with_stamp(host, was, stamp);
+    }
+    let Some(stamp) = stamp else {
+        return Arc::from(sw.order.borrow_mut().present(q, rows.to_vec(), &sw.active));
+    };
+    let anchor = match &sw.active {
+        Highlight::Chosen { key, .. } => Some(key.as_str()),
+        Highlight::First => None,
+    };
+    if let Some(hit) = {
+        let cache = sw.matches_cache.borrow();
+        (cache.stamp == Some(stamp))
+            .then(|| {
+                cache
+                    .presented
+                    .as_ref()
+                    .filter(|(pq, pa, _)| pq == q && pa.as_deref() == anchor)
+                    .map(|(_, _, p)| Arc::clone(p))
+            })
+            .flatten()
+    } {
+        return hit;
+    }
+    let presented: Arc<[Entry]> = Arc::from(sw.order.borrow_mut().present(q, rows.to_vec(), &sw.active));
+    let mut cache = sw.matches_cache.borrow_mut();
+    cache.sync_stamp(stamp);
+    cache.presented = Some((q.to_owned(), anchor.map(str::to_owned), Arc::clone(&presented)));
+    presented
+}
+
 /// The list: the typed query's matches; while it's searched with none yet, the rows on screen
 /// before it (`shown.rs`).
 pub fn entries(host: &dyn SwitcherHost) -> Vec<Entry> {
-    let sw = host.switcher();
-    let q = sw.query();
-    let rows = matches_for(host, q);
-    if let Some(was) = sw.shown.held(q).filter(|_| rows.is_empty() && searching(host)) {
-        return matches_for(host, was);
-    }
-    sw.order.borrow_mut().present(q, rows, &sw.active)
+    entries_cached(host).to_vec()
 }
 
 /// The highlighted row's key: the one picked under this query, else the first.
@@ -319,7 +453,7 @@ pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
 /// Everything matching `q`: commands, sessions, settings and files.
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     let sw = host.switcher();
-    let all = host.palette_commands();
+    let all = host.palette_commands_arc();
     let command = |c: &PaletteCommand| Entry {
         hint: c.hint,
         chord: c.chord,
@@ -408,9 +542,10 @@ fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, list
 
 /// The "Show archived sessions" command as the empty session search's last row, under Archived.
 fn archived_entry(host: &dyn SwitcherHost) -> Option<Entry> {
-    let c = host.palette_commands().into_iter().find(|c| c.id == ARCHIVED_SEARCH_ID)?;
+    let all = host.palette_commands_arc();
+    let c = all.iter().find(|c| c.id == ARCHIVED_SEARCH_ID)?;
     let group = opencode_i18n::t!("sidebar.inbox.section.archived");
-    Some(Entry { hint: c.hint, chord: c.chord, ..row(format!("command:{}", c.id), Action::Command(c.id), c.title, String::new(), group) })
+    Some(Entry { hint: c.hint, chord: c.chord, ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), String::new(), group) })
 }
 
 /// Settings' rows for the query (`createSettingsPaletteEntries`): the settings search's best

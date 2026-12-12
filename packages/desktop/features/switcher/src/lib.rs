@@ -25,6 +25,7 @@ mod unarchive;
 pub mod view;
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::{Project, SessionInfo};
@@ -32,9 +33,9 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::fulltext::{Kind as FullTextKind, Snippet};
 use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
-use rune::machine::Seq;
-use rune::{Chord, Direction, El, KeyEvent, Latest, TextEdit, Tx, Waker};
 use opencode_ui::palette::Pal;
+use rune::machine::Seq;
+use rune::{Chord, Cx, Direction, El, KeyEvent, Latest, RetainedRegion, TextEdit, Tx, Waker};
 
 pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
 pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
@@ -48,7 +49,7 @@ pub use quick_open::{RECENT_PROJECTS, open_quick_open};
 pub use search_index::{
     Scope, SessionSearch, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
 };
-pub use servers::RemoteSeed;
+pub use servers::{RemoteSeed, SharedRemoteSeed};
 pub use session_index::parse_session_id;
 pub use unarchive::{restore_replied, unarchive};
 pub use view::{dialog, highlighted, relative_time, snippet_line, snippet_line_parts, view};
@@ -62,7 +63,7 @@ pub const PROJECT_OVERLAY_ID: &str = "dialog.project_switcher";
 /// control back (the request itself keeps running).
 pub const RESTORE_TIMEOUT: f64 = 15.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SwitcherMode {
     #[default]
     All,
@@ -163,6 +164,11 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn server_health_failed(&self, _key: &ServerKey) -> bool { false }
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
     fn remote_server_seeds(&mut self, _archived: bool) -> Vec<RemoteSeed> { Vec::new() }
+    /// Shared zero-clone snapshots of other visible servers when opening cross-server search.
+    /// `include_used_projects` is true only for Quick Open (`⌘O`).
+    fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
+        self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
+    }
     fn switch_server(&mut self, _server: &ServerKey) {}
     /// Dispatches an unarchive write for `id`; returns `true` when sent to a live server.
     fn unarchive_session(&mut self, _id: String) -> bool { false }
@@ -173,6 +179,12 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // Commands & settings
     fn palette_commands(&self) -> Vec<PaletteCommand> { Vec::new() }
+    /// Shared cached catalog snapshot of [`Self::palette_commands`].
+    fn palette_commands_arc(&self) -> Arc<[PaletteCommand]> { Arc::from(self.palette_commands()) }
+    /// Monotonic revision covering host-side palette inputs (commands, keymap overrides, open
+    /// tabs, workspace files, side panel tabs, settings, full-text hits, active route/server).
+    /// Returning `None` disables cross-call caching of ranked palette rows.
+    fn palette_data_rev(&self) -> Option<u64> { None }
     fn run_command(&mut self, id: &'static str, tx: &mut Tx);
     /// Non-entity, non-shortcut settings search entries matching `query`.
     fn palette_settings(&self, _query: &str) -> Vec<PaletteSetting> { Vec::new() }
@@ -214,6 +226,14 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
     /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
     fn avatar_memo_version(&self) -> u64 { 0 }
+}
+
+/// Window palette sync hook used by isolated [`RetainedRegion`] builders in [`view`].
+pub trait SwitcherPalette: SwitcherHost + Sized + 'static {
+    fn with_retained_palette<R>(&self, cx: &Cx<Self>, f: impl FnOnce(&Pal) -> R) -> R {
+        let p = opencode_ui::palette::pal(cx.system_dark());
+        f(&p)
+    }
 }
 
 /// The session search's pick (`SessionSearchState`): an archived session restores before it opens.
@@ -287,6 +307,15 @@ pub struct Switcher {
     pub(crate) remotes: Vec<servers::Remote>,
     /// The session last prefetched since it opened ([`prefetch`]).
     pub(crate) prefetched: RefCell<Option<String>>,
+    /// Monotonic revision bumped whenever `loaded` merges server hits or searches reset.
+    pub(crate) loaded_rev: u64,
+    /// Monotonic revision bumped whenever `files` settles (answer, error, timeout) or searches reset.
+    pub(crate) files_settled_rev: u64,
+    /// Cached ranked and presented entries keyed on `(query, mode, data_rev / versions)` so
+    /// `poll` and `view::dialog` share one ranking pass per frame.
+    pub(crate) matches_cache: RefCell<entries::MatchesCache>,
+    /// Per-section isolated retained boundaries for switcher rows (sticky headings stay outside).
+    pub(crate) section_regions: [RetainedRegion; 6],
 }
 
 impl Switcher {
@@ -356,6 +385,9 @@ impl Switcher {
         self.fixture_find = None;
         self.sessions = search::Source::default();
         self.files = search::Source::default();
+        self.loaded_rev = self.loaded_rev.wrapping_add(1);
+        self.files_settled_rev = self.files_settled_rev.wrapping_add(1);
+        self.matches_cache.get_mut().clear();
         self.restore = match std::mem::take(&mut self.restore) {
             Restore::Restoring { session, fallback: Some(fallback), .. }
             | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
