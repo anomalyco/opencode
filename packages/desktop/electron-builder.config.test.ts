@@ -144,7 +144,16 @@ test("shared packaging defaults", async () => {
   expect(config.files).toContain("!resources/opencode-cli*")
   expect(config.extraResources).toEqual([
     { from: "resources/", to: "", filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"] },
+    { from: "resources/icons/", to: "icons", filter: ["icon.ico", "icon.png", "dock.png"] },
   ])
+  // The packaged main process loads these from process.resourcesPath/icons, so each channel must provide them.
+  for (const { channel } of channels) {
+    for (const name of ["icon.ico", "icon.png", "dock.png"]) {
+      expect(await Bun.file(path.join(import.meta.dirname, "icons", channel, name)).exists(), `${channel}/${name}`).toBe(
+        true,
+      )
+    }
+  }
 })
 
 test("trims external dependencies without excluding runtime files", () => {

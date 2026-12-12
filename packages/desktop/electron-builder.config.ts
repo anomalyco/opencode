@@ -124,6 +124,13 @@ const getBase = (appId: string): Configuration => {
         to: "",
         filter: ["opencode-cli", "opencode-cli.exe", "opencode-cli.version"],
       },
+      // The main process reads the window and dock icons from process.resourcesPath/icons (windows/appearance.ts,
+      // windows/early.ts), outside the asar. Without them Windows shows a generic taskbar icon.
+      {
+        from: "resources/icons/",
+        to: "icons",
+        filter: ["icon.ico", "icon.png", "dock.png"],
+      },
     ],
     // Electron stores cookies in plain text by default. The browser pane keeps sign-ins, so encrypt them with the OS
     // key store (Keychain, DPAPI, libsecret or kwallet). This is one-way: turning it off again loses every cookie.
