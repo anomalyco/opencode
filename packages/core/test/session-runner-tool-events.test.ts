@@ -330,6 +330,18 @@ test("failure and progress metadata are stored as JSON", async () => {
   expect(() => Schema.encodeUnknownSync(SessionEvent.Tool.Failed.data)(published.at(-1)?.data)).not.toThrow()
 })
 
+test("cyclic progress and error metadata cannot prevent a failed call from settling", async () => {
+  const { published, publisher } = capture()
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, cycle))
+  await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, cycle))
+  expect(published.some((event) => event.type === SessionEvent.Tool.Progress.type)).toBe(false)
+  expect(published.at(-1)?.type).toBe("session.tool.failed.2")
+  expect(published.at(-1)?.data).not.toHaveProperty("metadata")
+})
+
 test("failure snapshot retains canonical progress above the default byte limit", async () => {
   const { published, publisher } = capture("anthropic", { interruptProgress: true })
   await Effect.runPromise(publisher.publish(call))

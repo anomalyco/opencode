@@ -265,6 +265,29 @@ test("result metadata is stored as JSON: undefined fields are dropped and other 
   expect(error.message).toContain("Tool returned non-JSON metadata")
 })
 
+test("cyclic metadata and throwing getters are tool failures, not defects", async () => {
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  for (const metadata of [
+    cycle,
+    {
+      get note() {
+        throw new Error("unreadable")
+      },
+    },
+  ]) {
+    const tool = {
+      name: "metadata",
+      description: "Invalid metadata",
+      input: Schema.Struct({}),
+      execute: () => Effect.succeed({ content: "ok", metadata }),
+    }
+    const error = await Effect.runPromise(execute(tool, {}, context).pipe(Effect.flip))
+    expect(error).toBeInstanceOf(Tool.Error)
+    expect(error.message).toContain("non-JSON metadata")
+  }
+})
+
 test("foreign typed failures settle as Tool.Error at the untrusted boundary", async () => {
   class ForeignFailure extends Schema.TaggedError<ForeignFailure>()("Plugin.ForeignFailure", {
     message: Schema.String,
