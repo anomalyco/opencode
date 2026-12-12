@@ -1,5 +1,6 @@
 import { describe, expect, spyOn } from "bun:test"
 import { zstdCompressSync } from "node:zlib"
+import path from "path"
 import { TestClock } from "effect/testing"
 import { CodeMode, Tool } from "@opencode/codemode"
 import { Context, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
@@ -20,6 +21,7 @@ import { CallID, durablePhases, idempotent } from "@opencode/schema/tool"
 import { eq } from "drizzle-orm"
 import { makeDurableObjectStorage } from "../fixture/durable-object-storage"
 import { tempGlobalLayer } from "../fixture/global"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls, toolIdentity } from "../lib/tool"
@@ -823,11 +825,14 @@ describe("CodeModeRepl", () => {
           .pipe(Effect.orDie)
         expect(bRow).toBeDefined()
 
-        // Isolated across sessions and does not leak bare identifiers.
-        expect(yield* run(sidA, "a2", "Object.keys(globalThis)")).toMatchObject({ ok: true, value: [] })
+        // Isolated across sessions, and bare names reach its properties in later cells.
+        expect(yield* run(sidA, "a2", "[Object.keys(globalThis), typeof x]")).toMatchObject({
+          ok: true,
+          value: [[], "undefined"],
+        })
         expect(
-          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x]"),
-        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "undefined"] })
+          yield* run(sidB, "b2", "[globalThis.x, globalThis.fn(21), Object.keys(globalThis), typeof x, fn(x)]"),
+        ).toMatchObject({ ok: true, value: [42, 42, ["x", "fn"], "number", 84] })
 
         // Warm eviction + SQLite restore preserves both data and guest closures.
         setup.repl.forget(sidB)
@@ -961,7 +966,69 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("seeds globalThis when restoring a persisted snapshot created without it", () =>
+  it.live("restores a trimmed globalThis on the first execute of a cold process, and keeps working warm", () =>
+    Effect.gen(function* () {
+      const file = path.join((yield* tmpdirScoped()).path, "opencode.db")
+      const setup = yield* makeDb(Database.layer({ path: file }))
+      const sid = Session.ID.make("ses_gt_cold")
+      yield* setup.insertSession(sid)
+      const rt = CodeMode.make({})
+      const run = (runID: string, code: string) =>
+        setup.repl
+          .program({
+            db: setup.db,
+            sessionID: sid,
+            messageID: undefined,
+            runID,
+            runtime: rt,
+            extensions: [],
+            modeKey: "full:plain",
+            code,
+            bindings: undefined,
+          })
+          .run()
+
+      // Warm: the process is warmed up and the interpreter stays cached between cells.
+      yield* CodeMode.warmup
+      expect(yield* run("w1", `globalThis.n = 1; globalThis.pages = "p".repeat(${BIG})`)).toMatchObject({ ok: true })
+      expect(yield* run("w2", "n += 1; [n, typeof missing]")).toMatchObject({ ok: true, value: [2, "undefined"] })
+      // A cell that leaves the big globalThis idle unloads it to a blob before the session is saved.
+      expect(yield* run("w3", "1")).toMatchObject({ ok: true, value: 1 })
+      const refs = yield* setup.db
+        .select()
+        .from(CodeModeReplBlobRefTable)
+        .where(eq(CodeModeReplBlobRefTable.session_id, sid))
+        .all()
+        .pipe(Effect.orDie)
+      expect(refs.length).toBe(1)
+      setup.repl.forget(sid)
+
+      // Cold: a fresh process restores the session and its first cell misses, reads and writes the unloaded globalThis.
+      // psychoscript 0.17.0 spun forever here, so the child gets a deadline the test outlives.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          path.join(import.meta.dir, "../fixture/repl-cold-worker.ts"),
+          JSON.stringify({
+            db: file,
+            sessionID: sid,
+            code: "[typeof missing, globalThis.n += 1, n, pages.length, Object.keys(globalThis)]",
+          }),
+        ],
+        { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+      )
+      const [stdout, stderr, code] = yield* Effect.promise(() =>
+        Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]),
+      )
+      expect({ code, stderr, signal: child.signalCode }).toEqual({ code: 0, stderr: "", signal: null })
+      expect(JSON.parse(stdout)).toMatchObject({ ok: true, value: ["undefined", 3, 3, BIG, ["n", "pages"]] })
+
+      // The cold cell's write was saved: this process restores it.
+      expect(yield* run("w4", "[n, globalThis.n]")).toMatchObject({ ok: true, value: [3, 3] })
+      setup.repl.forget(sid)
+    }).pipe(Effect.scoped),
+  )
+  it.live("restores a persisted snapshot saved outside the REPL with its globalThis", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb
       const sid = Session.ID.make("ses_gt_legacy")
@@ -996,7 +1063,7 @@ describe("CodeModeRepl", () => {
               runtime: rt,
               extensions: [],
               modeKey: "full:plain",
-              code: "globalThis.added = prior + 1; [prior, globalThis.added, Object.keys(globalThis)]",
+              code: "globalThis.added = prior + 1; [prior, added, Object.keys(globalThis)]",
               bindings: undefined,
             })
             .run(),
