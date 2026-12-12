@@ -68,6 +68,8 @@ type Background = {
   readonly fiber?: Fiber.Fiber<unknown, unknown>
 }
 
+const MaxPermissionParentDepth = 16
+
 export const make = Effect.fnUntraced(function* (input: {
   readonly client: OpenCodeClient
   readonly connection: ACPConnection.Interface
@@ -219,10 +221,30 @@ export const make = Effect.fnUntraced(function* (input: {
     }
   }
 
+  const resolvePermissionChild = Effect.fnUntraced(function* (sessionID: Session.ID, rootID: Session.ID) {
+    const read = (id: Session.ID) => input.client.session.get({ sessionID: id }).pipe(Effect.option)
+    const child = Option.getOrUndefined(yield* read(sessionID))
+    if (!child?.parentID) return
+
+    // Untracked asks can come from another root on the same event stream. Use stored ancestry.
+    const seen = new Set([sessionID])
+    let parentID: Session.ID | undefined = child.parentID
+    for (let depth = 1; parentID && depth <= MaxPermissionParentDepth && !seen.has(parentID); depth++) {
+      if (parentID === rootID) return { id: sessionID, parentID: child.parentID, depth, title: child.title }
+      seen.add(parentID)
+      parentID = Option.getOrUndefined(yield* read(parentID))?.parentID
+    }
+  })
+
   const advance = Effect.fnUntraced(function* (turn: Turn) {
     const event = yield* take(turn.subscription)
+    const sessionID = event.type === "permission.asked" ? event.data.sessionID : undefined
+    const recoveredChild =
+      sessionID && sessionID !== turn.ctx.sessionID && !(yield* Ref.get(turn.state)).children.has(sessionID)
+        ? yield* resolvePermissionChild(sessionID, turn.ctx.sessionID)
+        : undefined
     const folded = yield* Ref.modify(turn.state, (current) => {
-      const next = ACPTranslate.fold(current, event, turn.ctx)
+      const next = ACPTranslate.fold(current, event, turn.ctx, recoveredChild)
       return [next, next.state]
     })
     yield* Effect.forEach(folded.outputs, (output) => interpret(turn, output), { discard: true })
