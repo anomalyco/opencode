@@ -2,7 +2,7 @@
 
 **TypeScript.** `prompt-stash.jsonl`, `prompt-history.jsonl`, and `frecency.jsonl` are written without a lock
 (`packages/tui/src/util/persistence.ts:12-20`). `push` appends, but `pop`, `remove`, and a trimmed `push` overwrite
-the file from the list in memory (`packages/tui/src/prompt/stash.tsx:54-90`, `history.tsx:121-143`), so they drop
+the file from the list in memory (`packages/tui/src/prompt/stash.tsx:54-90`, `history.tsx:146-166`), so they drop
 every line another client appended since the load.
 
 **Rust.** Every write takes the `<state>/locks` file-key lock and works from the file, never from memory. Saves

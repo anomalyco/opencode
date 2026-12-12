@@ -217,7 +217,7 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return true;
     }
 
-    tui.prompt.history.append(&tui.app, entry.clone(), server.clone());
+    tui.prompt.history.append(&tui.app, Some(&target), entry.clone(), server.clone());
     prompt.history.reset();
     let failure = Failure {
         tui: tui.weak(),

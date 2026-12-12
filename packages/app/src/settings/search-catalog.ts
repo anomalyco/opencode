@@ -168,6 +168,13 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
     description: "settings.experimental.row.newCodeModeTimeline.description",
     keywords: "new code mode timeline flatten execute scripts tools",
   },
+  {
+    tab: "experimental",
+    label: "settings.experimental.row.sessionHistory.title",
+    target: "settings-session-history",
+    description: "settings.experimental.row.sessionHistory.description",
+    keywords: "session prompt history up down recall",
+  },
   // Matches newNavigationAvailable in settings/model.tsx (local and dev builds, and any dev server); that module is
   // too heavy to import here.
   ...(import.meta.env?.VITE_OPENCODE_CHANNEL === "local" ||

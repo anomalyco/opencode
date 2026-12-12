@@ -47,6 +47,11 @@ export const experiments: Experiment[] = [
     description: "Inline video, a fullscreen media viewer and picture-in-picture",
     flag: "rich_media",
   },
+  {
+    id: "session-history",
+    title: "Session history",
+    description: "Recall only the open session's prompts with Up and Down",
+  },
 ]
 
 export function DialogExperiments() {

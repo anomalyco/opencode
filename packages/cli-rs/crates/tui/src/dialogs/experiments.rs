@@ -36,6 +36,12 @@ pub const EXPERIMENTS: &[Experiment] = &[
         description: "Inline video, a fullscreen media viewer and picture-in-picture",
         flag: Some("rich_media"),
     },
+    Experiment {
+        id: "session-history",
+        title: "Session history",
+        description: "Recall only the open session's prompts with Up and Down",
+        flag: None,
+    },
 ];
 
 fn enabled(tui: &Tui, experiment: &Experiment) -> bool {

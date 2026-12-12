@@ -188,7 +188,7 @@ export type ComposerSubmitEffect =
       context: ComposerSubmission["context"]
       sources: CapturedDraft["sources"]
     }
-  | { type: "history.record"; prompt: Prompt; mode: "normal" | "shell" }
+  | { type: "history.record"; prompt: Prompt; mode: "normal" | "shell"; sessionID: string }
   | {
       type: "handoff"
       attempt: number
@@ -305,7 +305,9 @@ export function transitionComposerSubmit(
       state: { ...state, type: "handing-off", value, session: event.session, gate },
       effects: [
         // A shown hold recorded it when it left the composer.
-        ...(state.cleared ? [] : [{ type: "history.record" as const, prompt: value.prompt, mode: value.mode }]),
+        ...(state.cleared
+          ? []
+          : [{ type: "history.record" as const, prompt: value.prompt, mode: value.mode, sessionID: event.session.id }]),
         {
           type: "handoff",
           attempt: state.attempt,

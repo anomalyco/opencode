@@ -151,6 +151,16 @@ function blobUrl(id: string, blob: Blob, graceMs?: number) {
   return url
 }
 
+/**
+ * `serialized` with each image's object URL blanked: the URL dies when the page that created it closes, reloads or
+ * revokes it, and `resolveBlobUrl` loads a blank one by id.
+ */
+export function withoutObjectUrls(serialized: string) {
+  return JSON.stringify(JSON.parse(serialized), (key, value) =>
+    key === "blob" && typeof value?.url === "string" && value.url.startsWith("blob:") ? { ...value, url: "" } : value,
+  )
+}
+
 // Image ids a document references: `{ blob: { id } }` parts, not text chunk lists.
 function imageIDs(value: unknown, into = new Set<string>()): Set<string> {
   if (Array.isArray(value)) {
