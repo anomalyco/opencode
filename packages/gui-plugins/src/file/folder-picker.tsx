@@ -7,7 +7,7 @@ import type { MountedSession, SessionScreen } from "@opencode/plugin/gui"
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js"
 import type { PluginContext } from "./transfer"
 
-const dir = (path: string) => path.replace(/\/+$/, "")
+const dir = (path: string) => path.replace(/[/\\]+$/, "")
 
 /** Opens a folder picker over the session's workspace and resolves with the chosen folder. */
 export function pickFolder(ctx: PluginContext, session: MountedSession, screen: SessionScreen, initial = "") {
@@ -80,7 +80,7 @@ function FolderPicker(props: {
 
     if (!path) return
 
-    return getDirectory(path)
+    return dir(getDirectory(path))
   }
 
   onCleanup(() => props.onCancel())
