@@ -880,7 +880,7 @@ fn install_reload(tui: &Rc<Tui>) {
     let watch = config.clone().watch(move || {
         let (config, proxy) = (config.clone(), proxy.clone());
         serial.run(move || {
-            if let Ok(info) = config.get() {
+            if let Ok(info) = config.reload() {
                 deliver(&proxy, Loaded::Reloaded(info));
             }
         });
