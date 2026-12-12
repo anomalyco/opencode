@@ -48,6 +48,13 @@ impl State {
         self.histories.has_cursor(self.server(), id, cursor)
     }
 
+    /// Seeds `History::Exhausted` for a newly client-started session whose first message is already
+    /// in memory, so neither its initial read nor later `reload_session`s re-enter `Expanding`.
+    pub(crate) fn mark_exhausted(&mut self, id: &str) {
+        let server = self.server().to_owned();
+        let _ = self.histories.step(&server, id, HistoryEvent::Replaced { cursor: None });
+    }
+
     /// Discards stored pagination cursors, gaps, held bridges, and cached pages for `id` so
     /// subsequent reads start from a clean cursor-less page.
     pub(crate) fn invalidate_cursors(&mut self, id: &str) {
@@ -415,14 +422,29 @@ impl crate::App {
 
     pub(super) fn schedule_history(&mut self, page: &Page, tx: &mut rune::Tx) {
         let id = &page.key.id;
-        if self.route == crate::Route::here(id.clone())
-            && !page.history
-            && let Some(cursor) = &page.cursor
-        {
-            // Give the latest page its first frame before expanding history.
+        if self.route == crate::Route::here(id.clone()) && !page.history {
+            if page.cursor.is_none() {
+                // Only stamp `History::Exhausted` from an authoritative, non-empty, non-stale
+                // newest page when no newer explicit read is in flight, so cached/speculative or
+                // empty pre-prompt reads can never lock out a real server cursor arriving next.
+                let authoritative = page.explicit_open
+                    && !page.stubs.is_empty()
+                    && !crate::reconnect::down(self)
+                    && self.pages.pool.as_ref().is_none_or(|pool| page.epoch == pool.epoch() && !pool.is_fetching_newest(id))
+                    && self.page_key(id).updated <= page.key.updated;
+                if !authoritative {
+                    return;
+                }
+            }
+            // Give the latest page its first frame before expanding history, or mark short
+            // complete sessions `Exhausted` immediately once an authoritative read lands.
             let id = id.clone();
             let oldest = crate::context_window::oldest_position(&page.stubs);
-            self.step_history(&id, HistoryEvent::Latest { key: page.key.clone(), cursor, oldest, now: Instant::now() }, tx);
+            self.step_history(
+                &id,
+                HistoryEvent::Latest { key: page.key.clone(), cursor: page.cursor.as_deref(), oldest, now: Instant::now() },
+                tx,
+            );
         }
     }
 

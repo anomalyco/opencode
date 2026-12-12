@@ -125,6 +125,7 @@ impl App {
             let _ = self.queue.starts.step(id, Event::BeginCreating { directory, draft, held, now });
         }
         self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
+        self.pages.mark_exhausted(id);
     }
 
     /// Send on the new-session page, live: the session shows and its start runs its phases,
@@ -147,6 +148,7 @@ impl App {
             let now = *self.clock;
             let _ = self.queue.starts.step(id, Event::BeginCreating { directory, draft, held: Some(held), now });
             self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
+            self.pages.mark_exhausted(id);
             return true;
         }
         // Its row first: a start that has to wait keeps its words in the outbox from now on.
@@ -161,6 +163,7 @@ impl App {
         // server reads while the worktree or MCP setup is still running.
         let effects = self.queue.starts.step(id, Event::Begin { place, draft, held, toggling, now });
         self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
+        self.pages.mark_exhausted(id);
         self.start_effects(id, effects, tx);
         true
     }
@@ -506,6 +509,7 @@ impl App {
         let on_session = self.route == Route::here(session.into());
         self.sessions.retain(|s| s.id != session);
         self.transcript_edits.remove(&mut self.transcripts, session);
+        self.pages.forget(session);
         self.inboxes.remove(session);
         self.running.remove(session);
         let draft = draft.unwrap_or_else(crate::tabs::draft_id);

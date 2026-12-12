@@ -38,6 +38,8 @@ mod worker;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use cache_ref::CacheRef;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use worker::effective_next_cursor;
 pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
 pub use early::Early;
 pub use machines::{History, Key, LATEST, OpenEvent, Opening};

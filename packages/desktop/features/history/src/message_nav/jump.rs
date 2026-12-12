@@ -431,7 +431,9 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
             }
             Err(e) => return Err(e.to_string()),
         };
-        for m in page["data"].as_array().into_iter().flatten().filter(|m| m["type"] == "user") {
+        let data = page["data"].as_array();
+        let raw_len = data.map_or(0, Vec::len);
+        for m in data.into_iter().flatten().filter(|m| m["type"] == "user") {
             out.push(Prompt {
                 id: m["id"].as_str().unwrap_or_default().to_owned(),
                 text: words(m, attachment),
@@ -439,7 +441,7 @@ pub fn history(server: &Server, sid: &str, attachment: &str) -> Result<Vec<Promp
             });
         }
         cursor = page["cursor"]["next"].as_str().map(str::to_owned);
-        if cursor.is_none() {
+        if raw_len < 200 || cursor.is_none() {
             return Ok(out);
         }
     }

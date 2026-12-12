@@ -7,9 +7,10 @@
 //! Variants:
 //! - `Default`: single-line prompt sent at 0.6 s.
 //! - `Live server ack`: simulates a real live `StartAs` launch where SSE `session.created`,
-//!   `session.inbox.enqueued`, and `session.execution.started` promote the pending start at +45 ms
-//!   and the worker's `Incoming::Created` + `Incoming::PromptAccepted` + `session.updated` arrive
-//!   at +85 ms while both the bubble and composer flights are mid-air.
+//!   `session.inbox.enqueued`, and `session.execution.started` promote the pending start at +45 ms,
+//!   the worker's `Incoming::Created` + `Incoming::PromptAccepted` + `session.updated` arrive
+//!   at +85 ms while both the bubble and composer flights are mid-air, and a partial newest page
+//!   with a phantom trailing `cursor.next` lands right after `session.step.started`.
 //! - `Wide multiline`: 1,040 pt wide frame so the 880 pt multi-line draft composer morphs smoothly
 //!   into the 720 pt single-line session dock across the +45 ms / +85 ms server acks.
 //! - `Smooth timeline off`: verifies 1-frame instant settlement when Smooth Timeline is disabled.
@@ -65,6 +66,7 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(0.30, |s, tx| send_with_live_acks(s, tx));
             tx.after(0.345, |s, tx| deliver_sse_promotion(s, tx));
             tx.after(0.385, |s, tx| deliver_worker_created_ack(s, tx));
+            tx.after(1.11, |s, tx| deliver_step_started_partial_page(s, tx));
         }
         5 => {
             tx.after(0.6, |s, tx| send_pending_start(s, tx));
@@ -139,6 +141,54 @@ fn deliver_worker_created_ack(s: &mut App, tx: &mut Tx) {
         json!({ "sessionID": id, "info": { "id": id, "title": "New session launch motion" } }),
         tx,
     );
+}
+
+/// Simulates the partial newest-page wire response (`[user, assistant]` with a phantom trailing
+/// `cursor.next`) that lands when `session.step.started` triggers a newest-page read.
+fn deliver_step_started_partial_page(s: &mut App, tx: &mut Tx) {
+    let Route::Session { id, .. } = (*s.route).clone() else { return };
+    let (prompt_id, prompt_text, reply_id) = s.transcripts.get(&id).map_or_else(
+        || ("msg_story_user".to_owned(), TEXT.to_owned(), "msg_story_reply".to_owned()),
+        |t| {
+            let user = t.messages.iter().find_map(|m| match m {
+                Message::User { id, text } => Some((id.clone(), text.as_cow().into_owned())),
+                _ => None,
+            });
+            let reply = t
+                .messages
+                .iter()
+                .find_map(|m| matches!(m, Message::Assistant(_)).then(|| m.id().to_owned()));
+            let (pid, ptext) = user.unwrap_or_else(|| ("msg_story_user".to_owned(), TEXT.to_owned()));
+            (pid, ptext, reply.unwrap_or_else(|| "msg_story_reply".to_owned()))
+        },
+    );
+    let now_ms = *s.now_ms;
+    let payload = json!({
+        "data": [
+            { "id": prompt_id, "type": "user", "time": { "created": now_ms }, "text": prompt_text },
+            { "id": reply_id, "type": "assistant", "time": { "created": now_ms + 10 }, "content": [] }
+        ],
+        "cursor": { "next": "cur_1" }
+    });
+    let Ok(bytes) = serde_json::to_vec(&payload) else { return };
+    let Ok(wire) = opencode_kit::model::parse_wire_page(&bytes) else { return };
+    let asked = crate::session_pages::LATEST;
+    let cursor = crate::session_pages::effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, false);
+    let page = crate::session_pages::Page {
+        epoch: 0,
+        explicit_open: true,
+        key: s.page_key(&id),
+        messages: wire.messages,
+        cursor,
+        stubs: wire.stubs,
+        asked,
+        history: false,
+        read_of: Default::default(),
+        images: Vec::new(),
+        bytes: bytes.len(),
+        read: Default::default(),
+    };
+    s.show_page(&page, tx);
 }
 
 /// As the server's refusal would: the session goes and the words come back.

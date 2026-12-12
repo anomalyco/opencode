@@ -149,8 +149,8 @@ pub enum History {
 }
 
 pub enum HistoryEvent<'a> {
-    /// The latest page painted, leaving `cursor` above it.
-    Latest { key: Key, cursor: &'a str, oldest: Option<Oldest>, now: Instant },
+    /// An authoritative latest page painted, leaving `cursor` above it (`None`: already at the session start).
+    Latest { key: Key, cursor: Option<&'a str>, oldest: Option<Oldest>, now: Instant },
     /// The reader stands near the top.
     NearTop { now: Instant },
     /// The window polls.
@@ -206,10 +206,11 @@ impl History {
             (Some(current), HistoryEvent::InvalidCursor { sent, exhaust }) if current.cursor() == Some(sent) => {
                 (exhaust.then_some(History::Exhausted), Effects::one(Repaint))
             }
-            (None, HistoryEvent::Latest { key, cursor, oldest, now }) => (
+            (None, HistoryEvent::Latest { key, cursor: Some(cursor), oldest, now }) => (
                 Some(History::Expanding { due: now + EXPAND_AFTER, key, cursor: cursor.to_owned(), oldest }),
                 Effects::one(WakeAfter(EXPAND_AFTER)),
             ),
+            (None, HistoryEvent::Latest { cursor: None, .. }) => (Some(History::Exhausted), Effects::none()),
             (Some(History::Expanding { due, key, cursor, oldest }), HistoryEvent::Tick { now }) => {
                 if *due <= now {
                     (

@@ -123,6 +123,21 @@ fn mark_answered(q: &Shared, epoch: u64) {
     }
 }
 
+/// Drops a trailing pagination cursor when a multi-message page returned fewer raw items than
+/// requested (`raw_stubs_len < asked`), since the server already reached the start of the session.
+pub(crate) fn effective_next_cursor(
+    next_cursor: Option<String>,
+    raw_stubs_len: usize,
+    asked: usize,
+    single_one: bool,
+) -> Option<String> {
+    if !single_one && asked > 0 && raw_stubs_len < asked {
+        None
+    } else {
+        next_cursor
+    }
+}
+
 /// Reads `job` from the server and hands each page to `out`; false when the pool stopped.
 /// On native targets, a transient foreground failure requeues `job` with `RetryState::Backoff`
 /// and returns immediately so shared pool threads never sleep during retries.
@@ -133,8 +148,9 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
     let publish = |job: &mut Job, wire: WireMessagePage, mut read: crate::telemetry::Read, asked: usize| {
         if stopped(q) { return; }
         let parsing = Instant::now();
+        let cursor = effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, job.one);
         let stubs = if job.one { Vec::new() } else { wire.stubs };
-        let (cursor, messages) = (wire.next_cursor, wire.messages);
+        let messages = wire.messages;
         let preparing = Instant::now();
         // Decode thumbnails eagerly only while this foreground job is still the active routed
         // session, never for speculative prefetches (`WARM` / hover) or tabs already left behind.
