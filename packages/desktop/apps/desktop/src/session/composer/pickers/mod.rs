@@ -31,13 +31,19 @@ impl PickerHost for App {
         // `new-session/route.tsx`: a draft tab's own composer state and providers). Official
         // keeps a draft's model and effort but shows the first agent again whenever the draft
         // is shown again; here the draft keeps the agent it was given too, with its model.
-        match &*self.route { Route::Session { id, .. } | Route::Draft(id) => id.clone(), _ => DRAFT.into() }
+        // Read route untracked so nested composer toolbar regions (`composer-toolbar-items` /
+        // `composer-toolbar-trailing`) do not bubble `s.route` into `"composer-dock"`; callers
+        // stamp `selected` explicitly in their region inputs.
+        match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } | Route::Draft(id) => id.clone(),
+            _ => DRAFT.into(),
+        }
     }
     fn picker_draft(&self) -> bool {
-        !matches!(*self.route, Route::Session { .. })
+        !matches!(*rune::Tracked::untracked(&self.route), Route::Session { .. })
     }
     fn picker_running(&self) -> Option<Selection> {
-        let Route::Session { id, .. } = &*self.route else { return None };
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return None };
         self.session_untracked(id).map(|i| Selection {
             model: i.model.as_deref().cloned().unwrap_or_default(),
             agent: i.agent.as_str().to_owned(),
@@ -45,7 +51,7 @@ impl PickerHost for App {
         })
     }
     fn picker_reverted(&self) -> bool {
-        let Route::Session { id, .. } = &*self.route else { return false };
+        let Route::Session { id, .. } = rune::Tracked::untracked(&self.route) else { return false };
         self.session_untracked(id).is_some_and(opencode_kit::model::SessionInfo::has_revert)
     }
     /// Desktop's order, not another session's model: a server with no sessions still names one.
@@ -67,7 +73,11 @@ impl PickerHost for App {
         crate::go_limit::on_model_changed(self, scope);
     }
     fn picker_agent_enabled(&self) -> bool {
-        self.settings.show_agent || self.subagent_page().is_some()
+        self.settings.show_agent
+            || matches!(
+                rune::Tracked::untracked(&self.route),
+                Route::Session { id, .. } if self.session_untracked(id).is_some_and(|i| i.parent.is_some())
+            )
     }
     fn picker_model_presets(&self) -> bool {
         self.settings.model_presets()

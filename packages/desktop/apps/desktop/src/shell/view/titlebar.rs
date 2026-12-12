@@ -6,6 +6,8 @@
 
 use rune_kit::shell::{TabOrientation, TabOverflow, WindowTitlebar};
 
+pub(super) mod band;
+
 use super::*;
 use crate::layout_state::TabLayout;
 use opencode_i18n::t;
@@ -60,7 +62,21 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     if !top {
         // Stationary titlebar toggle swaps immediately (`packages/app/src/shell/titlebar/titlebar.tsx:810`).
-        return Some(bar.leading(toggle_button(s, p, *s.sidebar_open, false)).build(&crate::palette::kit(p)));
+        let open = *s.sidebar_open;
+        let toggle = if open {
+            // When the sidebar is open, `toggle_button` draws no unread badge and never depends on
+            // the routed session; memoizing it pauses tracked reads so `toggle_button`'s
+            // `current_tab()` never poisons `"titlebar"` with `&*s.route` on Side Tabs / Inbox switches.
+            let toggle_ver = (
+                (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+                opencode_i18n::locale().id(),
+                crate::keymap::overrides::version(),
+            );
+            rune::memo("sidebar-toggle", toggle_ver, || toggle_button(s, p, true, false))
+        } else {
+            toggle_button(s, p, false, false)
+        };
+        return Some(bar.leading(toggle).build(&crate::palette::kit(p)));
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     // Consolidated navigation searches inline on Home (`titlebar.tsx`, #64668).

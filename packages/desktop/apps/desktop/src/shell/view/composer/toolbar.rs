@@ -17,6 +17,14 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
     let selected = s.selection();
     let presets = s.picker_model_presets();
+    let show_agent = s.picker_show_agent();
+    let has_effort = !presets && s.has_effort();
+    let has_queue = queues
+        && !editing_ready
+        && matches!(
+            rune::Tracked::untracked(&s.route),
+            Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
+        );
     let badge_stamp = (!presets)
         .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
         .flatten();
@@ -30,8 +38,8 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready),
-        (&selected.model, &selected.agent, s.picker_show_agent(), presets, badge_stamp),
+        (queues, editing_ready, has_queue, has_effort),
+        (&selected.model, &selected.agent, show_agent, presets, badge_stamp),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -42,7 +50,19 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             .h(28.0)
             .gap(2.0)
             .center_y()
-            .children(items_inner(s, p, scope, queues, editing_ready, &selected, presets, badge_stamp))
+            .children(items_inner(
+                s,
+                p,
+                scope,
+                queues,
+                editing_ready,
+                has_queue,
+                show_agent,
+                has_effort,
+                &selected,
+                presets,
+                badge_stamp,
+            ))
     })]
 }
 
@@ -52,6 +72,8 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     let selected = s.selection();
     let presets = s.picker_model_presets();
+    let show_agent = s.picker_show_agent();
+    let has_effort = !presets && s.has_effort();
     let badge_stamp = (!presets)
         .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
         .flatten();
@@ -65,7 +87,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (&selected.model, &selected.agent, s.picker_show_agent(), presets, badge_stamp),
+        (&selected.model, &selected.agent, show_agent, has_effort, presets, badge_stamp),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -73,7 +95,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
-            .children(trailing_inner(s, p, scope, &selected, presets, badge_stamp))
+            .children(trailing_inner(s, p, scope, &selected, show_agent, has_effort, presets, badge_stamp))
     })]
 }
 
@@ -100,6 +122,9 @@ fn items_inner(
     scope: &str,
     queues: bool,
     editing_ready: bool,
+    has_queue: bool,
+    show_agent: bool,
+    has_effort: bool,
     selected: &crate::pickers::Selection,
     presets: bool,
     badge_stamp: Option<(bool, Option<u64>)>,
@@ -110,7 +135,7 @@ fn items_inner(
     } else {
         model::effort_label(&model.variant)
     };
-    let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
+    let agent = show_agent.then(|| model::capitalize(&selected.agent));
     let model_name = s.composer_ext.pickers.model_name(model);
     let provider = s.composer_ext.pickers.provider_label(model);
     let model_w = if presets {
@@ -124,8 +149,8 @@ fn items_inner(
     let badge = resolve_badge(s, model, badge_stamp);
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
     let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, has_mic, dictating);
-    let fold = fold_with((!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort));
-    let effort_shows = !presets && s.has_effort() && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
+    let fold = fold_with(has_effort.then_some(effort.as_str()).filter(|_| !default_effort));
+    let effort_shows = has_effort && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
     let agent = agent.and_then(|name| match fold.agent {
         Agent::Name => Some(picker_trigger(s, p, Kind::Agent, &name, p.muted, fold.chevrons)),
         Agent::Icon => Some(agent_icon(s, p, &name)),
@@ -163,7 +188,6 @@ fn items_inner(
             // (`editor.tsx:1430-1440`).
             let editing = editing_ready;
             let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
-            let has_queue = !editing && matches!(&*s.route, Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty());
             (queues || editing)
                 .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
                 .flatten()
@@ -173,11 +197,14 @@ fn items_inner(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trailing_inner(
     s: &App,
     p: &Pal,
     scope: &str,
     selected: &crate::pickers::Selection,
+    show_agent: bool,
+    has_effort: bool,
     presets: bool,
     badge_stamp: Option<(bool, Option<u64>)>,
 ) -> Vec<El> {
@@ -191,7 +218,7 @@ fn trailing_inner(
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
     if let Some(m) = mic {
-        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, selected, presets, badge_stamp).mic);
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, selected, show_agent, has_effort, presets, badge_stamp).mic);
         if show_mic {
             out.push(m.mr(2.0).transition(rune::Transition::none()));
         }
@@ -199,11 +226,14 @@ fn trailing_inner(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fold_for_mic(
     s: &App,
     scope: &str,
     dictating: bool,
     selected: &crate::pickers::Selection,
+    show_agent: bool,
+    has_effort: bool,
     presets: bool,
     badge_stamp: Option<(bool, Option<u64>)>,
 ) -> narrow::Toolbar {
@@ -213,7 +243,7 @@ fn fold_for_mic(
     } else {
         model::effort_label(&model.variant)
     };
-    let agent = s.picker_show_agent().then(|| model::capitalize(&selected.agent));
+    let agent = show_agent.then(|| model::capitalize(&selected.agent));
     let model_name = s.composer_ext.pickers.model_name(model);
     let provider = s.composer_ext.pickers.provider_label(model);
     let model_w = if presets {
@@ -224,7 +254,7 @@ fn fold_for_mic(
     let default_effort = model.variant.is_empty() || model.variant == "default";
     let badge = resolve_badge(s, model, badge_stamp);
     let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let eff = (!presets && s.has_effort()).then_some(effort.as_str()).filter(|_| !default_effort);
+    let eff = has_effort.then_some(effort.as_str()).filter(|_| !default_effort);
     folds(s, scope, agent.as_deref(), model_w, badge_text, eff, true, dictating)
 }
 

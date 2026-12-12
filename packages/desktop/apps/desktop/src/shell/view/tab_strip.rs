@@ -3,9 +3,11 @@
 //! over one tab store, so a tab is the same element in either place and flies between them
 //! when the layout changes (`El::matched`, `shell-tab-{id}`).
 
+mod slot;
+
 use rune_kit::shell::{
-    TabBreak, TabDensity, TabDragPhase, TabGroupDragPhase, TabItem, TabItemStatus, TabOrientation,
-    TabSlot, TabStrip, TearOutSpec,
+    TabBreak, TabDragPhase, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot, TabStrip,
+    TearOutSpec,
 };
 
 use super::*;
@@ -37,8 +39,6 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
     body: r#"<path d="M9.00002 13.5H14M2.60419 10.9167V13.3958H5.08335L13.3959 5.08333L10.9167 2.60416L2.60419 10.9167Z" stroke="currentColor"/>"#,
 };
 
-/// Faint trailing label font on a vertical tab (`tab-nav.tsx:589`, `text-[11px]`).
-const TAB_LABEL_FONT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
 
 /// What Consolidated's Group tabs and Customize add to a strip (`TabStripSection`,
 /// `tab-strip.tsx:642-658`, `tabLabel`, `tab-strip.tsx:1027`): what stands between its tabs,
@@ -131,21 +131,34 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
 }
 
 /// Strip-wide state hoisted once out of `TabStrip::lazy_tabs` so per-tab builds avoid redundant
-/// slot/route/icon lookups and can memoize per-tab avatars.
+/// slot/route/icon lookups and can memoize per-tab avatars and tab slots.
 #[derive(Clone, Copy)]
-struct StripCtx<'a> {
-    pal_key: (usize, u64, bool, bool, bool, u16),
-    icons_ver: (u64, u64),
-    scale_bits: u32,
-    active_index: Option<usize>,
-    menu_on: Option<&'a Target>,
-    dragging_idx: Option<usize>,
-    switching: bool,
-    spring: Option<Spring>,
-    routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
-    show_hints: bool,
-    sel_on: bool,
-    sel_mod: bool,
+pub(super) struct StripCtx<'a> {
+    pub pal_key: (usize, u64, bool, bool, bool, u16),
+    pub icons_ver: (u64, u64),
+    pub scale_bits: u32,
+    pub locale_id: &'static str,
+    pub vertical: bool,
+    pub count: usize,
+    pub breaks_len: usize,
+    pub viewport_bits: Option<u32>,
+    pub width_lock_bits: Option<u32>,
+    pub nav_ids_ver: u64,
+    pub order_ver: u64,
+    pub active_index: Option<usize>,
+    pub menu_on: Option<&'a Target>,
+    pub dragging_idx: Option<usize>,
+    pub drag_active: bool,
+    pub switching: bool,
+    pub spring: Option<Spring>,
+    pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
+    pub show_hints: bool,
+    pub sel_on: bool,
+    pub sel_mod: bool,
+    pub sel_active: bool,
+    pub can_tear: bool,
+    pub touch_controls: bool,
+    pub hover_none: bool,
 }
 
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
@@ -314,23 +327,6 @@ fn strip(
         Route::Session { id: r, server } => Some((server, s.root_of(r))),
         _ => None,
     };
-    let ctx = StripCtx {
-        pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-        icons_ver: (
-            rune::Tracked::id(&s.appearance_state.icons),
-            rune::Tracked::version(&s.appearance_state.icons),
-        ),
-        scale_bits: session_view::scroller::device_scale().to_bits(),
-        active_index,
-        menu_on: menus.on.as_ref(),
-        dragging_idx: s.gestures.tab_drag.dragging(),
-        switching: s.switching_layout(),
-        spring: s.switch_spring(),
-        routed_session,
-        show_hints,
-        sel_on,
-        sel_mod,
-    };
     // Short-circuit on `incoming_slot().is_some()` before calling `set_incoming(None)` on a clone:
     // `Incoming::Landing` shares `slot: Rc<Cell<Option<usize>>>` across clones, so clearing when
     // already `None` is a no-op that still detects a first-frame cross-window hover before gap open.
@@ -339,9 +335,56 @@ fn strip(
         clean.set_incoming(None);
         *s.gestures.tab_drag != clean
     };
-    let dragging_any = !matches!(s.gestures.tab_drag.phase(), TabDragPhase::Idle)
-        || !matches!(s.gestures.tab_drag.group_phase(), TabGroupDragPhase::Idle)
-        || incoming_active;
+    let drag_moving = matches!(
+        s.gestures.tab_drag.phase(),
+        TabDragPhase::Dragging(_) | TabDragPhase::Dropping { .. }
+    ) || matches!(
+        s.gestures.tab_drag.group_phase(),
+        TabGroupDragPhase::Dragging(_) | TabGroupDragPhase::Dropping { .. }
+    ) || incoming_active;
+    let drag_pressed = matches!(s.gestures.tab_drag.phase(), TabDragPhase::Pressed { .. })
+        || matches!(s.gestures.tab_drag.group_phase(), TabGroupDragPhase::Pressed { .. });
+    let dragging_any = drag_moving || drag_pressed;
+    let (nav_ids_ver, order_ver) = {
+        use std::hash::{Hash, Hasher};
+        let mut h_ids = std::hash::DefaultHasher::new();
+        nav_ids.hash(&mut h_ids);
+        let mut h_ord = std::hash::DefaultHasher::new();
+        indices.hash(&mut h_ord);
+        (h_ids.finish(), h_ord.finish())
+    };
+    let ctx = StripCtx {
+        pal_key: (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        icons_ver: (
+            rune::Tracked::id(&s.appearance_state.icons),
+            rune::Tracked::version(&s.appearance_state.icons),
+        ),
+        scale_bits: session_view::scroller::device_scale().to_bits(),
+        locale_id: opencode_i18n::locale().id(),
+        vertical,
+        count: tabs.len(),
+        breaks_len: sections.breaks.len(),
+        viewport_bits: viewport.map(f32::to_bits),
+        width_lock_bits: s.gestures.tab_drag.width_lock.map(f32::to_bits),
+        nav_ids_ver,
+        order_ver,
+        active_index,
+        menu_on: menus.on.as_ref(),
+        dragging_idx: s.gestures.tab_drag.dragging(),
+        // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
+        // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
+        drag_active: drag_moving,
+        switching: s.switching_layout(),
+        spring: s.switch_spring(),
+        routed_session,
+        show_hints,
+        sel_on,
+        sel_mod,
+        sel_active,
+        can_tear: s.can_tear(),
+        touch_controls: session_view::style::touch_controls(),
+        hover_none: session_view::style::hover_none(),
+    };
     let any_editing = tabs.iter().any(|t| menus.renames(&target(s, t)));
     let can_memo_strip = !dragging_any && !any_editing && sections.breaks.is_empty();
     let strip_ver = can_memo_strip.then(|| {
@@ -376,7 +419,8 @@ fn strip(
                 TabSlot { id: uid.as_str().into(), pinned: false, two_line: false, keep }
             })
             .collect();
-        let order: Vec<usize> = indices.to_vec();
+        let order: std::rc::Rc<[usize]> = indices.into();
+        let order_for_tabs = std::rc::Rc::clone(&order);
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
@@ -386,13 +430,14 @@ fn strip(
                 let label = vertical
                     .then(|| labels.get(index).and_then(Option::as_deref).filter(|l| !l.is_empty()).map(str::to_owned))
                     .flatten();
-                item(
+                slot::item(
                     s,
                     p,
                     key,
                     tabs[index],
                     nav_ids_for_tabs[index].clone(),
                     index,
+                    order_for_tabs[index],
                     std::rc::Rc::clone(&nav_ids_for_tabs),
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
@@ -476,205 +521,6 @@ fn strip(
         Some(ver) => rune::memo(key, ver, build),
         None => build(),
     }
-}
-
-/// Faint trailing label overlay on a vertical tab, matching `tab-nav.tsx:585-594,858-867`
-/// (`me-7 max-w-[40%] shrink-0 truncate text-[11px] text-v2-text-text-faint`). Painted on an
-/// opaque ground matching `rune_kit::shell::tab_strip::tab`'s pill so overflowing titles never
-/// bleed through the label or into the idle trailing slot.
-#[allow(clippy::too_many_arguments)]
-fn attach_tab_label(slot: El, p: &Pal, strip_key: &str, id: &str, label: String, muted: bool, has_status: bool, active_pill: bool, marked: bool, max_w: f32) -> El {
-    let touch = session_view::style::hover_none();
-    let muted_pad = if muted { 22.0 } else { 0.0 };
-    let end: f32 = muted_pad + if touch && has_status { 40.0 } else { 24.0 };
-    let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
-    let wrap_key = format!("tab-lbl-{strip_key}-{id}");
-    let wrap_ver = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
-        (
-            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-            label.as_str(),
-            active_pill,
-            marked,
-            end.to_bits(),
-            max_w.to_bits(),
-        )
-            .hash(&mut h);
-        h.finish()
-    };
-    let wrap = rune::memo(wrap_key.as_str(), wrap_ver, || {
-        let overlay = if active_pill { Some(p.pressed) } else if marked { Some(p.hover) } else { None };
-        let mut chip = row()
-            .key("tab-label")
-            .h(20.0)
-            .max_w(max_w)
-            .pl(6.0)
-            .pr(4.0)
-            .center_y()
-            .fill(p.bg_deep)
-            .a11y_hidden();
-        chip = match overlay {
-            Some(over) => chip.child(el().key("ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(over)),
-            None => chip.child(hidden(el().key("ground-hover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(p.hover).group_opacity(0.0, 1.0))),
-        };
-        chip = chip.child(
-            text(label)
-                .key("tab-label-text")
-                .font(TAB_LABEL_FONT)
-                .color(p.faint)
-                .shrink()
-                .min_w(0.0)
-                .truncate()
-                .dir(rune::Direction::Auto),
-        );
-        row()
-            .key(wrap_key.clone())
-            .pin(None, Some(0.0), Some(end), Some(0.0))
-            .center_y()
-            .a11y_hidden()
-            .child(chip)
-    });
-    let mut slot = slot.child(wrap);
-    // Idle unhovered tabs lay out their title all the way to the pill's right padding; mask the
-    // empty 20 pt close-button slot at rest so a long title cannot peek past the server label.
-    if !active_pill && !has_status && !touch {
-        let mut tail = el().key("tab-label-tail").size(20.0, 20.0).fill(p.bg_deep).a11y_hidden();
-        if marked {
-            tail = tail.child(el().key("ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(p.hover));
-        }
-        slot = slot.child(
-            row()
-                .key("tab-label-tail-wrap")
-                .pin(None, Some(0.0), Some(muted_pad + 4.0), Some(0.0))
-                .center_y()
-                .a11y_hidden()
-                .child(hidden(tail.group_opacity(1.0, 0.0))),
-        );
-    }
-    slot
-}
-
-#[allow(clippy::too_many_arguments)]
-fn item<'a>(
-    s: &'a App,
-    p: &Pal,
-    strip_key: &str,
-    t: &'a crate::tabs::Tab,
-    uid: String,
-    index: usize,
-    nav_ids: std::rc::Rc<[String]>,
-    hide_avatar: bool,
-    label: Option<String>,
-    shortcut: Option<usize>,
-    ctx: StripCtx<'a>,
-) -> TabItem<'a, App> {
-    let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
-    let draft = t.is_draft();
-    let face = face(s, t);
-    let target = target(s, t);
-    let sel_key = format!("tab:{uid}");
-    let multi_selected = sel_on && super::sidebar::selection::is_selected(s, &sel_key);
-    let marked = ctx.menu_on == Some(&target) || multi_selected;
-    // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
-    // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
-    let id = uid.clone();
-    let mark = status(s, t);
-    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
-    let display_mark = if muted { None } else { mark };
-    let mut item = TabItem::new(uid, face.title).status(display_mark).marked(marked);
-    let active_tab = ctx.active_index == Some(index);
-    item = if draft && shortcut.is_none() {
-        item.icon(&DRAFT_PENCIL)
-    } else {
-        let show_badge = !draft && (!hide_avatar || (show_hints && shortcut.is_some()));
-        let project_key = show_badge.then_some(face.project).flatten().map(|pr| {
-            (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
-        });
-        let fallback_name = (show_badge && face.project.is_none()).then(|| opencode_kit::path::basename(face.dir));
-        let av_ver = (
-            ctx.pal_key,
-            ctx.icons_ver,
-            ctx.scale_bits,
-            (draft, hide_avatar, draft && active_tab, shortcut, show_hints),
-            project_key,
-            fallback_name,
-        );
-        let av_key = format!("tab-av-{strip_key}-{id}");
-        let av = rune::memo(av_key.as_str(), av_ver, || {
-            let built = match (draft, hide_avatar) {
-                (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
-                (true, _) => icon(&DRAFT_PENCIL, 16.0).color(if active_tab { p.icon } else { p.icon_muted }),
-                // Its slot stays, empty (`[data-avatar="hidden"]`'s `visibility: hidden`, `tab-nav.css:466`),
-                // unless Mod is held on a `1..=9` tab so its shortcut keycap appears in place.
-                (false, true) if !(show_hints && shortcut.is_some()) => el().size(16.0, 16.0),
-                (false, _) => {
-                    let name = face.project.map_or_else(|| opencode_kit::path::basename(face.dir), |pr| pr.name.as_str());
-                    crate::icons::tab_badge(s, p, face.project, name, shortcut, show_hints)
-                }
-            };
-            built.key(av_key.clone())
-        });
-        item.avatar(av)
-    };
-    let editing = if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
-        item = item.editor(field);
-        true
-    } else {
-        false
-    };
-    let dragging = ctx.dragging_idx == Some(index);
-    let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
-        let active_pill = active_tab || dragging;
-        let sidebar_w = match *s.gestures.sidebar_drag {
-            super::sidebar::Resize::Dragging(from) => from,
-            _ => *s.sidebar_w,
-        };
-        let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
-        (lbl, *p, strip_key.to_owned(), id.clone(), active_pill, max_w)
-    });
-    // The routed session's, Settings open over it or not: Interface layout switches there.
-    let active = !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-    let flight = active.then(|| active_flight(&id, s.inbox_on_shelf(&t.server, &t.id)));
-    let bell = muted.then(|| super::sidebar::pins::muted_mark(p));
-    item.decorate(move |slot, density| {
-        let slot = if let Some(bell_el) = bell {
-            if density == TabDensity::IconOnly {
-                slot.description(super::sidebar::pins::muted_description(mark))
-            } else {
-                super::sidebar::pins::marked_slot(slot, bell_el, mark)
-            }
-        } else {
-            slot
-        };
-        let slot = if let Some((lbl, pal, sk, tab_id, active_pill, max_w)) = label_overlay {
-            attach_tab_label(slot, &pal, &sk, &tab_id, lbl, muted, display_mark.is_some(), active_pill, marked, max_w)
-        } else {
-            slot
-        };
-        // The arrows open the tab they reach as they pass it; its menu on a right-click.
-        let slot = slot.on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav_ids, index, ev));
-        // A layout switch flies the tab between the titlebar and the sidebar on GLIDE.
-        let slot = if switching { slot.motion(GLIDE) } else { slot };
-        // The active tab is the session's place in every layout: it flies into its Inbox card,
-        // and back, as one element (`active_flight`), on SETTLE between the sidebar's two.
-        let slot = match (flight, spring) {
-            (Some(flight), Some(spring)) => slot.matched(flight).motion(spring),
-            (Some(flight), None) => slot.matched(flight),
-            (None, _) => slot,
-        };
-        let slot = if sel_mod { slot.press_on_down() } else { slot };
-        if sel_on {
-            slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-                if super::sidebar::selection::handle_context_menu(s, &sel_key, press, tx) {
-                    return;
-                }
-                crate::session_menu::open(s, target.clone(), press, tx);
-            })
-        } else {
-            crate::session_menu::on(slot, target)
-        }
-    })
 }
 
 /// A draft tab's 16×16 leading face (`DraftTabItem` in `tab-nav.tsx`, #63089): the pencil icon at

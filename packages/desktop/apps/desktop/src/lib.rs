@@ -401,6 +401,9 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// drags) and focus gain lift immediately to full display refresh rate, while unsteered
 /// background motion (long streaming replies, loaders) paces cleanly at 60 Hz.
 pub(crate) const AMBIENT_FPS: f32 = 60.0;
+/// Reveal-only frame cap (Hz) for idle-between-commits `.reveal(fade)` tails so word fades
+/// wake at 30 Hz instead of full display refresh rate while scroll and springs stay display-rate.
+pub(crate) const REVEAL_FPS: f32 = 30.0;
 /// Frame cap (Hz) for visible unfocused workspace windows: keeps streaming transcripts live on
 /// secondary displays without spinning unfocused windows at 120–160 Hz.
 pub(crate) const UNFOCUSED_FPS: f32 = 30.0;
@@ -421,6 +424,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
         app
             .gpu_backend(rune::GpuBackend::Metal)
             .ambient_fps(AMBIENT_FPS)
+            .reveal_fps(REVEAL_FPS)
             .unfocused_fps(UNFOCUSED_FPS)
             // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
             // keep text anchored instead of lurching and right/bottom expansion stays in step with

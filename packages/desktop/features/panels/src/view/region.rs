@@ -8,7 +8,10 @@ use crate::SessionPane;
 use crate::drag::note_zones;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
-use crate::state::{CloseTabGuardEvent, ResolvedRegion, resolve_side_region, side_mounted, side_open};
+use crate::state::{
+    CloseTabGuardEvent, ResolvedRegion, SPLIT_DEFAULT_RATIO, peek_resolved_side_region,
+    resolve_side_region, side_mounted, side_open,
+};
 use crate::width::{side_width, split_ratio};
 
 /// Desktop's `panelOpacity` (`panel-motion.ts`): a side card's contents fade only across the
@@ -71,7 +74,8 @@ pub fn side_region<H: PanelsHost + 'static>(
         host.side().laid_w.set(zoomed_w);
     }
     let laid_w = host.side().laid_w.get();
-    let on_session = host.active_session_id().is_some() && !host.settings_open();
+    let active_sid = host.active_session_id();
+    let on_session = active_sid.is_some() && !host.settings_open();
     let col_open = on_session && side_open(host);
     let in_strip = toggle_in_strip(host);
     let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
@@ -142,89 +146,132 @@ pub fn side_region<H: PanelsHost + 'static>(
             .grow(1.0)
             .min_h(0.0);
         if shown && side_mounted(host) {
-            let compact = crate::width::active_compact_in_pane(host, SessionPane::Side);
-            let compact_bar = w <= 88.0;
-            let bucket_step = (resizing_w || resizing_split || resizing_bottom) && side_needs_bucket_commits(host);
-            let body_w = crate::width::quantize_drag_w(
-                &side.body_drag_w,
-                w,
-                resizing_w,
-                compact.is_some() || w < 96.0,
-                bucket_step,
-            );
-            let flying = side.edge_flight.is_flying();
-            let ratio = split_ratio(host);
-            let live_col_h = if resizing_bottom {
-                side.col_base_h
-                    .get()
-                    .map(|base| (base - bottom_reserve).max(0.0))
-                    .or_else(|| side.col_drag_h.get())
-                    .unwrap_or(720.0 / host.zoom())
-            } else {
-                0.0
-            };
-            let body_col_key = if resizing_bottom {
-                crate::width::quantize_drag_w(&side.col_drag_h, live_col_h, true, false, bucket_step).to_bits()
-            } else {
-                0u32
-            };
-            let split_key = if resizing_split {
-                let est_h = side
-                    .col_base_h
-                    .get()
-                    .map(|base| (base - bottom_reserve).max(0.0))
-                    .or_else(|| side.col_drag_h.get())
-                    .unwrap_or(720.0 / host.zoom());
-                let exact_sh = (est_h * (1.0 - ratio)).round();
-                crate::width::quantize_drag_w(&side.split_drag_h, exact_sh, true, false, bucket_step).to_bits()
-            } else {
-                ratio.to_bits()
-            };
-            let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
-            let body_inputs = (
-                (p.theme, p.generation, p.dark),
-                (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
-                (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
-                (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
-                (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
-                host.plugin_surfaces_version(),
-                host.plugin_tooltip_version(),
-                (host.composer_focused_untracked(), opencode_ui::style::a11y_active()),
-            );
-            // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
-            let body = rune::region_with("side-body", body_inputs, || {
-                let Some(reg) = resolve_side_region(host) else {
-                    return col().key("side-body").w_full().grow(1.0).min_h(0.0);
+            let body = if !col_open {
+                // Closing flight (`CLOSE_FADE`): validate the cached `ResolvedRegion` against the
+                // active pane's session so rapid tab switches never mix outgoing panel content into
+                // an incoming session, while freezing same-session closes via `rune::memo` with
+                // zero tracked route reads inside `"side-body"`.
+                let panel_sid = host.panel_session_id();
+                let reg = peek_resolved_side_region(side).filter(|r| {
+                    panel_sid == Some(r.session_id.as_str())
+                        && active_sid == Some(r.view_session.as_str())
+                });
+                let closing_ver = {
+                    use std::hash::{DefaultHasher, Hash, Hasher};
+                    let mut h = DefaultHasher::new();
+                    let reg_key = reg.as_ref().map(|r| {
+                        (
+                            r.session_id.as_str(),
+                            r.view_session.as_str(),
+                            std::rc::Rc::as_ptr(r) as usize,
+                            side.resolved_gen.get(),
+                        )
+                    });
+                    (
+                        false,
+                        (p.theme, p.generation, p.dark),
+                        (w.to_bits(), scale.to_bits()),
+                        reg_key,
+                    )
+                        .hash(&mut h);
+                    h.finish()
                 };
-                let (exact_col_h, body_col_h, col_h_known) = if resizing_bottom {
-                    // Derive exact `side-column` height from idle `col_base_h - bottom_reserve`
-                    // so split ratio tracks the dock 1:1 with zero `Phase::Down` shift and zero
-                    // raw `layout_with` registration; only `body_col_h` quantizes to 32 pt buckets.
-                    let bch = f32::from_bits(body_col_key);
-                    (live_col_h, bch, false)
+                rune::memo("side-body", closing_ver, || {
+                    let Some(reg) = reg else {
+                        return col().key("side-body").w_full().grow(1.0).min_h(0.0);
+                    };
+                    let col_h = side.col_drag_h.get().unwrap_or_else(|| 720.0 / host.zoom());
+                    let ratio = side
+                        .sessions
+                        .get(&reg.session_id)
+                        .and_then(|st| st.split_ratio)
+                        .unwrap_or(SPLIT_DEFAULT_RATIO);
+                    region_body(host, p, &reg, w, col_h, col_h, scale, false, ratio)
+                })
+            } else {
+                let compact = crate::width::active_compact_in_pane(host, SessionPane::Side);
+                let compact_bar = w <= 88.0;
+                let bucket_step = (resizing_w || resizing_split || resizing_bottom) && side_needs_bucket_commits(host);
+                let body_w = crate::width::quantize_drag_w(
+                    &side.body_drag_w,
+                    w,
+                    resizing_w,
+                    compact.is_some() || w < 96.0,
+                    bucket_step,
+                );
+                let flying = side.edge_flight.is_flying();
+                let ratio = split_ratio(host);
+                let live_col_h = if resizing_bottom {
+                    side.col_base_h
+                        .get()
+                        .map(|base| (base - bottom_reserve).max(0.0))
+                        .or_else(|| side.col_drag_h.get())
+                        .unwrap_or(720.0 / host.zoom())
                 } else {
-                    let measured = cx.layout_with("side-column", |r| r[3]);
-                    let exact = measured.unwrap_or(720.0 / host.zoom());
-                    side.col_drag_h.set(Some(exact));
-                    if let Some(m) = measured {
-                        side.col_base_h.set(Some(m + bottom_reserve));
-                    }
-                    (exact, exact, measured.is_some_and(|m| m.is_finite() && m > 0.0))
+                    0.0
                 };
-                let geom_known = col_open
-                    && !resizing_w
-                    && !resizing_split
-                    && !resizing_bottom
-                    && !flying
-                    && zoomed_w.is_finite()
-                    && zoomed_w > 0.0
-                    && body_w.is_finite()
-                    && body_w > 0.0
-                    && scale.is_finite()
-                    && scale > 0.0
-                    && col_h_known;
-                region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale, geom_known)
-            });
+                let body_col_key = if resizing_bottom {
+                    crate::width::quantize_drag_w(&side.col_drag_h, live_col_h, true, false, bucket_step).to_bits()
+                } else {
+                    0u32
+                };
+                let split_key = if resizing_split {
+                    let est_h = side
+                        .col_base_h
+                        .get()
+                        .map(|base| (base - bottom_reserve).max(0.0))
+                        .or_else(|| side.col_drag_h.get())
+                        .unwrap_or(720.0 / host.zoom());
+                    let exact_sh = (est_h * (1.0 - ratio)).round();
+                    crate::width::quantize_drag_w(&side.split_drag_h, exact_sh, true, false, bucket_step).to_bits()
+                } else {
+                    ratio.to_bits()
+                };
+                let pose_scroll = crate::menus::launcher_pose_scroll(host.knobs());
+                let body_inputs = (
+                    (p.theme, p.generation, p.dark),
+                    (opencode_i18n::locale().id(), opencode_ui::keymap::overrides::version(), pose_scroll, rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()),
+                    (col_open, in_strip, compact, compact_bar, resizing_w, resizing_split, resizing_bottom, flying),
+                    (body_w.to_bits(), split_key, body_col_key, scale.to_bits()),
+                    (host.panel_tabs_stamp(), host.pose_chrome_stamp()),
+                    host.plugin_surfaces_version(),
+                    host.plugin_tooltip_version(),
+                    (host.composer_focused_untracked(), opencode_ui::style::a11y_active()),
+                );
+                // Leave the `region_with` placeholder unmodified for Rune's `same_root_el` reuse.
+                rune::region_with("side-body", body_inputs, || {
+                    let Some(reg) = resolve_side_region(host) else {
+                        return col().key("side-body").w_full().grow(1.0).min_h(0.0);
+                    };
+                    let (exact_col_h, body_col_h, col_h_known) = if resizing_bottom {
+                        // Derive exact `side-column` height from idle `col_base_h - bottom_reserve`
+                        // so split ratio tracks the dock 1:1 with zero `Phase::Down` shift and zero
+                        // raw `layout_with` registration; only `body_col_h` quantizes to 32 pt buckets.
+                        let bch = f32::from_bits(body_col_key);
+                        (live_col_h, bch, false)
+                    } else {
+                        let measured = cx.layout_with("side-column", |r| r[3]);
+                        let exact = measured.unwrap_or(720.0 / host.zoom());
+                        side.col_drag_h.set(Some(exact));
+                        if let Some(m) = measured {
+                            side.col_base_h.set(Some(m + bottom_reserve));
+                        }
+                        (exact, exact, measured.is_some_and(|m| m.is_finite() && m > 0.0))
+                    };
+                    let geom_known = !resizing_w
+                        && !resizing_split
+                        && !resizing_bottom
+                        && !flying
+                        && zoomed_w.is_finite()
+                        && zoomed_w > 0.0
+                        && body_w.is_finite()
+                        && body_w > 0.0
+                        && scale.is_finite()
+                        && scale > 0.0
+                        && col_h_known;
+                    region_body(host, p, &reg, body_w, exact_col_h, body_col_h, scale, geom_known, ratio)
+                })
+            };
             card = card.child(body);
         }
         if !col_open {
@@ -266,8 +313,9 @@ pub fn story_card<H: PanelsHost + 'static>(host: &H, p: &Pal, width: f32, height
         return el().key("side-panel").size(width, height);
     };
     let geom_known = width.is_finite() && width > 0.0 && height.is_finite() && height > 0.0;
+    let ratio = split_ratio(host);
     card_frame(p)
-        .child(region_body(host, p, &reg, width, height, height, 2.0, geom_known))
+        .child(region_body(host, p, &reg, width, height, height, 2.0, geom_known, ratio))
         .key("side-panel")
         .size(width, height)
 }
@@ -286,6 +334,7 @@ fn region_body<H: PanelsHost + 'static>(
     body_col_h: f32,
     env_scale: f32,
     geom_known: bool,
+    ratio: f32,
 ) -> El {
     // A tab switch lands the contents at once. While the sidebar's flight moves the region's edge
     // they glide with it instead (`App::toggle_sidebar`): what keeps to the start rides the edge,
@@ -304,7 +353,6 @@ fn region_body<H: PanelsHost + 'static>(
     let bottom_corners = panes
         .last()
         .and_then(|&last| pose_target.and_then(|(p, t)| (p == last).then_some(t.bottom_corners())));
-    let ratio = split_ratio(host);
     // Split layout height always uses exact `col_h` (never quantized) so dragging the bottom dock
     // scales both panes proportionally with zero `Phase::Down` jump.
     let split_h = (col_h * (1.0 - ratio)).round();
