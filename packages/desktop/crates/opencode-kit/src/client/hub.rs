@@ -48,12 +48,11 @@ pub struct EventHub {
 
 /// Where a hub's stream goes.
 enum Fan {
-    /// To these subscribers, each woken once per batch. On native targets `inbox` is stored here
-    /// so `EventHub::drop` disconnects the sender immediately and stream delivery drains it
-    /// in-order under the mutex without a dedicated `opencode-events-fan` thread.
+    /// To these subscribers, each woken once per batch. `inbox` is stored here on all targets so
+    /// `EventHub::drop` disconnects the sender immediately and stream delivery drains it in-order
+    /// under the mutex without a dedicated `opencode-events-fan` thread or task.
     Open {
         subs: Vec<Sub>,
-        #[cfg(not(target_arch = "wasm32"))]
         inbox: Receiver<Incoming>,
     },
     /// Nowhere: the hub dropped, its inbox closed, and its socket closes on the shared poller.
@@ -329,7 +328,6 @@ impl Sub {
         SendOutcome::Sent
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn send_cloned(&self, batch: &VecDeque<Incoming>, any_barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !batch.iter().any(|m| self.wants(m)) {
             if self.only.is_some() && any_barrier {
@@ -374,7 +372,6 @@ impl Sub {
         SendOutcome::Sent
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn send_owned(&self, batch: VecDeque<Incoming>, retired: &mut Vec<Incoming>) -> SendOutcome {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.rx_closed {
@@ -413,34 +410,18 @@ impl EventHub {
     pub fn start(server: Server, idle: Duration) -> EventHub {
         let (events, inbox) = channel();
         let base = server.base.clone();
-        // The page has no threads: the stream is a task on its event loop, and Rune drains what
-        // it heard to the subscribers.
+        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox }));
+        let to = fan.clone();
+        let wake: Waker = Arc::new(move || drain_fan(&to));
         #[cfg(target_arch = "wasm32")]
-        let (fan, stream) = {
-            let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new() }));
-            let to = fan.clone();
-            let wake: Waker = Arc::new(|| {});
-            if let Err(e) = rune_core::task::serve("opencode-events-fan", inbox, move |m| fan_one(m, &to)) {
-                eprintln!("opencode-kit: couldn't start opencode-events-fan task: {e}");
-                close_fan(&fan);
-                (fan, None)
-            } else {
-                let stream = start_web_events(&server, idle, &events, &wake);
-                (fan, Some(stream))
-            }
-        };
+        let stream = Some(start_web_events(&server, idle, &events, &wake));
         #[cfg(not(target_arch = "wasm32"))]
-        let (fan, stream) = {
-            let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox }));
-            let to = fan.clone();
-            let wake: Waker = Arc::new(move || drain_fan(&to));
-            match start_events(&server, idle, &events, &wake) {
-                Ok(stream) => (fan, Some(stream)),
-                Err(e) => {
-                    eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
-                    close_fan(&fan);
-                    (fan, None)
-                }
+        let stream = match start_events(&server, idle, &events, &wake) {
+            Ok(stream) => Some(stream),
+            Err(e) => {
+                eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                close_fan(&fan);
+                None
             }
         };
         EventHub { base, fan, stream }
@@ -472,7 +453,6 @@ impl EventHub {
         }));
         let state = Arc::new(AtomicU8::new(0));
         let sub = Sub { queue: Arc::clone(&queue), state: Arc::clone(&state), wake, only };
-        #[cfg(not(target_arch = "wasm32"))]
         let (wakes, dead, retired, dropped_sub) = {
             let mut guard = self.fan.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *guard {
@@ -484,27 +464,10 @@ impl EventHub {
                 Fan::Closed => (Wakes::None, Vec::new(), Vec::new(), Some(sub)),
             }
         };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            drop(dropped_sub);
-            drop(retired);
-            drop(dead);
-            wakes.wake_all();
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let dropped_sub = {
-                let mut guard = self.fan.lock().unwrap_or_else(|e| e.into_inner());
-                match &mut *guard {
-                    Fan::Open { subs } => {
-                        subs.push(sub);
-                        None
-                    }
-                    Fan::Closed => Some(sub),
-                }
-            };
-            drop(dropped_sub);
-        }
+        drop(dropped_sub);
+        drop(retired);
+        drop(dead);
+        wakes.wake_all();
         EventReceiver { queue, state }
     }
 }
@@ -596,7 +559,6 @@ fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incomi
 
 /// Non-blocking fan-out of a batch across `subs`, moving ownership into the last subscriber that
 /// matches at least one message in `batch` while preserving coalescing barriers on filtered subs.
-#[cfg(not(target_arch = "wasm32"))]
 fn deliver_batch(
     subs: &mut Vec<Sub>,
     batch: VecDeque<Incoming>,
@@ -654,7 +616,6 @@ fn deliver_batch(
 /// Drains `inbox` into `subs` under the `fan` mutex; every subscriber uses an in-memory coalescing
 /// queue, so sending never blocks the SSE reader. Returned wakers, removed subscribers, and
 /// superseded payloads are run and dropped only after the caller releases the lock.
-#[cfg(not(target_arch = "wasm32"))]
 fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let Ok(mut first) = inbox.try_recv() else {
         return (Wakes::None, Vec::new(), Vec::new());
@@ -688,9 +649,8 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
     }
 }
 
-/// Direct delivery hook invoked by `opencode-events` (and `opencode-verify`) after pushing onto
-/// the hub's channel.
-#[cfg(not(target_arch = "wasm32"))]
+/// Direct delivery hook invoked by `opencode-events`, `opencode-verify`, and browser SSE chunks
+/// after pushing onto the hub's channel.
 fn drain_fan(fan: &Mutex<Fan>) {
     let (wakes, dead, retired) = {
         let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
@@ -700,22 +660,6 @@ fn drain_fan(fan: &Mutex<Fan>) {
     drop(retired);
     drop(dead);
     wakes.wake_all();
-}
-
-/// [`drain_fan`] for one message, on the web, where Rune drains the stream's channel.
-#[cfg(target_arch = "wasm32")]
-fn fan_one(mut m: Incoming, fan: &Mutex<Fan>) -> std::ops::ControlFlow<()> {
-    let epoch = *EPOCH.get_or_init(Instant::now);
-    stamp_heard(&mut m, epoch.elapsed().as_micros() as u64);
-    let (wakes, dead, retired) = {
-        let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-        let Fan::Open { subs } = &mut *guard else { return std::ops::ControlFlow::Break(()) };
-        deliver_one(subs, m)
-    };
-    drop(retired);
-    drop(dead);
-    wakes.wake_all();
-    std::ops::ControlFlow::Continue(())
 }
 
 /// [`super::connect_with_idle`] for one window of several: its own serial fetch and write queues

@@ -684,13 +684,15 @@ pub(crate) fn setup(s: &mut App, waker: Waker) {
     s.appearance_state.icons.set_sync(headless());
     s.setup_browser(waker.clone());
     rune::marks::mark("browser.setup");
+    // Start launch reads before plugins and feature setup so `opencode-first` claims the first
+    // JSPI fiber on `wasm32` instead of queueing behind plugin/background work.
+    launch::setup(s);
     // Only the plugins this launch's first screen shows start before its first frame (`first_screen`).
     telemetry::startup("launch.plugins", || plugin_host::setup(s, waker.clone()));
     rune::marks::mark("plugins.started");
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_setup(s, waker);
     if !s.fixture_run.playback.is_empty() { s.wake_at_playback(); }
-    launch::setup(s);
 }
 
 fn hide_snapshot_due(s: &mut App, now: f64) -> bool {

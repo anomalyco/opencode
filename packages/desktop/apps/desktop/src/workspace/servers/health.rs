@@ -208,6 +208,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !s.live() {
         return super::dialog::poll(s, tx);
     }
+    // On `wasm32`, defer initial health probes until launch probing exits so background `/api/info`
+    // requests never contend with `opencode-first` on the 4-fiber JSPI pool (`launch::first_reads`
+    // wakes the next turn as soon as `Phase::Probing` settles).
+    #[cfg(target_arch = "wasm32")]
+    if crate::launch::waiting(s) {
+        return super::dialog::poll(s, tx);
+    }
     let before = version();
     let reg_stamp = (
         super::version(),
@@ -279,12 +286,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             let _ = (pid, sidecar_gen, notice_gen);
             true
         };
-        #[cfg(not(target_arch = "wasm32"))]
         if key.is_sidecar()
             && fresh_sidecar
             && let ProbeResult::Healthy { version: Some(version), .. } = &result
         {
+            #[cfg(not(target_arch = "wasm32"))]
             super::sidecar::observe_running_service(pid, version, notice_gen);
+            crate::plugin_host::servers::set_own_version(s, version);
         }
         if fresh_sidecar
             && let Some(actual) = discovered
@@ -402,15 +410,30 @@ fn shown(h: &Runtime) -> Shown {
     h.state.entries.iter().map(|(k, slot)| (k.clone(), slot.health(), h.hostnames.get(k).cloned())).collect()
 }
 
-/// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s timeout, 2
-/// transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
+/// Health probe timeout: official 30 s on native, capped at 5 s on `wasm32` so unreachable
+/// background servers cannot pin the 4-fiber JSPI pool.
+#[cfg(not(target_arch = "wasm32"))]
+const HEALTH_PROBE_TIMEOUT: std::time::Duration = opencode_kit::servers::probe::PROBE_TIMEOUT;
+#[cfg(target_arch = "wasm32")]
+const HEALTH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s native / 5 s
+/// `wasm32` timeout, 2 transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
 fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
-        return (opencode_kit::servers::probe::probe(http), None);
+        return (
+            opencode_kit::servers::probe::probe_with(
+                http,
+                HEALTH_PROBE_TIMEOUT,
+                opencode_kit::servers::probe::PROBE_RETRIES,
+                opencode_kit::servers::probe::PROBE_RETRY_DELAY,
+            ),
+            None,
+        );
     }
     // Sidecar carries its resolved Basic auth header on `server`, so probe with the same
     // 2-retry / 100 ms linear backoff policy on transport errors as `checkServerHealth`.
-    let deadline = rune::time::Instant::now() + opencode_kit::servers::probe::PROBE_TIMEOUT;
+    let deadline = rune::time::Instant::now() + HEALTH_PROBE_TIMEOUT;
     let mut count = 0u32;
     loop {
         let remaining = deadline.saturating_duration_since(rune::time::Instant::now());

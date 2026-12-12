@@ -138,6 +138,34 @@ pub fn first_saved() -> Window {
     Window::new(ids.swap_remove(0), fresh)
 }
 
+/// Deterministic 64-bit FNV-1a hash of `bytes` for stable per-server browser window and cache keys.
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const PRIME: u64 = 0x100000001b3;
+    let mut hash = OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+/// Initial window identity for [`App::new`]:
+/// - Native: preserves harness-write persistence ([`first_saved`]), otherwise [`Window::unsaved`].
+/// - Browser (`wasm32`): deterministic server-scoped `browser.<fnv1a64>` ID for attended live
+///   sessions so tabs, `lastActiveUrl`, drafts, and previews persist per `?server=` endpoint
+///   without cross-server bleed; fixtures and demos stay unsaved.
+pub fn initial_window() -> Window {
+    #[cfg(target_arch = "wasm32")]
+    if crate::attended() && crate::arg("--fixture").is_none() && !crate::demo::requested() {
+        let server = crate::launch::initial_server();
+        let canonical = server.base.trim_end_matches('/');
+        let hash = fnv1a_64(canonical.as_bytes());
+        return Window::new(format!("browser.{hash:016x}"), false);
+    }
+    if crate::harness_writes() { first_saved() } else { Window::unsaved() }
+}
+
 /// An open window: its handles, where its strip is, and its life.
 #[cfg(not(target_arch = "wasm32"))]
 struct Open {

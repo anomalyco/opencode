@@ -16,14 +16,13 @@ use std::time::Duration;
 use opencode_kit::integration::location_query;
 use opencode_kit::path::{same as same_path, trim as trim_path};
 use rune::machine::{Attempt, Effects, Seq};
-use serde_json::Value;
 
 pub use sync::{
-    ensure_active, ensure_active_agents, first, on_updated, poll, refresh, sync_active,
-    sync_active_stamped,
+    ensure_active, ensure_active_agents, first, on_updated, poll, refresh, refresh_lists,
+    sync_active, sync_active_stamped,
 };
 pub(crate) use sync::{apply, drop_evicted, invalidate_non_default, seed, seed_preparsed};
-pub use wire::PickerRead;
+pub use wire::{PickerRead, fetch_boot_staged};
 pub(crate) use wire::{
     JsonScanner, PickerReadReply, PreparsedCatalog, ResolvedStaged, canonical_dir, execute,
     fetch_integrations, fetch_staged, take_preparsed,
@@ -167,7 +166,7 @@ impl LocationCatalog {
 }
 
 enum CatalogEvent<'a> {
-    BootReply(Option<(&'a Value, Option<&'a str>)>),
+    BootReply(Option<(StoredList, Option<&'a str>)>),
     Ensure { dir: &'a str, force_retry: bool },
     Refresh { active_dir: Option<&'a str> },
     Updated { loc: Option<&'a str>, active_dir: Option<&'a str>, server_dir: Option<&'a str>, now: f64 },
@@ -274,10 +273,6 @@ impl LocationCatalog {
         cid
     }
 
-    fn store_loaded(&mut self, dir: &str, list: &Value, canon: Option<&str>) -> u64 {
-        self.store_stored(dir, StoredList::intern(self.kind, list), canon)
-    }
-
     fn schedule_slot(&mut self, dir: &str, now: f64) {
         self.evict_if_full(dir, dir, None);
         let min_at = self.last_sent.get(dir).map_or(0.0, |last| last + MIN_GAP_SECS);
@@ -320,8 +315,8 @@ fn step_catalog(state: &mut LocationCatalog, event: CatalogEvent<'_>) -> Effects
     let mut effects = Effects::none();
     match event {
         CatalogEvent::BootReply(reply) => {
-            if let Some((list, canon)) = reply {
-                let cid = state.store_loaded("", list, canon);
+            if let Some((stored, canon)) = reply {
+                let cid = state.store_stored("", stored, canon);
                 effects.push(CatalogEffect::Changed(cid));
             } else {
                 effects.push(state.start_fetch("", PickerRead::Retry(0)));

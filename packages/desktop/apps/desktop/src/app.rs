@@ -323,8 +323,7 @@ impl App {
     }
 
     pub(crate) fn new() -> App {
-        // A harness run that writes keeps a real window's rows, so its tabs and drafts come back.
-        Self::new_window(if harness_writes() { windows::first_saved() } else { windows::Window::unsaved() })
+        Self::new_window(windows::initial_window())
     }
 
     /// Initializes an unsaved built-in fixture world on the live `streaming` scene for the
@@ -434,7 +433,9 @@ impl App {
             servers::runtime::bind(self, server)
         };
         let is_settings = self.window.is_settings();
-        let doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
+        let mut doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
+        let explicit_session = arg("--session");
+        if explicit_session.is_some() { doc.last_active_url = None; }
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
@@ -483,6 +484,9 @@ impl App {
         crate::pickers::saved::restore(self);
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
+            if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
+                *self.route = Route::Session { id: id.to_owned(), server: ServerKey::sidecar() };
+            }
             if local_disabled {
                 let on_sidecar = match &*self.route {
                     Route::Session { server, .. } => server.is_sidecar(),

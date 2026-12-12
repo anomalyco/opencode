@@ -706,6 +706,8 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
             crate::reconnect::heard(s);
             rune::marks::mark("server.first_reads");
             step(s, landed, tx);
+            #[cfg(target_arch = "wasm32")]
+            tx.wake_after(Duration::ZERO);
             s.poll_sends();
             s.show_outbox();
             s.pump_outbox();
@@ -716,6 +718,8 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         // hasn't answered the unavailable panel (`view::session_state`).
         Err(e) => {
             let shown = step(s, landed, tx);
+            #[cfg(target_arch = "wasm32")]
+            tx.wake_after(Duration::ZERO);
             if shown { s.diag.status = e.into(); }
             shown
         }

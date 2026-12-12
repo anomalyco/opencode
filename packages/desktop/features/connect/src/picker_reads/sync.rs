@@ -6,7 +6,7 @@ use rune::Tx;
 use rune::machine::{Attempt, Effects};
 use serde_json::Value;
 
-use super::wire::{extract_list, extract_list_owned, resolve_reply};
+use super::wire::{extract_list, resolve_reply};
 use super::{
     CatalogEffect, CatalogEvent, CatalogSlot, PickerList, PickerRead, PickerReadReply,
     PreparsedCatalog, SyncActiveStamp, canonical_dir, step_catalog,
@@ -108,27 +108,37 @@ fn step_and_run(host: &mut dyn ConnectHost, list: PickerList, event: CatalogEven
     run_effects(host, list, effects, fresh, tx);
 }
 
-/// Applies the launch read's `[providers, config, models, agents]` replies to each catalog's
-/// server-default (`""`) fallback slot and schedules retries for any list that didn't arrive.
+/// Applies the launch read's `[providers, config, models, agents]` replies (staged off-UI tickets
+/// from `fetch_boot_staged` or legacy raw JSON values) to each catalog's server-default (`""`)
+/// fallback slot and schedules retries for any list that didn't arrive.
 pub fn first(host: &mut dyn ConnectHost, replies: [Option<Value>; 4]) {
     for (list, reply) in PickerList::ALL.into_iter().zip(replies) {
-        let extracted = extract_list_owned(reply);
-        if list == PickerList::Providers && let Some((v, canon)) = &extracted {
-            let providers = PreparsedCatalog::Providers(crate::catalog::parse_providers(v));
-            install_catalog_preparsed(host, list, "", canon.as_deref(), providers);
+        let (stored, canon, catalog, fresh) = match resolve_reply(list, reply) {
+            Some(p) => (Some(p.stored), p.canon, p.catalog, p.fresh),
+            None => (None, None, PreparsedCatalog::None, None),
+        };
+        if stored.is_some() {
+            install_catalog_preparsed(host, list, "", canon.as_deref(), catalog);
         }
-        let borrowed = extracted.as_ref().map(|(v, c)| (v, c.as_deref()));
-        step_and_run(host, list, CatalogEvent::BootReply(borrowed), extracted.as_ref().map(|(v, _)| v), None);
+        let payload = stored.map(|s| (s, canon.as_deref()));
+        step_and_run(host, list, CatalogEvent::BootReply(payload), fresh.as_ref(), None);
+    }
+}
+
+/// Refreshes the specified catalog `lists` against the active server immediately (e.g. Tier-1 boot
+/// catalogs `PickerList::ALL` after Tier-0 connect), including the active directory's
+/// location-scoped reads.
+pub fn refresh_lists(host: &mut dyn ConnectHost, lists: &[PickerList]) {
+    let active_dir = host.agent_directory_ref().map(Cow::into_owned);
+    for &list in lists {
+        step_and_run(host, list, CatalogEvent::Refresh { active_dir: active_dir.as_deref() }, None, None);
     }
 }
 
 /// Refreshes all catalogs against the active server immediately (reconnect / one-shot empty-model
 /// boot), including the active directory's location-scoped reads.
 pub fn refresh(host: &mut dyn ConnectHost) {
-    let active_dir = host.agent_directory_ref().map(Cow::into_owned);
-    for list in PickerList::POLL_ALL {
-        step_and_run(host, list, CatalogEvent::Refresh { active_dir: active_dir.as_deref() }, None, None);
-    }
+    refresh_lists(host, &PickerList::POLL_ALL);
 }
 
 /// Handles an SSE `*.updated` / `credential.*` event: invalidates unaffected cached directories
@@ -307,5 +317,24 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     if catalog_updated {
         if !projected { tx.instant(); }
         crate::catalogs_changed(host, tx);
+    }
+    // Home's provider tip (`home::tip`) waits on default-location integrations when only free
+    // OpenCode models are present; deferred launches skip boot-time `sync_catalogs`, so fetch
+    // `/api/integration` lazily once `Models` lands with no non-free models.
+    if landed
+        && list == PickerList::Models
+        && host.server_connected()
+        && !host.models().iter().any(|m| m.provider() != "opencode" || !m.free())
+    {
+        let server = host.server_key();
+        let targets: &[&str] = if slot.is_empty() { &[""] } else { &[slot, ""] };
+        for &target in targets {
+            let loc = (!target.is_empty()).then_some(target);
+            if !host.catalogs().has_exact_integrations(&server, loc)
+                && host.picker_reads().catalog(PickerList::Integrations).needs_ensure(target, false)
+            {
+                step_and_run(host, PickerList::Integrations, CatalogEvent::Ensure { dir: target, force_retry: false }, None, Some(tx));
+            }
+        }
     }
 }

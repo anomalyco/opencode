@@ -79,8 +79,6 @@ pub fn setup(app: &mut App, waker: Waker) {
         process::warm();
     }
     servers::read_own_version(app);
-    // The servers added by address are in the registry from launch, their health checked.
-    crate::servers::refresh(app);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
     // (`first_screen`); a headless run (no first-frame hook) starts them all.
     let builtins = sources::builtins();

@@ -133,7 +133,7 @@ pub(super) fn extract_list(reply: Option<&Value>) -> Option<&Value> {
 }
 
 /// Takes ownership of the array payload (unwrapping `data`) and canonical dir without cloning.
-pub(super) fn extract_list_owned(reply: Option<Value>) -> Option<(Value, Option<String>)> {
+fn extract_list_owned(reply: Option<Value>) -> Option<(Value, Option<String>)> {
     let v = reply?;
     let canon = canonical_dir(Some(&v)).map(str::to_owned);
     let list = match v { Value::Object(mut map) => map.remove("data")?, other => other };
@@ -185,6 +185,17 @@ pub(crate) fn execute(server: &Server, generation: Attempt, list: PickerList, di
         Err(e) => (None, !is_retryable_catalog_error(&e)),
     };
     ConnectReply::PickerRead { generation, list, dir, read, value, client_error }
+}
+
+/// Streams a single boot-time default-location catalog (`/api/{provider,config,model,agent}`) off
+/// the UI thread with zero intermediate root `Value` DOM, staging the pre-interned payload as a
+/// `Value::Number` ticket for [`super::first`].
+pub fn fetch_boot_staged(server: &Server, list: PickerList) -> Option<Value> {
+    let path = list.path(None);
+    match server.get_json_within_with(&path, PICKER_READ_TIMEOUT, |bytes| decode_picker_bytes(list, bytes)) {
+        Ok(Some(preparsed)) => Some(stash_preparsed(list, preparsed)),
+        Ok(None) | Err(_) => None,
+    }
 }
 
 /// Streams a single catalog sync read off the UI thread and stages the pre-interned payload as a

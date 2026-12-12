@@ -19,14 +19,11 @@ pub mod sidecar;
 mod snap;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use rune::Tx;
 use serde_json::Value;
 
 use crate::App;
-use crate::jobs::Apply;
 
 /// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
 pub fn has_explicit_server() -> bool {
@@ -207,15 +204,12 @@ pub enum Health {
     Unreachable,
 }
 
-/// The list and each server's last check, shared by every window (they all run on the app's
-/// thread).
+/// The saved address-added server list, shared by every window (they all run on the app's
+/// thread). Health probing is owned by [`health`].
 #[derive(Default)]
 struct Registry {
     loaded: bool,
     list: Vec<Server>,
-    health: HashMap<String, Health>,
-    /// Checks in flight, by address.
-    checking: HashSet<String>,
 }
 
 thread_local! {
@@ -309,8 +303,9 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
     }
 }
 
-/// `servers.add`: by address, replacing the one saved there; its health is checked afresh.
-pub fn add(s: &mut App, server: machine::Saved) {
+/// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
+/// version bump and checks it afresh.
+pub fn add(_s: &mut App, server: machine::Saved) {
     let Some(url) = pairing::normalize(&server.http.url) else { return };
     let mut entry = Server {
         url: url.clone(),
@@ -332,11 +327,9 @@ pub fn add(s: &mut App, server: machine::Saved) {
             }
             None => r.list.push(entry),
         }
-        r.health.remove(&url);
         save(&r.list);
     });
     changed();
-    refresh(s);
 }
 
 /// `servers.remove`.
@@ -344,7 +337,6 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
-        r.health.remove(url);
         save(&r.list);
         Some((server, at))
     });
@@ -367,33 +359,5 @@ pub fn put_back(server: Server, index: usize) {
 pub fn remove_offering(s: &mut App, url: &str) {
     if let Some((server, index)) = remove(url) {
         crate::undo::offer(s, opencode_i18n::t!("rune.undo.serverRemoved"), crate::undo::Undoable::Server { server, index });
-    }
-}
-
-/// Checks each server that has no check yet.
-pub fn refresh(s: &App) {
-    if !s.live() {
-        return;
-    }
-    let due: Vec<Server> = with(|r| {
-        let due: Vec<Server> = r.list.iter().filter(|x| !r.health.contains_key(&x.url) && !r.checking.contains(&x.url)).cloned().collect();
-        r.checking.extend(due.iter().map(|x| x.url.clone()));
-        due
-    });
-    for server in due {
-        let deliver = s.deliverer();
-        crate::plugin_host::tasks::run(move || {
-            let health = check(&server.url, server.username.as_deref(), server.password.as_deref(), Duration::from_secs(30));
-            deliver(Box::new(move |_: &mut App, tx: &mut Tx| {
-                tx.instant();
-                with(|r| {
-                    r.checking.remove(&server.url);
-                    if r.list.contains(&server) {
-                        r.health.insert(server.url.clone(), health);
-                    }
-                });
-                changed();
-            }) as Apply);
-        });
     }
 }

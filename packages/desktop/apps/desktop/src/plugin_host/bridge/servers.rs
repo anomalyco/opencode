@@ -88,13 +88,30 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     }
 }
 
+/// Updates the cached version of the app's own server from `servers::health` without spawning
+/// a duplicate `/api/info` probe.
+pub fn set_own_version(app: &mut App, version: &str) {
+    let v = version.trim();
+    if v.is_empty() || app.plugins.shared.facts.server_version.as_deref() == Some(v) {
+        return;
+    }
+    app.plugins.shared.facts.server_version = Some(v.to_owned());
+    app.plugins.shared.facts.health_version = app.plugins.shared.facts.health_version.wrapping_add(1);
+    crate::plugin_host::bump();
+}
+
+/// On `wasm32`, `servers::health` populates `facts.server_version` via [`set_own_version`] once
+/// launch probing exits, avoiding a redundant boot-time `/api/info` JSPI fiber.
+#[cfg(target_arch = "wasm32")]
+pub fn read_own_version(_app: &mut App) {}
+
 /// Reads the app's own server's version (`/api/info`) for plugins that compare against it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_own_version(app: &mut App) {
     if crate::servers::local_server_disabled() {
         return;
     }
     let crate::Source::Live { server, .. } = &*app.source else { return };
-    #[cfg(not(target_arch = "wasm32"))]
     let server = if crate::servers::sidecar::managed() {
         // Deferred windowed launches hold the undiscovered default-port placeholder at boot;
         // let `servers::health` probe the published sidecar rather than an unauthenticated port.
@@ -103,21 +120,13 @@ pub fn read_own_version(app: &mut App) {
     } else {
         server.clone()
     };
-    #[cfg(target_arch = "wasm32")]
-    let server = server.clone();
     let deliver = app.deliverer();
     crate::plugin_host::tasks::run(move || {
         let info = server.get("/api/info").ok();
-        let field = |k: &str| info.as_ref().and_then(|v| v[k].as_str().map(str::to_owned));
-        let version = field("version");
+        let version = info.as_ref().and_then(|v| v["version"].as_str().map(str::to_owned));
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
-                if app.plugins.shared.facts.server_version.as_deref() != Some(v.as_str()) {
-                    app.plugins.shared.facts.server_version = Some(v);
-                    app.plugins.shared.facts.health_version =
-                        app.plugins.shared.facts.health_version.wrapping_add(1);
-                }
-                crate::plugin_host::bump();
+                set_own_version(app, &v);
             }
         }));
     });

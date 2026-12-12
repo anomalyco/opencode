@@ -98,14 +98,15 @@ pub(super) fn start_events(server: &Server, idle: Duration, inbox_tx: &Sender<In
                     }
                     for effect in stream_step(&mut state, StreamEvent::Failed { error: e, loopback, now: Instant::now() }) {
                         match effect {
-                            StreamEffect::ReportDown { error, wake: news } => {
+                            StreamEffect::ReportDown { error, wake: _ } => {
+                                // Sent and woken on every retry: `EventHub` drains `inbox` inside
+                                // `wake`, so skipping `wake` on identical retries would buffer
+                                // `StreamDown` while offline (matches `sse_reactor::schedule`).
                                 if inbox_tx.send(Incoming::StreamDown(error)).is_err() {
                                     stream_step(&mut state, StreamEvent::Closed);
                                     return;
                                 }
-                                if news {
-                                    wake();
-                                }
+                                wake();
                             }
                             StreamEffect::Wait { delay_ms } => {
                                 let outcome = wait_retry(&control, delay_ms, generation, revision).await;
