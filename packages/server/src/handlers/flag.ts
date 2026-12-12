@@ -1,5 +1,5 @@
 import { Flag } from "@opencode/core/flag"
-import { ModelsDev } from "@opencode/core/models-dev"
+import { ModelsDevKill } from "@opencode/core/models-dev/kill"
 import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Effect } from "effect"
 import { HttpApiBuilder } from "effect/http-api"
@@ -11,12 +11,12 @@ const GO_ONBOARDING_KILL = "desktop-go-onboarding"
 
 export const FlagHandler = HttpApiBuilder.group(Api, "server.flag", (handlers) =>
   Effect.gen(function* () {
-    const models = yield* ModelsDev.Service
+    const kill = yield* ModelsDevKill.Service
     return handlers.handle(
       "experimental.flag.get",
       Effect.fn("server.flag.get")(function* () {
         const flags = yield* Flag.Service
-        const killed = yield* models.killed()
+        const killed = yield* kill.killed()
         return yield* response(
           flags.all.pipe(
             Effect.map((all) =>

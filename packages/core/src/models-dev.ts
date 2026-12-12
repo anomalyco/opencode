@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Duration, Effect, Layer, Option, Ref, Result, Schedule, Schema, Semaphore } from "effect"
+import { Cause, Clock, Context, Duration, Effect, Layer, Option, Result, Schedule, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { MaxTokensField, MediaInput } from "@opencode/schema/model-compatibility"
@@ -10,6 +10,7 @@ import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "./bus.js"
+import { ModelsDevKill } from "./models-dev/kill.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
@@ -866,8 +867,6 @@ const Cache = Schema.Struct({
   base: Schema.String,
   dateCosts: Schema.Array(DateCostSchema),
 })
-const Killed = Schema.Array(Schema.String)
-const KilledJson = Schema.fromJsonString(Killed)
 const defaultSource = "https://models.opencode.ai"
 
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
@@ -1049,11 +1048,7 @@ export const layer = (options?: Options) =>
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
       const metaKey = `${key}:meta`
-      const killedKey = `${key}:killed`
-      // Read before the first fetch, so a restart keeps a kill it saw last run even while offline.
-      const killed = yield* Ref.make<ReadonlySet<string>>(
-        new Set(Option.getOrElse(Schema.decodeUnknownOption(KilledJson)(yield* kv.get(killedKey)), () => [])),
-      )
+      const kill = yield* ModelsDevKill.Service
       const ttl = Duration.minutes(5)
       const lock = Semaphore.makeUnsafe(1)
 
@@ -1149,18 +1144,6 @@ export const layer = (options?: Options) =>
           ),
         )
 
-      // Every successful response states what is killed, and an absent header means nothing is. A failed fetch never
-      // reaches here, so it keeps the last value. Persist it and tell clients to resync their flags when it changes.
-      const applyKilled = (next: ReadonlySet<string>) =>
-        Effect.gen(function* () {
-          const current = yield* Ref.get(killed)
-          if (current.size === next.size && Array.from(next).every((item) => current.has(item))) return
-          yield* Ref.set(killed, next)
-          yield* tryKV("Failed to cache models.dev kill switch", kv.set(killedKey, JSON.stringify(Array.from(next))))
-          // Global: every live Location reports the kill flag to its clients, so each one resyncs its flags.
-          yield* bus.publish(ModelsDev.Event.Killed, { killed: Array.from(next) }, { global: true })
-        })
-
       // Best-effort: a cache-write failure must never kill catalog population
       // (Durable Object SQLite caps values below the full catalog size); a boot
       // without a cache hit just refetches.
@@ -1203,7 +1186,7 @@ export const layer = (options?: Options) =>
             const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
-            yield* applyKilled(response.killed)
+            yield* kill.set(response.killed)
             if (response.text === undefined) return []
             const catalog = yield* decodeCatalog(response.text)
             if (Object.keys(catalog).length === 0) return []
@@ -1233,7 +1216,7 @@ export const layer = (options?: Options) =>
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
-              yield* applyKilled(response.killed)
+              yield* kill.set(response.killed)
               const digest = response.text === undefined ? undefined : bodyDigest(response.text)
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
               if (!force && stored && (response.text === undefined || stored.digest === digest)) {
@@ -1273,7 +1256,7 @@ export const layer = (options?: Options) =>
 
       if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
-      return Service.of({ get, refresh, killed: () => Ref.get(killed) })
+      return Service.of({ get, refresh, killed: () => kill.killed() })
     }),
   )
 
@@ -1281,7 +1264,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: layer(options),
-    deps: [FSUtil.node, Bus.node, App.node, KV.node, httpClient],
+    deps: [FSUtil.node, Bus.node, App.node, KV.node, ModelsDevKill.node, httpClient],
   })
 }
 

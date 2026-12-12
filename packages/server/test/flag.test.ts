@@ -3,7 +3,7 @@ import path from "node:path"
 import { expect } from "bun:test"
 import { Flag } from "@opencode/core/flag"
 import { ModelsDev } from "@opencode/core/models-dev"
-import { Context, Effect } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
@@ -30,8 +30,14 @@ const request = (input: {
       fs: { filewatcher: false },
       models: input.models ?? { fetch: false },
     }).pipe(Effect.provideService(Flag.Overrides, input.overrides))
-    // The catalog's first fetch runs in the background; do it here so the flag read sees its outcome.
-    if (input.models) yield* Context.getUnsafe(server.context, ModelsDev.Service).refresh()
+    // Build the catalog against this server's services and fetch once, as its first refresh would.
+    if (input.models)
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const context = yield* Layer.build(ModelsDev.layer(input.models))
+          yield* Context.get(context, ModelsDev.Service).refresh()
+        }).pipe(Effect.provideContext(server.context)),
+      )
     const url = new URL("/api/experimental/flag", "http://opencode.local")
     url.searchParams.set("location[directory]", project)
     const response = yield* Effect.promise(() => server.handler(new Request(url)))

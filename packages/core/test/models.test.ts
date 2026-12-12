@@ -1739,14 +1739,14 @@ describe("ModelsDev Service", () => {
         { fetch: true },
       )
       expect(killed).toEqual(new Set(["desktop-go-onboarding", "other"]))
-      expect(cache.values.get(`${cacheKey}:killed`)).toBe(JSON.stringify(["desktop-go-onboarding", "other"]))
+      expect(cache.values.get("models-dev:v1:killed")).toBe(JSON.stringify(["desktop-go-onboarding", "other"]))
     }),
   )
 
   it.live("honours a cached kill before the first fetch after a restart", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      cache.values.set(`${cacheKey}:killed`, JSON.stringify(["desktop-go-onboarding"]))
+      cache.values.set("models-dev:v1:killed", JSON.stringify(["desktop-go-onboarding"]))
       const state = yield* Ref.make(initialState)
       const killed = yield* provided(
         state,
