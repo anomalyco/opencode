@@ -62,11 +62,28 @@
    once the page scrolls (data-scrolled, src/docs/client.ts). The five section links start on the
    article column's edge; V1 sits quietly before the GitHub mark. */
 [data-site][data-layout="docs"] {
-  --docs-header-height: calc(2 * var(--top) + var(--logo-height) + 1px);
+  /* The tabs' track, as on the legal documents: the 44px tabs are centred on the logo row and the
+     track is the last pixel of their row, under the current tab's 2px bar. The band ends on it. */
+  --docs-divider-y: calc(var(--top) + var(--logo-height) / 2 + 22px - 1px);
+  --docs-header-height: calc(var(--docs-divider-y) + 1px);
   --docs-strip-height: 2.75rem;
 }
 
 @media (min-width: 60.0625rem) {
+  /* Room under the tabs: the page title sits on the sidebar's second row (its baseline on that link's). */
+  [data-site][data-layout="docs"] [data-component="docs-article"] {
+    padding-top: 1.5rem;
+
+    /* On V1 the notice starts at the top instead, level with the search bar and as tall as it. */
+    &:has(> [data-component="docs-version-notice"]) {
+      padding-top: 0;
+
+      > [data-component="docs-version-notice"] {
+        min-height: 36px;
+      }
+    }
+  }
+
   [data-site][data-layout="docs"] [data-component="docs-sections"] {
     position: fixed;
     top: var(--banner-offset, 0px);
@@ -74,44 +91,71 @@
     z-index: 1;
     height: var(--docs-header-height);
     background: var(--bg);
-    border-bottom: 1px solid transparent;
-    transition: border-color 150ms ease;
 
+    /* The row keeps the logo row's height, so the tabs and the version stay centred on the logo while
+       the band below them ends at the line. */
     [data-slot="inner"] {
       display: flex;
       align-items: center;
-      height: 100%;
+      height: calc(2 * var(--top) + var(--logo-height));
+      /* Taller than the band, so only its controls take the pointer. */
+      pointer-events: none;
+
+      > * {
+        pointer-events: auto;
+      }
       padding-inline-start: calc(var(--page-offset) + var(--sidebar-width) + var(--gutter));
       padding-inline-end: calc(var(--page-offset) + var(--github-clear));
       font: 400 var(--mono-size) / 1 var(--font-mono);
     }
 
+    /* The tabs are the site's underline tabs (underline-tabs.css), as on the legal documents: their
+       6px side padding hangs outside the column's edge, so the first label still starts on it. */
     [data-slot="links"] {
       display: flex;
       align-items: center;
-      gap: 1.5rem;
+      gap: calc(1.5rem - 12px);
       min-width: 0;
+      margin-inline-start: -6px;
     }
 
+    /* 44px tall, centred on the logo row; the bar is their last 2px, on the track. */
     [data-slot="links"] a {
+      height: 44px;
+    }
+
+    [data-slot="version"] {
+      margin-inline-start: auto;
+    }
+
+    /* The version being read: label and chevron as one button, 44px tall to press, in the site's quiet
+       trigger states (the footer's language picker): weak text, strong on hover, press and while open,
+       no fill. The chevron takes the text's colour. */
+    [data-slot="version-trigger"] {
       position: relative;
       display: inline-flex;
       align-items: center;
-      height: 2rem;
+      gap: 4px;
+      height: var(--logo-height);
+      padding: 0 6px;
+      /* The V1 notice's size, smaller than the tabs. */
+      font: 400 var(--fs-meta) / 1 var(--font-mono);
       color: var(--text-weak);
+      background: none;
       white-space: nowrap;
-      transition: color 140ms ease;
+      cursor: pointer;
+      transition: color 150ms ease;
 
-      &::after {
+      &::before {
         content: "";
         position: absolute;
-        inset-inline: 0;
-        bottom: 0;
-        height: 2px;
-        background: var(--text-strong);
-        transform: scaleX(0);
-        transform-origin: left;
-        transition: transform 160ms var(--ease-out);
+        inset: calc(50% - 22px) 0;
+      }
+
+      [data-slot="chevron"] {
+        width: 12px;
+        height: 12px;
+        color: inherit;
       }
 
       @media (hover: hover) and (pointer: fine) {
@@ -120,54 +164,22 @@
         }
       }
 
-      &[aria-current="page"] {
+      &:active,
+      &[aria-expanded="true"] {
         color: var(--text-strong);
-        -webkit-text-stroke: var(--title-stroke);
+      }
 
-        &::after {
-          transform: scaleX(1);
-        }
+      &[aria-expanded="true"] [data-slot="chevron"] {
+        scale: 1 -1;
       }
 
       &:focus-visible {
         outline: 2px solid var(--link);
-        outline-offset: 2px;
+        outline-offset: -2px;
       }
     }
 
-    [data-slot="v1"] {
-      display: inline-flex;
-      align-items: center;
-      height: var(--logo-height);
-      margin-inline-start: auto;
-      padding: 0 6px;
-      font: 400 var(--fs-meta) / 1 var(--font-mono);
-      color: var(--text-muted);
-      white-space: nowrap;
-      transition:
-        color 140ms ease,
-        background-color 140ms ease;
-
-      @media (hover: hover) and (pointer: fine) {
-        &:hover {
-          color: var(--text-strong);
-          background: var(--bg-weaker);
-        }
-      }
-
-      &[aria-current="page"] {
-        color: var(--text-strong);
-        background: var(--bg-weaker);
-        -webkit-text-stroke: var(--title-stroke);
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--link);
-        outline-offset: 2px;
-      }
-    }
-
-    /* Hairline between V1 and the GitHub mark. */
+    /* Hairline between the version and the GitHub mark. */
     [data-slot="divider"] {
       order: 1;
       flex-shrink: 0;
@@ -186,8 +198,19 @@
     }
   }
 
-  [data-site][data-layout="docs"][data-scrolled] [data-component="docs-sections"] {
-    border-bottom-color: var(--border);
+  [data-site][data-layout="docs"] [data-component="docs-sections"]::after {
+    content: "";
+    position: absolute;
+    /* As wide as the article, as the legal tabs' track: from the first tab's bar to the article's end
+       edge (site.css's content padding). */
+    inset-inline: calc(var(--page-offset) + var(--sidebar-width) + var(--gutter))
+      calc(var(--page-offset) + var(--sidebar-width) + 2 * var(--gutter) + 40px);
+    bottom: 0;
+    /* Under the tabs, so the current tab's bar covers it, as on the legal tabs (their track is the
+       row's background). */
+    z-index: -1;
+    height: 1px;
+    background: var(--border);
   }
 }
 
@@ -238,42 +261,26 @@
       font: 400 var(--fs-small) / 1 var(--font-mono);
     }
 
+    /* The site's underline tabs (underline-tabs.css), spaced as on the legal documents, each bar on
+       the strip's bottom line. */
     [data-slot="links"] {
       display: flex;
       align-items: stretch;
-      gap: 1rem;
+      gap: calc(1.5rem - 12px);
       flex-shrink: 0;
+      margin-inline-start: -6px;
     }
 
     [data-slot="links"] li {
       display: flex;
     }
 
-    a {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
+    [data-slot="links"] a {
       flex-shrink: 0;
-      color: var(--text-weak);
-      white-space: nowrap;
+      font-size: var(--fs-small);
 
-      &[aria-current="page"] {
-        color: var(--text-strong);
-        -webkit-text-stroke: var(--title-stroke);
-
-        &::after {
-          content: "";
-          position: absolute;
-          inset-inline: 0;
-          bottom: -1px;
-          height: 2px;
-          background: var(--text-strong);
-        }
-      }
-
-      &:focus-visible {
-        outline: 2px solid var(--link);
-        outline-offset: -2px;
+      &::after {
+        bottom: -1px;
       }
     }
 
@@ -285,8 +292,119 @@
       background: var(--border-strong);
     }
 
-    [data-slot="v1"] {
-      color: var(--text-muted);
+    [data-slot="version"] {
+      display: flex;
+      flex-shrink: 0;
+    }
+
+    [data-slot="version-trigger"] {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      color: var(--text-weak);
+      font: inherit;
+      white-space: nowrap;
+      cursor: pointer;
+
+      [data-slot="chevron"] {
+        width: 10px;
+        height: 10px;
+      }
+
+      &:active,
+      &[aria-expanded="true"] {
+        color: var(--text-strong);
+
+        [data-slot="chevron"] {
+          scale: 1 -1;
+        }
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: -2px;
+      }
+    }
+  }
+}
+
+/* The versions menu, under its trigger (client.ts places it, fixed, so the phone strip's sideways
+   scroll can't clip it): the site's dropdown menus' panel (the home page's download menu), with no
+   padding of its own, rows in the tabs' type and the docs menus' 2px bar on the current version. As wide as
+   its longest label, and never narrower than its trigger. */
+[data-site] [data-component="docs-sections"] [data-slot="version-menu"] {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  padding: 0;
+  background: var(--popover-bg, var(--bg));
+  box-shadow: var(--popover-shadow);
+  /* The tabs' type: the mono size beside the article, the strip's on phones. */
+  font: 400 var(--mono-size) / 19.2px var(--font-mono);
+
+  @media (max-width: 60rem) {
+    font-size: var(--fs-small);
+  }
+
+  &[hidden] {
+    display: none;
+  }
+
+  /* Rows in the site's menu states (site.css › Menu color): the current version has the --menu-bar on
+     the edge; hover and keyboard focus tint the row (--menu-hover) with the lighter --menu-hint bar,
+     a press fills it (--menu-press), all at once. */
+  a {
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 0.5rem 0.875rem;
+    color: var(--text-strong);
+    -webkit-text-stroke: 0;
+    transition: none;
+
+    &::before {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      inset-inline-start: -1px;
+      width: 2px;
+      background: var(--menu-hint);
+      opacity: 0;
+    }
+
+    &::after {
+      content: none;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      &:hover {
+        background: var(--menu-hover);
+
+        &::before {
+          opacity: 1;
+        }
+      }
+    }
+
+    &:active {
+      background: var(--menu-press);
+    }
+
+    &:focus-visible {
+      outline: none;
+      background: var(--menu-hover);
+
+      &::before {
+        opacity: 1;
+      }
+    }
+
+    &[aria-current]::before {
+      background: var(--menu-bar);
+      opacity: 1;
     }
   }
 }
