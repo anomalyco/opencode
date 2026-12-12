@@ -1,8 +1,8 @@
 import { expect, test } from "../../lab/playwright/test"
 
 test("shows how long each background item has been running, ticking while open", async ({ mount, page }) => {
-  // Time moves only when the test advances it, so waiting for fonts cannot add a tick.
-  await page.clock.install({ time: new Date("2026-10-19T12:00:00Z") })
+  // The installed clock runs until paused. Start it earlier so pausing at noon never goes back in time.
+  await page.clock.install({ time: new Date("2026-10-19T11:00:00Z") })
   await page.clock.pauseAt(new Date("2026-10-19T12:00:00Z"))
   await mount("session-activity-chips--subagents-and-shells")
 
