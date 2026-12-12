@@ -295,12 +295,11 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         members.sort_unstable_by(&cmp_manual);
         specs.push(Spec::sessions(format!("group:{}", g.id), SectionKind::Group, Some(SectionHeading::Group(g.clone())), flatten.flatten_roots(members)));
     }
+    let ungrouped = |idx: usize| input.groups.membership.get(&*input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str()));
     let ungrouped_sessions: Vec<usize> = if group_ids.is_empty() {
         body_sessions
     } else {
-        body_sessions.into_iter()
-            .filter(|&idx| input.groups.membership.get(&*input.sessions[idx].key).is_none_or(|gid| !group_ids.contains(gid.as_str())))
-            .collect()
+        body_sessions.into_iter().filter(|&idx| ungrouped(idx)).collect()
     };
 
     match settings.group_by.effective(input.servers.len()) {
@@ -327,25 +326,33 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 project_id: Option<String>,
                 name: String,
                 list: Vec<usize>,
+                shelf: Option<RunningLink>,
             }
             // Buckets borrow `(server, project)`: the section id, server key, owned project id and
             // name are built once per bucket (its first session) instead of once per session.
             let mut buckets: FxHashMap<Option<(&str, &str)>, ProjectBucket> = FxHashMap::default();
-            for idx in ungrouped_sessions {
+            // packages/app/src/shell/navigation/view.ts buckets only unshelved sessions. That
+            // loses the project (and its menu) as soon as its last visible session starts.
+            // Count shelved roots in tray order, but keep each row in just one place.
+            let shelved = shelf_entries.iter().filter(|e| e.depth == 0 && input.sessions[e.idx].project_id.is_some() && ungrouped(e.idx));
+            for (idx, on_shelf) in ungrouped_sessions.into_iter().map(|i| (i, false)).chain(shelved.map(|e| (e.idx, true))) {
                 let s = &input.sessions[idx];
                 let pid = s.project_id.as_deref();
-                buckets
+                let bucket = buckets
                     .entry(pid.map(|pid| (s.server.as_str(), pid)))
                     .or_insert_with(|| match pid {
                         Some(pid) => {
                             let name = input.projects.iter().find(|p| p.server == s.server && &*p.id == pid)
                                 .map_or_else(|| s.project_name.to_string(), |p| p.name.to_string());
-                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new() }
+                            ProjectBucket { rank: 0, server: Some(s.server.clone()), project_id: Some(pid.to_owned()), name, list: Vec::new(), shelf: None }
                         }
-                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new() },
-                    })
-                    .list
-                    .push(idx);
+                        None => ProjectBucket { rank: 1, server: None, project_id: None, name: String::new(), list: Vec::new(), shelf: None },
+                    });
+                if on_shelf {
+                    bucket.shelf.get_or_insert_with(|| RunningLink { first_uid: s.uid.clone(), count: 0 }).count += 1;
+                } else {
+                    bucket.list.push(idx);
+                }
             }
             let mut ordered: Vec<(String, ProjectBucket)> = buckets
                 .into_iter()
@@ -359,7 +366,8 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 .collect();
             ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
             for (id, b) in ordered {
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name }), build_entries(b.list, &cmp_recent)));
+                let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
             }
         }
         GroupBy::Server => {
@@ -403,12 +411,17 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
     };
 
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Content { Empty, Older, InWindow }
     let mut finished = Vec::with_capacity(specs.len());
     for item in specs {
-        if item.entries.is_empty() && !matches!(item.heading, Some(SectionHeading::Group(_))) {
+        let empty = item.entries.is_empty();
+        if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
             continue;
         }
-        finished.push(finish(item, input, settings, &requests, &status_of, &make_session_row));
+        let (section, in_window) = finish(item, input, settings, &requests, &status_of, &make_session_row);
+        let content = if empty { Content::Empty } else if in_window { Content::InWindow } else { Content::Older };
+        finished.push((section, content));
     }
     // Under a time-window filter, any project, server, or manual group with nothing inside Show's
     // window drops out (and projects get no Show more), unless no group or main section would keep
@@ -425,26 +438,23 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     };
     let has_window_rows = finished
         .iter()
-        .any(|(sec, in_window)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *in_window);
-    let sections: Vec<Section> = if has_window_rows {
-        finished
-            .into_iter()
-            .filter_map(|(mut sec, in_window)| {
-                if !headed(&sec) {
-                    return Some(sec);
-                }
-                if !in_window {
-                    return None;
-                }
-                if matches!(sec.heading, Some(SectionHeading::Project { .. })) {
-                    sec.more = 0;
-                }
-                Some(sec)
-            })
-            .collect()
-    } else {
-        finished.into_iter().map(|(sec, _)| sec).collect()
-    };
+        .any(|(sec, content)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *content == Content::InWindow);
+    let sections: Vec<Section> = finished.into_iter().filter_map(|(mut sec, content)| {
+        let keep = !has_window_rows || content == Content::InWindow || !headed(&sec);
+        if let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
+            // An ordinary, even collapsed, section wins over the shortcut. Preserve Show more
+            // when the whole list is outside the window and older rows are still reachable.
+            if has_window_rows {
+                sec.more = 0;
+            }
+            if keep && content != Content::Empty {
+                *shelf = None;
+            } else if shelf.is_some() {
+                return Some(sec);
+            }
+        }
+        keep.then_some(sec)
+    }).collect();
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
     for sec in &sections {

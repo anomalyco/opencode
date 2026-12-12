@@ -35,7 +35,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     // square (`GroupSquare`), project avatar, or server icon, followed by title and chevron.
     let leading = match heading {
         SectionHeading::Group(g) => Some(crate::view::sidebar::pinned_area::group_square(g.color, p.dark)),
-        SectionHeading::Project { server, project_id: Some(pid), name } => {
+        SectionHeading::Project { server, project_id: Some(pid), name, .. } => {
             let active_srv = crate::servers::runtime::active(s);
             let proj = match server {
                 Some(srv) if srv != active_srv => s.checkout.parked_project(srv, pid),
@@ -74,8 +74,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     let mut hdr = row()
         .key(format!("nav-sec-hdr-{}", sec.id))
         .role("button")
-        .label(label)
-        .expanded(!sec.collapsed)
         .w_full()
         .h(24.0)
         .px(8.0)
@@ -83,36 +81,54 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         .center_y()
         .radius(4.0)
         .hover(p.hover)
-        .focus_inset(p)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
+        .focus_inset(p);
+    if let SectionHeading::Project { shelf: Some(link), .. } = heading {
+        let running = plural!("navigation.running", link.count);
+        let target = format!("nav-row-{}", link.first_uid);
+        hdr = hdr
+            .label(format!("{label}, {running}"))
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                state_mut(s).collapsed.remove("working");
+                tx.scroll_into_view_in(super::SHELF_SCROLL_KEY, target.clone());
+                tx.focus_when_shown(target.clone(), true);
+            })
+            .children(leading)
+            .child(title_el)
+            .child(spacer())
+            .child(text(running).font(SECTION_HEAD).color(p.faint))
+            .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
+    } else {
+        hdr = hdr.label(label).expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
             let c = &mut state_mut(s).collapsed;
             if !c.remove(&sec_id) {
                 c.insert(sec_id.clone());
             }
         });
-    if tray {
-        hdr = hdr
-            .child(title_el)
-            .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
-            .child(spacer())
-            .child(
-                icon(&ic::CHEVRON_DOWN, 12.0)
-                    .color(p.icon_muted)
-                    .icon_rotation(if sec.collapsed { std::f32::consts::PI } else { 0.0 }),
-            );
-    } else {
-        hdr = hdr
-            .children(leading)
-            .child(title_el)
-            .child(
-                icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
-                    .color(p.icon_muted)
-                    .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                    .mirror_in_rtl(),
-            )
-            .child(spacer())
-            .children(hidden_mark);
+        hdr = if tray {
+            hdr
+                .child(title_el)
+                .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
+                .child(spacer())
+                .child(
+                    icon(&ic::CHEVRON_DOWN, 12.0)
+                        .color(p.icon_muted)
+                        .icon_rotation(if sec.collapsed { std::f32::consts::PI } else { 0.0 }),
+                )
+        } else {
+            hdr
+                .children(leading)
+                .child(title_el)
+                .child(
+                    icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
+                        .color(p.icon_muted)
+                        .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                        .mirror_in_rtl(),
+                )
+                .child(spacer())
+                .children(hidden_mark)
+        };
     }
     let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
     let group_id = if let SectionHeading::Group(g) = heading { Some(g.id.clone()) } else { None };

@@ -137,11 +137,18 @@ pub enum StatusBucket {
 pub enum SectionHeading {
     Pinned,
     Status(StatusBucket),
-    Project { server: Option<ServerKey>, project_id: Option<String>, name: String },
+    Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
     Server { name: String },
     Group(NavGroup),
     Running,
     Archived,
+}
+
+/// When all of a project's rows moved to Running, its heading links there instead of folding.
+#[derive(Clone, Debug)]
+pub struct RunningLink {
+    pub first_uid: Box<str>,
+    pub count: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
