@@ -140,7 +140,6 @@ export function TextField(props: TextFieldProps) {
             appearance="compact"
             value={label()}
             placement="top"
-            gutter={4}
             forceOpen={copied() || undefined}
             skipDelayDuration={0}
           >
