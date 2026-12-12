@@ -33,18 +33,7 @@ export async function spawnWslSidecar(
   opts.signal.throwIfAborted()
   const password = randomUUID()
 
-  const script = [
-    "set -euo pipefail",
-    'cd "$HOME" || cd /',
-    'PATH=$(awk -v RS=: -v ORS=: \'$0 !~ /^\\/mnt\\//\' <<<"$PATH" | sed "s/:$//")',
-    "export PATH",
-    "export WSLENV=",
-    "export OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
-    "export OPENCODE_CLIENT=desktop",
-    `export OPENCODE_SERVER_PASSWORD=${shellEscape(password)}`,
-    'export XDG_STATE_HOME="$HOME/.local/state"',
-    `exec ${shellEscape(opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port}`,
-  ].join("\n")
+  const script = wslSidecarScript({ opencode, packaged: opts.packaged, port, password })
 
   const child = spawn("wsl", wslArgs(["bash", "-se"], distro), {
     stdio: ["pipe", "pipe", "pipe"],
@@ -115,6 +104,24 @@ export async function spawnWslSidecar(
     url,
     password,
   }
+}
+
+/** The bash script the sidecar runs: `bash -se` reads it from stdin, so no startup file is ever sourced. */
+export function wslSidecarScript(opts: { opencode: string; packaged: boolean; port: number; password: string }) {
+  return [
+    "set -euo pipefail",
+    'cd "$HOME" || cd /',
+    'PATH=$(awk -v RS=: -v ORS=: \'$0 !~ /^\\/mnt\\//\' <<<"$PATH" | sed "s/:$//")',
+    // Without startup files, `$HOME/.local/bin` (where the native Claude Code installer puts `claude`) is missing.
+    'if [ -d "$HOME/.local/bin" ] && [[ ":$PATH:" != *":$HOME/.local/bin:"* ]]; then PATH="$HOME/.local/bin${PATH:+:$PATH}"; fi',
+    "export PATH",
+    "export WSLENV=",
+    "export OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
+    "export OPENCODE_CLIENT=desktop",
+    `export OPENCODE_SERVER_PASSWORD=${shellEscape(opts.password)}`,
+    'export XDG_STATE_HOME="$HOME/.local/state"',
+    `exec ${shellEscape(opts.opencode)} --log-level ${opts.packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${opts.port}`,
+  ].join("\n")
 }
 
 function stop(child: ChildProcess) {
