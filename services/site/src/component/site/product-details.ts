@@ -201,4 +201,14 @@ export const productDetails: Record<
     ],
     showcase: [],
   },
+  ai: {
+    title: "OpenCode | @opencode/ai",
+    description:
+      "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers in TypeScript or Rust.",
+    operatingSystem: "macOS, Linux, Windows",
+    intro:
+      "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers. Includes Promise and Effect APIs in TypeScript and a Rust crate.",
+    features: [],
+    showcase: [],
+  },
 }

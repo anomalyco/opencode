@@ -45,6 +45,7 @@ import {
   mobileStores,
   productPages,
   products,
+  aiDocs,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -1093,9 +1094,9 @@ export function ProductAction(props: { slug: PageSlug; split?: boolean; both?: b
             </div>
           </div>
         </Match>
-        <Match when={props.slug === "sdk"}>
-          <a href={language.route(sdkDocs)} data-component="site-button">
-            {productCopy().sdk.action}
+        <Match when={props.slug === "sdk" || props.slug === "ai"}>
+          <a href={language.route(props.slug === "ai" ? aiDocs : sdkDocs)} data-component="site-button">
+            {productCopy()[props.slug].action}
           </a>
         </Match>
         <Match when={props.slug === "mobile" || props.slug === "terminal" || props.slug === "mini"}>

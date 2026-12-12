@@ -326,14 +326,16 @@ export function ProductDownload(props: { slug: PageSlug }) {
 
   return (
     <section
-      id={props.slug === "terminal" ? "download" : undefined}
+      id={props.slug === "terminal" || props.slug === "ai" ? "download" : undefined}
       data-component="block"
       data-slot="product-download"
       data-section="download"
     >
       <SectionHeading
-        id={props.slug === "terminal" ? "install" : "download"}
-        title={i18n.t(props.slug === "terminal" ? "download.action.install" : "download.action.download")}
+        id={props.slug === "terminal" || props.slug === "ai" ? "install" : "download"}
+        title={i18n.t(
+          props.slug === "terminal" || props.slug === "ai" ? "download.action.install" : "download.action.download",
+        )}
         label
       />
       <div data-slot="body" ref={root}>
