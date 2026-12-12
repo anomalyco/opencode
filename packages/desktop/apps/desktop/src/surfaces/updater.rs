@@ -366,8 +366,8 @@ pub(crate) fn progress_pill(app: &App) -> Option<String> {
     }
 }
 
-/// Settings › Updates' line while a check or download runs, and how far its bar is.
-pub(crate) fn progress_summary(app: &App) -> Option<(String, Option<f32>)> {
+/// Settings › Updates' description line while a download or staging step runs.
+pub(crate) fn progress_summary(app: &App) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         progress::summary(app)

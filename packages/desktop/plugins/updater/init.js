@@ -244,7 +244,6 @@ module.exports = plugin.defineWindow((ctx) => {
             const current = getAction()(state, windowState);
             const line = progressLine(state);
             const busy = state != null && (state.phase === "checking" || state.phase === "downloading" || state.phase === "installing");
-            const bar = state != null && state.stage != null && state.progress != null ? state.progress : null;
             const enabled = boolPref(releaseNotes.Get(), true);
             const updaterDisabled = state == null || state.phase === "disabled";
             const installOnQuitDisabled = updaterDisabled || state.phase === "download-required";
@@ -252,7 +251,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const quitOn = boolPref(installOnQuit.Get(), false);
             return v.Memo(
                 "updates",
-                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}:${bar}`,
+                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}`,
                 () =>
                     getView().section(I18n, v, {
                         releaseNotes: enabled,
@@ -266,7 +265,6 @@ module.exports = plugin.defineWindow((ctx) => {
                         description: current.description,
                         progressLine: line,
                         busy,
-                        progress: bar,
                         // Disabled while the action runs, or with no updater in this build.
                         enabled: current.run != null && state != null,
                         toggle(on) {

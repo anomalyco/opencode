@@ -65,41 +65,14 @@ view.section = function (i18n, v, input) {
             )
         );
     }
-    // While a check or download runs: show the button's loader only when progress is
-    // indeterminate, and pin a full-width 3 pt rail directly beneath the button so its
-    // vertical alignment stays locked with the row's resting layout.
-    const hasProgress = input.progress != null;
+    // While a check or download runs: the button's loader beside the version and bytes copy.
     const button = ui.button({
         key: "check-updates-button",
         text: i18n.T(input.label),
         disabled: !input.enabled,
-        loading: input.busy === true && !hasProgress,
+        loading: input.busy === true,
         onPress: input.run,
     });
-    const control = hasProgress
-        ? ui.box({ key: "check-updates-control" }, [
-              button,
-              ui.box(
-                  {
-                      key: "check-updates-progress",
-                      pin: { left: 0, right: 0, bottom: -9 },
-                      h: 3,
-                      radius: 1.5,
-                      fill: "surface-3",
-                      clip: 1.5,
-                  },
-                  [
-                      ui.box({
-                          key: "check-updates-progress-fill",
-                          w: `${(Math.max(0, Math.min(1, input.progress)) * 100).toFixed(1)}%`,
-                          h: "full",
-                          radius: 1.5,
-                          fill: "icon-base",
-                      }),
-                  ]
-              ),
-          ])
-        : button;
     rows.push(
         ui.settingsRow(
             {
@@ -107,7 +80,7 @@ view.section = function (i18n, v, input) {
                 title: i18n.T("check.title"),
                 description: input.progressLine || i18n.T(input.description || "check.description"),
             },
-            control
+            button
         )
     );
     return ui.settingsList({ key: "settings-updates", title: i18n.T("section.title") }, rows);

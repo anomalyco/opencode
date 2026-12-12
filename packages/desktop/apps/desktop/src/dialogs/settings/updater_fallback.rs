@@ -152,16 +152,15 @@ fn view(app: &App, p: &Pal) -> El {
     let notes_title = msg("releaseNotes.title", "Release notes");
     let notes_desc = msg("releaseNotes.description", "Show What's New popups after updates");
     let check_title = msg("check.title", "Check for updates");
-    // While a check or download runs, the row says how far it is, with the bar under the button.
+    // While a download or staging step runs, the row shows version/bytes beside the button's loader.
     let summary = crate::updater::progress_summary(app);
-    let check_desc = match (&summary, phase) {
+    let check_desc = match (summary, phase) {
         (_, Some("disabled")) => disabled_description(updater_error(app).as_deref()),
-        (Some((line, _)), _) => line.clone(),
+        (Some(line), _) => line,
         (None, _) => msg(desc_key, desc_fallback),
     };
     let btn_label = msg(label_key, label_fallback);
     let busy = matches!(phase, Some("checking" | "downloading" | "installing"));
-    let fraction = summary.as_ref().and_then(|(_, fraction)| *fraction);
     let section_title = msg("section.title", "Updates");
 
     let notes_control = crate::settings::switch(p, "release-notes-switch", notes_on).on_press(move |s: &mut App| {
@@ -172,7 +171,7 @@ fn view(app: &App, p: &Pal) -> El {
     });
     let kit = opencode_ui::palette::kit(p);
     let mut btn = opencode_ui::widgets::button(btn_label.clone(), rune_kit::ButtonVariant::Neutral).disabled(run.is_none());
-    if busy && fraction.is_none() {
+    if busy {
         // `ui.button`'s `loading`: the 14 pt loader before the words, in their colour.
         let k_spin = kit.clone();
         btn = btn.label_with(move |style, ink| {
@@ -184,13 +183,9 @@ fn view(app: &App, p: &Pal) -> El {
         btn = btn.on_press(move |s: &mut App, tx: &mut Tx| run_action(s, tx, action));
     }
     let button = btn.build(&kit).key("check-updates-button");
-    let check_control = match fraction {
-        Some(fraction) => rune::el().key("check-updates-control").child(button).child(progress_bar(p, fraction)),
-        None => button,
-    };
 
     let notes_row = crate::settings::setting(p, "settings-release-notes", &notes_title, &notes_desc, notes_control);
-    let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, check_control);
+    let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, button);
     let lit_notes = crate::settings::search::reveal_of(app, "settings-release-notes");
     let lit_check = crate::settings::search::reveal_of(app, "settings-check-updates");
     let mut rows = vec![crate::settings::pages::revealed(p, lit_notes, 20.0, notes_row)];
@@ -260,21 +255,6 @@ fn view(app: &App, p: &Pal) -> El {
         .key("plugin-page-updater.updates")
         .w_full()
         .child(crate::settings::pages::section(p, &format!("plugin-section-{section_title}"), Some(&section_title), card))
-}
-
-/// Full-width 3 pt progress rail pinned directly beneath the Check for updates button,
-/// matching `plugins/updater/view.js` without shifting the button's vertical alignment.
-fn progress_bar(p: &Pal, fraction: f32) -> El {
-    let fill = rune::el().key("check-updates-progress-fill").h_full().w_frac(fraction.clamp(0.0, 1.0)).radius(1.5).fill(p.icon);
-    rune::el()
-        .key("check-updates-progress")
-        .pin(Some(0.0), None, Some(0.0), Some(-9.0))
-        .h(3.0)
-        .radius(1.5)
-        .fill(p.layer3)
-        .clip_rounded(1.5)
-        .a11y_hidden()
-        .child(fill)
 }
 
 fn run_action(s: &mut App, tx: &mut Tx, action: &'static str) {
