@@ -13,7 +13,7 @@ import { createEffect, createMemo, createSignal, on, untrack, type Component, Fo
 import { useLanguage } from "@/runtime/i18n/language"
 import { useServerSDK } from "@/runtime/server/client"
 import { formatServerError } from "@/runtime/server/errors"
-import { useServerFlag } from "@/runtime/server/flag"
+import { useGoOnboardingEnabled } from "@/onboarding/arm"
 import { CONSOLE_INTEGRATION } from "@/providers/connect/dialog-machine"
 import { DialogConnectProvider, useProviderConnectController } from "@/providers/connect/dialog"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
@@ -60,7 +60,7 @@ export const SettingsProviders: Component<{
   const integrations = useIntegrations(() => props.directory)
   const providerConnect = useProviderConnectController()
   const accountActions = useProviderAccountActions(() => props.directory)
-  const goOnboarding = useServerFlag("go_onboarding", () => props.directory)
+  const goOnboarding = useGoOnboardingEnabled(() => props.directory)
 
   const [pageState, setPageState] = createSignal(createSettingsProvidersState<ProviderItem>())
   const accountView = createMemo(() => providerAccountView(pageState()))

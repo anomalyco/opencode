@@ -24,12 +24,12 @@ import {
 } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useParams } from "@solidjs/router"
+import { useGoOnboardingEnabled } from "@/onboarding/arm"
 import { CONSOLE_URL } from "@/providers/console-url"
 import { useLanguage } from "@/runtime/i18n/language"
 import { ExternalLink } from "@/runtime/platform/external-link"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useServerSDK } from "@/runtime/server/client"
-import { useServerFlag } from "@/runtime/server/flag"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { listedUnder, popularProviders } from "@/providers/catalog/order"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
@@ -329,7 +329,7 @@ function ProviderPicker(props: {
 }) {
   const integrations = useIntegrations(() => props.directory)
   const language = useLanguage()
-  const goOnboarding = useServerFlag("go_onboarding", () => props.directory)
+  const goOnboarding = useGoOnboardingEnabled(() => props.directory)
 
   const [store, setStore] = createStore<{
     filter: string

@@ -116,15 +116,23 @@ function oauth(http: HttpClient.HttpClient) {
           hidden: true,
           default: ConsoleAccess.defaultServer,
         },
+        {
+          // Desktop sends the Go onboarding A/B arm here, and Console records it on the account it creates.
+          key: "arm",
+          type: "string",
+          pattern: "^(on|off)$",
+          hidden: true,
+        },
       ],
     },
     authorize: (answer) =>
       Effect.gen(function* () {
         const server = yield* normalizeServer(answer.server ?? ConsoleAccess.defaultServer)
+        const arm = answer.arm === "on" || answer.arm === "off" ? answer.arm : undefined
         const device = yield* post(
           http,
           `${server}/auth/device/code`,
-          { client_id: clientID, supports_org_scope: true },
+          { client_id: clientID, supports_org_scope: true, ...(arm ? { arm } : {}) },
           Device,
         )
         const verification = yield* Effect.try({

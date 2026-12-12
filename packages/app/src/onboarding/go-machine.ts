@@ -1,6 +1,7 @@
 import type { UsageLimitsInfo } from "@opencode/client/promise"
 import { goURL } from "@/providers/console-url"
 import { isFreeModel } from "@/providers/models/free"
+import type { GoArm } from "./arm"
 
 /** The provider controller's device-sign-in poll interval. */
 export const SIGN_IN_POLL_MS = 500
@@ -29,9 +30,6 @@ export const USAGE_ERROR_LIMIT = 3
 
 /** A signed-out usage answer re-enters signing-in once; a second one ends the attempt instead of looping. */
 export const SIGN_IN_NULL_RETRIES = 1
-
-/** The rollout arm the app sends with checkout, when it assigns one. */
-export type GoArm = "on" | "off"
 
 export type GoWorkspace = { readonly id: string; readonly name?: string }
 

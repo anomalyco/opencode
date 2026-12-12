@@ -3,14 +3,14 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { Icon } from "@opencode/ui/icon"
 import { IconButton } from "@opencode/ui/icon-button"
 import { Schema } from "effect"
-import { createMemo, For, Show, type Accessor, type JSX } from "solid-js"
+import { createMemo, createUniqueId, For, Show, type Accessor, type JSX } from "solid-js"
 import { useProviders } from "@/providers/catalog/providers"
 import { ProviderModelIcon } from "@/providers/models/provider-group"
 import type { ModelSelection } from "@/providers/models/selection"
 import { useLanguage } from "@/runtime/i18n/language"
 import { Persistence } from "@/runtime/persistence/schema"
 import { Persist, persisted } from "@/runtime/persistence/storage"
-import { useServerFlag } from "@/runtime/server/flag"
+import { useGoOnboardingEnabled } from "./arm"
 
 export const GoFirstRunSchema = Persistence.struct({
   dismissed: Schema.Boolean,
@@ -18,7 +18,7 @@ export const GoFirstRunSchema = Persistence.struct({
 
 // Undefined directory reads the server's default Location.
 export function createGoFirstRun(directory: Accessor<string | undefined>) {
-  const flag = useServerFlag("go_onboarding", directory)
+  const enabled = useGoOnboardingEnabled(directory)
   const providers = useProviders(directory)
 
   const [state, setState, , ready] = persisted(Persist.global("new-session.go-first-run"), GoFirstRunSchema, {
@@ -28,7 +28,7 @@ export function createGoFirstRun(directory: Accessor<string | undefined>) {
   return {
     directory,
     // The card's only gate. Nothing connected, a Go credential included, is the provider tip's rule.
-    visible: createMemo(() => flag() && ready() && providers.anyConnection() === false && !state.dismissed),
+    visible: createMemo(() => enabled() && ready() && providers.anyConnection() === false && !state.dismissed),
     dismiss: () => setState("dismissed", true),
   }
 }
@@ -43,6 +43,7 @@ export function GoFirstRun(props: {
 }) {
   const language = useLanguage()
   const dialog = useDialog()
+  const title = createUniqueId()
 
   const dismiss = () => {
     props.start.dismiss()
@@ -83,10 +84,12 @@ export function GoFirstRun(props: {
   return (
     <div
       data-component="go-first-run"
+      role="group"
+      aria-labelledby={title}
       class="flex flex-col gap-1 rounded-xl border-[0.5px] border-v2-border-border-base bg-v2-background-bg-base p-1.5 [font-family:var(--v2-font-family-sans)]"
     >
       <div class="flex h-7 items-center justify-between ps-2">
-        <span class="text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-muted">
+        <span id={title} class="text-[13px] font-[440] leading-text-compact tracking-[-0.04px] text-v2-text-text-muted">
           {language.t("onboarding.start.title")}
         </span>
         <IconButton

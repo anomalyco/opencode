@@ -11,6 +11,7 @@ test("the first-run choice offers Go, free models and your own provider", async 
   const choice = component.locator(card)
 
   await expect(choice).toContainText("Choose how OpenCode runs models")
+  await expect(component.getByRole("group", { name: "Choose how OpenCode runs models" })).toBeVisible()
   await expect(choice.locator('[data-door="go"]')).toContainText(
     "Reliable access to the best open-weight models · $10/mo",
   )
@@ -31,6 +32,13 @@ test("the first-run choice is hidden once a provider is connected", async ({ mou
 
 test("with go_onboarding off, a first run keeps the provider tip and shows no choice", async ({ mount }) => {
   const component = await mount("app-new-session-draft--first-run-choice", { args: { goOnboarding: false } })
+
+  await expect(component.locator(tip)).toBeVisible()
+  await expect(component.locator(card)).toHaveCount(0)
+})
+
+test("with the control arm, a first run keeps the provider tip and shows no choice", async ({ mount }) => {
+  const component = await mount("app-new-session-draft--first-run-choice", { args: { arm: "off" } })
 
   await expect(component.locator(tip)).toBeVisible()
   await expect(component.locator(card)).toHaveCount(0)
@@ -90,6 +98,13 @@ test("with go_onboarding off, the provider picker hides Go until it's connected"
   await expect(page.locator('[data-provider-id="opencode-go"]')).toHaveCount(0)
 })
 
+test("with the control arm, the provider picker hides Go until it's connected", async ({ mount, page }) => {
+  await mount("app-dialog-connect-provider--picker-go-listed", { args: { arm: "off" } })
+
+  await expect(page.locator('[data-provider-id="opencode"]')).toBeVisible()
+  await expect(page.locator('[data-provider-id="opencode-go"]')).toHaveCount(0)
+})
+
 const popular = ".settings-section:has(.settings-providers-view-all) .settings-provider-row"
 
 test("Settings lists Go first under Popular and opens the Go dialog", async ({ mount, page }) => {
@@ -105,6 +120,13 @@ test("Settings lists Go first under Popular and opens the Go dialog", async ({ m
 
 test("with go_onboarding off, Settings hides Go until it's connected", async ({ mount }) => {
   const component = await mount("app-dialog-settings--providers-go-listed", { args: { goOnboarding: false } })
+
+  await expect(component.locator(popular).first()).toContainText("OpenCode Console")
+  await expect(component.locator(popular, { hasText: "OpenCode Go" })).toHaveCount(0)
+})
+
+test("with the control arm, Settings hides Go until it's connected", async ({ mount }) => {
+  const component = await mount("app-dialog-settings--providers-go-listed", { args: { arm: "off" } })
 
   await expect(component.locator(popular).first()).toContainText("OpenCode Console")
   await expect(component.locator(popular, { hasText: "OpenCode Go" })).toHaveCount(0)

@@ -1,5 +1,6 @@
 import { useDialog } from "@opencode/ui/context/dialog"
 import { createEffect, createMemo, createSignal, on, onCleanup, untrack } from "solid-js"
+import { goArmAnswer, useGoOnboardingArm } from "@/onboarding/arm"
 import { useIntegrations } from "@/providers/catalog/integrations"
 import { listedUnder } from "@/providers/catalog/order"
 import { useProviders } from "@/providers/catalog/providers"
@@ -52,6 +53,8 @@ export function createProviderDialogController(options: {
   const dialog = useDialog()
   const directory = () => options.directory
   const location = options.directory ? { directory: options.directory } : undefined
+  // The experiment arm rides the device sign-in, where Console records it on the account, for both arms.
+  const arm = useGoOnboardingArm(directory)
   const providers = useProviders(directory)
   const integrations = useIntegrations(directory)
   const accountActions = useProviderAccountActions(directory)
@@ -445,7 +448,15 @@ export function createProviderDialogController(options: {
       return
     }
 
-    const input = { integrationID, methodID: effect.method.id, answer: effect.answer, location }
+    const input = {
+      integrationID,
+      methodID: effect.method.id,
+      answer: {
+        ...effect.answer,
+        ...goArmAnswer(arm(), effect.method.type === "oauth" ? effect.method.form : undefined),
+      },
+      location,
+    }
 
     if (effect.method.type === "external") {
       void serverSDK.api.integration.connect.external(input).then(

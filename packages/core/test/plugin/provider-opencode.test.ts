@@ -158,6 +158,7 @@ describe("OpencodePlugin", () => {
           label: "OpenCode account",
           form: [
             { key: "server", type: "string", format: "uri", hidden: true, default: "https://opencode.ai/console" },
+            { key: "arm", type: "string", pattern: "^(on|off)$", hidden: true },
           ],
         },
         { type: "key", label: "API key (service account)" },
@@ -221,6 +222,48 @@ describe("OpencodePlugin", () => {
       ({ server }) => Effect.promise(() => server.stop(true)),
     ),
   )
+
+  it.live("sends the Go onboarding arm on the device-code request when the client names one", () => {
+    const bodies: unknown[] = []
+
+    return Effect.acquireUseRelease(
+      Effect.sync(() =>
+        Bun.serve({
+          port: 0,
+          fetch: async (request) => {
+            if (new URL(request.url).pathname !== "/auth/device/code") return new Response("Not found", { status: 404 })
+            bodies.push(await request.json())
+            return Response.json({
+              device_code: "device",
+              user_code: "user",
+              verification_uri_complete: "/device?user_code=user",
+              expires_in: 60,
+              interval: 0,
+            })
+          },
+        }),
+      ),
+      (server) =>
+        Effect.gen(function* () {
+          yield* addPlugin()
+          const integrations = yield* Integration.Service
+          const integrationID = Integration.ID.make("opencode")
+
+          for (const arm of ["on", "off"] as const)
+            yield* integrations.oauth.connect({
+              integrationID,
+              methodID: Integration.MethodID.make("device"),
+              answer: { server: server.url.origin, arm },
+            })
+
+          expect(bodies).toEqual([
+            { client_id: "opencode-cli", supports_org_scope: true, arm: "on" },
+            { client_id: "opencode-cli", supports_org_scope: true, arm: "off" },
+          ])
+        }),
+      (server) => Effect.promise(() => server.stop(true)),
+    )
+  })
 
   it.live("rejects malformed device verification URLs", () =>
     Effect.acquireUseRelease(

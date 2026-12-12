@@ -2,9 +2,9 @@ import { createSignal, onCleanup, Show } from "solid-js"
 import { Schema } from "effect"
 import { Button } from "@opencode/ui/button"
 import { useDialog } from "@opencode/ui/context/dialog"
+import { useGoOnboardingEnabled } from "@/onboarding/arm"
 import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
-import { useServerFlag } from "@/runtime/server/flag"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useWorkspaceLocation } from "@/workspaces/location"
@@ -57,7 +57,7 @@ export function SessionFreeLimitPanel(props: { resetAt: number | null; selection
   const platform = usePlatform()
   const dialog = useDialog()
   const location = useWorkspaceLocation()
-  const goOnboarding = useServerFlag("go_onboarding")
+  const goOnboarding = useGoOnboardingEnabled()
 
   const reset = () => {
     const at = props.resetAt

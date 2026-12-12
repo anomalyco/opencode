@@ -98,30 +98,36 @@ type Driven = "signed-out" | "browser-failed" | "signed-in"
 // The driven dialog against the Lab server: usage limits answer from `paid`, so a test can finish checkout.
 function DrivenLab(props: { scenario: Driven }) {
   const [paid, setPaid] = createSignal(false)
+  const [opened, setOpened] = createSignal("")
 
   const limits = () =>
     props.scenario === "signed-in" ? { ...usage, go: paid() ? usage.go : undefined } : null
 
   const platform: Platform = {
-    platform: "web",
-    openExternal() {},
+    platform: "desktop",
+    os: "macos",
+    windowID: "lab-window",
+    openDirectoryPickerDialog: async () => null,
+    openExternal(url) {
+      setOpened(url)
+    },
     openBrowser: async () => props.scenario !== "browser-failed",
     restart: async () => {},
     notify: async () => {},
     storage: createMemoryStorage(),
-    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch({ usageLimits: limits() })(input, init), {
+    fetch: Object.assign((input: RequestInfo | URL, init?: RequestInit) => createLabFetch({ usageLimits: limits(), flags: ["go_onboarding"] })(input, init), {
       preconnect: globalThis.fetch.preconnect,
     }),
   }
 
   return (
-    <DialogLabRuntime platform={platform}>
-      <DrivenPage onPay={() => setPaid(true)} />
+    <DialogLabRuntime platform={platform} flags={["go_onboarding"]} arm="on">
+      <DrivenPage onPay={() => setPaid(true)} opened={opened} />
     </DialogLabRuntime>
   )
 }
 
-function DrivenPage(props: { onPay: () => void }) {
+function DrivenPage(props: { onPay: () => void; opened: () => string }) {
   const dialog = useDialog()
   const local = useLocal()
 
@@ -135,6 +141,7 @@ function DrivenPage(props: { onPay: () => void }) {
   return (
     <div class="flex min-h-[560px] flex-col items-center justify-end gap-2">
       <span data-testid="go-lab-model">{local.model.current()?.name}</span>
+      <span data-testid="go-lab-opened">{props.opened()}</span>
       <Button variant="ghost-muted" data-testid="go-lab-pay" onClick={() => props.onPay()}>
         Pay in Console
       </Button>

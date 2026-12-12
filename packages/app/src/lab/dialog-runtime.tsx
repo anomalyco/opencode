@@ -1,8 +1,10 @@
 import type { IntegrationInfo, PluginInfo, UsageLimitsInfo } from "@opencode/client/promise"
 import { QueryClient, QueryClientProvider } from "@tanstack/solid-query"
 import type { ParentProps } from "solid-js"
+import { GO_INSTALL_ID_KEY, goOnboardingArm, type GoArm } from "@/onboarding/arm"
 import { LocalProvider } from "@/providers/models/selection"
 import { ModelsProvider } from "@/providers/models/models"
+import { Persist } from "@/runtime/persistence/storage"
 import { PlatformProvider, type Platform } from "@/runtime/platform/platform"
 import { PluginRoot } from "@/runtime/plugin/root"
 import { ServerProvider } from "@/runtime/server/current"
@@ -515,6 +517,8 @@ type DialogLabRuntimeOptions = {
   usageLimits?: UsageLimitsInfo | null
   /** Flags the location reports as on; every flag is off by default. */
   flags?: string[]
+  /** Pins the Go onboarding experiment for a storage-backed platform; `on` whenever the flag is on. */
+  arm?: GoArm
   /** Nothing connected yet, so only the keyless OpenCode provider and its models are listed. */
   firstRun?: boolean
 }
@@ -829,6 +833,26 @@ export function createMemoryStorage() {
   }
 }
 
+/** Writes the install id the arm reader takes, so a lab page pins its arm like a real install would. */
+function seedInstallID(platform: Platform, arm: GoArm) {
+  const id = Array.from({ length: 1_000 }, (_, index) => `lab-install-${index}`).find(
+    (candidate) => goOnboardingArm(candidate) === arm,
+  )
+
+  if (!id) throw new Error(`No lab install id buckets to ${arm}`)
+  const target = Persist.global(GO_INSTALL_ID_KEY)
+  const value = JSON.stringify({ id })
+
+  // Web persistence reads localStorage even when a platform supplies storage, so seed the same place it reads.
+  if (platform.platform === "desktop" && platform.storage) {
+    platform.storage(target.storage).setItem(target.key, value)
+
+    return
+  }
+
+  localStorage.setItem(`${target.storage}:${target.key}`, value)
+}
+
 // Standalone lab-server fixtures only: web persistence does not honor the storage override.
 // Callers use *.standalone.lab.tsx so the in-app lab never mounts these providers.
 export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
@@ -842,6 +866,12 @@ export function DialogLabRuntime(props: ParentProps<DialogLabRuntimeOptions>) {
     storage: createMemoryStorage(),
     fetch: createLabFetch(props),
   }
+
+  // A page that turns Go onboarding on shows the treatment arm unless it pins the control. The id is seeded before the
+  // app reads it, so the same bucket as a real install decides the page.
+  const arm = props.arm ?? (props.flags?.includes("go_onboarding") ? "on" : undefined)
+
+  if (arm) seedInstallID(platform, arm)
 
   const client = new QueryClient({
     defaultOptions: {

@@ -26,7 +26,13 @@ const worktrees = {
   "no project": "main",
 }
 
-type DraftArgs = { location: keyof typeof worktrees; prompt: string; firstRun: boolean; goOnboarding: boolean }
+type DraftArgs = {
+  location: keyof typeof worktrees
+  prompt: string
+  firstRun: boolean
+  goOnboarding: boolean
+  arm: "on" | "off"
+}
 
 const projects = LAB_PROJECTS.map((project) => ({
   ...project,
@@ -190,10 +196,14 @@ export default {
   title: "App/New Session/Draft landing",
   id: "app-new-session-draft",
   parameters: { layout: "fullscreen" },
-  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false },
-  argTypes: { location: { control: "select", options: Object.keys(worktrees) }, prompt: { control: "text" } },
+  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false, arm: "on" },
+  argTypes: {
+    location: { control: "select", options: Object.keys(worktrees) },
+    prompt: { control: "text" },
+    arm: { options: ["on", "off"] },
+  },
   render: (args: DraftArgs) => (
-    <DialogLabRuntime firstRun={args.firstRun} flags={args.goOnboarding ? ["go_onboarding"] : []}>
+    <DialogLabRuntime firstRun={args.firstRun} flags={args.goOnboarding ? ["go_onboarding"] : []} arm={args.arm}>
       <DraftLab {...args} />
     </DialogLabRuntime>
   ),

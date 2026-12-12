@@ -122,6 +122,25 @@ test("with go_onboarding off, Subscribe to Go keeps opening the website and the 
   await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
 })
 
+test("with the treatment arm, Subscribe to Go opens the Go dialog", async ({ mount, page }) => {
+  await mount("session-free-limit--limit-reached", { args: { goOnboarding: true, arm: "on" } })
+  await page.locator('[data-action="session-free-limit-subscribe"]').click()
+
+  await expect(page.locator('[data-component="go-onboarding"]')).toHaveAttribute("data-state", "intro")
+  await expect(page.locator('[data-component="provider-connect-content"]')).toHaveCount(0)
+})
+
+test("with the control arm, Subscribe to Go keeps opening the website and the OpenCode sign-in", async ({
+  mount,
+  page,
+}) => {
+  await mount("session-free-limit--limit-reached", { args: { goOnboarding: true, arm: "off" } })
+  await page.locator('[data-action="session-free-limit-subscribe"]').click()
+
+  await expect(page.locator('[data-component="provider-connect-content"]')).toBeVisible()
+  await expect(page.locator('[data-component="go-onboarding"]')).toHaveCount(0)
+})
+
 test("the driven dialog starts sign-in, cancels back to the intro, and closes on Not now", async ({ mount, page }) => {
   await mount("app-go-onboarding--driven")
   const dialog = page.locator('[data-component="go-onboarding"]')
@@ -155,6 +174,17 @@ const pay = (page: Page) =>
     document.querySelector<HTMLElement>('[data-testid="go-lab-pay"]')?.click()
     window.dispatchEvent(new Event("focus"))
   })
+
+test("the driven checkout opens the workspace's Go page with the return window and arm", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven-signed-in")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "checkout")
+  await expect(page.getByTestId("go-lab-opened")).toHaveText(
+    "https://opencode.ai/console/wrk_personal/go?from=desktop&window=lab-window&arm=on",
+  )
+})
 
 test("the driven checkout activates Go and selects a Go model over the free one", async ({ mount, page }) => {
   await mount("app-go-onboarding--driven-signed-in")
