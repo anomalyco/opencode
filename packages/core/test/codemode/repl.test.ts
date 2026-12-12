@@ -22,7 +22,6 @@ import { eq } from "drizzle-orm"
 import { makeDurableObjectStorage } from "../fixture/durable-object-storage"
 import { tempGlobalLayer } from "../fixture/global"
 import { tmpdirScoped } from "../fixture/tmpdir"
-import legacy from "../../../codemode/test/fixture/psychoscript-0.16.1.json" with { type: "json" }
 import { testEffect } from "../lib/effect"
 import { permissionService } from "../lib/permission"
 import { noToolCalls, toolIdentity } from "../lib/tool"
@@ -1075,80 +1074,6 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("keeps a session saved on psychoscript 0.16.1 that redeclared globalThis, idle or suspended", () =>
-    Effect.gen(function* () {
-      const setup = yield* setupDb
-      const idle = Session.ID.make("ses_gt_redeclared")
-      const suspended = Session.ID.make("ses_gt_redeclared_suspended")
-      yield* Effect.all([setup.insertSession(idle), setup.insertSession(suspended)])
-      // The tool the fixture's suspended cell waits on.
-      const rt = CodeMode.make({
-        tools: {
-          wait: Tool.make({
-            description: "wait",
-            input: Schema.Struct({}),
-            output: Schema.Number,
-            execute: Tool.idempotent(() => Effect.succeed(7)),
-          }),
-        },
-      })
-      const run = (sessionID: Session.ID, runID: string, code: string) =>
-        setup.repl
-          .program({
-            db: setup.db,
-            sessionID,
-            messageID: undefined,
-            runID,
-            runtime: rt,
-            extensions: [],
-            modeKey: "full:plain",
-            code,
-            bindings: undefined,
-          })
-          .run()
-      const raw = Buffer.from(legacy.redeclared, "base64")
-      const build = (yield* CodeMode.make({}).experimental.session().save()).header.build
-      yield* setup.db
-        .insert(CodeModeReplSessionTable)
-        .values({
-          session_id: idle,
-          visible_seq: 1,
-          root_blob: zstdCompressSync(raw),
-          bytes: raw.byteLength,
-          metadata: { mode: "full:plain", build },
-          time_updated: NOW,
-        })
-        .run()
-        .pipe(Effect.orDie)
-
-      try {
-        expect(
-          yield* run(idle, "r1", "globalThis.push(1); [prior, Array.isArray(globalThis), globalThis.length]"),
-        ).toMatchObject({ ok: true, value: [9, true, 1] })
-        setup.repl.forget(idle)
-        expect(yield* run(idle, "r2", "[prior, globalThis.length]")).toMatchObject({ ok: true, value: [9, 1] })
-
-        expect(
-          yield* setup.repl
-            .resume({
-              db: setup.db,
-              sessionID: suspended,
-              messageID: undefined,
-              runID: "legacy_mid",
-              runtime: rt,
-              extensions: [],
-              modeKey: "full:plain",
-              state: new Uint8Array(Buffer.from(legacy.redeclaredSuspended, "base64")),
-            })
-            .run(),
-        ).toMatchObject({ ok: true, value: [7, 9, true] })
-        expect(yield* run(suspended, "r3", "[got, prior]")).toMatchObject({ ok: true, value: [7, 9] })
-      } finally {
-        setup.repl.forget(idle)
-        setup.repl.forget(suspended)
-      }
-    }).pipe(Effect.scoped),
-  )
   it.effect("skips rewriting persisted snapshot on compile-time ParseError without dropping prior state", () =>
     Effect.gen(function* () {
       const setup = yield* setupDb

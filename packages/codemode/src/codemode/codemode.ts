@@ -286,13 +286,6 @@ export type Program<R = never, E = never> = {
   readonly suspend: (options?: SuspendOptions) => Effect.Effect<Outcome, SuspendError>
 }
 
-// Before psychoscript had a global object, OpenCode seeded each session with `const globalThis = {}`, which a later
-// cell could redeclare as anything. Restoring adopts a plain object as the global object and refuses anything else, so
-// such a session goes on without one, as it ran when it was saved. A state saved with a global object restores with it
-// on a runtime without the option too, so the retry changes nothing for one that fails for another reason.
-const orWithoutGlobalObject = <A, E, R>(attempt: (globalObject: boolean) => Effect.Effect<A, E, R>) =>
-  attempt(true).pipe(Effect.catch(() => attempt(false)))
-
 const resolveExecutionLimits = (limits?: ExecutionLimits): ResolvedExecutionLimits => ({
   timeoutMs: validateLimit("timeoutMs", limits?.timeoutMs, 1),
   maxToolCalls: validateLimit("maxToolCalls", limits?.maxToolCalls, 0),
@@ -413,11 +406,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            orWithoutGlobalObject((globalObject) =>
-              runtimeFor(restoreOptions?.extensions, globalObject).experimental.restore(state, {
-                store: restoreOptions?.store,
-              }),
-            ),
+            runtimeFor(restoreOptions?.extensions, true).experimental.restore(state, { store: restoreOptions?.store }),
             (session) => {
               const sessionRun = createdRun
               createdRun = undefined
@@ -430,11 +419,7 @@ export function make<
         Effect.suspend(() => {
           createdRun = undefined
           return Effect.map(
-            orWithoutGlobalObject((globalObject) =>
-              runtimeFor(restoreOptions?.extensions, globalObject).experimental.resume(state, {
-                store: restoreOptions?.store,
-              }),
-            ),
+            runtimeFor(restoreOptions?.extensions, true).experimental.resume(state, { store: restoreOptions?.store }),
             (resumed) => {
               const sessionRun = createdRun
               createdRun = undefined
