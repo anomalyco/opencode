@@ -55,6 +55,14 @@ const inlineParenMathRegex = /^\\\(((?:\\.|[^\\\n])*?)\\\)/
 
 const blockMathRegex = /^(\${1,2})\n((?:\\[^]|[^\\])+?)\n\1(?:\n|$)/
 
+// The TUI draws a math block for a whole `\[…\]` line, and for `\[` and `\]` on lines of their own.
+// The capture stops at the first delimiter, so `\[a\] \[b\]` stays text instead of becoming one formula.
+// Stopping at an opening `\[` too keeps a run of unmatched openers linear: each attempt scans only to the next one.
+// A LaTeX line break with spacing (`\\[2pt]`) reads as an opener here, so it only renders in the multi-line form.
+const lineBracketMathRegex = /^ {0,3}\\\[((?:(?!\\[\[\]]).)+?)\\\][ \t]*(?:\n|$)/
+
+const blockBracketMathRegex = /^ {0,3}\\\[[ \t]*\n((?:(?!\\\[)(?:\\[^]|[^\\]))*?)(?:\n[ \t]*)?\\\][ \t]*(?:\n|$)/
+
 const mathFenceLanguages = new Set(["latex", "math"])
 
 /** Whether a fence's info string names display math, as ```` ```latex ```` and ```` ```math ```` do in the TUI. */
@@ -143,6 +151,33 @@ function mathExtension(render: (token: Tokens.Generic) => string): MarkedExtensi
             raw: match[0],
             text: match[2].trim(),
             displayMode: match[1].length === 2,
+          }
+        },
+        renderer: (token) => render(token) + "\n",
+      },
+      {
+        name: "blockBracketKatex",
+        level: "block",
+        tokenizer(src) {
+          const line = src.match(lineBracketMathRegex)
+
+          if (line)
+            return {
+              type: "blockBracketKatex",
+              raw: line[0],
+              text: line[1].trim(),
+              displayMode: true,
+            }
+
+          const block = src.match(blockBracketMathRegex)
+
+          if (!block) return
+
+          return {
+            type: "blockBracketKatex",
+            raw: block[0],
+            text: block[1].trim(),
+            displayMode: true,
           }
         },
         renderer: (token) => render(token) + "\n",
