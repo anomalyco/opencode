@@ -2354,6 +2354,23 @@ describe("ShellTool", () => {
     }),
   )
 
+  it.live("caps a foreground shell timeout at 10 minutes", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const timeouts: number[] = []
+          yield* hooks.register("shell", "create.before", (event) =>
+            Effect.sync(() => void timeouts.push(event.timeout)),
+          )
+          yield* executeTool(registry, call({ command: "echo ok", timeout: 3_600_000 }))
+          expect(timeouts).toEqual([600_000])
+        }),
+      )
+    }),
+  )
+
   it.effect("treats a foreground timeout of zero as the default timeout", () =>
     withTempDir((tmp) => {
       reset()
