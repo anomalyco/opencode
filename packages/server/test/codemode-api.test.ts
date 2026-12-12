@@ -69,7 +69,7 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
             const child = await (await fetch("opencode:///api/session", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ title: "child", parentID: (await (await fetch("opencode:///api/session/current")).json()).data.id }),
+              body: JSON.stringify({ title: "child", parentID: sessionID }),
             })).json()
             return [info.version, location.directory, child.data.title, child.data.parentID]`,
         },
