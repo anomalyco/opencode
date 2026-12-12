@@ -4,7 +4,15 @@ import { posix, win32 } from "node:path"
 import { Cause, Deferred, Duration, Effect, PlatformError, Queue, Redacted, Schema, Sink, Stream, Struct } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { Environment } from "../environment/index.js"
-import { Failed, isValidReadRange, NotFound, WrongKind, type DirEntry, type FileInfo, type StreamOptions } from "../environment/files.js"
+import {
+  Failed,
+  isValidReadRange,
+  NotFound,
+  WrongKind,
+  type DirEntry,
+  type FileInfo,
+  type StreamOptions,
+} from "../environment/files.js"
 import { Frames } from "./frames.js"
 import { Mux } from "./mux.js"
 import {
@@ -26,6 +34,23 @@ import {
 
 /** How long a start whose connection was lost waits for the worker to come back before it is reported unknown. */
 const START_GRACE = "15 seconds"
+/** The worker has 30 seconds to accept a peer link; leave time for the reply to reach the home. */
+const PEER_CONTROL_DEADLINE = "45 seconds"
+/**
+ * Which peer requests must settle within {@link PEER_CONTROL_DEADLINE}. A handshake or a control call that changes
+ * state answers promptly or not at all, while a file transfer may still be running when the home stops waiting, so it
+ * keeps no short deadline. Exhaustive, so a new request has to choose.
+ */
+export const USES_CONTROL_DEADLINE = {
+  "peer-accept": true,
+  "peer-connect": true,
+  "peer-allow": true,
+  "peer-forward": true,
+  "peer-close": true,
+  "peer-revoke": true,
+  "peer-receive": false,
+  "peer-send": false,
+} satisfies Record<PeerCall["type"], boolean>
 /** How long a replaced same-instance link keeps draining in-flight RPC replies before failing them. */
 const DRAIN_GRACE = "5 seconds"
 /** How long an update waits for the worker's first answer. */
@@ -78,6 +103,13 @@ export class Unknown extends Schema.TaggedError<Unknown>()("Machine.Unknown", { 
   }
 }
 
+/** A peer control request that did not answer within the control deadline, so its outcome is unknown. */
+export class PeerTimeout extends Unknown {
+  override get message() {
+    return `${this.machine}'s peer request timed out; the outcome is unknown`
+  }
+}
+
 /** Why the worker can no longer give a process back. */
 export const LostReason = Schema.Union([
   /** A new worker instance answered: every process the old one held is gone. */
@@ -88,7 +120,6 @@ export const LostReason = Schema.Union([
   Schema.TaggedStruct("Refused", { detail: Schema.String }),
 ])
 export type LostReason = typeof LostReason.Type
-
 export class ProcessLost extends Schema.TaggedError<ProcessLost>()("Machine.ProcessLost", {
   machine: Environment.ID,
   reason: LostReason,
@@ -889,15 +920,13 @@ export const make = (id: Environment.ID): Interface => {
       return {
         pid: started.pid,
         exit: Deferred.await(started.process.exited).pipe(
-          Effect.map(
-            (exit): Environment.SpawnedFileExit => ({
-              code: exit.code,
-              ...(exit.code === null ? { signal: exit.signal } : {}),
-              bytes: exit.bytes,
-              ...(exit.lines === undefined ? {} : { lines: exit.lines }),
-              ...(exit.outputError === undefined ? {} : { outputError: exit.outputError }),
-            }),
-          ),
+          Effect.map((exit): Environment.SpawnedFileExit => ({
+            code: exit.code,
+            ...(exit.code === null ? { signal: exit.signal } : {}),
+            bytes: exit.bytes,
+            ...(exit.lines === undefined ? {} : { lines: exit.lines }),
+            ...(exit.outputError === undefined ? {} : { outputError: exit.outputError }),
+          })),
           Effect.mapError(platform("exitCode")),
         ),
         kill: started.stop,
@@ -969,7 +998,7 @@ export const make = (id: Environment.ID): Interface => {
     Effect.suspend((): Effect.Effect<void, PeerFailed | NotSent | Unknown> => {
       const current = link()
       if (!current) return Effect.fail(notSent())
-      return sendRequest(
+      const wait = sendRequest(
         current,
         (requestID) => ({ ...request, req: requestID }),
         (msg) => {
@@ -984,6 +1013,14 @@ export const make = (id: Environment.ID): Interface => {
           return Effect.void
         },
       )
+      return USES_CONTROL_DEADLINE[request.type]
+        ? wait.pipe(
+            Effect.timeoutOrElse({
+              duration: PEER_CONTROL_DEADLINE,
+              orElse: () => Effect.fail(new PeerTimeout({ machine: id })),
+            }),
+          )
+        : wait
     })
 
   const update = (options: UpdateOptions = {}) =>
@@ -1088,7 +1125,8 @@ export const make = (id: Environment.ID): Interface => {
     Effect.acquireUseRelease(
       openBulkRead(current, mux, path, range),
       ({ info, channel }) => {
-        const cap = mux.bulkBudget() <= Mux.WORKERD_BUDGETS.bulk ? MAX_WORKERD_BUFFERED_BULK_READ : MAX_BUFFERED_BULK_READ
+        const cap =
+          mux.bulkBudget() <= Mux.WORKERD_BUDGETS.bulk ? MAX_WORKERD_BUFFERED_BULK_READ : MAX_BUFFERED_BULK_READ
         const expectedSize =
           range === undefined ? info.size : Math.min(Math.max(0, info.size - range.offset), range.length)
         if (expectedSize > cap)
@@ -1164,18 +1202,14 @@ export const make = (id: Environment.ID): Interface => {
         // Read outcome concurrently with sending so a mid-write disk error immediately interrupts blocked senders.
         const sendAll = Stream.runForEach(chunks, (chunk) =>
           channel.send(chunk).pipe(Effect.mapError((error) => mapChannelWriteError(path, error))),
-        ).pipe(
-          Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapChannelWriteError(path, error)))),
-        )
+        ).pipe(Effect.andThen(channel.finish().pipe(Effect.mapError((error) => mapChannelWriteError(path, error)))))
         return Effect.all([sendAll, readBulkWriteOutcome(path, channel)], {
           concurrency: 2,
           discard: true,
         })
       },
       (channel, exit) =>
-        exit._tag === "Failure"
-          ? Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Write aborted"))
-          : Effect.void,
+        exit._tag === "Failure" ? Effect.sync(() => channel.reset(Mux.ResetCode.Cancel, "Write aborted")) : Effect.void,
     )
 
   const muxStream = (
