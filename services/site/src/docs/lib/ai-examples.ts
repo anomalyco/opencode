@@ -7,8 +7,9 @@ import path from "node:path"
 // - TypeScript: packages/ai/examples/<topic>/<file>.ts (tested offline against cassettes in packages/ai)
 // - Rust: packages/ai-rs/crates/opencode-ai/examples/<file>.rs (tested with `cargo test --examples`)
 //
-// Uses only Node stdlib APIs (`node:fs`, `node:path`) because Vite imports this module from
-// `src/docs/vite.ts` under Node during `vite dev`.
+// Fences carry an unrendered `example="<path>#<region>"` meta attribute so code frames follow the
+// site's untitled convention (showing "TypeScript" or "Rust"). Uses only Node stdlib APIs because
+// Vite imports this module from `src/docs/vite.ts` under Node during `vite dev`.
 const repository = path.join(import.meta.dirname, "../../../../..")
 export const aiPages = path.join(repository, "services/site/src/docs/content/build/ai")
 const tsExamplesDir = path.join(repository, "packages/ai/examples")
@@ -16,9 +17,9 @@ const rsExamplesDir = path.join(repository, "packages/ai-rs/crates/opencode-ai/e
 const fence = /^```(\w+)([^\n]*)\n([\s\S]*?)^```$/gm
 
 export type Examples = {
-  /** Keyed by `<topic>/<file>#<region>`, plus `<topic>/<file>` when a file has a single region. */
+  /** Keyed by `<topic>/<file>.ts#<region>`. */
   ts: Map<string, string>
-  /** Keyed by `<file>#<region>`, plus `<file>` when a file has a single region. */
+  /** Keyed by `<file>.rs#<region>`. */
   rust: Map<string, string>
 }
 
@@ -41,12 +42,8 @@ async function loadDir(dir: string, ext: string, nestedOnly: boolean) {
     files.map(async (file) => {
       const source = await readFile(path.join(dir, file), "utf8")
       const grouped = Object.groupBy(parseRegions(source), (region) => region.id)
-      const entries = Object.entries(grouped)
-      const base = file.slice(0, -ext.length)
-      for (const [id, parts] of entries) {
-        const code = (parts ?? []).map((part) => part.code).join("\n\n")
-        map.set(`${base}#${id}`, code)
-        if (entries.length === 1) map.set(base, code)
+      for (const [id, parts] of Object.entries(grouped)) {
+        map.set(`${file}#${id}`, (parts ?? []).map((part) => part.code).join("\n\n"))
       }
     }),
   )
@@ -56,32 +53,32 @@ async function loadDir(dir: string, ext: string, nestedOnly: boolean) {
 /** The page with every TypeScript and Rust fence synced verbatim from its example region. */
 export function syncExamples(source: string, page: string, examples: Examples) {
   return source.replace(fence, (block, lang: string, meta: string) => {
-    const title = /title="([^"]+)"/.exec(meta)?.[1]
-    const region = /region="([^"]+)"/.exec(meta)?.[1]
+    const key = /example="([^"]+)"/.exec(meta)?.[1]
     if (["ts", "typescript", "tsx", "js", "javascript"].includes(lang)) {
-      const base = title?.replace(/\.ts$/, "")
-      const key = base === undefined ? undefined : region ? `${base}#${region}` : base
       const code = key === undefined ? undefined : examples.ts.get(key)
       if (!key || code === undefined) {
         throw new Error(
-          `${page}: a TypeScript block must reference a region in packages/ai/examples (use title="<topic>/<file>.ts"${region ? ` and region="${region}"` : ""})`,
+          `${page}: a TypeScript block must reference a region in packages/ai/examples (use example="<topic>/<file>.ts#<region>")`,
         )
       }
       return `\`\`\`${lang}${meta}\n${code}\n\`\`\``
     }
     if (lang === "rust" || lang === "rs") {
-      const base = title?.replace(/\.rs$/, "")
-      const key = base === undefined ? undefined : region ? `${base}#${region}` : base
       const code = key === undefined ? undefined : examples.rust.get(key)
       if (!key || code === undefined) {
         throw new Error(
-          `${page}: a Rust block must reference a region in packages/ai-rs/crates/opencode-ai/examples (use title="<file>.rs"${region ? ` and region="${region}"` : ""})`,
+          `${page}: a Rust block must reference a region in packages/ai-rs/crates/opencode-ai/examples (use example="<file>.rs#<region>")`,
         )
       }
       return `\`\`\`${lang}${meta}\n${code}\n\`\`\``
     }
     return block
   })
+}
+
+/** Removes the internal `example="..."` fence attribute for clean Markdown twins. */
+export function stripExampleMeta(markdown: string) {
+  return markdown.replace(/^(```\w+[^\n]*?) example="[^"]+"/gm, "$1")
 }
 
 export function pagesOf() {
@@ -94,12 +91,17 @@ export function pagesOf() {
 
 function parseRegions(text: string) {
   const lines = text.split("\n")
+  const marker = /^\s*\/\/ #(?:region|endregion)\b/
   return lines.flatMap((line, index) => {
     const id = /^\s*\/\/ #region (\S+)/.exec(line)?.[1]
     if (id === undefined) return []
-    const end = lines.findIndex((next, at) => at > index && /^\s*\/\/ #endregion/.test(next))
+    const end = lines.findIndex((next, at) => {
+      if (at <= index) return false
+      const match = /^\s*\/\/ #endregion(?:\s+(\S+))?\s*$/.exec(next)
+      return match !== null && (match[1] === undefined || match[1] === id)
+    })
     if (end === -1) throw new Error(`Region ${id} has no #endregion`)
-    return [{ id, code: dedent(lines.slice(index + 1, end)) }]
+    return [{ id, code: dedent(lines.slice(index + 1, end).filter((l) => !marker.test(l))) }]
   })
 }
 

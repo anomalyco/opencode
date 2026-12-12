@@ -11,7 +11,7 @@ import { VFile } from "vfile"
 import type { Plugin } from "vite"
 import { parse } from "yaml"
 import { docsSets, latestDocs, v1Docs, type DocsSet } from "./config"
-import { aiPages, loadExamples, syncExamples, type Examples } from "./lib/ai-examples"
+import { aiPages, loadExamples, stripExampleMeta, syncExamples, type Examples } from "./lib/ai-examples"
 import { frontmatterSchema } from "./frontmatter"
 import { headingDepths, sameHeadingStructure } from "./lib/heading-structure"
 import { apiReferenceSlug, docsLocaleBase, docsSlug, docsTranslation } from "./lib/navigation"
@@ -148,7 +148,7 @@ async function compileMdx(source: string, id: string, set: DocsSet) {
     rehypePlugins: [rehypeShiki, rehypeTableScroll, [rehypeHeadings, { ids: english?.ids }]],
     recmaPlugins: [recmaSolid],
   })
-  const markdown = set.id === "v1" ? v1Markdown(body) : body.trim()
+  const markdown = set.id === "v1" ? v1Markdown(body) : (id.startsWith(aiPages + path.sep) ? stripExampleMeta(body) : body).trim()
   return [
     String(compiled.value).replaceAll("import.meta.env.BASE_URL", JSON.stringify(set.base)),
     `export const frontmatter = ${JSON.stringify(parsed.data)}`,

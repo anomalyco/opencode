@@ -3,36 +3,77 @@ title: "AI overview"
 description: "Call text, image, video, speech, transcription, decision, and embedding models across 38 providers with @opencode/ai."
 ---
 
-`@opencode/ai` is the library OpenCode uses for model calls. It calls text, image, video, speech, transcription, decision, and embedding models across 38 providers through one TypeScript API.
+`@opencode/ai` calls language and media models across 38 providers through one TypeScript API, with [Effect](/build/ai/effect) and [Rust](/build/ai/rust) support.
 
-- Calls return plain Promises and `AsyncIterable` streams from `@opencode/ai`, or `Effect` and `Stream` values from [`@opencode/ai/effect`](/build/ai/effect).
-- Every failure is a typed `AIError` with a tagged `reason`.
-- [`opencode-ai`](/build/ai/rust) is the async Rust port.
-
-## Install
-
-Install `@opencode/ai` with Bun or npm.
+Install the package:
 
 ```sh
 bun add @opencode/ai
-# or
-npm install @opencode/ai
 ```
 
-## Make a call
+## Generate text
 
-Set `OPENAI_API_KEY`, import `ai` from `@opencode/ai` and `openai` from `@opencode/ai/providers`, and pass a model to `ai.text`.
+Set `OPENAI_API_KEY` and pass any provider model to `ai.text`. Swap the provider function to call another host.
 
-```ts title="basics/text.ts"
+```ts example="basics/text.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
 const model = openai().model("gpt-4.1-mini")
 
-const answer = await ai.text({ model, prompt: "Name the largest planet in one word." })
+const answer = await ai.text({
+  model,
+  prompt: "Name the largest planet in one word.",
+})
+console.log(answer)
 ```
 
-Every TypeScript and Rust code sample in these docs is synced from the CI-tested examples in [`packages/ai/examples`](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples) and [`packages/ai-rs/crates/opencode-ai/examples`](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs/crates/opencode-ai/examples).
+## Stream text
 
-## Next
+Iterate the stream to receive text deltas as they arrive.
 
-- [Quick start](/build/ai/quick-start) covers `ai.generate`, streaming, `ai.collect`, and multi-turn conversations.
-- [Providers](/build/ai/providers) shows how to configure providers, select APIs, and pass native options.
-- [Tools](/build/ai/tools) covers tool loops, schemas, and async tools.
+```ts example="basics/stream.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const stream = ai.stream({
+  model: openai().model("gpt-4.1-mini"),
+  prompt: "Count from 1 to 5.",
+})
+
+for await (const event of stream) {
+  if (event.type === "text-delta") {
+    process.stdout.write(event.text)
+  }
+}
+```
+
+## Call tools
+
+Define a tool with a schema and let `ai.loop` run tool calls until the model produces a final answer.
+
+```ts example="tools/loop.ts#docs"
+import { Schema } from "effect"
+import { ai, Message, tool } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const weather = tool({
+  name: "weather",
+  description: "Get the current temperature for a city.",
+  input: Schema.Struct({ city: Schema.String }),
+  execute: async ({ city }) => ({
+    celsius: city === "Paris" ? 18 : 25,
+  }),
+})
+
+const result = await ai.collect(
+  ai.loop({
+    model: openai().model("gpt-4.1-mini"),
+    prompt: "How warm is Paris?",
+    tools: [weather],
+  }),
+)
+console.log(Message.text(result.message))
+```
+
+For all 38 providers, error handling, WebSocket mode, compaction, custom APIs, testing, and the full API reference, see the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md).

@@ -1,127 +1,88 @@
 ---
 title: "Rust"
-description: "Use opencode-ai on crates.io, the async Rust port of @opencode/ai."
+description: "Call 38 AI providers from Rust with the opencode-ai crate."
 ---
 
-`opencode-ai` ([crates.io](https://crates.io/crates/opencode-ai)) is the async Rust port of `@opencode/ai` and needs Rust 1.88 or later. It has the same 38 providers, wire formats, error classification, and replay cassettes.
+`opencode-ai` is the async Rust port of `@opencode/ai` (Rust 1.88+). Full API documentation is on [docs.rs](https://docs.rs/opencode-ai).
 
-## Install
-
-Add `opencode-ai` and `tokio` to your crate.
+Install the crate:
 
 ```sh
-cargo add opencode-ai tokio --features tokio/macros,tokio/rt-multi-thread
+cargo add opencode-ai
 ```
 
-Default features enable `rustls-ring`, `openai`, `anthropic`, `google`, `openai-compatible`, and `catalog`. Enable `all-providers`, `all-media`, `full`, `websocket`, `testing`, or individual provider and modality features as needed.
+## Generate text
 
-```toml title="Cargo.toml"
-[dependencies]
-opencode-ai = "0.1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
+Set `OPENAI_API_KEY`, create a client, and request a text response.
 
-## Text
+```rust example="basics_text.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result};
 
-Create a `Client` and a provider (which reads its environment variable at request time), then call `client.text(...)`.
-
-```rust title="basics_text.rs"
-let model = provider.model("gpt-4.1-mini");
-
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
 let answer = client
     .text(Request::prompt(
         model,
         "Name the largest planet in one word.",
     ))
     .await?;
+println!("{answer}");
 ```
 
-## Full generation
+## Stream text
 
-Use `client.generate(...)` to inspect message parts, token usage, and the finish reason.
+Iterate the event stream to print text deltas as they arrive.
 
-```rust title="basics_generate.rs"
-let response = client
-    .generate(
-        Request::prompt(
-            provider.model("gpt-4.1-mini"),
-            "Say hello in one short sentence.",
-        )
-        .system("You are concise.")
-        .max_tokens(40)
-        .temperature(0.0),
-    )
+```rust example="basics_stream.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Request, Result, StreamEvent};
+
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
+let mut stream = client
+    .stream(Request::prompt(model, "Count from 1 to 5."))
     .await?;
 
-let text = response.message.text(); // also response.message.reasoning() and response.message.tool_calls()
-let tokens = response.usage.as_ref().and_then(|u| u.total_tokens);
-let reason = response.finish.reason; // Stop, Length, ToolCalls, ContentFilter, Error or Unknown
-```
-
-## Streaming and collecting
-
-Stream `StreamEvent` values with `client.stream(...)`, or fold them with `collect_response()`.
-
-```rust title="basics_stream.rs" region="stream"
-// A Request is plain, provider-neutral data you can keep, clone, edit and send again.
-let request =
-    Request::prompt(provider.model("gpt-4.1-mini"), "Count from 1 to 5.").temperature(0.0);
-
-let mut text = String::new();
-let mut stream = client.stream(request.clone()).await?;
 while let Some(event) = stream.next().await {
-    match event? {
-        StreamEvent::TextDelta(d) => text.push_str(&d.text),
-        StreamEvent::Finish(f) => {
-            let _ = (
-                f.finish.reason,
-                f.usage.as_ref().and_then(|u| u.total_tokens),
-            );
-        }
-        _ => {}
+    if let StreamEvent::TextDelta(delta) = event? {
+        print!("{}", delta.text);
     }
 }
 ```
 
-## Tool loops
+## Call tools
 
-Define typed tools with `Tool::typed::<T>` and run loops with `client.agent_loop(...)`.
+Define a typed tool and run an agent loop until the model produces a final answer.
 
-```rust title="tools_loop.rs" region="loop"
+```rust example="tools_loop.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, JsonSchema, Request, Result, Tool};
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WeatherInput {
+    city: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct WeatherOutput {
+    celsius: i32,
+}
+
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
 let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
-    .output_schema::<WeatherOutput>()
     .execute(|input, _ctx| async move {
         Ok(WeatherOutput {
             celsius: if input.city == "Paris" { 18 } else { 25 },
         })
     });
 
-let mut events = client
-    .agent_loop(
-        Request::prompt(
-            model.clone(),
-            "Is it warmer in Paris or in Lisbon right now?",
-        )
-        .tools([weather.clone()]),
-    )
-    .until(|state| state.steps.len() >= 4)
+let result = client
+    .agent_loop(Request::prompt(model, "How warm is Paris?").tools([weather]))
+    .collect()
     .await?;
-while let Some(event) = events.next().await {
-    match event? {
-        StreamEvent::ToolResult(ev) => println!("{} {:?}", ev.name, ev.result),
-        StreamEvent::StepFinish(ev) => println!("step {:?}", ev.finish.reason),
-        _ => {}
-    }
-}
+println!("{}", result.message.text());
 ```
-
-## Links
-
-- [API documentation on docs.rs](https://docs.rs/opencode-ai)
-- [opencode-ai on crates.io](https://crates.io/crates/opencode-ai)
-- [Rust crate CHANGELOG](https://github.com/anomalyco/opencode/blob/dev/packages/ai-rs/crates/opencode-ai/CHANGELOG.md)
-- [Rust README and examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs)
-
-## Next
-
-- [Reference](/build/ai/reference) lists all TypeScript entry points, providers, and error reasons.

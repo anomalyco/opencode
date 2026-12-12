@@ -10,8 +10,8 @@ const examples = await loadExamples()
 const pages = await Promise.all(pagesOf().map(async (page) => ({ page, source: await Bun.file(page).text() })))
 
 describe("@opencode/ai docs examples", () => {
-  test("finds docs pages to verify", () => {
-    expect(pages.length).toBeGreaterThan(0)
+  test("verifies all four AI docs pages", () => {
+    expect(pages.map((p) => path.basename(p.page))).toEqual(["effect.mdx", "index.mdx", "media.mdx", "rust.mdx"])
   })
 
   test.each(pages.map((page) => [page.page.split("/content/")[1], page] as const))(
@@ -21,16 +21,20 @@ describe("@opencode/ai docs examples", () => {
     },
   )
 
-  test("rejects a TypeScript block that isn't an example region", () => {
-    expect(() => syncExamples("```ts\nconst a = 1\n```", "page.mdx", examples)).toThrow("packages/ai/examples")
-  })
-
   test("runs under Node without Bun globals (vite dev runs under Node)", () => {
     const result = Bun.spawnSync(
-      ["node", "-e", 'import("./src/docs/lib/ai-examples.ts").then(m => m.loadExamples()).then(e => console.log(e.ts.size, e.rust.size))'],
+      [
+        "node",
+        "-e",
+        'import("./src/docs/lib/ai-examples.ts").then(m => m.loadExamples()).then(e => console.log(e.ts.size, e.rust.size))',
+      ],
       { cwd: path.join(import.meta.dirname, "..") },
     )
     expect(result.exitCode).toBe(0)
+  })
+
+  test("rejects a TypeScript block that isn't an example region", () => {
+    expect(() => syncExamples("```ts\nconst a = 1\n```", "page.mdx", examples)).toThrow("packages/ai/examples")
   })
 
   test("rejects a Rust block that isn't an example region", () => {

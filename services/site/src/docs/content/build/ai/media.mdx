@@ -1,188 +1,93 @@
 ---
 title: "Media"
-description: "Generate images, video, speech, transcriptions, embeddings, and decisions with @opencode/ai."
+description: "Generate images, speech, transcriptions, video, and embeddings with @opencode/ai."
 ---
 
-Each media modality has its own accessor on a provider (`image`, `video`, `speech`, `transcription`, `embedding`, `decision`). Providers expose only the modalities they support.
-
-Media assets are plain `Media.Asset` records. Load files as assets with `ai.file`. Read assets with `ai.bytes`, `ai.base64`, `ai.dataUrl`, `ai.chunks`, or `ai.materialize`, and save them with `ai.write`.
+Every media modality uses a dedicated accessor on the provider and returns plain asset records you can read or save with `ai.write`.
 
 ## Images
 
-Generate images with `ai.image.generate` and read the returned asset with `ai.bytes` or save it with `ai.write`.
+Generate an image and save it to disk.
 
-```ts title="media/image.ts"
-const response = await ai.image.generate({
+```ts example="media/image.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { images } = await ai.image.generate({
   model: openai().image("gpt-image-2"),
-  prompt: "A small red lighthouse on a rock, flat illustration",
+  prompt: "A red lighthouse on a rock, flat illustration",
   aspect: "1:1",
-  resolution: "1K",
-  native: { quality: "low", outputFormat: "jpeg", outputCompression: 30 }, // typed from the OpenAI image model
 })
-const image = response.images[0] // a Media.Asset with owned bytes or a provider URL
-const bytes = await ai.bytes(image) // also ai.write(image, path), ai.base64, ai.dataUrl, ai.chunks
+await ai.write(images[0], "lighthouse.png")
 ```
 
-Pass any `Media.Asset` (from `ai.file` or a generation result) into a language request as a `media` part.
+## Speech
 
-```ts title="media/inputs.ts" region="media-prompt"
-// Message media parts also take plain data: bytes, a URL, a data URL or base64.
-const description = await ai.text({
-  model: openai().model("gpt-4.1-mini"),
-  prompt: [
-    { type: "text", text: "Describe this image in five words." },
-    { type: "media", media: photo },
-  ],
+Turn text into audio with any supported voice.
+
+```ts example="media/speech.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
+
+const { audio } = await ai.speech.generate({
+  model: openai().speech("gpt-4o-mini-tts"),
+  text: "Hello from OpenCode.",
+  voice: "coral",
+  format: "mp3",
 })
+await ai.write(audio, "hello.mp3")
 ```
 
-## Google Interactions images
+## Transcription
 
-Select `{ api: "interactions-images" }` on `google()`, `googleVertex()`, or `opencode()` for background-polled image generation and stateful follow-up edits via `native.previous_interaction_id`.
+Load an audio file with `ai.file` and transcribe it to text.
 
-```ts title="media/google-interactions-image.ts"
-const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
+```ts example="media/transcription.ts#docs"
+import { ai } from "@opencode/ai"
+import { openai } from "@opencode/ai/providers"
 
-// Runs in background mode and polls automatically, so long 4K/8K or multi-layer generations never hit HTTP header timeouts.
-const first = await ai.image.generate(
-  {
-    model,
-    prompt: "A simple flat blue lighthouse centered on a plain white background.",
-    aspect: "1:1",
-    resolution: "1K",
-    native: {
-      response_format: { mime_type: "image/jpeg" },
-      generation_config: { thinking_level: "minimal" },
-    },
-  },
-  { poll: { interval: 5_000, timeout: 10 * 60_000 } },
-)
-
-// Chain a stateful follow-up edit without re-uploading the generated image.
-const edited = await ai.image.generate(
-  {
-    model,
-    prompt: "Add a bright yellow sun in the top right corner.",
-    aspect: "1:1",
-    resolution: "1K",
-    native: {
-      previous_interaction_id: String(first.native?.google?.interactionId),
-      response_format: { mime_type: "image/jpeg" },
-      generation_config: { thinking_level: "minimal" },
-    },
-  },
-  { poll: { interval: 5_000, timeout: 10 * 60_000 } },
-)
-const bytes = await ai.bytes(edited.images[0])
+const audio = await ai.file("./hello.mp3")
+const { text } = await ai.transcription.generate({
+  model: openai().transcription("gpt-4o-mini-transcribe"),
+  audio,
+  language: "en",
+})
+console.log(text)
 ```
 
 ## Video
 
-`ai.video.generate` submits a video job and polls until completion. For manual job control on video, image, or transcription routes, use `start`, `status`, `result`, and `cancel`.
+Submit a video generation job and poll until it finishes.
 
-```ts title="media/video.ts"
-const model = xai().video("grok-imagine-video-1.5")
+```ts example="media/video.ts#docs"
+import { ai } from "@opencode/ai"
+import { xai } from "@opencode/ai/providers"
 
-// Submits the job, polls it every 5 seconds (in milliseconds here) and returns the videos.
 const { videos } = await ai.video.generate(
   {
-    model,
-    prompt: "A single red balloon drifting slowly upward against a clear blue sky.",
+    model: xai().video("grok-imagine-video-1.5"),
+    prompt: "A red balloon drifting up against a blue sky.",
     aspect: "16:9",
-    resolution: "480p",
     duration: 2,
   },
   { poll: { interval: 5_000, timeout: 10 * 60_000 } },
 )
-// Finished videos are usually URLs that expire: download them with ai.write, ai.chunks or ai.materialize.
-const video = await ai.materialize(videos[0])
+await ai.write(videos[0], "balloon.mp4")
 ```
 
-## Speech and transcription
+## Embeddings
 
-Generate the whole file with `ai.speech.generate`, or stream chunks as they arrive with `ai.speech.stream`. [Reference](/build/ai/reference) lists the 9 speech providers.
+Compute one vector per input value.
 
-```ts title="media/speech.ts"
-// The whole file.
-const response = await ai.speech.generate({
-  model,
-  text: "Hello from OpenCode.",
-  voice: "coral",
-  format: "mp3",
-  instructions: "Warm and unhurried.",
-})
-response.audio // a Media.Asset; save it with ai.write(response.audio, "hello.mp3")
+```ts example="media/embeddings.ts#docs"
+import { ai } from "@opencode/ai"
 
-// Chunks as they arrive, then one finish with the assembled clip.
-let received = 0
-for await (const event of ai.speech.stream({ model, text: "Hello from OpenCode.", voice: "coral", format: "pcm" }))
-  if (event.type === "audio-delta") received += event.chunk.byteLength
-```
-
-Transcribe audio with `ai.transcription.generate` or `ai.transcription.stream`.
-
-```ts title="media/transcription.ts"
-const model = openai().transcription("gpt-4o-mini-transcribe")
-const audio = await ai.file(fileURLToPath(new URL("../assets/hello.mp3", import.meta.url)))
-
-const { text } = await ai.transcription.generate({ model, audio, language: "en" })
-
-// Text deltas as the model transcribes, then one finish with the whole transcript.
-let streamed = ""
-for await (const event of ai.transcription.stream({ model, audio, language: "en" }))
-  if (event.type === "text-delta") streamed += event.text
-```
-
-## Embeddings and decisions
-
-Embed strings or media values with `ai.embedding.generate`.
-
-```ts title="media/embeddings.ts"
-// `ai` is the default client from "@opencode/ai", or one from `AI.make()`.
 import { openai } from "@opencode/ai/providers"
 
-const response = await ai.embedding.generate({
+const { embeddings } = await ai.embedding.generate({
   model: openai().embedding("text-embedding-3-small"),
-  values: ["I was charged twice.", "How do I reset my password?"],
+  values: ["I was charged twice.", "Reset my password"],
   dimensions: 256,
-  inputType: "document", // ignored by hosts without such a field, like OpenAI
 })
-const [charge, password] = response.embeddings // one vector per value, in order
+console.log(embeddings.map((v) => v.length))
 ```
-
-Ask typed predicate, choice, and score questions with `ai.decision.generate`.
-
-```ts title="media/decisions.ts"
-import { openai } from "@opencode/ai/providers"
-
-const photo = await ai.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
-const response = await ai.decision.generate({
-  model: openai().decision("gpt-6-luna"),
-  input: [
-    { type: "text", text: "I was charged twice for this order. Please refund the duplicate payment." },
-    { type: "media", media: photo },
-  ],
-  questions: [
-    { name: "refund", type: "predicate", instructions: "Is the customer asking for a refund?" },
-    {
-      name: "department",
-      type: "choice",
-      instructions: "Which team should handle this?",
-      choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
-    },
-    {
-      name: "urgency",
-      type: "score",
-      instructions: "How urgent is this?",
-      levels: [{ label: "Can wait" }, { label: "Needs prompt attention" }, { label: "Blocking revenue" }],
-    },
-  ],
-})
-// Answers come back in question order, typed by each question.
-const [refund, department, urgency] = response.answers
-```
-
-## Next
-
-- [Errors](/build/ai/errors) explains `AIError` reasons, incomplete answers, and retry helpers.
-- [Advanced](/build/ai/advanced) covers custom clients, middleware, WebSocket pools, and custom APIs.
