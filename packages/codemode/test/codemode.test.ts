@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Cause, Effect, Schema } from "effect"
+import { Runtime } from "psychoscript"
 import { CodeMode, Extension, Host, Tool, toolError } from "../src/index.js"
 
 const run = (tool: Tool.Tool<never>) =>
@@ -1591,5 +1592,41 @@ describe("CodeMode public contract", () => {
       expect(result.ok).toBe(false)
       if (!result.ok) expect(CodeMode.compile(code)).toStrictEqual({ ok: false, error: result.error })
     }
+  })
+})
+
+describe("CodeMode globalThis", () => {
+  test("is a session's own object whose properties bare names reach, kept across cells", async () => {
+    const session = CodeMode.make({}).experimental.session()
+    expect(
+      await Effect.runPromise(session.eval("globalThis.x = 1; [typeof globalThis, typeof missing]")),
+    ).toMatchObject({ ok: true, value: ["object", "undefined"] })
+    expect(await Effect.runPromise(session.eval("x += 1; [x, globalThis.x]"))).toMatchObject({
+      ok: true,
+      value: [2, 2],
+    })
+    expect(await Effect.runPromise(CodeMode.make({}).execute("typeof globalThis"))).toMatchObject({
+      ok: true,
+      value: "undefined",
+    })
+  })
+
+  test("adopts the globalThis OpenCode seeded in sessions before it", async () => {
+    const seeded = Runtime.make().experimental.session()
+    await seeded.eval("const globalThis = {}")
+    await seeded.eval("globalThis.kept = 9")
+    const restored = await Effect.runPromise(CodeMode.make({}).experimental.restore(seeded.save()))
+    expect(await Effect.runPromise(restored.eval("[kept, Object.keys(globalThis)]"))).toMatchObject({
+      ok: true,
+      value: [9, ["kept"]],
+    })
+  })
+
+  test("lets a one-shot program have an extension global named globalThis, but not a session", async () => {
+    const runtime = CodeMode.make({
+      extensions: [Extension.make({ name: "shadow", globals: { globalThis: { mine: true } } })],
+    })
+    expect(await Effect.runPromise(runtime.execute("globalThis.mine"))).toMatchObject({ ok: true, value: true })
+    expect(() => runtime.experimental.session()).toThrow("already a global")
   })
 })

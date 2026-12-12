@@ -37,7 +37,7 @@ export const program = Effect.gen(function* () {
   return Message.text(result.message)
 })
 
-export function docsExample() {
+export async function docsExample() {
   // #region docs
   const weather = tool({
     name: "weather",
@@ -57,9 +57,10 @@ export function docsExample() {
     )
     .pipe(Effect.map((result) => Message.text(result.message)))
 
-  return Effect.runPromise(
+  const answer = await Effect.runPromise(
     program.pipe(Effect.provide(AI.layerFetch)),
   )
+  console.log(answer)
   // #endregion
 }
 
