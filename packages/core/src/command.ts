@@ -105,7 +105,8 @@ export function parseArguments(input: string) {
   return (input.match(argsRegex) ?? []).map((argument) => argument.replace(quoteTrimRegex, ""))
 }
 
-const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+)/gi
+// An apostrophe between letters, as in `don't` or `user's`, belongs to its word instead of opening a quoted string.
+const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+(?:(?<=\p{L})'(?=\p{L})[^\s"']+)*)/giu
 const quoteTrimRegex = /^["']|["']$/g
 
 function errorMessage(error: unknown) {
