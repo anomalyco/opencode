@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Color, El, ScrollSpec, Tx, col};
+use rune::{Color, El, KeyboardDismissMode, ScrollSpec, Tx, col};
 use rune_kit::{ScrollBar, ScrollBarStyle};
 
 use crate::palette::{Pal, kit};
@@ -135,12 +135,22 @@ pub struct Scroller {
     always: bool,
     both_axes: bool,
     h_track_start: f32,
+    keyboard_dismiss: Option<KeyboardDismissMode>,
 }
 
 /// A vertical scroll container keyed `key`, with `scrollbar.css`'s bar unless [`Scroller::bar`]
 /// says otherwise.
 pub fn scroller(key: impl Into<String>) -> Scroller {
-    Scroller { key: Rc::from(key.into()), spec: ScrollSpec { stick_bottom: false }, bar: Bar::Native, stable: false, always: false, both_axes: false, h_track_start: 0.0 }
+    Scroller {
+        key: Rc::from(key.into()),
+        spec: ScrollSpec { stick_bottom: false },
+        bar: Bar::Native,
+        stable: false,
+        always: false,
+        both_axes: false,
+        h_track_start: 0.0,
+        keyboard_dismiss: None,
+    }
 }
 
 impl Scroller {
@@ -185,19 +195,43 @@ impl Scroller {
         self
     }
 
-    /// No bar, as Desktop hides it ([`Bar::Hidden`]), for a view without a palette.
-    pub fn hidden(self, viewport: El, content: El) -> El {
+    /// Sets how touch scroll drags over this viewport interact with an open software keyboard
+    /// ([`El::keyboard_dismiss_mode`]).
+    pub fn keyboard_dismiss_mode(mut self, mode: KeyboardDismissMode) -> Self {
+        self.keyboard_dismiss = Some(mode);
+        self
+    }
+
+    /// Dismisses an open software keyboard as soon as a touch scroll drag begins on this viewport
+    /// ([`KeyboardDismissMode::OnDrag`] when [`crate::style::touch_controls`] is true).
+    pub fn dismiss_keyboard_on_drag(mut self) -> Self {
+        self.keyboard_dismiss = Some(if crate::style::touch_controls() {
+            KeyboardDismissMode::OnDrag
+        } else {
+            KeyboardDismissMode::None
+        });
+        self
+    }
+
+    fn prepare_viewport(&self, viewport: El) -> El {
         let viewport = viewport.key(self.key.to_string()).scroll(self.spec);
         let viewport = if self.both_axes { viewport.scroll_xy() } else { viewport };
-        viewport.child(content)
+        match self.keyboard_dismiss {
+            Some(mode) => viewport.keyboard_dismiss_mode(mode),
+            None => viewport,
+        }
+    }
+
+    /// No bar, as Desktop hides it ([`Bar::Hidden`]), for a view without a palette.
+    pub fn hidden(self, viewport: El, content: El) -> El {
+        self.prepare_viewport(viewport).child(content)
     }
 
     /// `viewport` (sized and styled, its fades and handlers set; the key and the scroll are set
     /// here) scrolling `content`. A bar wraps the viewport in an area that takes its size and
     /// place, so set everything on `viewport` first.
     pub fn build<S: 'static>(self, p: &Pal, viewport: El, content: El) -> El {
-        let viewport = viewport.key(self.key.to_string()).scroll(self.spec);
-        let viewport = if self.both_axes { viewport.scroll_xy() } else { viewport };
+        let viewport = self.prepare_viewport(viewport);
         let h_start = self.h_track_start;
         let attach = |el: El, style: ScrollBarStyle| {
             let style = if self.always { style.always_visible() } else { style };

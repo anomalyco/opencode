@@ -138,20 +138,273 @@ pub fn attach_perf(app: rune::App<App>, init: impl FnOnce() -> App + 'static) ->
     .on_frame_observation_when(perf.gate(), move |ev| perf_obs.observe(ev))
 }
 
+/// Blurs `slot` only when `is_focused` reports an active text field, avoiding spurious slot
+/// invalidations when touch keyboard dismissal fires while another input held focus.
+fn blur_slot<T: 'static>(
+    s: &mut App,
+    slot: &'static opencode_kernel::Slot<T>,
+    is_focused: impl FnOnce(&T) -> bool,
+    clear: impl FnOnce(&mut T),
+) -> bool {
+    if s.kernel.slots.try_untracked(slot).is_some_and(is_focused)
+        && let Some(state) = s.kernel.slots.try_get_mut(slot)
+    {
+        clear(state);
+        return true;
+    }
+    false
+}
+
+fn any_settings_focused(sp: &crate::settings::pages::State) -> bool {
+    sp.search.focused
+        || sp.find.query.focused
+        || sp.fonts.ui.focused
+        || sp.fonts.code.focused
+        || sp.fonts.terminal.focused
+        || matches!(
+            &sp.theme_picker,
+            crate::settings::pages::theme_picker::State::Open { query, .. } if query.focused
+        )
+        || sp.shortcuts.filter.focused
+        || sp.projects.filter.focused
+        || sp.project.name.focused
+        || sp.project.startup.focused
+        || sp.nav_show_days.focused
+        || sp.secrets.editor.as_ref().is_some_and(|ed| ed.name.focused || ed.value.focused)
+}
+
+fn blur_settings_inputs(sp: &mut crate::settings::pages::State) {
+    sp.search.focused = false;
+    sp.find.query.focused = false;
+    sp.fonts.blur();
+    sp.theme_picker.blur();
+    sp.shortcuts.filter.focused = false;
+    sp.projects.filter.focused = false;
+    sp.project.name.focused = false;
+    sp.project.startup.focused = false;
+    sp.nav_show_days.focused = false;
+    sp.secrets.blur();
+}
+
+/// Clears focus across non-rename text inputs (composer, search, suggestions, pickers, dialogs,
+/// settings, find, switchers, files/terminal find, question/quote editors, automations, sidebar
+/// filter, and plugin editors) when the OS soft keyboard dismisses on touch. Inline rename
+/// editors are intentionally left to Rune's own focused-editor blur so unrelated `focusout`
+/// events cannot prematurely commit or cancel an active rename.
 pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
-    let changed = s.composer.focused
-        || s.kernel
-            .slots
-            .get(&crate::suggestions::SUGGEST)
-            .search
-            .focused;
-    s.composer.focused = false;
-    s.kernel
-        .slots
-        .get_mut(&crate::suggestions::SUGGEST)
-        .search
-        .focused = false;
+    let mut changed = false;
+    if rune::Tracked::untracked(&s.composer).focused {
+        s.composer.focused = false;
+        changed = true;
+    }
+    if rune::Tracked::untracked(&s.search).focused {
+        s.search.focused = false;
+        changed = true;
+    }
+    if s.composer_ext.pickers.search.focused {
+        s.composer_ext.pickers.search.focused = false;
+        changed = true;
+    }
+    if s.composer_ext.pickers.manage.as_ref().is_some_and(|m| m.search.focused)
+        && let Some(m) = s.composer_ext.pickers.manage.as_mut()
+    {
+        m.search.focused = false;
+        changed = true;
+    }
+    changed |= blur_slot(
+        s,
+        &crate::suggestions::SUGGEST,
+        |sg| sg.search.focused,
+        |sg| sg.search.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::settings::SETTINGS_PAGES,
+        any_settings_focused,
+        blur_settings_inputs,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::find::FIND,
+        |f| f.input.focused,
+        |f| f.input.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::switcher::SWITCHER,
+        |sw| sw.search.focused,
+        |sw| sw.search.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::project_switcher::PROJECT_SWITCHER,
+        |ps| ps.search.focused,
+        |ps| ps.search.focused = false,
+    );
+    // Modal rename dialog uses explicit Save/Cancel actions (no blur-commit); leave inline
+    // `m.edit` to Rune's own editor blur handling.
+    changed |= blur_slot(
+        s,
+        &crate::session_menu::MENUS,
+        |m| m.dialog_edit.focused,
+        |m| m.dialog_edit.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::connect::CONNECT,
+        |c| {
+            c.dialog()
+                .is_some_and(|o| o.search.focused || o.entry.focused || o.field.focused)
+        },
+        |c| {
+            if let Some(o) = c.dialog_mut() {
+                o.search.focused = false;
+                o.entry.focused = false;
+                o.field.focused = false;
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::mcp::MCP,
+        |m| m.open.as_ref().is_some_and(|d| d.search.focused),
+        |m| {
+            if let Some(d) = m.open.as_mut() {
+                d.search.focused = false;
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::servers::dialog::DIALOG,
+        |d| d.link.focused || d.url.focused || d.name.focused || d.password.is_focused(),
+        |d| {
+            d.link.focused = false;
+            d.url.focused = false;
+            d.name.focused = false;
+            d.password.set_focused(false);
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::projects::REMOTE_PICKER,
+        |p| p.open().is_some_and(|o| o.input.focused),
+        |p| {
+            if let Some(o) = p.open_mut() {
+                o.input.focused = false;
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::projects::HOME_STATE,
+        |h| match &h.browser {
+            crate::projects::home::Browser::Projects { search, .. }
+            | crate::projects::home::Browser::History { search, .. } => search.focused,
+            crate::projects::home::Browser::Closed => false,
+        },
+        |h| match &mut h.browser {
+            crate::projects::home::Browser::Projects { search, .. }
+            | crate::projects::home::Browser::History { search, .. } => search.focused = false,
+            crate::projects::home::Browser::Closed => {}
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::new_worktree::NEW_WORKTREE,
+        |nw| nw.picker.search.focused,
+        |nw| nw.picker.search.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::message_nav::JUMP,
+        |j| j.search.focused,
+        |j| j.search.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::fork::FORK,
+        |f| f.search.focused,
+        |f| f.search.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::files::FILES,
+        |f| {
+            f.filter.focused
+                || f.sessions.values().any(|sf| sf.docs.values().any(|doc| doc.find_input.focused))
+        },
+        |f| {
+            f.filter.focused = false;
+            for sf in f.sessions.values_mut() {
+                for doc in sf.docs.values_mut() {
+                    doc.find_input.focused = false;
+                }
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::terminal::TERMINAL,
+        |t| t.workspaces.values().any(|ws| ws.tabs.iter().any(|tab| tab.find.as_ref().is_some_and(|e| e.focused))),
+        |t| {
+            for ws in t.workspaces.values_mut() {
+                for tab in &mut ws.tabs {
+                    if let Some(find) = &mut tab.find {
+                        find.focused = false;
+                    }
+                }
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::question::QUESTION,
+        |q| q.typed.values().any(|e| e.focused),
+        |q| {
+            for edit in q.typed.values_mut() {
+                edit.focused = false;
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::quote::QUOTE,
+        |q| q.comment.draft().is_some_and(|d| d.focused),
+        |q| {
+            if let Some(d) = q.comment.draft_mut() {
+                d.focused = false;
+            }
+        },
+    );
+    changed |= blur_slot(
+        s,
+        &crate::automations::AUTOMATIONS,
+        |a| a.query.focused,
+        |a| a.query.focused = false,
+    );
+    changed |= blur_slot(
+        s,
+        &crate::tabs::groups::TAB_GROUPS,
+        |tg| tg.filter.focused,
+        |tg| tg.filter.focused = false,
+    );
+    if crate::plugin_host::field_focused(s) {
+        crate::plugin_host::blur_fields(s);
+        changed = true;
+    }
     changed
+}
+
+/// Like [`dismiss_touch_keyboard`], and also clears Rune's active text focus via [`Tx::blur`]
+/// only when a text input is focused (preserving focus on buttons and non-text controls).
+pub fn dismiss_touch_keyboard_tx(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = dismiss_touch_keyboard(s);
+    let had_text_focus = tx.text_focused();
+    if had_text_focus {
+        tx.blur();
+    }
+    changed || had_text_focus
 }
 
 pub fn active_session_id(s: &App) -> Option<&str> {

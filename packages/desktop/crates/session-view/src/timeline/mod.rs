@@ -2,7 +2,7 @@
 //! reveal, disclosure glides, scroll follower, and edge fades (`p255`).
 
 use opencode_kit::model::{self, InboxItem, Message, Part, Transcript};
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el, row, text};
+use rune::{El, GrowthSpec, KeyboardDismissMode, ScrollSpec, Tx, col, el, row, text};
 
 use crate::TimelineHost;
 use crate::compaction::Run;
@@ -597,7 +597,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
             let session=id.to_owned();
             stack=stack.child(col().key("output-preview").w_full().max_w(crate::style::content_w()).padding(12.0).gap(4.0).fill(p.bg_base)
                 .child(text(opencode_i18n::t!("plugin.file.view.preview")).font(crate::style::UI_MED).color(p.text))
-                .child(crate::scroller::scroller("output-head").hidden(col().w_full().max_h(240.0),crate::tools::preview_words::<S>(p,head)))
+                .child(crate::scroller::scroller("output-head").dismiss_keyboard_on_drag().hidden(col().w_full().max_h(240.0),crate::tools::preview_words::<S>(p,head)))
                 .child(row().key("copy-preview").self_start().role("button").focusable(true).label(copy_label.clone()).px(8.0).min_h(28.0).center().radius(6.0).hover(p.hover).fill(p.layer2)
                     .on_press(move |s:&mut S,tx:&mut Tx|{if let Some(part)=s.partial_output(&session){tx.copy(part.to_owned());}})
                     .child(text(copy_label).font(UI).color(p.text))));
@@ -656,6 +656,12 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec { stick_bottom: true })
+        // On touch devices, dragging the conversation dismisses the software keyboard (iOS Messages UX).
+        .keyboard_dismiss_mode(if crate::style::touch_controls() {
+            KeyboardDismissMode::OnDrag
+        } else {
+            KeyboardDismissMode::None
+        })
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's
         // `ScrollView` (`tabIndex={-1}` and its own `onKeyDown`, `scroll-view.tsx`,
         // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
