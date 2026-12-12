@@ -96,6 +96,49 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("serializes inline audio as input_audio for user and tool media", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: languageModel({
+            id: "audio-model",
+            provider: "custom",
+            api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+          }),
+          messages: [
+            Message.user([
+              MediaPart.make(Media.fromDataUrl("data:audio/mpeg;base64,AAEC")),
+              MediaPart.make(Media.fromDataUrl("data:audio/wav;base64,UklGRg==")),
+            ]),
+            Message.assistant(ToolCallPart.make({ id: "call_audio", name: "read", input: {} })),
+            Message.tool({
+              id: "call_audio",
+              name: "read",
+              result: {
+                type: "content",
+                value: [{ type: "file", uri: "data:audio/wav;base64,UklGRg==", mime: "audio/wav" }],
+              },
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0]).toEqual({
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { data: "AAEC", format: "mp3" } },
+          { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+        ],
+      })
+      expect(prepared.body.messages.slice(-2)).toEqual([
+        { role: "tool", tool_call_id: "call_audio", content: "" },
+        {
+          role: "user",
+          content: [{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } }],
+        },
+      ])
+    }),
+  )
+
   it.effect("prepares generic Chat target", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest({

@@ -318,6 +318,19 @@ export const inlineRequired = (route: string, asset: Media.Asset) =>
 /** The remote URL of a `url` asset, for protocols that accept `http(s)` references natively. */
 export const mediaUrl = (asset: Media.Asset) => (asset.source.type === "url" ? asset.source.url : undefined)
 
+const AUDIO_FORMATS: Readonly<Record<string, string>> = {
+  mpeg: "mp3",
+  "x-wav": "wav",
+  wave: "wav",
+  "vnd.wave": "wav",
+}
+
+/** The `input_audio` format name for a MIME type: its subtype, except `audio/mpeg`, which providers call `mp3`. */
+export const audioFormat = (mime: string) => {
+  const subtype = mime.toLowerCase().split("/", 2)[1]?.split(";", 1)[0] ?? ""
+  return AUDIO_FORMATS[subtype] ?? subtype
+}
+
 export type MediaReference = { readonly type: "dataUrl" | "url" | "ref"; readonly value: string }
 
 /**

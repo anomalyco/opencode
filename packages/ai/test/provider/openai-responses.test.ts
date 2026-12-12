@@ -2359,13 +2359,13 @@ describe("OpenAI Responses route", () => {
       const meta = Meta.meta({ apiKey: "test" }).model("muse-spark-1.3")
       expect(
         (yield* compileRequest(ai.request({ model: meta, messages }))).body.input.at(-1),
-        "Meta's own API moves the generic path's audio file parts",
+        "Meta's own API moves audio as native input_audio parts",
       ).toMatchObject({
         type: "message",
         role: "user",
         content: [
-          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
-          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+          { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+          { type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } },
         ],
       })
 

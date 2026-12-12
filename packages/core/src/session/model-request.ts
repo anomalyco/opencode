@@ -154,10 +154,12 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
-// APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
-const VIDEO_APIS = new Set(["generate-content", "interactions"])
+// Which APIs can carry audio and video at all: their protocols serialize native parts (`input_audio`,
+// `input_video`, `video_url`, Messages video blocks). Whether a model accepts them comes from its input modalities.
+// APIs outside these sets reject them even for a model that lists the modality, so core replaces them with a note
+// instead of sending a request the provider would fail on every later turn.
+const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "chat-completions"])
+const VIDEO_APIS = new Set(["generate-content", "interactions", "responses", "chat-completions", "messages"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
