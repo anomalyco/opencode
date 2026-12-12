@@ -17,6 +17,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 
 use super::boot_record::{self, BootPacket, BootSource, FastBoot};
+use super::handoff_packet;
 use super::import::{self, ImportSummary};
 use super::writer::OpenJournal;
 use super::{Backend, StorageConfig, journal, writer};
@@ -208,6 +209,10 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
     // record, or a first-run screen when the file can't even be read.
     let mut held: Option<BootPacket> = None;
     let mut owe = Owe { want_journal: true, ..Owe::default() };
+    let mut from_handoff = false;
+    // Non-destructive check only: never claim or unlink `<db>-handoff` until this process holds
+    // both the single-instance claim (`gate.wait()`) and the profile lease (`profile::hold`).
+    let has_handoff = handoff_packet::exists(&config.path);
     match boot_record::read_raw(&config.path) {
         FastBoot::Record(bytes) => {
             report.raw_read_ns = ns(t0);
@@ -227,8 +232,9 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
                     // may be newer than the record, and the first frame shows the newer. One that
                     // names none (the first launch after the update) has nothing to wait for: the
                     // journal is reserved beside the first frame, before the first key.
-                    // A relaunch's read waits too: its old copy may still save (`profile::hold`).
-                    if owe.hint.is_some() || profile::relaunch() {
+                    // A relaunch's read or a pending handoff waits too: its old copy may still save
+                    // (`profile::hold`).
+                    if owe.hint.is_some() || profile::relaunch() || has_handoff {
                         owe.packet = Some(p);
                     } else {
                         packet = Some(p.clone());
@@ -284,6 +290,25 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
     match profile::hold(&config, &mut report, t0, send, &mut owe, &mut packet, &mut held) {
         profile::Hold::Go => {}
         profile::Hold::Memory(why) => return profile::in_memory(&mut report, t0, send, &mut owe, packet, held, why),
+    }
+    // Only consume `<db>-handoff` once this process holds both the single-instance claim and
+    // the profile lease (and no legacy copy holds SQLite), so a second launch or live concurrent
+    // writer can never steal or race the single-use handoff file.
+    if packet.is_none() && !super::lease::held_by_copy() {
+        let t_handoff = Instant::now();
+        if let Some(mut p) = handoff_packet::take(&config.path) {
+            from_handoff = true;
+            report.raw_read_ns = ns(t_handoff);
+            report.raw_miss = None;
+            report.boot_bytes = p.len();
+            report.boot_source = BootSource::Raw;
+            report.plugin_bytes = p.plugin_bytes();
+            p.source = BootSource::Raw;
+            p.read_ns = report.raw_read_ns;
+            owe.hint = owned_journal(&p);
+            owe.packet = Some(p);
+            held = None;
+        }
     }
     // The record names the journal's place: mapped here, so the windows get their packet without
     // SQLite in the way (another process may hold its lock). A place that doesn't hold it any
@@ -366,7 +391,10 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
             let cache = super::shared(cache);
             let wal_dirty = report.boot_source != BootSource::Raw
                 || boot_record::wal_len(&std::path::PathBuf::from(format!("{}-wal", config.path.display()))) > 0;
-            let w = writer::Writer::new(conn, cache.clone(), config.clock, deferred, wal_dirty, owe.journal, report.created);
+            let mut w = writer::Writer::new(conn, cache.clone(), config.clock, deferred, wal_dirty, owe.journal, report.created);
+            if from_handoff && wal_dirty {
+                w.mark_boot_stale();
+            }
             (Storage::from_parts(cache, Backend::parked(w)), report)
         }
         Err(e) => {

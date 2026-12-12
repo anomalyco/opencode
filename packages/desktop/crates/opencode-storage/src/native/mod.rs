@@ -5,6 +5,7 @@
 
 mod boot;
 mod dbfile;
+mod handoff_packet;
 pub(crate) mod lease;
 pub mod boot_record;
 pub mod import;

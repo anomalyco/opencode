@@ -49,7 +49,9 @@ fn push_preview_target(targets: &mut Vec<(String, String, bool)>, server: &str, 
     targets.push((server.to_owned(), session.to_owned(), primary));
 }
 
-pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
+/// Serializes the current boot packet (`RNB2`) from `tx` without writing to the database.
+/// When `bump_generation` is `true` ([`rebuild`]), returns the next `application_id` generation.
+pub(crate) fn build_bytes(tx: &Connection, bump_generation: bool) -> rusqlite::Result<(Vec<u8>, u32)> {
     let mut w = Writer { buf: vec![0u8; HEAD], count: 0 };
     let mut recent: Vec<(String, String)> = Vec::new();
     let mut preview_targets: Vec<(String, String, bool)> = Vec::new();
@@ -159,8 +161,14 @@ pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
     let covered = super::schema::user_version(tx)? & super::schema::FLAG_PLUGINS != 0;
     let rows = crate::plugins::native::slice_rows(tx, &shown)?;
     crate::plugins::boot_slice(&mut w, covered, &shown, rows.iter().map(|(n, k, v)| (n.as_str(), k.as_str(), v.as_deref())));
-    let generation = tx.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0)).map(|g| (g as u32).wrapping_add(1))?;
+    let current = tx.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? as u32;
+    let generation = if bump_generation { current.wrapping_add(1) } else { current };
     let bytes = w.finish(generation);
+    Ok((bytes, generation))
+}
+
+pub fn rebuild(tx: &Connection) -> rusqlite::Result<usize> {
+    let (bytes, generation) = build_bytes(tx, true)?;
     tx.prepare_cached("INSERT INTO boot (id, data) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET data = excluded.data")?.execute([&bytes])?;
     // application_id is a signed 32-bit header field: the same bits.
     tx.execute_batch(&format!("PRAGMA application_id = {}", generation as i32))?;

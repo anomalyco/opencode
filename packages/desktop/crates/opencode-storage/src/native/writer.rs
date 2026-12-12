@@ -124,6 +124,7 @@ pub(crate) struct Writer {
     stamp: Stamp,
     tracer: stats::Tracer,
     sqlite_bytes: Arc<AtomicUsize>,
+    pending_handoff: Option<(std::path::PathBuf, Vec<u8>, u64, u64)>,
 }
 
 /// Whether the stored boot record may still carry the header's generation, which is what a raw
@@ -181,6 +182,7 @@ impl Writer {
             gc: DraftGcState::Closed, wal: Wal::Clean,
             timers: HashMap::new(), touched: HashMap::new(), written: 0,
             wal_file: WalFile::Unopened, stamp: Stamp::Carried, tracer: stats::Tracer::new(),
+            pending_handoff: None,
         };
         if wal_dirty || boot_stale {
             writer.wal_event(WalEvent::OpenedDirty { boot_stale, now: Instant::now() });
@@ -190,6 +192,8 @@ impl Writer {
 
     /// The WAL holds frames to checkpoint (quit has work even with nothing queued).
     pub(crate) fn wal_dirty(&self) -> bool { !self.wal.is_clean() }
+    /// Marks the on-disk boot record behind the WAL so the next clean quit rebuilds it.
+    pub(crate) fn mark_boot_stale(&mut self) { self.wal_event(WalEvent::BootStale); }
     pub(super) fn sqlite_bytes_handle(&self) -> Arc<AtomicUsize> { self.sqlite_bytes.clone() }
 
     fn note_boot_write(&mut self, unstamp: bool, boot: bool) {

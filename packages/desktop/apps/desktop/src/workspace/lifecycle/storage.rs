@@ -751,7 +751,12 @@ pub fn flush_confirmed(reason: FlushReason) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn close() {
     crate::launch::last_exit::mark_clean();
-    flush(FlushReason::Quit, true);
+    let reason = if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+        FlushReason::UpdateRestart
+    } else {
+        FlushReason::Quit
+    };
+    flush(reason, true);
     if let Some(storage) = ready_storage() { storage.close(); }
 }
 

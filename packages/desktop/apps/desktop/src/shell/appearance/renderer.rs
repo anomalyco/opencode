@@ -65,6 +65,16 @@ pub fn launch_renderer() -> Renderer {
         {
             return Renderer::default();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let saved = match boot_marker::read() {
+            Some(renderer) => renderer,
+            None => {
+                let renderer = crate::settings::load().renderer;
+                boot_marker::sync(renderer, crate::attended());
+                renderer
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
         let saved = crate::settings::load().renderer;
         #[cfg(not(target_arch = "wasm32"))]
         if saved == Renderer::Gpu && env_renderer_override().is_none() && crate::attended() {
@@ -72,6 +82,32 @@ pub fn launch_renderer() -> Renderer {
         }
         saved
     })
+}
+
+/// Reconciles hydrated `Settings::renderer` with any pending GPU startup recovery and the
+/// 1-byte launch renderer marker (`renderer-boot`).
+pub fn reconcile_settings_renderer(settings: &mut opencode_feature_settings::Settings, persists: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if gpu_probe::recovery_pending() {
+        settings.renderer = Renderer::Auto;
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    boot_marker::sync_hydrated(settings.renderer, persists);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (settings, persists);
+}
+
+/// Synchronizes the 1-byte launch renderer marker (`renderer-boot`) only after the changed
+/// `Settings::renderer` is confirmed durable in SQLite, preventing marker/SQLite divergence on a
+/// crash before write-behind commits.
+pub fn sync_renderer_boot_marker_on_save(renderer: Renderer, persists: bool) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if persists && !gpu_probe::recovery_pending() {
+        boot_marker::sync_on_save(renderer);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (renderer, persists);
 }
 
 /// Effective renderer driving this launch after applying `RUNE_CPU_FIRST` over [`launch_renderer`].
@@ -118,11 +154,14 @@ pub fn confirm_renderer_frame(
     gpu_probe::confirm_frame(active_renderer, render_tier);
 }
 
-/// Finalizes a recovered `Auto` reset once backing storage finishes joining, flushing the reset
-/// durably before removing the stale GPU startup probe marker.
+/// Finalizes a recovered `Auto` reset (or any deferred durable renderer-marker sync) once backing
+/// storage finishes joining, flushing durably before updating the on-disk markers.
 pub fn poll_renderer_recovery() {
     #[cfg(not(target_arch = "wasm32"))]
-    gpu_probe::poll_recovered();
+    {
+        gpu_probe::poll_recovered();
+        boot_marker::poll_pending();
+    }
 }
 
 /// Clears an armed GPU startup probe marker on orderly shutdown so quitting cleanly while
@@ -131,6 +170,132 @@ pub fn poll_renderer_recovery() {
 pub fn disarm_gpu_probe_on_quit() {
     #[cfg(not(target_arch = "wasm32"))]
     gpu_probe::disarm_on_quit();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod boot_marker {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    use opencode_feature_settings::Renderer;
+
+    const MARKER: &str = "renderer-boot";
+    const UNKNOWN: u8 = 0;
+
+    static CACHED: AtomicU8 = AtomicU8::new(UNKNOWN);
+    static PENDING_SYNC: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+    fn path() -> Option<PathBuf> {
+        crate::dirs::data().map(|d| d.join(MARKER))
+    }
+
+    const fn encode(renderer: Renderer) -> u8 {
+        match renderer {
+            Renderer::Auto => b'a',
+            Renderer::Gpu => b'g',
+            Renderer::Cpu => b'c',
+        }
+    }
+
+    const fn decode(byte: u8) -> Option<Renderer> {
+        match byte {
+            b'a' => Some(Renderer::Auto),
+            b'g' => Some(Renderer::Gpu),
+            b'c' => Some(Renderer::Cpu),
+            _ => None,
+        }
+    }
+
+    pub(super) fn read() -> Option<Renderer> {
+        if let Some(cached) = decode(CACHED.load(Ordering::Acquire)) {
+            return Some(cached);
+        }
+        let path = path()?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != 1 {
+            return None;
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        let renderer = decode(*bytes.first()?)?;
+        CACHED.store(encode(renderer), Ordering::Release);
+        Some(renderer)
+    }
+
+    pub(super) fn sync(renderer: Renderer, persists: bool) {
+        if !persists {
+            return;
+        }
+        let byte = encode(renderer);
+        if CACHED.load(Ordering::Acquire) == byte {
+            return;
+        }
+        let Some(path) = path() else {
+            return;
+        };
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return;
+            }
+            if meta.is_file()
+                && meta.len() == 1
+                && std::fs::read(&path).is_ok_and(|b| b.as_slice() == [byte].as_slice())
+            {
+                CACHED.store(byte, Ordering::Release);
+                return;
+            }
+        }
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return;
+        }
+        let mut tmp = path.as_os_str().to_os_string();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        if std::fs::write(&tmp, [byte]).is_ok() {
+            if std::fs::rename(&tmp, &path).is_ok() {
+                CACHED.store(byte, Ordering::Release);
+            } else {
+                drop(std::fs::remove_file(&tmp));
+            }
+        } else {
+            drop(std::fs::remove_file(&tmp));
+        }
+    }
+
+    pub(super) fn sync_hydrated(renderer: Renderer, persists: bool) {
+        PENDING_SYNC.store(UNKNOWN, Ordering::Release);
+        sync(renderer, persists);
+    }
+
+    pub(super) fn sync_on_save(renderer: Renderer) {
+        let byte = encode(renderer);
+        if CACHED.load(Ordering::Acquire) == byte {
+            PENDING_SYNC.store(UNKNOWN, Ordering::Release);
+            return;
+        }
+        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+            PENDING_SYNC.store(UNKNOWN, Ordering::Release);
+            sync(renderer, true);
+        } else {
+            PENDING_SYNC.store(byte, Ordering::Release);
+        }
+    }
+
+    pub(super) fn poll_pending() {
+        let Some(renderer) = decode(PENDING_SYNC.load(Ordering::Acquire)) else {
+            return;
+        };
+        if !crate::storage::on_disk() || !crate::storage::boot_writes_drained() {
+            return;
+        }
+        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+            let byte = encode(renderer);
+            if PENDING_SYNC.compare_exchange(byte, UNKNOWN, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                sync(renderer, true);
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -305,12 +470,10 @@ mod gpu_probe {
                 }
             }
             Effect::RecoverToAuto => {
-                // Keep the marker on disk until the `Auto` reset is confirmed flushed to on-disk
-                // storage (`poll_recovered`), so an early exit or failed flush cannot leave `GPU`
-                // saved with no guard.
-                let mut saved = crate::settings::load();
-                saved.renderer = Renderer::Auto;
-                crate::settings::save(&saved);
+                // Return `Auto` immediately without calling `settings::load()` synchronously so
+                // `prewarm_gpu` never blocks on `Opening::boot()`. `State::Recovered` defers
+                // persisting the `Auto` reset and updating `renderer-boot` to `poll_recovered()`
+                // once backing storage finishes joining.
                 eprintln!(
                     "renderer: previous GPU launch did not settle; fell back to Automatic"
                 );
@@ -373,6 +536,13 @@ mod gpu_probe {
         }
     }
 
+    pub(super) fn recovery_pending() -> bool {
+        matches!(
+            State::from_u8(PROBE.load(Ordering::Acquire)),
+            State::Recovered | State::FlushingRecovery | State::RecoveryUnconfirmed
+        )
+    }
+
     pub(super) fn poll_recovered() {
         if State::from_u8(PROBE.load(Ordering::Acquire)) != State::Recovered {
             return;
@@ -395,6 +565,11 @@ mod gpu_probe {
         {
             return;
         }
+        let mut saved = crate::settings::load();
+        if saved.renderer != Renderer::Auto {
+            saved.renderer = Renderer::Auto;
+            crate::settings::save(&saved);
+        }
         let confirmed = crate::storage::flush_confirmed(opencode_storage::FlushReason::Close);
         let mut next = flushing;
         let finish_effect = step(
@@ -407,6 +582,7 @@ mod gpu_probe {
         );
         PROBE.store(next as u8, Ordering::Release);
         if finish_effect == Effect::ClearMarker {
+            super::boot_marker::sync(Renderer::Auto, true);
             remove_marker();
         } else {
             eprintln!(

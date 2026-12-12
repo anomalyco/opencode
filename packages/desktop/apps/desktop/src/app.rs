@@ -397,6 +397,7 @@ impl App {
         *self.settings = settings::load();
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         let setting_changed = servers::sync_local_server_disabled(self.settings.disable_local_server, attended());
+        appearance::reconcile_settings_renderer(&mut *self.settings, attended());
         let local_disabled = servers::local_server_disabled();
         #[cfg(not(target_arch = "wasm32"))]
         if setting_changed {
