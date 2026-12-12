@@ -906,10 +906,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
                   // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
-                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
+                  // Providers reject malformed top-level fields, and some require a `properties` map even for a
+                  // tool that takes no arguments. Write it unconditionally in that same key order; nested
+                  // property schemas are left as sent.
                   const { type: _type, properties, required, ...rest } = tool.inputSchema
                   const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
-                  if (isRecord(properties)) schema.properties = properties
+                  schema.properties = isRecord(properties) ? properties : {}
                   if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
                     schema.required = required
                   return [
