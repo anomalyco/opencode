@@ -94,6 +94,7 @@ pub(super) struct StepRequest {
 pub(super) enum CancelFilter {
     File(u64),
     DiffDoc(u64),
+    Key(SessionKey),
     Exact(SessionKey, u64),
     All,
 }
@@ -103,6 +104,7 @@ impl CancelFilter {
         match self {
             Self::File(id) => key == SessionKey::File(id),
             Self::DiffDoc(doc) => matches!(key, SessionKey::Diff { doc: d, .. } if d == doc),
+            Self::Key(k) => key == k,
             Self::Exact(k, cid) => key == k && content_id == cid,
             Self::All => true,
         }

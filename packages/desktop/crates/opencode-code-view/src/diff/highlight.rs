@@ -14,7 +14,8 @@ use rune_kit::diff::{
 use crate::highlight::{
     ChunkQuery, DiffDocGuard, PendingFlag, RefreshOutcome, SessionKey, has_any_diff_job,
     has_job_for, next_content_id, prewarm_diff_chunk, queue_has_capacity, remove_diff_doc,
-    request_recovery, request_settle, settled_epoch, try_refresh_chunk, ui_chunk, worker_available,
+    remove_session, request_recovery, request_settle, settled_epoch, try_refresh_chunk, ui_chunk,
+    worker_available,
 };
 use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, lang_for_path};
 
@@ -88,17 +89,38 @@ impl DiffSyntaxData {
         Self { doc: DiffDocGuard::new(), content_id: next_content_id(), has_pending: PendingFlag::default(), last_hl_epoch: 0, last_web_gen: rune_kit::syntax::web_ready_generation(), chunks: HashMap::new(), attached: Vec::new(), deferred: Vec::new(), source_fingerprints: Vec::new() }
     }
 
+    fn has_fallback_auto_chunks(&self) -> bool {
+        self.chunks.values().any(|ch| ch.is_fallback_auto())
+    }
+
     fn sync_web_syntax_gen(&mut self) -> bool {
         let ready_gen = rune_kit::syntax::web_ready_generation();
         if self.last_web_gen == ready_gen {
             return false;
         }
         self.last_web_gen = ready_gen;
-        self.has_pending.set(false);
-        remove_diff_doc(self.doc.id());
-        let had = !self.chunks.is_empty();
-        self.chunks.clear();
-        had
+        let mut stale_sessions: Vec<(u32, Side)> = Vec::new();
+        let before = self.chunks.len();
+        self.chunks.retain(|&(file, side, _), ch| {
+            if ch.is_fallback_auto() {
+                if !stale_sessions.contains(&(file, side)) {
+                    stale_sessions.push((file, side));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if self.chunks.len() == before {
+            return false;
+        }
+        let doc = self.doc.id();
+        for (file, side) in stale_sessions {
+            remove_session(SessionKey::Diff { doc, file, side });
+        }
+        self.has_pending
+            .set(self.chunks.values().any(|ch| ch.is_pending()));
+        true
     }
 
     pub(crate) fn attached_src(&self, f: usize) -> Option<&SharedLines> { self.attached.iter().find(|(i, _)| *i == f).map(|(_, s)| s) }
@@ -192,7 +214,9 @@ impl DiffSyntax {
     pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
     pub(crate) fn has_pending(&self) -> bool {
         let d = &self.0.borrow().1;
-        d.has_pending.get() || (d.last_web_gen != rune_kit::syntax::web_ready_generation() && !d.chunks.is_empty())
+        d.has_pending.get()
+            || (d.last_web_gen != rune_kit::syntax::web_ready_generation()
+                && d.has_fallback_auto_chunks())
     }
     pub(crate) fn set_attached(&self, a: Vec<(usize, SharedLines)>) -> Vec<(usize, SharedLines)> { std::mem::replace(&mut self.0.borrow_mut().1.attached, a) }
 
@@ -419,7 +443,9 @@ fn replace_chunk(chunks: &mut ChunkMap<(u32, Side, u32)>, key: (u32, Side, u32),
     match chunks.entry(key) {
         Entry::Occupied(mut e) => {
             let o = e.get();
-            let diff = !o.same_hashes(&fresh) || o.is_pending() != fresh.is_pending();
+            let diff = !o.same_hashes(&fresh)
+                || o.is_pending() != fresh.is_pending()
+                || o.is_fallback_auto() != fresh.is_fallback_auto();
             if diff {
                 e.insert(fresh);
             }

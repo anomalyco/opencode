@@ -43,6 +43,8 @@ pub struct CodeDocState {
     pub(super) has_pending: crate::highlight::PendingFlag,
     pub(super) last_hl_epoch: Cell<u64>,
     pub(super) last_web_gen: Cell<u64>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fallback_count: Cell<usize>,
     pub(super) chunks: RefCell<ChunkMap<u32>>,
     pub find_input: TextEdit,
     find: DocFind,
@@ -105,6 +107,8 @@ impl CodeDocState {
             has_pending: crate::highlight::PendingFlag::default(),
             last_hl_epoch: Cell::new(0),
             last_web_gen: Cell::new(rune_kit::syntax::web_ready_generation()),
+            #[cfg(target_arch = "wasm32")]
+            fallback_count: Cell::new(0),
             chunks: RefCell::new(HashMap::new()),
             find_input: TextEdit::new(""),
             find: DocFind::Closed,
@@ -186,6 +190,7 @@ impl CodeDocState {
             for (c, chunk) in prepared.chunks {
                 cache.insert(c, chunk);
             }
+            self.sync_fallback_count(&cache);
             cache.iter().filter_map(|(&c, ch)| ch.is_pending().then_some(c)).max()
         };
         self.heights.retain_prefix(prepared.prefix_rows);

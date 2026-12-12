@@ -91,6 +91,7 @@ impl CodeDocState {
     /// anything was freed.
     pub fn clear_highlights_off_ui(&mut self) -> bool {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
+        self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         let mut cache = self.chunks.borrow_mut();
@@ -126,6 +127,7 @@ impl CodeDocState {
     /// Find matches) onto the background drop worker when large, resetting this doc to empty
     /// `Loading` state before removal.
     pub fn release_buffers_off_ui(&mut self) {
+        self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         let large = self.source.text().len() >= OFF_UI_MIN_BYTES
@@ -155,6 +157,7 @@ impl CodeDocState {
 
     pub(super) fn reset_syntax_state(&mut self, floor: usize) {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
+        self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         self.content_id = next_content_id();
@@ -196,6 +199,49 @@ impl CodeDocState {
         );
     }
 
+    #[inline]
+    pub(super) fn reset_fallback_count(&self) {
+        #[cfg(target_arch = "wasm32")]
+        self.fallback_count.set(0);
+    }
+
+    #[inline]
+    pub(super) fn sync_fallback_count(&self, cache: &crate::ChunkMap<u32>) {
+        #[cfg(target_arch = "wasm32")]
+        self.fallback_count
+            .set(cache.values().filter(|ch| ch.is_fallback_auto()).count());
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = cache;
+    }
+
+    #[inline]
+    fn has_fallback_auto_chunks(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.fallback_count.get() > 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
+    /// Web syntax generation scoped to documents that actually hold temporary `Engine::Auto`
+    /// fallback chunks, so unrelated RW01 Web Worker completions never invalidate settled files.
+    #[inline]
+    pub(crate) fn web_syntax_version(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            0
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.fallback_count.get() > 0 {
+            rune_kit::syntax::web_ready_generation()
+        } else {
+            0
+        }
+    }
+
     /// Drops settled `Engine::Auto` fallback chunks and pooled sessions when browser
     /// `highlights.wasm` finishes compiling (`rune_kit::syntax::web_ready_generation` advances).
     pub(super) fn sync_web_syntax_gen(&self) -> bool {
@@ -204,6 +250,10 @@ impl CodeDocState {
             return false;
         }
         self.last_web_gen.set(ready_gen);
+        if !self.has_fallback_auto_chunks() {
+            return false;
+        }
+        self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
         let mut cache = self.chunks.borrow_mut();
@@ -217,7 +267,7 @@ impl CodeDocState {
     pub fn has_pending_highlights(&self) -> bool {
         self.has_pending.get()
             || (self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
-                && self.has_cached_highlights())
+                && self.has_fallback_auto_chunks())
     }
 
     pub(super) fn chunk_of_pooled(&self, line: u32) -> Option<Arc<HighlightChunk>> {
@@ -254,6 +304,7 @@ impl CodeDocState {
         crate::insert_chunk(&mut cache, c, Arc::clone(&built), |&k| {
             k.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS
         });
+        self.sync_fallback_count(&cache);
         if !built.is_pending() && self.has_pending.get() {
             self.has_pending.set(cache.values().any(|ch| ch.is_pending()));
         }
@@ -330,7 +381,10 @@ impl CodeDocState {
                         match cache.entry(c) {
                             Entry::Occupied(mut e) => {
                                 let old = e.get();
-                                if !old.same_hashes(&fresh) || old.is_pending() != next_pending {
+                                if !old.same_hashes(&fresh)
+                                    || old.is_pending() != next_pending
+                                    || old.is_fallback_auto() != fresh.is_fallback_auto()
+                                {
                                     e.insert(fresh);
                                     changed = true;
                                 }
@@ -361,6 +415,7 @@ impl CodeDocState {
                 }
             }
         }
+        self.sync_fallback_count(&cache);
         drop(cache);
         if !any_busy {
             self.last_hl_epoch.set(epoch);

@@ -131,9 +131,6 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
     if Tracked::untracked(&s.timeline_fx.working).has_prunable_sessions(&|id| kept_ids.contains(id)) {
         s.timeline_fx.working.retain_sessions(&|id| kept_ids.contains(id));
     }
-    if Tracked::untracked(&s.timeline_fx.expanded).has_prunable_sessions(&|id| kept_ids.contains(id)) {
-        s.timeline_fx.expanded.retain_sessions(&|id| kept_ids.contains(id));
-    }
     if s.kernel
         .slots
         .try_untracked(&crate::app::CODE_WRAP)

@@ -542,11 +542,11 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
     let Source::Live { server, .. } = &*s.source else { return };
     let server = server.clone();
     let base = server.base.clone();
-    if s.store.peer.as_ref().is_some_and(|p| p.stream.hub.base() == base) { return; }
+    if s.store.peer.as_ref().is_some_and(|p| crate::servers::runtime::same_endpoint_base(p.stream.hub.base(), &base)) { return; }
     leave_server(s);
     let token = next_token();
     let key = crate::servers::runtime::active(s).clone();
-    let found = crate::servers::runtime::peer(&key).filter(|p| p.stream.hub.base() == base);
+    let found = crate::servers::runtime::peer(&key).filter(|p| crate::servers::runtime::same_endpoint_base(p.stream.hub.base(), &base));
     let peer = match found {
         Some(peer) => {
             let mut vault = peer.vault.borrow_mut();

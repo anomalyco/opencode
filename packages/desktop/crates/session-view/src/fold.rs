@@ -252,6 +252,62 @@ impl FoldMaskStore {
         });
     }
 
+    pub(crate) fn has_prunable_settled(
+        &self,
+        disclosures: &std::collections::HashMap<String, crate::disclosure::Disclosure>,
+        keep_owner: impl Fn(&str) -> bool,
+    ) -> bool {
+        let len = self.entries.len();
+        let cap = self.entries.capacity();
+        if (len == 0 && cap > 0) || cap > len.max(16).saturating_mul(2) {
+            return true;
+        }
+        self.entries.keys().any(|k| {
+            matches!(
+                disclosures.get(k.as_str()),
+                None | Some(crate::disclosure::Disclosure::Shut)
+            ) && !keep_owner(k)
+        })
+    }
+
+    pub(crate) fn prune_settled(
+        &mut self,
+        disclosures: &std::collections::HashMap<String, crate::disclosure::Disclosure>,
+        keep_owner: impl Fn(&str) -> bool,
+    ) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|k, entry| {
+            let active = !matches!(
+                disclosures.get(k.as_str()),
+                None | Some(crate::disclosure::Disclosure::Shut)
+            );
+            let keep = active || keep_owner(k);
+            if !keep {
+                entry.snap_shut();
+            }
+            keep
+        });
+        if self.entries.is_empty() {
+            if self.entries.capacity() > 0 {
+                self.entries.shrink_to_fit();
+            }
+        } else if self.entries.capacity() > self.entries.len().max(16).saturating_mul(2) {
+            let len = self.entries.len();
+            self.entries.shrink_to(len);
+        }
+        self.entries.len() != before
+    }
+
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let table = self
+            .entries
+            .capacity()
+            .saturating_mul(size_of::<String>() + size_of::<FoldMask>() + 1);
+        self.entries
+            .keys()
+            .fold(table, |acc, k| acc.saturating_add(k.capacity()))
+    }
+
     pub(crate) fn clear(&mut self) {
         for entry in self.entries.values() {
             entry.snap_shut();

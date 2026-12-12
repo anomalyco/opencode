@@ -105,18 +105,7 @@ fn session_meta_bytes(app: &App) -> usize {
 /// reported under `"app.diagrams"`) plus `CODE_WRAP`: `Disclosures`, `Ends` (including `Recall`
 /// and `Marks::{rows, sticky}`), `Working`, `LineReveal`, and `CodeWrapState`.
 fn timeline_fx_bytes(app: &App) -> usize {
-    let expanded = Tracked::untracked(&app.timeline_fx.expanded);
-    let mut disc_count = 0usize;
-    let mut disc_keys = 0usize;
-    for (k, _) in expanded.touched() {
-        disc_count += 1;
-        disc_keys = disc_keys.saturating_add(k.capacity());
-    }
-    let disc_bytes = if disc_count > 0 {
-        table_bytes::<String, [u64; 3]>(disc_count.next_power_of_two()).saturating_add(disc_keys)
-    } else {
-        0
-    };
+    let disc_bytes = Tracked::untracked(&app.timeline_fx.expanded).estimated_bytes();
     let ends_bytes = Tracked::untracked(&app.timeline_fx.ends).estimated_bytes();
     let working_bytes = Tracked::untracked(&app.timeline_fx.working).estimated_bytes();
     let line_reveal_bytes = Tracked::untracked(&app.timeline_fx.line_hold).estimated_bytes();

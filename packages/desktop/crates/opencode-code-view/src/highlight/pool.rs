@@ -40,6 +40,7 @@ struct SessionMeta {
     content_id: u64,
     base_line: u32,
     web_gen: u64,
+    fallback_auto: bool,
     last_touch: u64,
 }
 
@@ -79,7 +80,10 @@ impl PoolState {
     pub(super) fn matches(&self, key: SessionKey, lang: &'static str, content_id: u64, base_line: u32) -> bool {
         let ready_gen = rune_kit::syntax::web_ready_generation();
         self.meta.get(&key).is_some_and(|m| {
-            m.lang == lang && m.content_id == content_id && m.base_line == base_line && m.web_gen == ready_gen
+            m.lang == lang
+                && m.content_id == content_id
+                && m.base_line == base_line
+                && (!m.fallback_auto || m.web_gen == ready_gen)
         })
     }
 
@@ -126,6 +130,7 @@ impl PoolState {
             return false;
         }
         let touch = self.bump_touch();
+        let fallback_auto = session.stamp().lexer_digest != rune_kit::syntax::LEXER_DIGEST;
         let mut evicted = Vec::new();
         self.pool.put_session(key, session, &mut evicted);
         self.sync_evicted(evicted, dropped);
@@ -136,6 +141,7 @@ impl PoolState {
                 content_id,
                 base_line,
                 web_gen: rune_kit::syntax::web_ready_generation(),
+                fallback_auto,
                 last_touch: touch,
             },
         );
@@ -150,10 +156,18 @@ impl PoolState {
     ) -> Option<R> {
         let touch = self.bump_touch();
         let mut evicted = Vec::new();
-        let out = self.pool.with_session_into(&key, &mut evicted, f)?;
+        let (out, fallback_auto) = self.pool.with_session_into(&key, &mut evicted, |s| {
+            let out = f(s);
+            let fb = s.stamp().lexer_digest != rune_kit::syntax::LEXER_DIGEST;
+            (out, fb)
+        })?;
         self.sync_evicted(evicted, dropped);
         if let Some(m) = self.meta.get_mut(&key) {
             m.last_touch = touch;
+            m.fallback_auto = fallback_auto;
+            if fallback_auto {
+                m.web_gen = rune_kit::syntax::web_ready_generation();
+            }
         }
         Some(out)
     }
@@ -186,6 +200,11 @@ impl PoolState {
                     );
                     self.sync_evicted(evicted, dropped);
                     self.pool.compact_capacity();
+                }
+                CancelFilter::Key(key) => {
+                    if let Some(old) = self.take_session(key) {
+                        dropped.push(old);
+                    }
                 }
                 CancelFilter::Exact(key, content_id) => {
                     if self.meta.get(&key).is_some_and(|m| m.content_id == content_id)
@@ -397,6 +416,9 @@ pub(crate) fn remove_file_doc(doc_id: u64) { cancel_and_flush(CancelFilter::File
 
 /// Non-blocking removal of all `(file, side)` pooled syntax sessions for `diff_doc_id`.
 pub(crate) fn remove_diff_doc(diff_doc_id: u64) { cancel_and_flush(CancelFilter::DiffDoc(diff_doc_id)); }
+
+/// Non-blocking removal of one pooled syntax session by exact [`SessionKey`].
+pub(crate) fn remove_session(key: SessionKey) { cancel_and_flush(CancelFilter::Key(key)); }
 
 /// Non-blocking removal of an unapplied `Prepared` session lease matching `(key, content_id)`.
 pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) { cancel_and_flush(CancelFilter::Exact(key, content_id)); }

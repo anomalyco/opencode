@@ -81,7 +81,42 @@ thread_local! {
     static CURRENT: RefCell<ServerKey> = RefCell::new(ServerKey::sidecar());
 }
 
-fn same_endpoint(a: &Server, b: &Server) -> bool { a.base == b.base && a.auth_header() == b.auth_header() }
+#[cfg(target_arch = "wasm32")]
+impl Runtime {
+    /// On `wasm32`, maps any listed alias whose canonical endpoint matches `"sidecar"` onto
+    /// `"sidecar"` so shared peers stay pinned to the primary slot across alias add/remove cycles.
+    fn canonical_peer_key<'a>(&'a self, key: &'a ServerKey) -> &'a ServerKey {
+        if key.is_sidecar() { return key; }
+        let Some(t) = self.listed.iter().find(|l| l.key == *key) else { return key };
+        self.listed.iter().find(|o| o.key.is_sidecar() && super::registry::same_server_endpoint(&o.server, &t.server)).map_or(key, |o| &o.key)
+    }
+
+    /// Reconciles alias-keyed peers onto `"sidecar"` once `"sidecar"` is listed with the same endpoint.
+    fn reconcile_alias_peers(&mut self) {
+        let aliases: Vec<_> = self.peers.keys().filter_map(|k| {
+            let c = self.canonical_peer_key(k);
+            (c != k).then(|| (k.clone(), c.clone()))
+        }).collect();
+        for (alias, canon) in aliases {
+            if let Some(p) = self.peers.remove(&alias) { self.peers.entry(canon).or_insert(p); }
+        }
+    }
+}
+
+/// Canonical URL comparison on `wasm32` (`canonical_endpoint_url`); exact raw-base equality on native.
+pub(crate) fn same_endpoint_base(a: &str, b: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ca) = super::registry::canonical_endpoint_url(a) && super::registry::canonical_endpoint_url(b).as_deref() == Some(ca.as_str()) {
+        return true;
+    }
+    a == b
+}
+
+fn same_endpoint(a: &Server, b: &Server) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if super::registry::same_server_endpoint(a, b) { return true; }
+    a.base == b.base && a.auth_header() == b.auth_header()
+}
 fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
 
 fn sort_listed(listed: &mut [Listed], inputs: &[(ServerConn, String)]) {
@@ -164,8 +199,12 @@ pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
     RUNTIME.with_borrow(|r| {
         if let Some(p) = r.peers.get(key) { return Some(p.clone()); }
         #[cfg(target_arch = "wasm32")]
-        if let Some(t) = r.listed.iter().find(|l| l.key == *key) {
-            return r.listed.iter().find(|o| o.key != *key && super::registry::same_server_endpoint(&o.server, &t.server)).and_then(|o| r.peers.get(&o.key).cloned());
+        {
+            let canon = r.canonical_peer_key(key);
+            if canon != key && let Some(p) = r.peers.get(canon) { return Some(p.clone()); }
+            if let Some(t) = r.listed.iter().find(|l| l.key == *key) {
+                return r.listed.iter().find(|o| o.key != *key && super::registry::same_server_endpoint(&o.server, &t.server)).and_then(|o| r.peers.get(&o.key).cloned());
+            }
         }
         None
     })
@@ -208,6 +247,8 @@ pub(crate) fn parked_user_message_ids(s: &App) -> Vec<String> {
 /// never prunes process-global user-message metadata belonging to another server's transcripts.
 pub(crate) fn other_peer_user_message_ids(active: &ServerKey) -> Vec<String> {
     RUNTIME.with_borrow(|r| {
+        #[cfg(target_arch = "wasm32")]
+        let active = r.canonical_peer_key(active);
         r.peers.iter().filter(|(k, _)| *k != active).flat_map(|(_, peer)| peer.user_message_ids()).collect()
     })
 }
@@ -216,7 +257,11 @@ pub(crate) fn other_peer_user_message_ids(active: &ServerKey) -> Vec<String> {
 pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
         if r.listed.iter().any(|l| l.key == *key) {
-            r.peers.insert(key.clone(), peer.clone());
+            #[cfg(target_arch = "wasm32")]
+            let store_key = r.canonical_peer_key(key).clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            let store_key = key.clone();
+            r.peers.insert(store_key, peer.clone());
         }
     });
 }
@@ -288,6 +333,8 @@ fn sync(s: &App) {
             l.name = name.clone();
         }
         sort_listed(&mut r.listed, &inputs);
+        #[cfg(target_arch = "wasm32")]
+        r.reconcile_alias_peers();
     });
 }
 
@@ -315,6 +362,8 @@ fn apply(r: &mut Runtime, fx: rune::machine::Effects<controllers::Effect>, own: 
         }
     }
     sort_listed(&mut r.listed, &r.inputs);
+    #[cfg(target_arch = "wasm32")]
+    r.reconcile_alias_peers();
 }
 
 /// A health probe answered (`health.reported`): a server that rejects its credentials stops its

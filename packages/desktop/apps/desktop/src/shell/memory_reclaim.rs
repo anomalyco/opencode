@@ -586,6 +586,15 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     }
     run_tail_hooks(s, mode, &acc.kept_ids, now, input_waiting);
     if full_keep {
+        if !other_unreported
+            && Tracked::untracked(&s.timeline_fx.expanded)
+                .has_prunable_maintenance(&|id| acc.kept_ids.contains(id))
+        {
+            let _ = s
+                .timeline_fx
+                .expanded
+                .prune_maintenance(&|id| acc.kept_ids.contains(id));
+        }
         soak::prune_maintenance_maps(
             s,
             &initial_active,

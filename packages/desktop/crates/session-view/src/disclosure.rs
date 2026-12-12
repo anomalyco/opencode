@@ -11,6 +11,7 @@
 //! #1809). Desktop's deferred body mounts (`DisclosureMount`) have no counterpart: Rune builds a
 //! body in the frame it opens.
 
+mod retain;
 mod scope;
 mod timers;
 
@@ -123,10 +124,13 @@ impl Disclosures {
     #[inline]
     pub fn session_stamp(&self, session: &str) -> (u64, u64) { self.2.stamp(session) }
     #[inline]
-    pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session) }
-    pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session); }
+    pub fn has_session_scope(&self, session: &str) -> bool { self.2.has_session(session, &self.0) }
+    pub fn forget_session(&mut self, session: &str) { self.2.forget_session(session, &self.0); }
     pub fn has_prunable_sessions(&self, keep: &dyn Fn(&str) -> bool) -> bool { self.2.has_prunable(keep) }
-    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) { self.2.retain_sessions(keep); }
+    pub fn retain_sessions(&mut self, keep: &dyn Fn(&str) -> bool) { let _ = self.2.retain_sessions(keep); }
+    pub fn has_prunable_maintenance(&self, keep: &dyn Fn(&str) -> bool) -> bool { retain::has_prunable_maintenance(self, keep) }
+    pub fn prune_maintenance(&mut self, keep: &dyn Fn(&str) -> bool) -> bool { retain::prune_maintenance(self, keep) }
+    pub fn estimated_bytes(&self) -> usize { retain::estimated_bytes(self) }
     /// One transition of disclosure `key`.
     pub fn step(&mut self, key: &str, event: Event<'_>) -> Effects<Effect> { self.step_for(None, key, event) }
     /// Like [`Self::step`], attributing the change to `owner` for per-session memo isolation.
