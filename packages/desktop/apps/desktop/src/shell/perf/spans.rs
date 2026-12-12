@@ -4,7 +4,8 @@
 //! Every emitted span name and system/plugin label is a trusted compile-time `&'static str`:
 //! non-bundled or overridden plugins collapse unconditionally to `"plugin:external"`.
 
-use rune_perf_monitor::{HostSpanHandle, HostSpanId, HostSpanTable, HostSpanToken};
+use rune_perf_monitor::HostSpanTable;
+pub use rune_perf_monitor::{HostSpanHandle, HostSpanId, HostSpanToken};
 
 use crate::plugin_host::Tier;
 

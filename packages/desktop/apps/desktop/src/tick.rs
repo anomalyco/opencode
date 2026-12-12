@@ -12,7 +12,7 @@ use opencode_kernel::{LifecycleScheduler, Phase, Stage};
 use opencode_kit::model::Delivery;
 use rune::time::Instant;
 use rune::{Tracked, Tx, Waker};
-use rune_perf_monitor::{HostSpanHandle, HostSpanId, HostSpanToken};
+use crate::shell::perf::spans::{HostSpanHandle, HostSpanId, HostSpanToken};
 
 use crate::{
     App, Route, demo, headless, incoming, launch, plugin_host, stop, storage, submit, telemetry,

@@ -10,12 +10,35 @@
 mod archive;
 #[cfg(not(target_arch = "wasm32"))]
 mod diagnostics;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 mod perf_export;
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "perf-monitor")))]
+mod perf_export {
+    pub(super) fn pacing_str(pacing: rune::Pacing) -> String {
+        match pacing {
+            rune::Pacing::Idle => "idle".to_owned(),
+            rune::Pacing::DisplayLink => "display_link".to_owned(),
+            rune::Pacing::Unpaced => "unpaced".to_owned(),
+            rune::Pacing::Vsync => "vsync".to_owned(),
+            rune::Pacing::Failed(code) => format!("failed({code})"),
+            _ => "other".to_owned(),
+        }
+    }
+}
 #[cfg(not(target_arch = "wasm32"))]
 mod trace_sanitize;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 mod perf_v1;
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "perf-monitor")))]
+mod perf_v1 {
+    use serde_json::{Value, json};
+
+    use crate::App;
+
+    pub(super) fn build_perf_pair(_app: &App, _iso: &str) -> (Value, Value) {
+        (json!({ "available": false }), json!({ "available": false }))
+    }
+}
 #[cfg(not(target_arch = "wasm32"))]
 mod redact;
 #[cfg(not(target_arch = "wasm32"))]

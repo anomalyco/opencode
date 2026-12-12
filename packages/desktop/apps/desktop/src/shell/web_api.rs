@@ -127,6 +127,7 @@ pub fn settings_open(s: &App) -> bool {
     s.settings_open()
 }
 
+#[cfg(feature = "perf-monitor")]
 pub fn attach_perf(app: rune::App<App>, init: impl FnOnce() -> App + 'static) -> rune::App<App> {
     let perf = crate::shell::perf::WindowHandle::new();
     let (perf_init, perf_obs) = (perf.clone(), perf.clone());
@@ -136,6 +137,11 @@ pub fn attach_perf(app: rune::App<App>, init: impl FnOnce() -> App + 'static) ->
         s
     })
     .on_frame_observation_when(perf.gate(), move |ev| perf_obs.observe(ev))
+}
+
+#[cfg(not(feature = "perf-monitor"))]
+pub fn attach_perf(app: rune::App<App>, init: impl FnOnce() -> App + 'static) -> rune::App<App> {
+    app.init(init)
 }
 
 /// Blurs `slot` only when `is_focused` reports an active text field, avoiding spurious slot

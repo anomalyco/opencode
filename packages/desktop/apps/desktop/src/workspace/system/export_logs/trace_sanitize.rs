@@ -4,7 +4,10 @@
 //! perf/diagnostic keys and types (dropping any unrecognized user fields), bounds array/map/string
 //! sizes, and runs [`super::redact::Redactor::redact_json`] across every retained string.
 
+#[cfg(feature = "perf-monitor")]
 use rune_perf_monitor::EXPORT_SCHEMA_VERSION;
+#[cfg(not(feature = "perf-monitor"))]
+const EXPORT_SCHEMA_VERSION: &str = "rune.perf.v1";
 use serde_json::{Map, Value};
 
 use super::redact::Redactor;

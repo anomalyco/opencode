@@ -48,21 +48,83 @@ if (-not $Out) { $Out = Join-Path $root ($(if ($Playground) { 'target/web-playgr
 $buildProfile = if ($Dev) { 'debug' } else { 'release' }
 
 if (-not $NoBuild) {
-  # 2 MiB linear-memory shadow stack (default 1 MiB traps at 167 nested Markdown bullet levels;
-  # 2 MiB fits the 255-level nesting bound with +16 Wasm pages and +0 wire bytes).
-  if ("$env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS" -notmatch '-zstack-size=') {
-    $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = (($env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS, '-C link-arg=-zstack-size=2097152') | Where-Object { $_ }) -join ' '
-  }
   # A wrapper script runs through pwsh; anything else is cargo itself.
   $runCargo = if (-not $Cargo) { 'cargo' } elseif ($Cargo -like '*.ps1') { 'pwsh' } else { $Cargo }
   $wrap = if ($Cargo -like '*.ps1') { @('-NoProfile', '-File', $Cargo) } else { @() }
+
+  # Shared wasm32 rustflags builder used by both -Check and the main build: always seeds
+  # .cargo/config.toml's required wasm32 flags first, then appends any caller flags (preserving
+  # caller precedence), the 2 MiB shadow stack (if absent), and --remap-path-prefix entries so
+  # core::panic::Location paths do not bloat .rodata in app_bg.wasm.
+  function Invoke-WebCargo {
+    param([string[]]$CargoArgs)
+    $sep = [char]0x1f
+    $flags = [System.Collections.Generic.List[string]]::new()
+    $flags.Add('--cfg')
+    $flags.Add('getrandom_backend="wasm_js"')
+    $flags.Add('-C')
+    $flags.Add('target-feature=+simd128')
+    if (-not [string]::IsNullOrEmpty($env:CARGO_ENCODED_RUSTFLAGS)) {
+      foreach ($flag in ($env:CARGO_ENCODED_RUSTFLAGS -split [string]$sep)) {
+        if ($flag.Length -gt 0) { $flags.Add($flag) }
+      }
+    } else {
+      foreach ($raw in @($env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS, $env:RUSTFLAGS)) {
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+          foreach ($tok in ($raw -split '\s+')) {
+            if ($tok.Length -gt 0) { $flags.Add($tok) }
+          }
+        }
+      }
+    }
+    # 2 MiB linear-memory shadow stack (default 1 MiB traps at 167 nested Markdown bullet levels;
+    # 2 MiB fits the 255-level nesting bound with +16 Wasm pages and +0 wire bytes).
+    if (-not ($flags | Where-Object { $_ -match '-zstack-size=' })) {
+      $flags.Add('-C')
+      $flags.Add('link-arg=-zstack-size=2097152')
+    }
+    $rootNorm = $root.TrimEnd('\', '/')
+    $flags.Add("--remap-path-prefix=$rootNorm=/app")
+    $cargoHome = if (-not [string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+      $env:CARGO_HOME
+    } else {
+      $homeDir = if ($HOME) { $HOME } else { $env:USERPROFILE }
+      if (-not [string]::IsNullOrWhiteSpace($homeDir)) { Join-Path $homeDir '.cargo' } else { $null }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($cargoHome)) {
+      $cargoHomeNorm = $cargoHome.TrimEnd('\', '/')
+      $cargoReg = Join-Path (Join-Path $cargoHomeNorm 'registry') 'src'
+      $cargoGit = Join-Path (Join-Path $cargoHomeNorm 'git') 'checkouts'
+      $flags.Add("--remap-path-prefix=$cargoReg=/cargo/reg")
+      $flags.Add("--remap-path-prefix=$cargoGit=/cargo/git")
+    }
+    $rustcSysroot = ((& rustc --print sysroot) | Out-String).Trim().TrimEnd('\', '/')
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rustcSysroot)) {
+      $flags.Add("--remap-path-prefix=$rustcSysroot=/rustc")
+    }
+    $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+    $prevRustflags = $env:RUSTFLAGS
+    $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+    try {
+      $env:RUSTFLAGS = $null
+      $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
+      $env:CARGO_ENCODED_RUSTFLAGS = ($flags.ToArray()) -join $sep
+      & $runCargo @wrap @CargoArgs
+      $script:webCargoExit = $LASTEXITCODE
+    } finally {
+      $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+      $env:RUSTFLAGS = $prevRustflags
+      $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+    }
+  }
+
   if ($Check) {
     Push-Location $root
     try {
       $checkArgs = @('check', '-p', 'opencode-web', '--lib', '--target', 'wasm32-unknown-unknown')
       if ($Playground) { $checkArgs += @('--features', 'playground') }
-      & $runCargo @wrap @checkArgs
-      if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      Invoke-WebCargo -CargoArgs $checkArgs
+      if ($script:webCargoExit) { exit $script:webCargoExit }
       # std::time::Instant panics in a browser; clippy can't ban it natively, where rune's is std's.
       & bun (Join-Path $PSScriptRoot 'web-clock.ts')
       exit $LASTEXITCODE
@@ -101,7 +163,10 @@ if (-not $NoBuild) {
   }
   if (-not $SkipCargo) {
     Push-Location $root
-    try { & $runCargo @wrap @cargoArgs; if ($LASTEXITCODE) { throw "cargo build failed ($LASTEXITCODE)" } } finally { Pop-Location }
+    try {
+      Invoke-WebCargo -CargoArgs $cargoArgs
+      if ($script:webCargoExit) { throw "cargo build failed ($script:webCargoExit)" }
+    } finally { Pop-Location }
   }
 
   $meta = & $runCargo @wrap metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown --manifest-path (Join-Path $root 'Cargo.toml') | ConvertFrom-Json

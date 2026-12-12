@@ -91,7 +91,7 @@ fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, 
         .unwrap_or_else(|e| panic!("create {}: {e}", psbc_dir.display()));
 
     let mut file_cache: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    let mut extracted: Vec<(&HostChunkSpec, String, u64)> =
+    let mut extracted: Vec<(&HostChunkSpec, String)> =
         Vec::with_capacity(WASM_HOST_CHUNKS.len());
     for spec in WASM_HOST_CHUNKS {
         let file_text = file_cache.entry(spec.rel_path).or_insert_with(|| {
@@ -101,8 +101,7 @@ fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, 
                 .unwrap_or_else(|e| panic!("read {}: {e}", src_path.display()))
         });
         let js = extract_host_chunk_source(file_text, spec);
-        let hash = fnv1a64(js.as_bytes());
-        extracted.push((spec, js, hash));
+        extracted.push((spec, js));
     }
 
     // Always compile on an 8 MiB stack thread (never the build script's 1 MiB Windows main stack).
@@ -114,7 +113,7 @@ fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, 
                 let rt = rune_psychoscript::psychoscript::Runtime::make();
                 extracted
                     .iter()
-                    .map(|(spec, js, _)| {
+                    .map(|(spec, js)| {
                         rt.compile_module(js, spec.name)
                             .map(|m| m.to_bytes_stripped())
                             .unwrap_or_else(|diag| {
@@ -134,15 +133,14 @@ fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, 
             .unwrap_or_else(|_| panic!("desktop-host-chunks-psbc worker panicked"))
     });
 
-    code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, u64, &[u8])] = &[\n");
-    for ((spec, _, hash), bytes) in extracted.iter().zip(compiled) {
+    code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[\n");
+    for ((spec, _), bytes) in extracted.iter().zip(compiled) {
         let psbc_path = psbc_dir.join(spec.out_file);
         write_if_changed(&psbc_path, &bytes);
         writeln!(
             code,
-            "    ({:?}, {}, include_bytes!({:?})),",
+            "    ({:?}, include_bytes!({:?})),",
             spec.name,
-            fmt_u64_hex(*hash),
             psbc_path.display().to_string(),
         )
         .ok();
@@ -233,23 +231,4 @@ fn parse_rust_str_literal(s: &str, spec: &HostChunkSpec) -> String {
         }
     }
     panic!("{}: unterminated string literal for {}", spec.rel_path, spec.name);
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
-fn fmt_u64_hex(v: u64) -> String {
-    format!(
-        "0x{:04x}_{:04x}_{:04x}_{:04x}u64",
-        (v >> 48) & 0xffff,
-        (v >> 32) & 0xffff,
-        (v >> 16) & 0xffff,
-        v & 0xffff,
-    )
 }

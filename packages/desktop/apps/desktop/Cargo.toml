@@ -17,10 +17,12 @@ path = "src/main.rs"
 test = false
 
 [features]
-default = ["knobs", "office", "stories"]
+default = ["knobs", "office", "perf-monitor", "stories"]
 # Word, Excel and PowerPoint previews (`office`): lazy-downloaded standalone `opencode-office-engine`
 # sidecar and WGPU bitmap compositor. A build without it shows Office files as binary.
 office = ["dep:opencode-feature-office"]
+# Live GPU performance monitor panel and trace export (`rune-perf-monitor`).
+perf-monitor = ["dep:rune-perf-monitor"]
 # Standalone storybook modules under `stories/{composer,shell,timeline}/`.
 stories = []
 # The embedded browser's engine. Enabled on macOS, Windows and Linux below.
@@ -35,7 +37,7 @@ frame-profile = ["rune/frame-profile"]
 # The ⌥⇧⌘K tuning layer.
 knobs = ["rune-knobs/panel"]
 # Opt-in zero-backend browser playground preview (`apps/web` `--features playground`).
-web-preview = ["knobs"]
+web-preview = ["knobs", "perf-monitor"]
 
 [dependencies]
 base64.workspace = true
@@ -86,9 +88,9 @@ rune-parts = { path = "../../crates/rune-parts", features = ["view"] }
 # wasm32 (drops all 15 oxc_* crates from app_bg.wasm); native desktop re-enables `compiler` below.
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "serde"] }
 rune-register.workspace = true
-rune = { workspace = true, features = ["avif"] }
+rune.workspace = true
 rune-kit = { workspace = true, features = ["markdown", "mermaid", "math"] }
-rune-perf-monitor.workspace = true
+rune-perf-monitor = { workspace = true, optional = true }
 rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
@@ -116,7 +118,7 @@ opencode-feature-notifications = { path = "../../features/notifications" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
 procwatch.workspace = true
-rune = { workspace = true, features = ["accessibility", "dbus", "keys-overlay", "metal-backend", "native-file-dialog", "svg", "tooling", "x11"] }
+rune = { workspace = true, features = ["accessibility", "avif", "dbus", "keys-overlay", "metal-backend", "native-file-dialog", "svg", "tooling", "x11"] }
 rune-mac.workspace = true
 rune-notify.workspace = true
 rune-psychoscript = { workspace = true, default-features = false, features = ["runtime", "compiler", "serde"] }

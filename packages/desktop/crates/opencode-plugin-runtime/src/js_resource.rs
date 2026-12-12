@@ -169,6 +169,7 @@ pub fn approx_fetched_bytes(f: &Fetched) -> usize {
 // `preserve_order` preserves server key order; no bundled plugin reads `.text` on JSON resources).
 // Captures `JSON.stringify` once at helper init, memoizes in a closure variable so
 // `Object.freeze(res)` never throws on read, and exposes a setter for strict-mode assignment.
+#[cfg(not(target_arch = "wasm32"))]
 const LAZY_RESOURCE_TEXT_JS: &str = r#"
 return (function(stringify) {
   return function(obj, value) {
@@ -202,7 +203,11 @@ fn attach_json(ctx: &mut HostCtx<'_>, out: Val, value: Val) -> JsResult<()> {
     let helper = match ctx.get_user_data::<LazyResourceText>() {
         Some(h) => h.0.val(ctx),
         None => {
-            let fn_val = crate::chunk::eval(ctx, "=opencode.resource_text", LAZY_RESOURCE_TEXT_JS)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let fn_val =
+                crate::chunk::eval(ctx, "=opencode.resource_text", LAZY_RESOURCE_TEXT_JS)?;
+            #[cfg(target_arch = "wasm32")]
+            let fn_val = crate::chunk::eval_precompiled(ctx, "=opencode.resource_text")?;
             if let Some(pin) = JsFn::pin(ctx, fn_val) {
                 ctx.set_user_data(LazyResourceText(pin));
             }

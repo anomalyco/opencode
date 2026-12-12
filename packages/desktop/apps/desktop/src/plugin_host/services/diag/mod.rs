@@ -7,6 +7,7 @@ mod heap;
 mod memory;
 
 use std::collections::BTreeMap;
+#[cfg(feature = "perf-monitor")]
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -189,32 +190,55 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             return Ok(ctx.new_str("invalidAction"));
         };
         let arg1 = arg_val(args, 1);
-        let control = match action.as_str() {
-            "capture" => {
-                if args.len() > 2 {
-                    return Ok(ctx.new_str("invalidArgument"));
+        #[cfg(feature = "perf-monitor")]
+        {
+            let control = match action.as_str() {
+                "capture" => {
+                    if args.len() > 2 {
+                        return Ok(ctx.new_str("invalidArgument"));
+                    }
+                    match ctx.as_str(arg1).as_deref() {
+                        Some("live") => crate::shell::perf::Control::Resume,
+                        Some("armed") => crate::shell::perf::Control::Arm,
+                        Some("frozen") => crate::shell::perf::Control::Freeze,
+                        _ => return Ok(ctx.new_str("invalidArgument")),
+                    }
                 }
-                match ctx.as_str(arg1).as_deref() {
-                    Some("live") => rune_perf_monitor::Control::Resume,
-                    Some("armed") => rune_perf_monitor::Control::Arm,
-                    Some("frozen") => rune_perf_monitor::Control::Freeze,
-                    _ => return Ok(ctx.new_str("invalidArgument")),
+                "clear" => {
+                    if args.len() > 2 || !arg1.is_nullish() {
+                        return Ok(ctx.new_str("invalidArgument"));
+                    }
+                    crate::shell::perf::Control::Clear
                 }
+                _ => return Ok(ctx.new_str("invalidAction")),
+            };
+            cx::ask(&perf_plugin, Request::PerfControl(control));
+            Ok(ctx.new_str("queued"))
+        }
+        #[cfg(not(feature = "perf-monitor"))]
+        {
+            match action.as_str() {
+                "capture" => {
+                    if args.len() > 2
+                        || !matches!(ctx.as_str(arg1).as_deref(), Some("live" | "armed" | "frozen"))
+                    {
+                        return Ok(ctx.new_str("invalidArgument"));
+                    }
+                }
+                "clear" => {
+                    if args.len() > 2 || !arg1.is_nullish() {
+                        return Ok(ctx.new_str("invalidArgument"));
+                    }
+                }
+                _ => return Ok(ctx.new_str("invalidAction")),
             }
-            "clear" => {
-                if args.len() > 2 || !arg1.is_nullish() {
-                    return Ok(ctx.new_str("invalidArgument"));
-                }
-                rune_perf_monitor::Control::Clear
-            }
-            _ => return Ok(ctx.new_str("invalidAction")),
-        };
-        cx::ask(&perf_plugin, Request::PerfControl(control));
-        Ok(ctx.new_str("queued"))
+            Ok(ctx.new_str("noWindow"))
+        }
     });
     Ok(())
 }
 
+#[cfg(feature = "perf-monitor")]
 fn perf_snapshot_stamp(pub_rev: u64, snap: &crate::shell::perf::snapshot::PerfSnapshot) -> u64 {
     use crate::shell::perf::snapshot::{PerfActivity, capture_str};
     let mut h = std::hash::DefaultHasher::new();
@@ -233,6 +257,11 @@ fn perf_snapshot_stamp(pub_rev: u64, snap: &crate::shell::perf::snapshot::PerfSn
     snap.process.revision.hash(&mut h);
     snap.process.status.as_str().hash(&mut h);
     h.finish()
+}
+
+#[cfg(not(feature = "perf-monitor"))]
+fn perf_snapshot_stamp(pub_rev: u64, _snap: &crate::shell::perf::snapshot::PerfSnapshot) -> u64 {
+    pub_rev
 }
 
 /// What `Diagnostics.Get(name)` answers now.

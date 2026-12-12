@@ -86,7 +86,7 @@ pub fn fire_named(app: &App, i: usize, name: &str, payload: Data) -> bool {
 }
 
 pub(super) struct VmDispatchCtx<'a> {
-    pub(super) perf_spans: Option<&'a rune_perf_monitor::HostSpanHandle>,
+    pub(super) perf_spans: Option<&'a spans::HostSpanHandle>,
     pub(super) label: Option<&'static str>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) proc_limit: Option<usize>,

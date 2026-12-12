@@ -6,6 +6,7 @@
 mod background;
 mod browser;
 mod inputs;
+#[cfg(feature = "perf-monitor")]
 mod perf;
 mod rpc;
 mod second_clock;
@@ -21,6 +22,7 @@ use inputs::files_has_pending_work;
 pub(crate) use inputs::{
     QuietStamp, SlashPollStamp, capture_idle_activity, capture_quiet_stamp, capture_slash_stamp,
 };
+#[cfg(feature = "perf-monitor")]
 pub(crate) use perf::{PerfPollClock, PerfPollEffect, PerfPollEvent, step_perf_poll_clock};
 pub(crate) use second_clock::{NOW_MINUTE, NOW_SECOND, advance_clocks};
 
@@ -35,10 +37,12 @@ pub(crate) const QUIET_BG_SRV_INTERVAL_SECS: f64 = 0.10;
 /// Trailing single-shot flush delay (seconds) armed when a same-clock follow-up defers work.
 pub(crate) const SAME_FRAME_FLUSH_DELAY_SECS: f64 = 0.016;
 /// Maximum interval (seconds) between live `perf::poll` shared-feed / OS-sample passes (`4 Hz`).
+#[cfg(feature = "perf-monitor")]
 pub(crate) const PERF_POLL_CADENCE_SECS: f64 = 0.25;
 
 pub(crate) const CADENCE_WAKE_KEY: WakeKey = WakeKey::new(0x5449_434B_504F_4C4C);
 pub(crate) const BG_SRV_WAKE_KEY: WakeKey = WakeKey::new(0x4247_5352_5650_4F4C);
+#[cfg(feature = "perf-monitor")]
 pub(crate) const PERF_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x5045_5246_504F_4C4C);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

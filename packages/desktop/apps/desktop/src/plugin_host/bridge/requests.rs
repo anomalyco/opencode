@@ -99,7 +99,12 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
                 | Request::ResizeSide(_) => bump_panels = true,
                 #[cfg(not(target_arch = "wasm32"))]
                 Request::Embed(_) => bump_panels = true,
-                Request::PerfControl(_) | Request::Dev { .. } => {
+                #[cfg(feature = "perf-monitor")]
+                Request::PerfControl(_) => {
+                    bump_panels = true;
+                    bump_window = true;
+                }
+                Request::Dev { .. } => {
                     bump_panels = true;
                     bump_window = true;
                 }

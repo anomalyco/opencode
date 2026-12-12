@@ -455,6 +455,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
         .describe(opencode_i18n::key!("rune.diagCapture.inspectLiveHelp"))
         .when(|s| !s.window.is_settings()),
     );
+    #[cfg(feature = "perf-monitor")]
     b.add_command(
         CommandEntry::<App>::new(
             "perf.toggle",

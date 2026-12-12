@@ -1,20 +1,16 @@
 //! Build-time `.psbc` precompilation of static host JS helper chunks in
 //! `opencode-plugin-runtime` for `wasm32` targets so the browser Wasm module omits the
-//! JavaScript compiler (`rune-psychoscript/compiler` and all `oxc_*` crates).
+//! JavaScript compiler (`rune-psychoscript/compiler` and all `oxc_*` crates) and duplicate raw JS
+//! string literals in `.rodata`.
 
 #![forbid(unsafe_code)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-enum ChunkSource {
-    Const(&'static str),
-    Inline,
-}
-
 struct ChunkSpec {
     rel_path: &'static str,
-    source: ChunkSource,
+    const_ident: &'static str,
     name: &'static str,
     out_file: &'static str,
 }
@@ -24,31 +20,31 @@ struct ChunkSpec {
 const WASM_CHUNKS: &[ChunkSpec] = &[
     ChunkSpec {
         rel_path: "src/js.rs",
-        source: ChunkSource::Const("ASYNC_TRACK_JS"),
+        const_ident: "ASYNC_TRACK_JS",
         name: "=opencode.async_track",
         out_file: "async_track.psbc",
     },
     ChunkSpec {
         rel_path: "src/js_resource.rs",
-        source: ChunkSource::Const("LAZY_RESOURCE_TEXT_JS"),
+        const_ident: "LAZY_RESOURCE_TEXT_JS",
         name: "=opencode.resource_text",
         out_file: "resource_text.psbc",
     },
     ChunkSpec {
         rel_path: "src/contracts.rs",
-        source: ChunkSource::Inline,
+        const_ident: "ARRAY_SET_JS",
         name: "=@opencode/contracts",
         out_file: "contracts.psbc",
     },
     ChunkSpec {
         rel_path: "src/contribs.rs",
-        source: ChunkSource::Const("PLUGIN_MODULE"),
+        const_ident: "PLUGIN_MODULE",
         name: "=@opencode/plugin",
         out_file: "plugin_module.psbc",
     },
     ChunkSpec {
         rel_path: "src/i18n.rs",
-        source: ChunkSource::Const("REMEMBERED"),
+        const_ident: "REMEMBERED",
         name: "=I18n",
         out_file: "i18n.psbc",
     },
@@ -63,7 +59,7 @@ fn main() {
     if !wasm {
         write_if_changed(
             &out_dir.join("host_chunks.rs"),
-            b"pub const CHUNKS: &[(&str, u64, &[u8])] = &[];\n",
+            b"pub const CHUNKS: &[(&str, &[u8])] = &[];\n",
         );
         return;
     }
@@ -76,15 +72,14 @@ fn main() {
     std::fs::create_dir_all(&psbc_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", psbc_dir.display()));
 
-    let mut extracted: Vec<(&ChunkSpec, String, u64)> = Vec::with_capacity(WASM_CHUNKS.len());
+    let mut extracted: Vec<(&ChunkSpec, String)> = Vec::with_capacity(WASM_CHUNKS.len());
     for spec in WASM_CHUNKS {
         let src_path = manifest_dir.join(spec.rel_path);
         println!("cargo:rerun-if-changed={}", src_path.display());
         let file_text = std::fs::read_to_string(&src_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", src_path.display()));
         let js = extract_chunk_source(&file_text, spec);
-        let hash = fnv1a64(js.as_bytes());
-        extracted.push((spec, js, hash));
+        extracted.push((spec, js));
     }
 
     // Compile on an 8 MiB stack thread (never the build script's 1 MiB Windows main stack).
@@ -96,7 +91,7 @@ fn main() {
                 let rt = rune_psychoscript::psychoscript::Runtime::make();
                 extracted
                     .iter()
-                    .map(|(spec, js, _)| {
+                    .map(|(spec, js)| {
                         rt.compile_module(js, spec.name)
                             .map(|m| m.to_bytes_stripped())
                             .unwrap_or_else(|diag| {
@@ -116,15 +111,14 @@ fn main() {
             .unwrap_or_else(|_| panic!("runtime-host-chunks-psbc worker panicked"))
     });
 
-    let mut code = String::from("pub const CHUNKS: &[(&str, u64, &[u8])] = &[\n");
-    for ((spec, _, hash), bytes) in extracted.iter().zip(compiled) {
+    let mut code = String::from("pub const CHUNKS: &[(&str, &[u8])] = &[\n");
+    for ((spec, _), bytes) in extracted.iter().zip(compiled) {
         let psbc_path = psbc_dir.join(spec.out_file);
         write_if_changed(&psbc_path, &bytes);
         writeln!(
             code,
-            "    ({:?}, {}, include_bytes!({:?})),",
+            "    ({:?}, include_bytes!({:?})),",
             spec.name,
-            fmt_u64_hex(*hash),
             psbc_path.display().to_string(),
         )
         .ok();
@@ -134,36 +128,17 @@ fn main() {
 }
 
 fn extract_chunk_source(file_text: &str, spec: &ChunkSpec) -> String {
-    // Match rustc's CRLF -> LF normalization so hashes match compiled `&'static str` literals on all OSes.
+    // Match rustc's CRLF -> LF normalization across platforms.
     let normalized = file_text.replace("\r\n", "\n");
-    let rest = match spec.source {
-        ChunkSource::Const(ident) => {
-            let needle = format!("const {ident}: &str =");
-            let Some(pos) = normalized.find(&needle) else {
-                panic!("{}: missing `{needle}` for host chunk {}", spec.rel_path, spec.name);
-            };
-            let after = &normalized[pos + needle.len()..];
-            if after.contains(&needle) {
-                panic!("{}: duplicate `{needle}` for host chunk {}", spec.rel_path, spec.name);
-            }
-            after
-        }
-        ChunkSource::Inline => {
-            let needle = format!("{:?}", spec.name);
-            let Some(pos) = normalized.find(&needle) else {
-                panic!("{}: missing chunk name {needle}", spec.rel_path);
-            };
-            let after_name = &normalized[pos + needle.len()..];
-            if after_name.contains(&needle) {
-                panic!("{}: duplicate chunk name {needle}", spec.rel_path);
-            }
-            let Some(comma) = after_name.find(',') else {
-                panic!("{}: missing comma after chunk name {needle}", spec.rel_path);
-            };
-            &after_name[comma + 1..]
-        }
+    let needle = format!("const {}: &str =", spec.const_ident);
+    let Some(pos) = normalized.find(&needle) else {
+        panic!("{}: missing `{needle}` for host chunk {}", spec.rel_path, spec.name);
     };
-    parse_rust_str(rest.trim_start(), spec)
+    let after = &normalized[pos + needle.len()..];
+    if after.contains(&needle) {
+        panic!("{}: duplicate `{needle}` for host chunk {}", spec.rel_path, spec.name);
+    }
+    parse_rust_str(after.trim_start(), spec)
 }
 
 fn parse_rust_str(s: &str, spec: &ChunkSpec) -> String {
@@ -216,25 +191,6 @@ fn parse_rust_str(s: &str, spec: &ChunkSpec) -> String {
         }
     }
     panic!("{}: unterminated string literal for {}", spec.rel_path, spec.name);
-}
-
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325u64;
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
-}
-
-fn fmt_u64_hex(v: u64) -> String {
-    format!(
-        "0x{:04x}_{:04x}_{:04x}_{:04x}u64",
-        (v >> 48) & 0xffff,
-        (v >> 32) & 0xffff,
-        (v >> 16) & 0xffff,
-        v & 0xffff,
-    )
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) {

@@ -174,6 +174,7 @@ pub fn build(
 /// answered from maps in the VM: a render asks for the same few strings every time it runs,
 /// and a map lookup costs far less than a call into the host. [`clear_vm`] empties them when
 /// the interface language changes.
+#[cfg(not(target_arch = "wasm32"))]
 const REMEMBERED: &str = r#"
 return (function(hostT, hostN, hostD) {
   let texts = new Map();
@@ -267,7 +268,10 @@ fn remembered(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     let host_t = ctx.obj_get(obj, binding::KEY_T).unwrap_or(Val::UNDEFINED);
     let host_n = ctx.obj_get(obj, binding::KEY_NUMBER).unwrap_or(Val::UNDEFINED);
     let host_d = ctx.obj_get(obj, binding::KEY_DATE).unwrap_or(Val::UNDEFINED);
+    #[cfg(not(target_arch = "wasm32"))]
     let out = crate::chunk::eval_call(ctx, "=I18n", REMEMBERED, &[host_t, host_n, host_d])?;
+    #[cfg(target_arch = "wasm32")]
+    let out = crate::chunk::eval_call_precompiled(ctx, "=I18n", &[host_t, host_n, host_d])?;
     for k in [binding::KEY_T, binding::KEY_NUMBER, binding::KEY_DATE] {
         let m = ctx
             .obj_get(out, k)

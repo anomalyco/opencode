@@ -307,6 +307,9 @@ fn live(
     Ok(o)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const ARRAY_SET_JS: &str = "return (function(a, i, v) { a[i] = v; });";
+
 #[derive(Clone)]
 struct ArraySetter(JsFn);
 
@@ -314,11 +317,10 @@ fn array_set(ctx: &mut HostCtx<'_>, arr: Val, index: usize, value: Val) -> JsRes
     let setter = match ctx.get_user_data::<ArraySetter>() {
         Some(s) => s.0,
         None => {
-            let f_val = crate::chunk::eval(
-                ctx,
-                "=@opencode/contracts",
-                "return (function(a, i, v) { a[i] = v; });",
-            )?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let f_val = crate::chunk::eval(ctx, "=@opencode/contracts", ARRAY_SET_JS)?;
+            #[cfg(target_arch = "wasm32")]
+            let f_val = crate::chunk::eval_precompiled(ctx, "=@opencode/contracts")?;
             let f = JsFn::pin(ctx, f_val)
                 .ok_or_else(|| JsError::runtime("contracts: failed to pin array setter"))?;
             ctx.set_user_data(ArraySetter(f.clone()));

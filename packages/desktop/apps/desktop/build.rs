@@ -114,7 +114,8 @@ pub static CODE_LANGUAGES: &[(&str, &[&str])] = &[];
 #[allow(dead_code)]
 pub static HASHES: &[(&str, &str)] = &[];
 #[allow(dead_code)]
-pub static HOST_CHUNKS: &[(&str, u64, &[u8])] = &[];
+pub static HOST_CHUNKS: &[(&str, &[u8])] = &[];
+#[cfg(not(target_arch = \"wasm32\"))]
 #[allow(dead_code)]
 pub static TSCONFIG: &str = \"\";
 ";
@@ -317,11 +318,16 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     if wasm {
         emit_wasm_host_chunks(manifest_dir, out, &mut code);
     } else {
-        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, u64, &[u8])] = &[];\n");
+        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
+        let tsconfig = root.join("tsconfig.json");
+        println!("cargo:rerun-if-changed={}", tsconfig.display());
+        writeln!(
+            code,
+            "#[cfg(not(target_arch = \"wasm32\"))]\n#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});",
+            tsconfig.display().to_string()
+        )
+        .ok();
     }
-    let tsconfig = root.join("tsconfig.json");
-    println!("cargo:rerun-if-changed={}", tsconfig.display());
-    writeln!(code, "#[allow(dead_code)]\npub static TSCONFIG: &str = include_str!({:?});", tsconfig.display().to_string()).ok();
     write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
 
     fn precompile_jobs(jobs: &[(usize, &str, &str, &str)], strip_source: bool) -> Vec<Result<Vec<u8>, String>> {
