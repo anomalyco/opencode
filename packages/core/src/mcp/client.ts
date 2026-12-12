@@ -589,8 +589,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.catch((error) => {
           // The pool leaves a failed shared handshake to the Location's private connection.
           if (options.roots === false || protocol === "legacy") return Effect.fail(error)
-          // A late discovery reply can leave a modern-only server rejecting the fallback initialize.
-          if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError) return spawn("auto")
+          // A slow server can miss every auto probe. Pin its advertised version for the full startup timeout.
+          if (protocol === "auto" && error instanceof UnsupportedProtocolVersionError)
+            return spawn(error.supported.includes("2026-07-28") ? "2026-07-28" : "legacy")
           if (!(error instanceof SdkError)) return Effect.fail(error)
           if (protocol !== "auto")
             return error.code === SdkErrorCode.EraNegotiationFailed ? spawn(protocol) : Effect.fail(error)
