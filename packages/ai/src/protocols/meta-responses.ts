@@ -56,6 +56,14 @@ interface ParserState extends OpenResponses.ParserState {
 const adapter = {
   id: ADAPTER,
   name: NAME,
+  // Meta reads inline audio as base64 with a format name, not as a file.
+  lowerMedia: ({ part, media }) => {
+    if (part.media.kind !== "audio" || !media) return undefined
+    return {
+      type: "input_audio",
+      input_audio: { data: media.base64, format: ProviderShared.audioFormat(media.mediaType) },
+    }
+  },
   nativeTool: (native) => ProviderShared.validateWith(Schema.decodeUnknownEffect(NativeTool))(native.meta),
   restoreHostedToolItem: (item: unknown) => (Schema.is(ImageItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter

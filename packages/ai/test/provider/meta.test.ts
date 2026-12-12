@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai } from "../../src/effect.js"
+import { ai, Media, Message } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Meta } from "../../src/providers/meta.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -36,6 +36,35 @@ it.effect("Meta composes baseline protocols with provider-owned endpoints and de
     expect(compiled.protocol).toBe("meta-responses")
     expect(compiled.body).toMatchObject({ store: false, include: ["reasoning.encrypted_content"] })
     expect(compiled.body.reasoning).toBeUndefined()
+  }),
+)
+
+it.effect("Meta Responses serializes inline audio and video as native parts", () =>
+  Effect.gen(function* () {
+    const model = Meta.meta({ apiKey: "fixture" }).model("muse-ember-1.1")
+    const compiled = yield* compileRequest(
+      ai.request({
+        model,
+        messages: [
+          Message.user([
+            { type: "media", media: Media.base64("UklGRg==", "audio/wav"), filename: "speech.wav" },
+            { type: "media", media: Media.base64("AAECAw==", "audio/mpeg"), filename: "speech.mp3" },
+            { type: "media", media: Media.base64("AAECAw==", "video/mp4"), filename: "clip.mp4" },
+          ]),
+        ],
+      }),
+    )
+    expect(compiled.body.input).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } },
+          { type: "input_audio", input_audio: { data: "AAECAw==", format: "mp3" } },
+          { type: "input_video", video_url: "data:video/mp4;base64,AAECAw==" },
+        ],
+      },
+    ])
   }),
 )
 
