@@ -401,7 +401,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           return preferences.ready
         },
         get catalogReady() {
-          return models() !== undefined
+          return data.location.catalogReady(location.ref)
         },
         recent() {
           return preferences.recent

@@ -100,7 +100,7 @@ export function createFetch(override?: FetchHandler, events?: ReturnType<typeof 
     if (url.pathname === "/api/plugin")
       return json({
         location: { directory, project: { id: "proj_test", directory: worktree, canonical: worktree } },
-        data: [],
+        data: [{ id: "opencode.config", source: { type: "builtin" }, state: { status: "active" }, features: { server: true } }],
       })
     if (url.pathname === "/api/vcs")
       return json({
