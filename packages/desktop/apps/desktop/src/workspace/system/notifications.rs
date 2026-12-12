@@ -391,14 +391,7 @@ impl App {
     /// servers (used when waiting on pending requests for an actionable toast button click).
     #[cfg(not(target_arch = "wasm32"))]
     fn session_list_has_root(&self, root_session_id: &str) -> bool {
-        let loading = if !self.settings.new_navigation_enabled()
-            && self.tab_layout() == crate::layout_state::TabLayout::Inbox
-        {
-            self.sidebar_inbox.loading()
-        } else {
-            self.live() && crate::launch::waiting(self)
-        };
-        if loading {
+        if self.live() && crate::launch::waiting(self) {
             return true;
         }
         if matches!(&*self.route, crate::Route::Session { id, .. } if self.root_of(id) == root_session_id) {

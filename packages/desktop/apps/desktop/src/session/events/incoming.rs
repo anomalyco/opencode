@@ -468,8 +468,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let form_failed = matches!(&forms, Err(e) if !is_not_found(e));
             let any_failed = perm_failed || form_failed;
             s.settle_pending(&session, directory.as_deref(), epoch, any_failed, tx);
-            let inbox = !any_failed && !s.sidebar_inbox.settled() && s.sidebar_inbox.heard_pending(&session);
-            let mut changed = inbox;
+            let mut changed = false;
             // Sync permissions and forms independently: a transient HTTP error on either endpoint
             // never prunes cached items, and a delayed GET never deletes a request that arrived
             // over SSE after `epoch` was stamped (`data.ts:2132,2182`).

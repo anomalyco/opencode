@@ -4,7 +4,7 @@
 //! Home queries each checkout directory directly and merges the returned root sessions into the Home list.
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::percent_encode;
 use rune::machine::{Attempt, Effects, Seq};
@@ -468,28 +468,33 @@ impl ProjectSessions {
     }
 }
 
-fn fetch_dir_sessions(server: &Server, dir: &str) -> Option<Vec<SessionInfo>> {
+fn dir_sessions_path(dir: &str) -> String {
     // Matches `projectSessionsQuery` (`packages/app/src/home/sessions/queries.ts:69-84`),
     // plus `archived=false` so archived sessions cannot crowd active ones out of the limit.
-    let path = format!(
+    format!(
         "/api/session?directory={}&parentID=null&archived=false&limit={HOME_SESSION_INDEX_LIMIT}&order=desc",
         percent_encode(dir),
-    );
-    server
-        .get(&path)
-        .ok()
-        .map(|v| model::parse_sessions(&v).into_iter().filter(|s| s.parent.is_none() && !s.is_archived()).collect())
+    )
 }
 
-/// Fetches checkout directories concurrently on native (`Promise.allSettled` in
-/// `packages/app/src/home/sessions/queries.ts:58-82`) and sequentially on `wasm32`.
+fn fetch_dir_sessions(server: &Server, path: &str) -> Option<Vec<SessionInfo>> {
+    server
+        .fetch_sessions(path)
+        .ok()
+        .map(|list| list.into_iter().filter(|s| s.parent.is_none() && !s.is_archived()).collect())
+}
+
+/// Fetches checkout directories concurrently (`Promise.allSettled` in
+/// `packages/app/src/home/sessions/queries.ts:132-139`): scoped threads on native and
+/// `Server::start_gets` pre-flight fan-out on `wasm32`.
 fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<SessionInfo>> {
+    let paths: Vec<String> = dirs.iter().map(String::as_str).map(dir_sessions_path).collect();
     let mut out = Vec::new();
     let mut any_ok = false;
     #[cfg(not(target_arch = "wasm32"))]
-    if dirs.len() > 1 {
+    if paths.len() > 1 {
         let results: Vec<Option<Vec<SessionInfo>>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = dirs.iter().map(|dir| scope.spawn(move || fetch_dir_sessions(server, dir))).collect();
+            let handles: Vec<_> = paths.iter().map(|path| scope.spawn(move || fetch_dir_sessions(server, path))).collect();
             handles.into_iter().map(|h| h.join().ok().flatten()).collect()
         });
         for list in results.into_iter().flatten() {
@@ -498,8 +503,44 @@ fn fetch_project_sessions(server: &Server, dirs: &[String]) -> Option<Vec<Sessio
         }
         return any_ok.then_some(out);
     }
-    for dir in dirs {
-        if let Some(list) = fetch_dir_sessions(server, dir) {
+    #[cfg(target_arch = "wasm32")]
+    if paths.len() > 1 {
+        let mut remaining: Vec<&str> = paths.iter().map(String::as_str).collect();
+        server.start_gets(&remaining);
+        // Drain every already-completed `start_gets` response (`gets_in`) before awaiting any
+        // still-in-flight worktree so a slow worktree never causes faster prefetches to age out of
+        // `ureq-web`'s `STARTED_KEEP` window while blocking on it.
+        while !remaining.is_empty() {
+            let mut pending = Vec::with_capacity(remaining.len());
+            let mut drained_ready = false;
+            for path in remaining {
+                if server.gets_in(&[path]) {
+                    drained_ready = true;
+                    if let Some(list) = fetch_dir_sessions(server, path) {
+                        any_ok = true;
+                        out.extend(list);
+                    }
+                } else {
+                    pending.push(path);
+                }
+            }
+            if !drained_ready {
+                let mut iter = pending.into_iter();
+                if let Some(path) = iter.next()
+                    && let Some(list) = fetch_dir_sessions(server, path)
+                {
+                    any_ok = true;
+                    out.extend(list);
+                }
+                remaining = iter.collect();
+            } else {
+                remaining = pending;
+            }
+        }
+        return any_ok.then_some(out);
+    }
+    for path in &paths {
+        if let Some(list) = fetch_dir_sessions(server, path) {
             any_ok = true;
             out.extend(list);
         }

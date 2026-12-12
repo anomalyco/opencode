@@ -37,8 +37,18 @@ const TURN: Spring = Spring::new(0.15, 0.0);
 /// The inbox in the sidebar's list slot. `inset` is the sidebar's start and end padding, which
 /// the Working shelf's hairline bleeds across to the panel's edge.
 pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
-    if s.sidebar_inbox.loading() {
-        // Until the first load settles: Desktop's `Loader`, centred 8 in (`flex justify-center p-2`).
+    // Official `packages/app/src/shell/titlebar/inbox.tsx:538, 731-734` still gates rendering on
+    // its 10-second `inbox.loading()` settle machine. We intentionally drop that 10 s spinner gate
+    // here so loaded sessions, non-empty cached remote rows, and drafts paint immediately while
+    // working roots promote from Working to Needs attention reactively as `/permission` and
+    // `/form` land. Show Desktop's `Loader` (`flex justify-center p-2`) only while initial launch
+    // is still waiting and there is nothing to show yet.
+    if s.live()
+        && crate::launch::waiting(s)
+        && s.sessions.is_empty()
+        && !s.sidebar_inbox.has_other_server_rows()
+        && draft_ids(s).is_empty()
+    {
         return col().key("sidebar-inbox").role("list").label_static(t!("settings.general.row.interfaceMode.inbox")).w_full().grow(1.0).shrink().min_h(0.0).child(
             row().key("inbox-loading").w_full().padding(8.0).justify_center().child(rune_kit::Loader::new().build(&crate::palette::kit(p))),
         );

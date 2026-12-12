@@ -32,8 +32,6 @@ fn open_archived_peek(s: &mut App) {
         make("ses_peek_archived_selected", "Selected archived session", t0 - 50, Some(t0 + 10)),
     ];
     *s.route = crate::Route::Session { id: "ses_peek_archived_selected".into(), server: here };
-    s.sidebar_inbox.heard_sessions();
-    crate::inbox_model::settle_now(s, &mut rune::Tx::default());
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [

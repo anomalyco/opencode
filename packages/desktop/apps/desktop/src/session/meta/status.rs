@@ -6,7 +6,8 @@
 //! Pending permissions and forms load as Desktop's data store syncs them
 //! (`session.permission.sync`, `session.form.sync`): each session's once per connection, for the
 //! open session and what runs below it (`session/requests/model.ts`), an inactive tab whose family
-//! runs (`tab-strip.tsx`) and a root that works, for the Inbox (`inbox-settle-machine.ts`) and
+//! runs (`tab-strip.tsx`) and a root that works, for the Inbox (promoting waiting working roots
+//! to Needs attention reactively) and
 //! for Home's rows, so a row waiting on a person shows its unread dot as Desktop's does. The
 //! `permission.*` and `form.*` events keep them current (`session::events`).
 
@@ -135,9 +136,9 @@ impl App {
         owned_unique(ids)
     }
 
-    /// Session ids whose pending requests the Inbox reads and waits on before settling: each
-    /// working or request-holding root plus every running or request-holding descendant
-    /// (`inbox-model.ts:278-287`, `UP-115`).
+    /// Session ids whose pending requests the Inbox reads so waiting runs promote reactively from
+    /// Working to Needs attention: each working or request-holding root plus every running or
+    /// request-holding descendant (`inbox-model.ts:278-287`, `UP-115`).
     pub(crate) fn inbox_request_ids(&self) -> Vec<String> {
         let mut ids: Vec<&str> = Vec::new();
         for sid in self.request_candidates() {

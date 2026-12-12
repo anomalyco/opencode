@@ -265,7 +265,6 @@ impl App {
         if let Source::Live { requests: Some(r), .. } = &*self.source {
             for id in verify { r.send(Request::Lookup(id)).ok(); }
         }
-        self.sidebar_inbox.heard_sessions();
         self.note_tab_titles();
     }
 
