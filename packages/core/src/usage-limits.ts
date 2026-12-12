@@ -6,7 +6,7 @@ import { Provider } from "@opencode/schema/provider"
 import { UsageLimits } from "@opencode/schema/usage-limits"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
-import { Clock, Context, Duration, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Duration, Effect, Exit, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "./app.js"
 import { ConsoleAccess } from "./console-access.js"
@@ -93,7 +93,15 @@ export const layer = Layer.effect(
     })
 
     const get = Effect.fn("UsageLimits.get")(function* () {
-      const [consoleInfo, google] = yield* Effect.all([readConsole(), readGooglePlan()], { concurrency: 2 })
+      const [consoleExit, google] = yield* Effect.all([Effect.exit(readConsole()), readGooglePlan()], {
+        concurrency: 2,
+      })
+      if (Exit.isFailure(consoleExit)) {
+        // Keep Google usage visible when Console is down; only propagate Console's error when nothing else succeeded.
+        if (google?.status === "available") return { budgets: [], google }
+        return yield* consoleExit
+      }
+      const consoleInfo = consoleExit.value
       if (!consoleInfo && !google) return undefined
       return {
         ...(consoleInfo ?? { budgets: [] }),

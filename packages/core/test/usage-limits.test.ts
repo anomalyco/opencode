@@ -338,6 +338,21 @@ it.effect("falls back to unavailable on empty Google responses or errors without
       Effect.provide(layerFor({ google: googleSignedIn }, () => new Response("boom", { status: 503 }))),
     )
     expect(failed).toEqual({ budgets: [], google: { status: "unavailable" } })
+
+    // When both are connected and Console fails, Google usage still returns instead of failing the whole request.
+    const consoleDown = yield* Effect.flatMap(UsageLimits.Service, (service) => service.get()).pipe(
+      Effect.provide(
+        layerFor({ opencode: signedIn, google: googleSignedIn }, (url) =>
+          url.includes("getUsagePerUserQuota")
+            ? Response.json({ remainingPercentage: 75 })
+            : new Response("upstream down", { status: 502 }),
+        ),
+      ),
+    )
+    expect(consoleDown).toEqual({
+      budgets: [],
+      google: { status: "available", usedPercent: 25, remainingPercent: 75, models: [] },
+    })
   }),
 )
 
