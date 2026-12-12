@@ -68,7 +68,7 @@ impl SessionCache {
                 let n = &c.nav;
                 total = total
                     .saturating_add(k.len() + c.raw_project.len() + c.raw_dir.len() + std::mem::size_of::<NavSession>())
-                    .saturating_add(n.key.len() + n.uid.len() + n.vkey.len() + n.id.capacity())
+                    .saturating_add(n.key.len() + n.uid.len() + n.id.capacity())
                     .saturating_add(n.parent_id.heap_bytes(seen_bytes) + n.title.len() + n.directory.len())
                     .saturating_add(n.project_id.as_deref().map_or(0, str::len) + n.project_name.len())
                     .saturating_add(n.branch.as_deref().map_or(0, str::len) + n.worktree.as_deref().map_or(0, str::len));
@@ -414,7 +414,7 @@ fn collect_server<'a>(
                 continue;
             }
             let updated = Rc::new(NavSession {
-                key: c.nav.key.clone(), uid: c.nav.uid.clone(), vkey: c.nav.vkey.clone(),
+                key: c.nav.key.clone(), uid: c.nav.uid.clone(),
                 server: snap.server.clone(), id: c.nav.id.clone(),
                 parent_id: info.parent.clone(), title: info.title.clone(),
                 directory: Box::from(info.directory.as_str()),
@@ -443,9 +443,8 @@ fn collect_server<'a>(
             .map(|_| Box::from(info.directory.as_str()));
         let key = nav_key(snap.server, &info.id).into_boxed_str();
         let uid = crate::tabs::session_uid(snap.server, &info.id).into_boxed_str();
-        let vkey = format!("nav-vrow-{uid}").into_boxed_str();
         let nav = Rc::new(NavSession {
-            key, uid, vkey, server: snap.server.clone(), id: info.id.to_string(),
+            key, uid, server: snap.server.clone(), id: info.id.to_string(),
             parent_id: info.parent.clone(), title: info.title.clone(),
             directory: Box::from(info.directory.as_str()),
             project_id, project_name, branch, detached, worktree,

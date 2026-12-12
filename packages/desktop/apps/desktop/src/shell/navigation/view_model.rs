@@ -397,9 +397,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
-    let make_session_row = |idx: usize, depth: usize, more: Vec<SubagentMore>| -> Row {
+    let make_session_row = |sec_id: &str, idx: usize, depth: usize, more: Vec<SubagentMore>| -> Row {
         let s = &input.sessions[idx];
         Row::Session(SessionRow {
+            vkey: format!("nav-vrow-{sec_id}\0{}", s.uid).into_boxed_str(),
             session: Rc::clone(s),
             status: status_of(idx, s),
             depth,

@@ -104,7 +104,20 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
         })
         // The list's own menu, opened anywhere outside a card (`InboxSessionList`'s `menu`).
         .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_list_menu(s, press, tx))
-        .child(scroller(p, "inbox-scroll", list).grow(1.0))
+        .child(
+            session_view::scroller::scroller("inbox-scroll")
+                .build::<App>(
+                    p,
+                    super::sidebar::rows::bind_top_anchor(
+                        s,
+                        col().w_full().shrink().min_h(0.0),
+                        |a| a.inbox,
+                        |a| &mut a.inbox,
+                    ),
+                    list,
+                )
+                .grow(1.0),
+        )
         .children((ui.working_placement == WorkingPlacement::Shelf && !order.group(Group::Working).is_empty()).then(|| working(s, p, &order, inset)))
 }
 
@@ -284,13 +297,19 @@ fn space_below(items: &[Line], i: usize) -> f32 {
 }
 
 impl Line {
-    /// The list's key for the row: `line-` and its element's, so a key names one element, and
-    /// the list's [`epoch`] when it has one.
+    /// The list's key for the row: `line-` and its group-scoped card key (or element key for
+    /// non-cards), plus the list's [`epoch`] when it has one. Scoping cards by group prevents
+    /// scroll anchoring from chasing a card across section transitions while [`Self::element_key`]
+    /// stays unchanged for DOM identity and focus.
     fn key(&self, order: &Order, drafts: &[String], epoch: &str) -> String {
+        let base = match self {
+            Line::Card { g, at, .. } => format!("{}\0{}", group_id(*g), order.rows[*at].key),
+            _ => self.element_key(order, drafts),
+        };
         if epoch.is_empty() {
-            return format!("line-{}", self.element_key(order, drafts));
+            return format!("line-{base}");
         }
-        format!("line-{}@{epoch}", self.element_key(order, drafts))
+        format!("line-{base}@{epoch}")
     }
 
     fn element_key(&self, order: &Order, drafts: &[String]) -> String {

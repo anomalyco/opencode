@@ -218,6 +218,68 @@ pub(super) fn ghost_button(p: &Pal, key: &str, label: &str, small: bool) -> El {
     if small { b.ml(23.0).self_start().h(24.0) } else { b.w_full().h(28.0) }
 }
 
+/// Explicit top-proximity state for a virtualized sidebar scroll viewport.
+///
+/// While [`TopAnchor::PinnedTop`] (`scrollY <= 0.5`), the viewport opts out of scroll anchoring
+/// (`El::no_scroll_anchor`) so inserting rows above the top row keeps `scrollY == 0` instead of
+/// compensating downward. Once scrolled away (`TopAnchor::Free`), Rune's native scroll anchoring
+/// stays active so mutations above the viewport hold the visible row in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TopAnchor {
+    #[default]
+    PinnedTop,
+    Free,
+}
+
+impl TopAnchor {
+    pub(crate) fn step(&mut self, near_top: bool) -> bool {
+        let next = if near_top { Self::PinnedTop } else { Self::Free };
+        if *self == next {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
+    pub(crate) const fn is_pinned_top(self) -> bool {
+        matches!(self, Self::PinnedTop)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SidebarTopAnchors {
+    pub nav_sessions: TopAnchor,
+    pub inbox: TopAnchor,
+    pub recent: TopAnchor,
+}
+
+pub(crate) static SIDEBAR_TOP_ANCHORS: opencode_kernel::Slot<SidebarTopAnchors> =
+    opencode_kernel::Slot::new();
+
+/// Binds `viewport` to its [`TopAnchor`] slot before `Scroller::hidden` / `Scroller::build`:
+/// disables scroll anchoring while `PinnedTop` (`scrollY <= 0.5`) and re-enables it once `Free`,
+/// touching `get_mut` only on `PinnedTop <-> Free` threshold crossings.
+pub(crate) fn bind_top_anchor(
+    s: &App,
+    viewport: El,
+    lens_get: fn(&SidebarTopAnchors) -> TopAnchor,
+    lens_mut: fn(&mut SidebarTopAnchors) -> &mut TopAnchor,
+) -> El {
+    let state = lens_get(s.kernel.slots.get(&SIDEBAR_TOP_ANCHORS));
+    let viewport = viewport.on_near_top_if(0.5, move |s: &mut App, near_top| {
+        if lens_get(s.kernel.slots.untracked(&SIDEBAR_TOP_ANCHORS)).is_pinned_top() == near_top {
+            return false;
+        }
+        lens_mut(s.kernel.slots.get_mut(&SIDEBAR_TOP_ANCHORS)).step(near_top)
+    });
+    if state.is_pinned_top() { viewport.no_scroll_anchor() } else { viewport }
+}
+
+/// Standard scroll viewport for `recent-scroll`, bound to `SidebarTopAnchors::recent`.
+pub(crate) fn recent_viewport(s: &App) -> El {
+    bind_top_anchor(s, col().grow(1.0).shrink().min_h(0.0), |a| a.recent, |a| &mut a.recent)
+}
+
 /// Single-line and two-line heights plus vertical gap for virtualized Recent / Consolidated rows.
 pub(super) const RECENT_ROW_H: f32 = 28.0;
 pub(super) const RECENT_TWO_LINE_H: f32 = 45.0;
@@ -226,15 +288,23 @@ pub(super) const RECENT_ROW_GAP: f32 = 3.0;
 /// One row of a virtualized Recent or Consolidated List section.
 pub(super) enum RecentLine<H> {
     Header { key: String, data: H },
-    Session { id: String, pos: usize, size: usize, shortcut: Option<usize> },
+    Session { vkey: String, id: String, pos: usize, size: usize, shortcut: Option<usize> },
     More,
 }
 
 impl<H> RecentLine<H> {
+    pub(super) fn session(group: Option<&str>, id: String, pos: usize, size: usize, shortcut: Option<usize>) -> Self {
+        let vkey = match group {
+            Some(g) => format!("rg-row-{g}\0{id}"),
+            None => format!("rg-row-{id}"),
+        };
+        Self::Session { vkey, id, pos, size, shortcut }
+    }
+
     pub(super) fn key(&self) -> String {
         match self {
             RecentLine::Header { key, .. } => format!("rg-head-{key}"),
-            RecentLine::Session { id, .. } => format!("rg-row-{id}"),
+            RecentLine::Session { vkey, .. } => vkey.clone(),
             RecentLine::More => "rg-more".to_owned(),
         }
     }
@@ -260,9 +330,9 @@ pub(super) fn recent_lines_version<H>(lines: &[RecentLine<H>]) -> u64 {
                 0u8.hash(&mut h);
                 key.hash(&mut h);
             }
-            RecentLine::Session { id, .. } => {
+            RecentLine::Session { vkey, .. } => {
                 1u8.hash(&mut h);
-                id.hash(&mut h);
+                vkey.hash(&mut h);
             }
             RecentLine::More => 2u8.hash(&mut h),
         }
@@ -272,6 +342,7 @@ pub(super) fn recent_lines_version<H>(lines: &[RecentLine<H>]) -> u64 {
 
 /// Inputs for [`recent_tab_row`]: one virtualized session row in Recent or Consolidated List.
 pub(super) struct RecentTabRow<'a> {
+    pub vkey: &'a str,
     pub info: &'a SessionInfo,
     pub pos: usize,
     pub size: usize,
@@ -363,7 +434,7 @@ pub(super) fn recent_tab_row(
         r = r.child(row().key("status").pin(None, Some((h - 20.0) * 0.5), Some(4.0), None).size(20.0, 20.0).center().a11y_hidden().child(glyph));
     }
     if !editing {
-        let (open_id, hover_id) = (id.clone(), id.clone());
+        let (open_id, hover_id, scroll_vkey) = (id.clone(), id.clone(), row_data.vkey.to_owned());
         let sel_press = row_data.selection_key.clone();
         let sel_ctx = row_data.selection_key;
         r = r
@@ -372,7 +443,18 @@ pub(super) fn recent_tab_row(
                     return;
                 }
                 s.open(&open_id, tx);
-                tx.scroll_into_view_in("recent-scroll", format!("rg-row-{open_id}"));
+                // Opening an unread/attention session under `GroupBy::Status` moves it to `status:read`;
+                // skip the reveal so we neither target a stale key nor yank scroll out of the clicked group.
+                let moved = scroll_vkey
+                    .strip_prefix("rg-row-status:")
+                    .and_then(|rest| rest.split_once('\0'))
+                    .is_some_and(|(pre_status, _)| {
+                        let here = crate::servers::runtime::active(s);
+                        super::recent::recent_status(s, here, &open_id).id() != pre_status
+                    });
+                if !moved {
+                    tx.scroll_into_view_in("recent-scroll", scroll_vkey.clone());
+                }
             })
             .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
                 tx.live_only();

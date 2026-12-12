@@ -29,7 +29,6 @@ pub struct FamilyRequest {
 pub struct NavSession {
     pub key: Box<str>,
     pub uid: Box<str>,
-    pub vkey: Box<str>,
     pub server: ServerKey,
     pub id: String,
     pub parent_id: OptParentId,
@@ -182,6 +181,7 @@ impl SubagentMore {
 
 #[derive(Clone, Debug)]
 pub struct SessionRow {
+    pub vkey: Box<str>,
     pub session: Rc<NavSession>,
     pub status: Status,
     pub depth: usize,
@@ -230,7 +230,7 @@ impl Row {
     }
 
     pub fn vkey(&self) -> &str {
-        match self { Self::Draft(d) => &d.vkey, Self::Session(s) => &s.session.vkey }
+        match self { Self::Draft(d) => &d.vkey, Self::Session(s) => &s.vkey }
     }
 
     pub fn element_key(&self) -> String {

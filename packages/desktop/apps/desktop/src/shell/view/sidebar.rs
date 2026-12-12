@@ -17,7 +17,7 @@ pub(crate) mod pinned_area;
 pub(crate) mod recent;
 pub(crate) mod recent_view;
 pub(crate) mod pins;
-pub(super) mod rows;
+pub(crate) mod rows;
 use rows::{block_transition, tab_transition};
 pub(crate) mod sections;
 pub(crate) mod selection;

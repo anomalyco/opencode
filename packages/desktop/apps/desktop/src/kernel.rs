@@ -395,6 +395,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.register_slot(&crate::session_viewed::VIEWING);
     b.register_slot(&crate::tabs::navigation_switch::NAV_SWITCH);
     b.register_slot(&crate::view::sidebar::recent_view::RECENT_VIEW);
+    b.register_slot(&crate::view::sidebar::rows::SIDEBAR_TOP_ANCHORS);
     b.register_slot(&crate::view::home::tip::PROVIDER_TIP);
     b.register_slot(&crate::shell::perf::PERF);
     b.register_slot(&WORKING_STAMP);

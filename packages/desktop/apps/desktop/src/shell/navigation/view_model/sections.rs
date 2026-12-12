@@ -64,7 +64,7 @@ pub(super) fn finish(
     settings: &NavigationSettings,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
-    make_session_row: &dyn Fn(usize, usize, Vec<SubagentMore>) -> Row,
+    make_session_row: &dyn Fn(&str, usize, usize, Vec<SubagentMore>) -> Row,
 ) -> (Section, bool) {
     let collapsible = item.heading.is_some();
     let collapsed = collapsible && input.collapsed.contains(&item.id);
@@ -156,7 +156,7 @@ pub(super) fn finish(
             };
             let mut rows = Vec::with_capacity(kept_count);
             for (pos, e) in entries.into_iter().enumerate() {
-                if keep[pos] { rows.push(make_session_row(e.idx, e.depth, e.more)); }
+                if keep[pos] { rows.push(make_session_row(&item.id, e.idx, e.depth, e.more)); }
             }
             (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running, in_window)
         }

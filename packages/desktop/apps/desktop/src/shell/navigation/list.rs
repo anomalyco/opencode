@@ -165,6 +165,9 @@ fn scroll_to_key(s: &App, key: &str, group_sec_id: &str, tx: &mut Tx) -> bool {
             if sec.kind == SectionKind::Working && running_at_bottom {
                 tx.scroll_into_view_in(SHELF_SCROLL_KEY, r.element_key());
             } else {
+                if sec.id.as_str() != group_sec_id && sec.heading.is_some() {
+                    tx.scroll_into_view_in(SCROLL_KEY, sec.vhdr_key.clone());
+                }
                 tx.scroll_into_view_in(SCROLL_KEY, r.vkey().to_owned());
             }
             return true;
@@ -429,7 +432,12 @@ pub fn view(s: &App, p: &Pal) -> El {
             .virtual_overscan(0.5, 0.25)
     };
 
-    let viewport = col().w_full().grow(1.0).shrink().min_h(0.0);
+    let viewport = crate::view::sidebar::rows::bind_top_anchor(
+        s,
+        col().w_full().grow(1.0).shrink().min_h(0.0),
+        |a| a.nav_sessions,
+        |a| &mut a.nav_sessions,
+    );
     let scroller = opencode_ui::scroller::scroller(SCROLL_KEY).hidden(viewport, body);
 
     let shelf = shelf_idx.map(|idx| {
