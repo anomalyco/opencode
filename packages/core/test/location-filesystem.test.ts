@@ -152,6 +152,22 @@ describe("FileSystem", () => {
     )
   }
 
+  // Windows does not enforce POSIX directory modes, and root bypasses them.
+  const unreadable = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  unreadable("reports an unreadable directory instead of dying", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const secret = path.join(directory, "secret")
+        yield* Effect.promise(() => fs.mkdir(secret, { mode: 0o000 }))
+        yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(secret, 0o755)))
+        const filesystem = yield* FileSystem.Service
+        const error = yield* Effect.flip(filesystem.list({ path: RelativePath.make("secret") }))
+        expect(error).toBeInstanceOf(FileSystem.DirectoryAccessDeniedError)
+        expect(error).toMatchObject({ directory: secret })
+      }).pipe(provide(directory)),
+    ),
+  )
+
   it.live("lists parents and siblings with paths relative to the current location", () =>
     withTmp((directory) =>
       Effect.gen(function* () {

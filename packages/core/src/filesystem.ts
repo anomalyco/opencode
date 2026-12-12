@@ -98,8 +98,13 @@ export interface File {
 
 export interface Interface {
   readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError | UnavailableError>
-  /** Fails with `NotFoundError` when the path is missing or is not a directory. */
-  readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
+  /**
+   * Fails with `NotFoundError` when the path is missing or is not a directory, and with
+   * `DirectoryAccessDeniedError` when it cannot be read.
+   */
+  readonly list: (
+    input?: ListInput,
+  ) => Effect.Effect<Entry[], NotFoundError | DirectoryAccessDeniedError | UnavailableError>
   readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
   /** Writes a file at an absolute path or one relative to the location; not confined to it. */
   readonly write: (input: WriteInput) => Effect.Effect<Write, UnavailableError>
@@ -120,6 +125,9 @@ const mapMissing = <A>(
       "Environment.Failed": Effect.die,
     }),
   )
+
+const isAccessDenied = (cause: unknown) =>
+  cause instanceof Error && "code" in cause && (cause.code === "EACCES" || cause.code === "EPERM")
 
 const toStreamError = (target: string, cause: Environment.NotFound | Environment.WrongKind | Environment.Failed) =>
   PlatformError.systemError({
@@ -196,7 +204,20 @@ const baseLayer = Layer.effect(
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         // Navigation can leave the cwd without activating another Location.
         const directory = envPath.resolve(location.directory, input.path ?? ".")
-        const items = yield* mapMissing(environment.files.list(directory), RelativePath.make(input.path ?? "."))
+        const target = RelativePath.make(input.path ?? ".")
+        const items = yield* environment.files.list(directory).pipe(
+          Effect.catchTags({
+            "Environment.NotFound": () => Effect.fail(new NotFoundError({ path: target })),
+            "Environment.WrongKind": () => Effect.fail(new NotFoundError({ path: target })),
+            // Browsing reaches directories the server user cannot read, such as /root or /lost+found.
+            "Environment.Failed": (error) =>
+              isAccessDenied(error.cause)
+                ? Effect.fail(
+                    new DirectoryAccessDeniedError({ directory: AbsolutePath.make(directory), cause: error.cause }),
+                  )
+                : Effect.die(error),
+          }),
+        )
         return items
           .flatMap((item) => {
             if (item.type !== "file" && item.type !== "directory") return []
