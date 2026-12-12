@@ -401,6 +401,12 @@ impl Driver {
         self.job.step(PackJobEvent::CancelIf(&|s| s == id));
     }
 
+    /// True while an off-UI compression job is in flight or holds an undrained completed chunk.
+    #[inline]
+    pub(in crate::session::pages) fn is_compressing(&self) -> bool {
+        self.job.is_compressing()
+    }
+
     /// True when an early-return calm guard (`tx.input_waiting()`, `opening`, `trace::held`)
     /// deferred a finished compression job or pending wake cancel that must be retried shortly.
     #[inline]

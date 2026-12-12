@@ -185,7 +185,7 @@ impl AppEnv for App {
     fn is_live(&self) -> bool { self.live() }
     fn persists(&self) -> bool { App::persists(self) }
     fn is_headless(&self) -> bool { crate::headless() }
-    fn waker(&self) -> Option<rune::Waker> { (*self.waker).clone() }
+    fn waker(&self) -> Option<rune::Waker> { crate::restore::wrap_persist_waker(self, (*self.waker).clone()) }
     fn active_session_id(&self) -> Option<&str> {
         match &*self.route {
             Route::Session { id, .. } => Some(id.as_str()),
@@ -370,7 +370,7 @@ pub fn build() -> Kernel<App> {
         crate::popup::FALLBACK_SEQ, crate::tick::NOW_MINUTE, crate::tick::NOW_SECOND,
         crate::session::pages::HOVER_PREFETCH, crate::view::home::list::HOME_HOVER,
         crate::plugin_host::WINDOW_SLOT_REGIONS, crate::knobs::SAVED_KNOBS,
-        crate::view::splash::SPLASH, crate::view::HEADER_FIT,
+        crate::view::splash::SPLASH, crate::view::HEADER_FIT, crate::shell::chrome::forms::DOCK_FACE_CACHE,
     );
     #[cfg(not(target_arch = "wasm32"))]
     b.register_slot(&crate::servers::sidecar::VERSION_NOTICE);
@@ -522,9 +522,9 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         crate::stop::poll(s, now, tx);
         false
     });
-    // Active server drains first in `tick.stream`; parked servers share remaining frame slice in round-robin order.
+    // Active server finishes `INGEST_STREAM` in one contiguous `POLL_STREAM` span before parked servers share the remaining frame slice (`POLL_BG_SERVERS`).
     b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::servers::runtime::poll_background(s, tx))
-        .after("tick.stream");
+        .after("session_viewed.poll");
     // Known: `tick.submit` commits staged reverts and mutates `composer`/`inboxes`/`transcripts`/`route`.
     b.schedule(stage::INGEST_STREAM, "tick.submit", |s, _, tx| crate::tick::poll_submit(s, tx))
         .after("history.jump")

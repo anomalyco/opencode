@@ -6,7 +6,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -32,6 +34,33 @@ const PENDING_SHRINK_TO: usize = 16;
 fn shrink_pending_if_empty(q: &mut VecDeque<Apply>) {
     if q.is_empty() && q.capacity() > PENDING_SHRINK_THRESHOLD {
         q.shrink_to(PENDING_SHRINK_TO);
+    }
+}
+
+/// Lock-free atomic-flagged `try_recv`: skips touching the `mpsc` queue on idle frames, and
+/// clears `has_mail` only on `TryRecvError::Empty` with a `SeqCst` re-probe so a concurrent
+/// send + `store(true, SeqCst)` can never be missed.
+#[inline]
+fn try_recv_flagged(rx: &Receiver<Apply>, has_mail: &AtomicBool) -> Option<Apply> {
+    if !has_mail.load(Ordering::Acquire) {
+        return None;
+    }
+    match rx.try_recv() {
+        Ok(item) => Some(item),
+        Err(TryRecvError::Empty) => {
+            has_mail.store(false, Ordering::SeqCst);
+            match rx.try_recv() {
+                Ok(item) => {
+                    has_mail.store(true, Ordering::Release);
+                    Some(item)
+                }
+                Err(_) => None,
+            }
+        }
+        Err(TryRecvError::Disconnected) => {
+            has_mail.store(false, Ordering::Release);
+            None
+        }
     }
 }
 
@@ -72,11 +101,16 @@ pub(crate) struct ServerJobs {
     pub(crate) picker_reads: crate::connect::PickerReads,
     tx: Sender<Apply>,
     rx: Receiver<Apply>,
+    /// Set to `true` on every `tx.send` before waking; cleared only on `Empty` with re-probe.
+    has_mail: Arc<AtomicBool>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
     server_pending: RefCell<VecDeque<Apply>>,
     /// Last verified `SyncActiveStamp` mirrored beside `picker_reads` so unchanged frames skip
     /// `is_side_effects_armed` and `&mut dyn ConnectHost` dispatch in O(1).
     last_picker_stamp: Cell<Option<crate::connect::SyncActiveStamp>>,
+    /// Certified `(current_mutation_epoch(), checkout.version(), picker_reads.rev())` matching
+    /// `last_picker_stamp` so unchanged frames skip building the 10-field `SyncActiveStamp`.
+    last_picker_epoch: Cell<Option<((u64, u64), u64, u64)>>,
 }
 
 impl ServerJobs {
@@ -87,7 +121,7 @@ impl ServerJobs {
         if !self.server_pending.borrow().is_empty() {
             return ParkedReadiness::ReadyNow;
         }
-        if let Ok(first) = self.rx.try_recv() {
+        if let Some(first) = try_recv_flagged(&self.rx, &self.has_mail) {
             self.server_pending.borrow_mut().push_back(first);
             return ParkedReadiness::ReadyNow;
         }
@@ -104,8 +138,10 @@ impl Default for ServerJobs {
             picker_reads: Default::default(),
             tx,
             rx,
+            has_mail: Arc::new(AtomicBool::new(false)),
             server_pending: RefCell::new(VecDeque::new()),
             last_picker_stamp: Cell::new(None),
+            last_picker_epoch: Cell::new(None),
         }
     }
 }
@@ -121,6 +157,8 @@ pub struct Jobs {
     /// kept on the window rather than swapped or dropped with a server `Half`.
     window_tx: Sender<Apply>,
     window_rx: Receiver<Apply>,
+    /// Set to `true` on every `window_tx.send` before waking; cleared only on `Empty` with re-probe.
+    window_has_mail: Arc<AtomicBool>,
     /// FIFO overflow for window jobs snapshotted before execution so `later()` still lands next poll.
     window_pending: RefCell<VecDeque<Apply>>,
     /// Explicit fairness turn machine: alternates queue priority whenever a frame slice yields
@@ -138,6 +176,7 @@ impl Default for Jobs {
             server: ServerJobs::default(),
             window_tx,
             window_rx,
+            window_has_mail: Arc::new(AtomicBool::new(false)),
             window_pending: RefCell::new(VecDeque::new()),
             turn: Cell::new(QueueTurn::WindowFirst),
             active_server_hash: Cell::new(None),
@@ -165,14 +204,21 @@ impl App {
         // The harness's realtime probes stand in for a window, so they ask off the main thread as
         // one does: an answer asked inline holds the frame clock while the server moves on.
         if crate::headless() && !crate::harness_writes() {
-            if delay.is_zero() {
-                self.jobs.server.tx.send(work(server)).ok();
+            if delay.is_zero() && self.jobs.server.tx.send(work(server)).is_ok() {
+                self.jobs.server.has_mail.store(true, Ordering::SeqCst);
             }
             return;
         }
-        let (server, out, wake) = (server.clone(), self.jobs.server.tx.clone(), (*self.waker).clone());
+        let (server, out, has_mail, wake) = (
+            server.clone(),
+            self.jobs.server.tx.clone(),
+            Arc::clone(&self.jobs.server.has_mail),
+            (*self.waker).clone(),
+        );
         rune::task::spawn_after("opencode-job", delay, move || {
-            out.send(work(&server)).ok();
+            if out.send(work(&server)).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
             if let Some(w) = wake {
                 w();
             }
@@ -183,7 +229,9 @@ impl App {
     /// Applies `apply` on the next poll rather than now, so an answer known at once still lands
     /// after the transition that asked for it.
     pub(crate) fn later(&self, apply: Apply) {
-        self.jobs.window_tx.send(apply).ok();
+        if self.jobs.window_tx.send(apply).is_ok() {
+            self.jobs.window_has_mail.store(true, Ordering::SeqCst);
+        }
         if let Some(w) = &*self.waker {
             w();
         }
@@ -191,9 +239,15 @@ impl App {
 
     /// Hands what a worker thread finished back to the app's thread: the next poll applies it.
     pub(crate) fn deliverer(&self) -> impl Fn(Apply) + Send + 'static {
-        let (out, wake) = (self.jobs.window_tx.clone(), (*self.waker).clone());
+        let (out, has_mail, wake) = (
+            self.jobs.window_tx.clone(),
+            Arc::clone(&self.jobs.window_has_mail),
+            (*self.waker).clone(),
+        );
         move |apply| {
-            out.send(apply).ok();
+            if out.send(apply).is_ok() {
+                has_mail.store(true, Ordering::SeqCst);
+            }
             if let Some(w) = &wake {
                 w();
             }
@@ -217,7 +271,7 @@ impl App {
         if !srv.server_pending.borrow().is_empty() {
             return true;
         }
-        if let Ok(first) = srv.rx.try_recv() {
+        if let Some(first) = try_recv_flagged(&srv.rx, &srv.has_mail) {
             srv.server_pending.borrow_mut().push_back(first);
             true
         } else {
@@ -230,7 +284,7 @@ impl App {
         if !jobs.window_pending.borrow().is_empty() {
             return true;
         }
-        if let Ok(first) = jobs.window_rx.try_recv() {
+        if let Some(first) = try_recv_flagged(&jobs.window_rx, &jobs.window_has_mail) {
             jobs.window_pending.borrow_mut().push_back(first);
             true
         } else {
@@ -246,11 +300,15 @@ impl App {
                 // Pull at most `cap + 1` items so `!q.is_empty()` detects carryover in O(cap)
                 // without unboundedly draining a channel burst into `VecDeque` on one frame.
                 while q.len() <= cap {
-                    let Ok(item) = srv.rx.try_recv() else { break };
+                    let Some(item) = try_recv_flagged(&srv.rx, &srv.has_mail) else { break };
                     q.push_back(item);
                 }
             }
-            None => q.extend(srv.rx.try_iter()),
+            None => {
+                while let Some(item) = try_recv_flagged(&srv.rx, &srv.has_mail) {
+                    q.push_back(item);
+                }
+            }
         }
         !q.is_empty()
     }
@@ -261,11 +319,15 @@ impl App {
         match limit {
             Some(cap) => {
                 while q.len() <= cap {
-                    let Ok(item) = jobs.window_rx.try_recv() else { break };
+                    let Some(item) = try_recv_flagged(&jobs.window_rx, &jobs.window_has_mail) else { break };
                     q.push_back(item);
                 }
             }
-            None => q.extend(jobs.window_rx.try_iter()),
+            None => {
+                while let Some(item) = try_recv_flagged(&jobs.window_rx, &jobs.window_has_mail) {
+                    q.push_back(item);
+                }
+            }
         }
         !q.is_empty()
     }
@@ -486,27 +548,45 @@ impl App {
         // Defer per-directory picker catalog fan-out while held-key navigation repeats are armed;
         // `tabs.navigation` (`stage::INGEST_HYDRATE`) disarms before `jobs.poll` (`stage::INGEST_PAGES`)
         // on the settle tick so the final resting tab syncs immediately without an extra frame.
-        let active_srv = self.checkout.active_untracked();
-        let mut stamp = self.picker_sync_stamp(active_srv);
-        if self.jobs.server.last_picker_stamp.get() != Some(stamp) {
-            let deferring_picker = match rune::Tracked::untracked(&self.route) {
-                crate::Route::Session { id, server } if server == active_srv => {
-                    crate::session::meta::open::is_side_effects_armed(self, server, id)
+        let picker_epoch = (
+            rune::tracked::current_mutation_epoch(),
+            self.checkout.version(),
+            self.jobs.server.picker_reads.rev(),
+        );
+        if self.jobs.server.last_picker_epoch.get() != Some(picker_epoch) {
+            let active_srv = self.checkout.active_untracked();
+            let mut stamp = self.picker_sync_stamp(active_srv);
+            if self.jobs.server.last_picker_stamp.get() == Some(stamp) {
+                self.jobs.server.last_picker_epoch.set(Some(picker_epoch));
+            } else {
+                let deferring_picker = match rune::Tracked::untracked(&self.route) {
+                    crate::Route::Session { id, server } if server == active_srv => {
+                        crate::session::meta::open::is_side_effects_armed(self, server, id)
+                    }
+                    _ => false,
+                };
+                if !deferring_picker {
+                    any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
+                    self.recover_active_session_missing_model();
+                    let new_rev = self.jobs.server.picker_reads.rev();
+                    stamp.picker_reads_rev = new_rev;
+                    self.jobs.server.last_picker_stamp.set(Some(stamp));
+                    self.jobs.server.last_picker_epoch.set(Some((
+                        rune::tracked::current_mutation_epoch(),
+                        self.checkout.version(),
+                        new_rev,
+                    )));
                 }
-                _ => false,
-            };
-            if !deferring_picker {
-                any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
-                self.recover_active_session_missing_model();
-                stamp.picker_reads_rev = self.jobs.server.picker_reads.rev();
-                self.jobs.server.last_picker_stamp.set(Some(stamp));
             }
         }
         // In headless mode (`!harness_writes()`), `job_after(Duration::ZERO, ...)` runs inline
         // and pushes its reply straight into `self.jobs.server.rx`. Drain it once so the active
         // directory's agents land in the same tick.
-        if !bounded {
-            let inline: Vec<Apply> = self.jobs.server.rx.try_iter().collect();
+        if !bounded && self.jobs.server.has_mail.load(Ordering::Acquire) {
+            let mut inline = Vec::new();
+            while let Some(apply) = try_recv_flagged(&self.jobs.server.rx, &self.jobs.server.has_mail) {
+                inline.push(apply);
+            }
             if !inline.is_empty() {
                 any = true;
                 for apply in inline {

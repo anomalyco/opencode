@@ -25,9 +25,9 @@ use self::side::{
     sync_side_restore_native,
 };
 use crate::state::{
-    Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, RouteDraftDebounce,
-    RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str, digest_value,
-    organize_expanded_sorted,
+    Digest, PersistDebounce, PersistDebounceEffect, PersistDebounceEvent, PreviewRouteDebounce,
+    RouteDraftDebounce, RouteDraftDebounceEffect, RouteDraftDebounceEvent, digest_str,
+    digest_value, organize_expanded_sorted,
 };
 use crate::{GLOBAL, RestoreHost, RestoreRoute, RestoreVersions, doc, draft_doc, hydrated};
 
@@ -585,6 +585,66 @@ pub fn poll_persist_tick(
     }
     crate::preview::poll_preview_with(host, false, versions);
     crate::copies::poll_copies(host, tx)
+}
+
+/// Returns `true` when any draft attachment blob read has arrived or a deferred queue-edit
+/// reconciliation is pending on `r`.
+#[inline]
+pub fn has_pending_restore_blobs(r: &crate::Restore) -> bool {
+    r.blobs.has_arrived() || r.blobs.has_deferred_queue_edit()
+}
+
+/// Returns `Some(next_due_clock)` when `host`'s restore, preview, and copy persistence state is
+/// settled (or waiting strictly on a known monotonic debounce deadline `> now`) with zero pending
+/// blob/copy/side work, so clean-epoch `restore.persist` ticks with `now < next_due_clock` can
+/// return `false` in O(1) without building `restore_versions()` or probing transcripts.
+pub fn clean_tick_next_due(
+    host: &dyn RestoreSideHost,
+    now: f64,
+    is_settings: bool,
+) -> Option<f64> {
+    if !now.is_finite() {
+        return None;
+    }
+    let r = host.restore();
+    if (!is_settings && (!r.hydrated() || r.versions.get().is_none()))
+        || has_pending_restore_blobs(r)
+        || r.side_deferred.get()
+        || r.copies.has_pending()
+        || r.copies.has_deferred()
+        || host.has_aborted_side_writes()
+    {
+        return None;
+    }
+    let mut next_due = f64::INFINITY;
+    if !is_settings {
+        if let PersistDebounce::Pending { due, wake_armed, .. } = r.debounce.get() {
+            let limit = due.min(wake_armed) - 1e-5;
+            if !limit.is_finite() || now >= limit {
+                return None;
+            }
+            next_due = next_due.min(limit);
+        }
+        if let RouteDraftDebounce::Pending { due, wake_armed, .. } = r.route_draft_debounce.get() {
+            let limit = due.min(wake_armed) - 1e-5;
+            if !limit.is_finite() || now >= limit {
+                return None;
+            }
+            next_due = next_due.min(limit);
+        }
+    }
+    match r.preview_debounce.get() {
+        PreviewRouteDebounce::Unseen => return None,
+        PreviewRouteDebounce::Settled { .. } => {}
+        PreviewRouteDebounce::Waiting { due, .. } => {
+            let limit = due - 2e-4;
+            if !limit.is_finite() || now >= limit {
+                return None;
+            }
+            next_due = next_due.min(limit);
+        }
+    }
+    Some(next_due)
 }
 
 /// Like [`poll_persist_tick`], using [`RestoreSideHost`] for zero-`Value` native `SideState`

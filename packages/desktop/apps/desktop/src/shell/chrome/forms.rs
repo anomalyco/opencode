@@ -1,11 +1,33 @@
 //! Answering open permission requests and structured forms (`Pending`).
 
+use std::cell::Cell;
+
+use opencode_kernel::Slot;
 use opencode_kit::model::Pending;
-use rune::TextEdit;
+use rune::{TextEdit, Tracked};
 use serde_json::Value;
 
 use crate::App;
 use crate::question::reply::Action;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DockFaceStamp {
+    pending: (u64, u64),
+    route: (u64, u64),
+    sessions_structural: (u64, u64),
+    session_states: (u64, u64),
+    projects: (u64, u64),
+    project_sandboxes: u64,
+    settings: u64,
+    question: (u64, u64),
+    new_worktree: (u64, u64),
+    checkout: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct DockFaceCache(Cell<Option<(DockFaceStamp, Option<usize>)>>);
+
+pub(crate) static DOCK_FACE_CACHE: Slot<DockFaceCache> = Slot::new();
 
 impl App {
     /// The open requests in a session's family (a subagent's question shows on its root), followed
@@ -51,6 +73,29 @@ impl App {
         false
     }
 
+    #[inline]
+    fn dock_face_stamp(&self) -> DockFaceStamp {
+        let sl = &self.kernel.slots;
+        DockFaceStamp {
+            pending: (Tracked::id(&self.pending), Tracked::version(&self.pending)),
+            route: (Tracked::id(&self.route), Tracked::version(&self.route)),
+            sessions_structural: crate::session_cost::sessions_structural_version(self),
+            session_states: (
+                Tracked::id(&self.services.session_states),
+                Tracked::version(&self.services.session_states),
+            ),
+            projects: (Tracked::id(&self.projects), Tracked::version(&self.projects)),
+            project_sandboxes: opencode_kit::model::project_sandboxes_version(),
+            settings: Tracked::version(&self.settings),
+            question: (sl.cell_id(&crate::question::QUESTION), sl.version(&crate::question::QUESTION)),
+            new_worktree: (
+                sl.cell_id(&crate::new_worktree::NEW_WORKTREE),
+                sl.version(&crate::new_worktree::NEW_WORKTREE),
+            ),
+            checkout: self.checkout.version(),
+        }
+    }
+
     /// Zero-allocation equivalent of `session_view::dock::shown(self)`: returns the active dock
     /// face's request ID borrowed from `self.pending`, preserving `question > secret > permission`
     /// precedence and FIFO / pinned-permission ordering.
@@ -61,6 +106,21 @@ impl App {
         let crate::Route::Session { id: active, .. } = &*self.route else {
             return None;
         };
+        let stamp = self.dock_face_stamp();
+        let cache = self.kernel.slots.try_untracked(&DOCK_FACE_CACHE);
+        if let Some(cache) = cache
+            && let Some((cached, idx)) = cache.0.get()
+            && cached == stamp
+        {
+            Tracked::token(&self.sessions).record();
+            Tracked::token(&self.services.session_states).record();
+            Tracked::token(&self.projects).record();
+            Tracked::token(&self.settings).record();
+            Tracked::token(self.checkout.tracked()).record();
+            let _ = self.kernel.slots.get(&crate::question::QUESTION);
+            let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
+            return idx.and_then(|i| self.pending.get(i)).map(Pending::id);
+        }
         let active = active.as_str();
         let is_child = self.session(active).and_then(|i| i.parent.as_deref()).is_some();
         let root = self.root_of(active);
@@ -73,34 +133,36 @@ impl App {
             })
             .flatten();
 
-        let mut first_secret: Option<&str> = None;
-        let mut first_perm: Option<&str> = None;
-        let mut pinned_perm: Option<&str> = None;
+        let mut first_secret: Option<usize> = None;
+        let mut first_perm: Option<usize> = None;
+        let mut pinned_perm: Option<usize> = None;
         let mut pinned_slot: Option<Option<&str>> = None;
 
-        let family = self.pending.iter().filter(|p| self.root_of(p.session()) == root);
+        let family = self.pending.iter().enumerate().filter(|(_, p)| self.root_of(p.session()) == root);
         let globals = global_dir.into_iter().flat_map(|sdir| {
-            self.pending.iter().filter(move |p| {
+            self.pending.iter().enumerate().filter(move |(_, p)| {
                 p.session() == "global"
                     && p.directory().is_some_and(|fdir| {
                         opencode_kit::path::same(opencode_kit::path::trim(fdir), sdir)
                     })
             })
         });
-        for p in family.chain(globals) {
+        let mut winning_form: Option<usize> = None;
+        for (idx, p) in family.chain(globals) {
             match p {
-                Pending::Form { id, session, fields, secret: None, .. }
+                Pending::Form { session, fields, secret: None, .. }
                     if !fields.is_empty()
                         && (!is_child || self.is_under_session(session, active)) =>
                 {
-                    return Some(id.as_str());
+                    winning_form = Some(idx);
+                    break;
                 }
-                Pending::Form { id, session, secret: Some(_), .. }
+                Pending::Form { session, secret: Some(_), .. }
                     if session.as_str() != active
                         && (!is_child || self.is_under_session(session, active))
                         && first_secret.is_none() =>
                 {
-                    first_secret = Some(id.as_str());
+                    first_secret = Some(idx);
                 }
                 Pending::Permission { id, session, required, .. } => {
                     let pinned = *pinned_slot.get_or_insert_with(|| {
@@ -116,17 +178,21 @@ impl App {
                         && (!is_child || self.is_under_session(session, active))
                     {
                         if first_perm.is_none() {
-                            first_perm = Some(id.as_str());
+                            first_perm = Some(idx);
                         }
                         if pinned == Some(id.as_str()) {
-                            pinned_perm = Some(id.as_str());
+                            pinned_perm = Some(idx);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        first_secret.or(pinned_perm).or(first_perm)
+        let chosen = winning_form.or(first_secret).or(pinned_perm).or(first_perm);
+        if let Some(cache) = cache {
+            cache.0.set(Some((stamp, chosen)));
+        }
+        chosen.and_then(|i| self.pending.get(i)).map(Pending::id)
     }
 
     pub(crate) fn add_pending(&mut self, p: Pending) -> bool {

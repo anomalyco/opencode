@@ -3,6 +3,7 @@
 //! request and editable draft are committed. One outbox per server, shared by its windows: a
 //! window that closes mid-send leaves its prompts to the others and to the next launch.
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use opencode_kit::client::Write;
@@ -12,6 +13,32 @@ use opencode_ui::prompt_history::Entry;
 pub(super) use super::machine::Operation;
 use super::store::{self, Forward, Mail, Store};
 use super::{AfterCheck, Event, Log, Phase, Retry, SendFailedHost, Sent, State, machine};
+
+const MAX_LISTENED_TOKENS: usize = 64;
+thread_local! { static LISTENED_TOKENS: RefCell<Vec<(u64, String)>> = const { RefCell::new(Vec::new()) }; }
+
+fn note_listened(unsent: &Log, server: &str, token: u64) {
+    if token != 0 {
+        LISTENED_TOKENS.with_borrow_mut(|s| {
+            if !s.iter().any(|(t, srv)| *t == token && srv == server) {
+                if s.len() >= MAX_LISTENED_TOKENS { s.clear(); }
+                s.push((token, server.to_owned()));
+            }
+        });
+    }
+    unsent.listened_token.set(Some(token));
+}
+
+fn ensure_listened(host: &dyn SendFailedHost, server: &str, token: u64) {
+    let unsent = host.unsent_untracked();
+    if token != 0 && LISTENED_TOKENS.with_borrow(|s| s.iter().any(|(t, srv)| *t == token && srv == server)) {
+        unsent.listened_token.set(Some(token));
+        return;
+    }
+    let Some(waker) = host.waker() else { return };
+    store::listen(server, Some(waker));
+    note_listened(unsent, server, token);
+}
 
 impl Log {
     /// Session IDs referenced by any entry currently retained in this outbox log.
@@ -42,49 +69,44 @@ impl Log {
             }
             (current, _) => current,
         };
+        self.listened_token.set(None);
     }
 }
 
 /// The window's server's outbox: its stored prompts are read on the storage thread, after
 /// the first frame, and come in through [`super::poll_sends`].
 pub fn open_outbox(host: &mut dyn SendFailedHost) {
-    if !host.live_allow_send() {
-        return;
-    }
+    if !host.live_allow_send() { return; }
     let Some(server) = host.live_server() else { return };
-    let base = server.base;
-    let waker = host.waker();
+    let (base, waker, token) = (server.base, host.waker(), host.peer_token());
+    let has_waker = waker.is_some();
     if host.unsent_untracked().store.server() == Some(base.as_str()) {
         let wake_now = host.unsent_untracked().store.has_ready_read() || store::has_mail();
         store::listen(&base, waker.clone());
-        if wake_now && let Some(w) = waker {
-            w();
-        }
+        if has_waker { note_listened(host.unsent_untracked(), &base, token); }
+        if wake_now && let Some(w) = waker { w(); }
         return;
     }
-    if let Some(prev) = host.unsent_untracked().store.server() {
-        opencode_storage::release_outbox_lease(prev);
-    }
+    if let Some(prev) = host.unsent_untracked().store.server() { opencode_storage::release_outbox_lease(prev); }
     *host.unsent_mut() = Log::default();
-    if !host.persists() {
-        return;
-    }
+    if !host.persists() { return; }
     let window = host.window_id().to_owned();
     store::listen(&base, waker);
     let (pending, op) = store::read_op(&base, &window);
+    if has_waker { note_listened(host.unsent_untracked(), &base, token); }
     host.unsent_mut().store = Store::Reading { server: base, reads: vec![pending] };
     host.with_storage(op);
 }
 
 /// This window is woken when the storage thread answers its server's outbox.
 pub fn listen_outbox(host: &dyn SendFailedHost) {
-    let store = &host.unsent_untracked().store;
-    if let Some(server) = store.server() {
+    let unsent = host.unsent_untracked();
+    if let Some(server) = unsent.store.server() {
         let waker = host.waker();
+        let has_waker = waker.is_some();
         store::listen(server, waker.clone());
-        if (store.has_ready_read() || store::has_mail()) && let Some(w) = waker {
-            w();
-        }
+        if has_waker { note_listened(unsent, server, host.peer_token()); }
+        if (unsent.store.has_ready_read() || store::has_mail()) && let Some(w) = waker { w(); }
     }
 }
 
@@ -92,10 +114,13 @@ pub fn listen_outbox(host: &dyn SendFailedHost) {
 /// be saved, a writer that was gone.
 pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
     let (server, read_ready, mail_ready) = {
-        let store = &host.unsent_untracked().store;
-        let Some(server) = store.server() else { return false };
-        store::listen(server, host.waker());
-        let read_ready = store.has_ready_read();
+        let unsent = host.unsent_untracked();
+        let Some(server) = unsent.store.server() else { return false };
+        let token = host.peer_token();
+        if unsent.listened_token.get() != Some(token) {
+            ensure_listened(host, server, token);
+        }
+        let read_ready = unsent.store.has_ready_read();
         let mail_ready = store::has_mail();
         if !read_ready && !mail_ready {
             return false;

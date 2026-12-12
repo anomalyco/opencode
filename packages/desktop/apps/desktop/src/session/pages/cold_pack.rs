@@ -682,17 +682,15 @@ impl NearTopState {
 
     /// Updates from an `El::on_near_top_if` crossing; returns whether `active_str()` changed.
     pub(super) fn on_raw(&mut self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
-        let was_active = self.is_active_for(id);
+        let was_active_for_id = self.is_active_for(id);
+        let was_active_any = matches!(self, Self::Near(_));
         if raw_near {
-            *self = if at_end_or_due {
-                Self::AtBottomNear(id.to_owned())
-            } else {
-                Self::Near(id.to_owned())
-            };
-        } else if self.matches_session(id) {
-            *self = Self::Far;
+            *self = if at_end_or_due { Self::AtBottomNear(id.to_owned()) } else { Self::Near(id.to_owned()) };
+            (was_active_any && !was_active_for_id) || self.is_active_for(id) != was_active_for_id
+        } else {
+            if self.matches_session(id) { *self = Self::Far; }
+            was_active_for_id
         }
-        self.is_active_for(id) != was_active
     }
 
     /// Enters `Settling` after a history page or cold chunk lands; returns whether active changed.

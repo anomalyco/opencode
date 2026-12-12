@@ -493,6 +493,12 @@ pub fn poll_timers_parked(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
 }
 
 fn poll_timers_inner(host: &mut dyn QueueHost, tx: &mut Tx, arm_wake: bool) -> bool {
+    if host.queue_ops().is_empty() {
+        if arm_wake && let Some(armed) = host.timers_wake() && armed.replace(None).is_some() {
+            tx.cancel_wake(QUEUE_TIMERS_WAKE_KEY);
+        }
+        return false;
+    }
     let now = host.clock();
     let raw_scale = host.time_scale();
     let scale = if raw_scale.is_finite() { raw_scale.max(0.0) } else { 1.0 };

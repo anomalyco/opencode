@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_feature_panels::persist::SideSnapshot;
@@ -138,25 +138,64 @@ impl SideWriteTrack {
     }
 }
 
+thread_local! { static IN_PERSIST_TICK: Cell<bool> = const { Cell::new(false) }; }
+
+struct InPersistTickGuard(bool);
+impl InPersistTickGuard { fn enter() -> Self { Self(IN_PERSIST_TICK.with(|c| c.replace(true))) } }
+impl Drop for InPersistTickGuard { fn drop(&mut self) { IN_PERSIST_TICK.with(|c| c.set(self.0)); } }
+
+struct RestoreAsyncGuard { in_flight: Arc<AtomicUsize>, outcome_gen: Arc<AtomicU64>, done: AtomicBool }
+impl RestoreAsyncGuard {
+    fn finish(&self) {
+        if !self.done.swap(true, Ordering::AcqRel) {
+            self.outcome_gen.fetch_add(1, Ordering::Release);
+            self.in_flight.fetch_sub(1, Ordering::Release);
+        }
+    }
+}
+impl Drop for RestoreAsyncGuard { fn drop(&mut self) { self.finish(); } }
+
+#[derive(Clone, Copy)]
+struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_outcome_gen: u64, next_due_clock: f64, is_settings: bool }
+
 /// Per-window untracked caches (`Cell`/`Arc` — zero slot bumps) for native `SideState` stamping,
-/// off-UI `SideSnapshot` serialization barriers, and `compute_preview_poll_stamp` liveness.
+/// off-UI `SideSnapshot` barriers, `preview_liveness`, and the clean-epoch `restore.persist` gate.
 #[derive(Default)]
 struct SidePersistCache {
     hot: SideWriteTrack,
     rest: SideWriteTrack,
     preview_liveness: Cell<Option<[u64; 9]>>,
+    clean_tick: Cell<Option<CleanPersistTick>>,
+    async_in_flight: Arc<AtomicUsize>,
+    async_outcome_gen: Arc<AtomicU64>,
 }
 
 impl SidePersistCache {
-    /// Cancels any in-flight off-UI `side` / `side.rest` serialization jobs and waits for any
-    /// worker currently inside `storage::set` so synchronous shutdown flushes (`save_on_close`,
-    /// `save_on_quit`) can never be clobbered by an older background snapshot.
+    fn arm_async(&self) -> RestoreAsyncGuard {
+        self.async_in_flight.fetch_add(1, Ordering::AcqRel);
+        RestoreAsyncGuard { in_flight: Arc::clone(&self.async_in_flight), outcome_gen: Arc::clone(&self.async_outcome_gen), done: AtomicBool::new(false) }
+    }
+    #[inline]
+    fn has_async_work(&self, expected_gen: u64) -> bool {
+        self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen
+    }
+    /// Cancels in-flight off-UI `side` / `side.rest` jobs and waits for active `storage::set`.
     fn cancel_async_writes(&self) -> (bool, bool) {
-        let had_side = self.hot.cancel();
-        let had_rest = self.rest.cancel();
+        let (had_side, had_rest) = (self.hot.cancel(), self.rest.cancel());
         self.preview_liveness.set(None);
+        self.clean_tick.set(None);
         (had_side, had_rest)
     }
+}
+
+/// Wraps a restore-tick waker so async preview/copy/storage completions bump `async_outcome_gen`.
+#[inline]
+pub(crate) fn wrap_persist_waker(app: &App, waker: Option<rune::Waker>) -> Option<rune::Waker> {
+    if !IN_PERSIST_TICK.with(Cell::get) { return waker; }
+    let waker = waker?;
+    let Some(cache) = app.kernel.slots.try_untracked(&SIDE_PERSIST) else { return Some(waker) };
+    let guard = Arc::new(cache.arm_async());
+    Some(Arc::new(move || { guard.outcome_gen.fetch_add(1, Ordering::Release); guard.finish(); waker(); }))
 }
 
 /// The draft key for a desktop [`Route`]: a session's id, or a draft tab's.
@@ -249,7 +288,10 @@ impl RestoreHost for App {
         })
     }
 
-    fn run_background(&self, job: Box<dyn FnOnce() + Send>) { crate::plugin_host::tasks::run(job); }
+    fn run_background(&self, job: Box<dyn FnOnce() + Send>) {
+        let guard = self.kernel.slots.untracked(&SIDE_PERSIST).arm_async();
+        crate::plugin_host::tasks::run(Box::new(move || { let _guard = guard; job(); }));
+    }
     fn route(&self) -> RestoreRoute { to_restore_route(&self.route) }
     fn set_route(&mut self, route: RestoreRoute) { *self.route = from_restore_route(route); }
 
@@ -520,41 +562,19 @@ impl persist::RestoreSideHost for App {
         (Some(stamp), true)
     }
 
-    fn clear_side_persist_rest_cache(&self) {
-        self.kernel.slots.untracked(&SIDE_PERSIST).rest.stamp.set(None);
-    }
-
-    fn has_pending_side_writes(&self) -> bool {
-        let cache = self.kernel.slots.untracked(&SIDE_PERSIST);
-        cache.hot.is_pending() || cache.rest.is_pending()
-    }
-
-    fn has_aborted_side_writes(&self) -> bool {
-        let cache = self.kernel.slots.untracked(&SIDE_PERSIST);
-        cache.hot.is_aborted() || cache.rest.is_aborted()
-    }
-
+    fn clear_side_persist_rest_cache(&self) { self.kernel.slots.untracked(&SIDE_PERSIST).rest.stamp.set(None); }
+    fn has_pending_side_writes(&self) -> bool { let c = self.kernel.slots.untracked(&SIDE_PERSIST); c.hot.is_pending() || c.rest.is_pending() }
+    fn has_aborted_side_writes(&self) -> bool { let c = self.kernel.slots.untracked(&SIDE_PERSIST); c.hot.is_aborted() || c.rest.is_aborted() }
     fn preview_liveness_ver(&self) -> Option<[u64; 9]> {
+        use rune::Tracked as T;
         Some([
-            rune::Tracked::version(&self.running),
-            rune::Tracked::version(&self.inboxes),
-            rune::Tracked::version(&self.pending),
-            rune::Tracked::version(&self.stops),
-            rune::Tracked::version(&self.queue.starts),
-            rune::Tracked::version(&self.source),
-            rune::Tracked::version(&self.unsent),
-            rune::Tracked::version(&self.launch),
-            rune::Tracked::version(&self.pages),
+            T::version(&self.running), T::version(&self.inboxes), T::version(&self.pending),
+            T::version(&self.stops), T::version(&self.queue.starts), T::version(&self.source),
+            T::version(&self.unsent), T::version(&self.launch), T::version(&self.pages),
         ])
     }
-
-    fn cached_preview_liveness_ver(&self) -> Option<[u64; 9]> {
-        self.kernel.slots.untracked(&SIDE_PERSIST).preview_liveness.get()
-    }
-
-    fn set_cached_preview_liveness_ver(&self, ver: Option<[u64; 9]>) {
-        self.kernel.slots.untracked(&SIDE_PERSIST).preview_liveness.set(ver);
-    }
+    fn cached_preview_liveness_ver(&self) -> Option<[u64; 9]> { self.kernel.slots.untracked(&SIDE_PERSIST).preview_liveness.get() }
+    fn set_cached_preview_liveness_ver(&self, ver: Option<[u64; 9]>) { self.kernel.slots.untracked(&SIDE_PERSIST).preview_liveness.set(ver); }
 }
 
 impl App {
@@ -664,7 +684,10 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
     pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> { draft_document_of(self, k) }
-    pub fn poll_restore(&mut self, now: bool) { if !self.window.is_settings() { persist::poll_restore_side(self, now); } }
+    pub fn poll_restore(&mut self, now: bool) {
+        self.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None);
+        if !self.window.is_settings() { persist::poll_restore_side(self, now); }
+    }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_parked(&self, key: &str) -> Option<Parked> { draft_parked(self, key) }
@@ -728,11 +751,26 @@ impl Feature<App> for RestoreFeature {
             if !s.persists() { return false; }
             let is_settings = s.window.is_settings();
             let mut changed = s.tell_storage_notice();
-            if !is_settings && !s.kernel.slots.untracked(&RESTORE).hydrated() {
-                changed |= s.hydrate_restore();
-            }
+            if !is_settings && !s.kernel.slots.untracked(&RESTORE).hydrated() { changed |= s.hydrate_restore(); }
             changed |= crate::crash_notice::poll(s);
-            changed |= persist::poll_persist_tick_side(s, now, tx, is_settings);
+            let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
+            let r = s.kernel.slots.untracked(&RESTORE);
+            if !changed
+                && let Some(c) = cache.clean_tick.get()
+                && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
+                && c.tracked_epoch == rune::tracked::current_mutation_epoch()
+                && c.checkout_ver == s.checkout.version()
+                && !cache.has_async_work(c.async_outcome_gen)
+                && !cache.hot.is_aborted() && !cache.rest.is_aborted()
+                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
+            { return false; }
+            let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
+            { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }
+            let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
+            let next_clean = (!changed && !cache.has_async_work(outcome_before))
+                .then(|| persist::clean_tick_next_due(&*s, now, is_settings)).flatten()
+                .map(|next_due_clock| CleanPersistTick { tracked_epoch: rune::tracked::current_mutation_epoch(), checkout_ver: s.checkout.version(), async_outcome_gen: outcome_before, next_due_clock, is_settings });
+            cache.clean_tick.set(next_clean);
             changed
         });
     }

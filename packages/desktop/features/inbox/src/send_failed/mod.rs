@@ -225,6 +225,7 @@ pub struct Log {
     pub(crate) retry: Retry,
     pub(crate) sent: Vec<Sent>,
     checks: HashMap<String, ReceiptCheck>,
+    pub(crate) listened_token: std::cell::Cell<Option<u64>>,
 }
 
 impl Log {
@@ -608,6 +609,9 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
 /// holds another session's receipts (or new prompts) behind it.
 pub fn poll_sends(host: &mut dyn SendFailedHost) -> bool {
     let mut changed = outbox::take_mail(host);
+    if host.unsent_untracked().checks.is_empty() {
+        return changed;
+    }
     let ready: Vec<_> = host.unsent_untracked().checks.iter()
         .filter_map(|(session, check)| check.receipts.take().map(|r| (session.clone(), r))).collect();
     let mut again = false;
