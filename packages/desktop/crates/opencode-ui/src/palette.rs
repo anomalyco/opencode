@@ -395,10 +395,10 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     })
 }
 
-/// Parses theme JSON via [`Theme::from_value`], rejecting non-ASCII `#...` tokens so older
-/// `rune-core::color::hex` slices on 3-byte UTF-8 sequences can never panic on corrupt themes.
-pub(crate) fn parse_theme_json(src: &str, dark: bool) -> Result<Theme, String> {
-    let v: serde_json::Value = serde_json::from_str(src).map_err(|e| format!("theme: {e}"))?;
+/// Parses a theme [`serde_json::Value`] via [`Theme::from_value`], rejecting non-ASCII `#...`
+/// tokens so older `rune-core::color::hex` slices on 3-byte UTF-8 sequences can never panic on
+/// corrupt themes.
+pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<Theme, String> {
     for section in ["palette", if dark { "dark" } else { "light" }] {
         if let Some(obj) = v.get(section).and_then(serde_json::Value::as_object)
             && let Some((k, _)) = obj.iter().find(|(_, val)| val.as_str().is_some_and(|s| s.starts_with('#') && !s.is_ascii()))
@@ -406,18 +406,18 @@ pub(crate) fn parse_theme_json(src: &str, dark: bool) -> Result<Theme, String> {
             return Err(format!("theme: non-ASCII hex value for {section}.{k}"));
         }
     }
-    Theme::from_value(&v, dark)
+    Theme::from_value(v, dark)
 }
 
 fn default_theme(dark: bool) -> Option<Theme> {
-    crate::themes::json(0, THEME)
-        .and_then(|src| parse_theme_json(&src, dark).ok())
-        .or_else(|| parse_theme_json(THEME, dark).ok())
+    crate::themes::value_for_mode(0, dark)
+        .and_then(|v| parse_theme_value(&v, dark).ok())
+        .or_else(|| crate::themes::base_theme_value().and_then(|v| parse_theme_value(v, dark).ok()))
 }
 
 fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
-    if let Some(src) = crate::themes::json(theme, THEME) {
-        match parse_theme_json(&src, dark) {
+    if let Some(v) = crate::themes::value_for_mode(theme, dark) {
+        match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
             Err(err) => {
                 eprintln!("opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default");
@@ -431,9 +431,12 @@ fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
 
 fn fallback_theme(dark: bool) -> Theme {
     default_theme(dark).unwrap_or_else(|| {
-        let mode = if dark { "dark" } else { "light" };
-        let empty = format!("{{\"name\":\"fallback\",\"{mode}\":{{}}}}");
-        match parse_theme_json(&empty, dark) {
+        let empty = if dark {
+            serde_json::json!({ "name": "fallback", "dark": {} })
+        } else {
+            serde_json::json!({ "name": "fallback", "light": {} })
+        };
+        match parse_theme_value(&empty, dark) {
             Ok(t) => t,
             Err(err) => unreachable!("empty theme JSON always parses: {err}"),
         }

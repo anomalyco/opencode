@@ -5,9 +5,9 @@
 //! Fetches run concurrently after Frame 0 paints using browser-native `fetch` anchored to
 //! `app.js`'s `import.meta.url` (so subpath mounts and deep `pushState` paths always resolve beside
 //! the module without occupying the shared JSPI task fibers). Both packs settle into an explicit
-//! [`IconsState`] machine and register inside a single `AppHandle::update_if` with one
-//! `Tx::invalidate_memos_by_prefix("")`, avoiding duplicate full-app memo invalidations while
-//! gracefully falling back if either pack fails.
+//! [`IconsState`] machine and register inside a single `AppHandle::update_if` using targeted
+//! `Tx::invalidate_memos_by_prefix` calls so only memos that can render provider or file icons
+//! rebuild (keeping titlebar, sidebar, tab strip, assistant Markdown, and diff line memos warm).
 
 use std::cell::RefCell;
 
@@ -146,25 +146,85 @@ fn warn_pack(kind: PackKind, detail: &str) {
     web_sys::console::warn_1(&JsValue::from_str(&msg));
 }
 
+/// Memo and enclosing `region_with` prefixes that can render extended provider marks
+/// (`provider_icons::named` / `widgets::provider_mark`). Rune's `invalidate_memos_by_prefix`
+/// evicts matching entries and their descendants, not enclosing parent regions, so every cached
+/// parent wrapping a provider-icon surface is listed here.
+const PROVIDER_ICON_MEMO_PREFIXES: &[&str] = &[
+    "settings-page",
+    "settings-content-body",
+    "settings-models-provider-",
+    "model-presets-row-",
+];
+
+/// Memo and enclosing `region_with` prefixes that can render extended file-type badges
+/// (`file_icons` / `tree_icons`), keeping titlebar, sidebar, assistant Markdown (`t-*`),
+/// and diff-line (`df-*`, `nr:d:`, `nr:s:`) memos intact.
+const FILE_ICON_MEMO_PREFIXES: &[&str] = &[
+    "timeline-fade-",
+    "palette-row-",
+    "files-workspace-tree",
+    "nr:h:",
+    "tm-",
+    "p-",
+    "c-",
+    "td-",
+    "u-",
+];
+
+/// Enclosing parent regions and leaf memos shared by surfaces that can render either icon pack
+/// (composer toolbar & attachments, session/conversation/draft wrappers, side/bottom panels, and
+/// plugin surfaces). Evicting `session` / `conversation` re-evaluates their outer wrappers while
+/// preserving sibling named `t-*` assistant prose, `th-*` thought, and `a-*` subagent memos.
+const SHARED_ICON_MEMO_PREFIXES: &[&str] = &[
+    "session",
+    "conversation",
+    "draft",
+    "composer-dock",
+    "composer-body",
+    "composer-toolbar-items",
+    "side-body",
+    "bottom-body",
+    "side-tabbar-",
+    "region-window-",
+    "plugin-page-",
+    "plugin-pill-",
+    "js:",
+    "plugin-aux-body-",
+];
+
 fn commit_packs(handle: AppHandle<App>, provider: Option<String>, file: Option<String>) {
     handle.update_if(move |_, tx| {
-        let mut any_ok = false;
+        let mut provider_ok = false;
+        let mut file_ok = false;
         if let Some(payload) = provider {
             match rune_theme_opencode::provider_icons::register_provider_icons_json(&payload) {
-                Ok(_) => any_ok = true,
+                Ok(_) => provider_ok = true,
                 Err(err) => warn_pack(PackKind::Provider, &err.to_string()),
             }
         }
         if let Some(payload) = file {
             match rune_theme_opencode::file_icons::register_file_icons_json(&payload) {
-                Ok(_) => any_ok = true,
+                Ok(_) => file_ok = true,
                 Err(err) => warn_pack(PackKind::File, &err.to_string()),
             }
         }
-        if any_ok {
-            tx.invalidate_memos_by_prefix("");
+        if provider_ok {
+            for &prefix in PROVIDER_ICON_MEMO_PREFIXES {
+                tx.invalidate_memos_by_prefix(prefix);
+            }
         }
-        any_ok
+        if file_ok {
+            for &prefix in FILE_ICON_MEMO_PREFIXES {
+                tx.invalidate_memos_by_prefix(prefix);
+            }
+        }
+        if provider_ok || file_ok {
+            for &prefix in SHARED_ICON_MEMO_PREFIXES {
+                tx.invalidate_memos_by_prefix(prefix);
+            }
+        }
+        provider_ok || file_ok
     });
 }
 

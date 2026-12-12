@@ -102,7 +102,7 @@ pub(crate) fn settings_mac_titlebar() -> Titlebar {
 /// side tabs, whose first frame has top tabs' row) Rune still draws twice.
 #[cfg(target_os = "macos")]
 pub(crate) fn saved_mac_titlebar() -> Titlebar {
-    let mut settings = crate::settings::load();
+    let mut settings = crate::appearance::load_cached_settings();
     if let Some(layout) = crate::arg("--tab-layout") {
         settings.tab_layout = TabLayout::parse(Some(&layout));
     }

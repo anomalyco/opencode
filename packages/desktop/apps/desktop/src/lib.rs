@@ -629,16 +629,11 @@ pub fn run_native() {
     #[cfg(windows)]
     deep_links::take_startup(rune::extra_args());
     glyph_masks::start();
-    // The first view's theme tokens (OpenCode's kit and the default theme's palette, both
-    // appearances from one parse), built while the window is made rather than in its first frame.
-    std::thread::Builder::new()
-        .name("theme-warm".into())
-        .spawn(|| {
-            for dark in [true, false] {
-                session_view::palette::kit(&session_view::palette::pal(dark));
-            }
-        })
-        .ok();
+    // Warm the launch's actual saved theme and active polarity first on a background thread
+    // (skipping the unused polarity for explicit light/dark schemes and non-window `drive` runs).
+    if !drive {
+        std::thread::Builder::new().name("theme-warm".into()).spawn(appearance::warm_launch_theme).ok();
+    }
     opencode_kit::client::set_download_dir(dirs::downloads());
     // With `HARNESS_OPEN_EXTERNAL_LOG` set, a debug build or a headless run records every external
     // open instead of making it; a window does so only in a harness run rooted in its own folders,

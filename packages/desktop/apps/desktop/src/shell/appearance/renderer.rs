@@ -69,13 +69,13 @@ pub fn launch_renderer() -> Renderer {
         let saved = match boot_marker::read() {
             Some(renderer) => renderer,
             None => {
-                let renderer = crate::settings::load().renderer;
+                let renderer = super::load_cached_settings().renderer;
                 boot_marker::sync(renderer, crate::attended());
                 renderer
             }
         };
         #[cfg(target_arch = "wasm32")]
-        let saved = crate::settings::load().renderer;
+        let saved = super::load_cached_settings().renderer;
         #[cfg(not(target_arch = "wasm32"))]
         if saved == Renderer::Gpu && env_renderer_override().is_none() && crate::attended() {
             return gpu_probe::on_launch_saved_gpu();
@@ -565,10 +565,11 @@ mod gpu_probe {
         {
             return;
         }
-        let mut saved = crate::settings::load();
+        let mut saved = crate::appearance::load_cached_settings();
         if saved.renderer != Renderer::Auto {
             saved.renderer = Renderer::Auto;
             crate::settings::save(&saved);
+            crate::appearance::invalidate_settings_cache();
         }
         let confirmed = crate::storage::flush_confirmed(opencode_storage::FlushReason::Close);
         let mut next = flushing;

@@ -472,9 +472,15 @@ pub fn set_raised_contrast(on: bool) {
     RAISED.with(|r| r.set(on));
 }
 
-/// `base` (the default theme's JSON) with theme `i`'s tokens laid over both modes (the default's
-/// are its code colours alone), or None when `base` has no modes to lay them over.
-pub fn json(i: usize, base: &str) -> Option<String> {
+static BASE_THEME: OnceLock<Option<Value>> = OnceLock::new();
+
+/// Cached parsed `assets/theme.json` (`palette::THEME`) so resolving themes never re-parses the
+/// base JSON or round-trips `Value -> String -> Value`.
+pub(crate) fn base_theme_value() -> Option<&'static Value> {
+    BASE_THEME.get_or_init(|| serde_json::from_str(crate::palette::THEME).ok()).as_ref()
+}
+
+fn overlay_base(i: usize, base: &Map<String, Value>, mode: Option<bool>) -> Option<Value> {
     let list = all();
     let t = list.get(i)?;
     #[cfg(target_arch = "wasm32")]
@@ -482,16 +488,52 @@ pub fn json(i: usize, base: &str) -> Option<String> {
         web::ensure_loaded();
         return None;
     }
-    let mut v: Value = serde_json::from_str(base).ok()?;
-    v["name"] = Value::String(t.name.clone());
+    let skip = mode.map(|dark| if dark { "light" } else { "dark" });
+    let mut out = Map::with_capacity(base.len());
+    for (k, val) in base {
+        if k == "name" || skip == Some(k.as_str()) {
+            continue;
+        }
+        out.insert(k.clone(), val.clone());
+    }
+    out.insert("name".into(), Value::String(t.name.clone()));
     t.with_tokens_opt(|toks| {
-        for (m, tokens) in ["light", "dark"].into_iter().zip(toks) {
-            let map = v[m].as_object_mut()?;
-            map.extend(tokens.iter().map(|(k, val)| (k.clone(), val.clone())));
+        match mode {
+            Some(dark) => {
+                let m = if dark { "dark" } else { "light" };
+                let map = out.get_mut(m)?.as_object_mut()?;
+                map.extend(toks[usize::from(dark)].iter().map(|(k, val)| (k.clone(), val.clone())));
+            }
+            None => {
+                for (m, tokens) in ["light", "dark"].into_iter().zip(toks) {
+                    let map = out.get_mut(m)?.as_object_mut()?;
+                    map.extend(tokens.iter().map(|(k, val)| (k.clone(), val.clone())));
+                }
+            }
         }
         Some(())
     })??;
-    Some(v.to_string())
+    Some(Value::Object(out))
+}
+
+/// Cached `assets/theme.json` with theme `i`'s tokens for `dark` laid over it, without cloning
+/// or overlaying the opposite polarity or round-tripping through JSON text.
+pub(crate) fn value_for_mode(i: usize, dark: bool) -> Option<Value> {
+    overlay_base(i, base_theme_value()?.as_object()?, Some(dark))
+}
+
+/// `base` (the default theme's JSON) with theme `i`'s tokens laid over both modes (the default's
+/// are its code colours alone), or None when `base` has no modes to lay them over.
+pub fn json(i: usize, base: &str) -> Option<String> {
+    let merged = if std::ptr::eq(base.as_ptr(), crate::palette::THEME.as_ptr())
+        && base.len() == crate::palette::THEME.len()
+    {
+        overlay_base(i, base_theme_value()?.as_object()?, None)?
+    } else {
+        let parsed: Value = serde_json::from_str(base).ok()?;
+        overlay_base(i, parsed.as_object()?, None)?
+    };
+    Some(merged.to_string())
 }
 
 
@@ -512,13 +554,16 @@ pub fn contrast(c: &rune::SystemContrast) -> &'static str {
     }
     // OpenCode's theme as it paints: `theme.json` with Desktop's own tokens over it (its code
     // colours among them).
-    let src = json(0, crate::palette::THEME).unwrap_or_else(|| crate::palette::THEME.to_owned());
-    let base: Value = serde_json::from_str(&src).unwrap_or_default();
+    let base = base_theme_value()
+        .and_then(Value::as_object)
+        .and_then(|obj| overlay_base(0, obj, None))
+        .or_else(|| base_theme_value().cloned())
+        .unwrap_or_default();
     let mut names: Vec<String> = ["light", "dark", "palette"].iter().filter_map(|k| base[*k].as_object()).flat_map(|m| m.keys().cloned()).collect();
     names.sort_unstable();
     names.dedup();
     let mode = |dark: bool| -> Map<String, Value> {
-        let Ok(t) = crate::palette::parse_theme_json(&src, dark) else { return Map::new() };
+        let Ok(t) = crate::palette::parse_theme_value(&base, dark) else { return Map::new() };
         let (bg, fg) = (t.try_color("background-bg-base").unwrap_or(c.window), t.try_color("text-text-base").unwrap_or(c.text));
         names.iter().filter_map(|n| t.try_color(n).map(|col| (n.clone(), Value::String(forced(n, col, bg, fg, c).hex())))).collect()
     };
@@ -581,7 +626,10 @@ fn info_bytes(info: &Arc<Info>, seen: &mut std::collections::HashSet<usize>) -> 
 /// Read-only and lock-safe: never parses uninitialized theme entries.
 pub fn estimated_bytes() -> usize {
     let mut seen = std::collections::HashSet::new();
-    let mut total = 0usize;
+    let mut total = BASE_THEME
+        .get()
+        .and_then(Option::as_ref)
+        .map_or(0, opencode_kit::json::value_heap_bytes);
     #[cfg(target_arch = "wasm32")]
     { total = total.saturating_add(web::raw_bytes()); }
     if let Some(all) = DESKTOP.get() {
