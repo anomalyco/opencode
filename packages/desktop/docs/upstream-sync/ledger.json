@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "2bf6ef86b3",
-  "post_1114_commit_count": 1871,
-  "post_1114_in_ledger": 572,
+  "rune_desktop_head": "01a64dc780",
+  "post_1114_commit_count": 1872,
+  "post_1114_in_ledger": 573,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 593,
+  "total_ledger_rows": 594,
   "status_counts": {
-    "have it": 412,
+    "have it": 413,
     "not applicable": 174,
     "differs on purpose": 1,
     "partly": 2,
@@ -16403,6 +16403,37 @@
       "depends_on": "UP-570",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-573",
+      "window": "post-1120",
+      "pr": 70456,
+      "sha": "028697b788",
+      "title": "fix(app): say Use balance in the Go limit tray",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "cli-rs",
+        "core",
+        "tui"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/en.ts",
+        "packages/app/src/runtime/i18n/*.ts",
+        "packages/app/src/session/composer/go-limit-tray.tsx"
+      ],
+      "summary": "Updates session.goLimit.extraUsage from 'Turn on Extra Usage' to 'Turn on Use balance' across all 63 desktop locales and aligns the Go limit tray comment, core error text, and TUI wording with the Use balance setting name.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/*.json",
+        "crates/opencode-kit/src/model/go_refusal.rs"
+      ],
+      "status_evidence": "Ported in #3955 (01a64dc780): updates session.goLimit.extraUsage to the exact upstream Use balance wording across all 63 crates/opencode-i18n/locales/official/*.json catalogs (consumed by apps/desktop/src/session/composer/go_limit/view.rs) and updates the legacy_go_link doc comment in crates/opencode-kit/src/model/go_refusal.rs. Core server error wording (packages/core/src/session/to-session-error.ts), cli-rs, and TUI files are N/A on Rune desktop.",
+      "depends_on": "UP-549",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3955"
     }
   ],
   "browser_security_review": {
