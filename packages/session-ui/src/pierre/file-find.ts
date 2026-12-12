@@ -484,6 +484,31 @@ export function createFileFind(opts: CreateFileFindOptions) {
   createEffect(() => {
     if (!open()) return
 
+    // The viewer virtualizes rows: scrolling swaps drawn lines without redrawing the file,
+    // so the normal refresh-find effect never runs and matches past the first screen stay missing.
+    const rowsRoot = opts.getRoot()
+
+    if (rowsRoot) {
+      let scanFrame: number | undefined
+
+      const observer = new MutationObserver(() => {
+        if (scanFrame !== undefined) return
+
+        scanFrame = requestAnimationFrame(() => {
+          scanFrame = undefined
+          dispatch({ type: "refresh.requested", reset: false, scroll: false })
+        })
+      })
+
+      observer.observe(rowsRoot, { childList: true, subtree: true })
+
+      onCleanup(() => {
+        observer.disconnect()
+
+        if (scanFrame !== undefined) cancelAnimationFrame(scanFrame)
+      })
+    }
+
     const update = () => {
       posFrame = undefined
       positionBar()

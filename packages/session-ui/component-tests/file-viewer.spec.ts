@@ -119,6 +119,25 @@ test("releases the pinned height when a diff becomes empty", async ({ mount, pag
   await expect.poll(pinned).toBe("")
 })
 
+test("re-scans find matches when scrolling a virtualized file", async ({ mount, page }) => {
+  await mount("components-markdown--compact-result")
+  await page.evaluate(async (fixture) => (await import(fixture)).mountTextViewer(480), fixture)
+  const root = page.getByTestId("file-viewer-fixture")
+  await expect(root.locator('[data-line="1"]')).toBeVisible()
+  await expect(root.locator('[data-line="400"]')).toHaveCount(0)
+
+  await root.locator('[data-line="1"]').click()
+  await page.keyboard.press("Control+f")
+  const bar = page.locator("[data-floating-overlay]")
+  await page.getByPlaceholder("Find").fill("value399")
+  await expect(bar).toContainText("0/0")
+
+  // The viewer swaps drawn rows on scroll without redrawing the file; find must follow them.
+  await root.evaluate((element) => (element.scrollTop = (400 - 4) * 24))
+  await expect(root.locator('[data-line="400"]')).toBeInViewport()
+  await expect(bar).toContainText("1/1")
+})
+
 test("scrolls a virtualized diff to an off-screen selection", async ({ mount, page }) => {
   await mount("components-markdown--compact-result")
   await page.evaluate(async (fixture) => (await import(fixture)).mountDiffViewer(480), fixture)
