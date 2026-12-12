@@ -1,0 +1,136 @@
+//! Untracked O(1) quiet-settled predicates for `browser_rpc.poll`, `workspace_tools.rune_mcp`,
+//! and `line_reveal.poll` (`SKIP_BROWSER_RPC_QUIET`, `SKIP_RUNE_MCP_QUIET`,
+//! `SKIP_LINE_REVEAL_QUIET`).
+
+use rune::{Tracked, Tx};
+
+use crate::App;
+
+/// O(1) quiet-settled predicate for `"browser_rpc.poll"` (`SKIP_BROWSER_RPC_QUIET`).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(super) fn is_browser_rpc_quiet_settled(s: &App) -> bool {
+    s.is_browser_rpc_quiet_settled(rune::time::Instant::now())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn is_browser_rpc_quiet_settled(_: &App) -> bool {
+    false
+}
+
+/// O(1) quiet-settled predicate for `"workspace_tools.rune_mcp"` (`SKIP_RUNE_MCP_QUIET`).
+#[inline]
+pub(super) fn is_rune_mcp_quiet_settled(s: &App, full_mode: bool) -> bool {
+    crate::rune_mcp::is_quiet_settled(s, full_mode)
+}
+
+#[inline]
+fn hash_pair(a: &str, b: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in a.as_bytes() {
+        h = (h ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= 0xff;
+    for byte in b.as_bytes() {
+        h = (h ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h | 1
+}
+
+/// O(1) untracked input stamp covering every state read by `line_reveal::poll_outcome` without
+/// scanning child sessions or transcripts (`subtree_busy`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LineRevealStamp {
+    watched_sid_hash: u64,
+    transcript: (u64, u64),
+    line_hold_ver: u64,
+    liveness: [u64; 8],
+    flags: u8,
+}
+
+/// Explicit settle state machine for `"line_reveal.poll"` (`SKIP_LINE_REVEAL_QUIET`).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum LineRevealQuiet {
+    #[default]
+    Unsettled,
+    Settled(LineRevealStamp),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum LineRevealQuietEvent {
+    /// `line_reveal.poll` ran on this tick and finished with `(stamp, drip_active)`.
+    Polled { stamp: LineRevealStamp, drip_active: bool },
+    /// Inputs diverged or a drip became active while skipped.
+    Invalidate,
+}
+
+#[inline]
+pub(crate) fn step_line_reveal_quiet(state: &mut LineRevealQuiet, event: LineRevealQuietEvent) {
+    *state = match event {
+        LineRevealQuietEvent::Polled { stamp, drip_active: false } => {
+            LineRevealQuiet::Settled(stamp)
+        }
+        LineRevealQuietEvent::Polled { drip_active: true, .. }
+        | LineRevealQuietEvent::Invalidate => LineRevealQuiet::Unsettled,
+    };
+}
+
+/// Captures `(stamp, drip_active)` for `"line_reveal.poll"` in strict O(1) time (zero scans,
+/// zero allocations, direct `Hold::is_empty()` check).
+pub(crate) fn capture_line_reveal_stamp(s: &App, tx: &Tx) -> (LineRevealStamp, bool) {
+    let drip_enabled = session_view::experiments::drip(Tracked::untracked(&s.diag.knobs).as_ref());
+    let visible =
+        drip_enabled && tx.window_visible() && session_view::TimelineHost::is_timeline_visible(s);
+    let active_route = if visible {
+        match Tracked::untracked(&s.route) {
+            crate::Route::Session { server, id }
+                if !Tracked::untracked(&s.timeline_fx.ends).is_far_untracked(id) =>
+            {
+                Some((server.as_str(), id.as_str()))
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let drip_active = !Tracked::untracked(&s.timeline_fx.line_hold).is_empty();
+    let line_hold_ver = Tracked::version(&s.timeline_fx.line_hold);
+    let Some((srv, sid)) = active_route else {
+        return (
+            LineRevealStamp {
+                watched_sid_hash: 0,
+                transcript: (0, 0),
+                line_hold_ver,
+                liveness: [0; 8],
+                flags: u8::from(drip_enabled),
+            },
+            drip_active,
+        );
+    };
+    let has_transcript = Tracked::untracked(&s.transcripts).contains_key(sid);
+    let reduced_motion = *Tracked::untracked(&s.appearance_state.reduced_motion);
+    let sw_reduced = session_view::TimelineHost::software_decorative_reduced(s);
+    let lineage = crate::session_cost::sessions_lineage_version(s);
+    let flags = u8::from(drip_enabled)
+        | (u8::from(has_transcript) << 1)
+        | (u8::from(reduced_motion) << 2)
+        | (u8::from(sw_reduced) << 3);
+    let stamp = LineRevealStamp {
+        watched_sid_hash: hash_pair(srv, sid),
+        transcript: (Tracked::id(&s.transcripts), s.own_transcript_version(sid)),
+        line_hold_ver,
+        liveness: [
+            Tracked::version(&s.running),
+            Tracked::version(&s.stops),
+            Tracked::version(&s.inboxes),
+            Tracked::version(&s.pending),
+            Tracked::version(&s.requests),
+            Tracked::version(&s.queue.starts),
+            Tracked::version(&s.unsent),
+            lineage.0 ^ lineage.1.rotate_left(17),
+        ],
+        flags,
+    };
+    (stamp, drip_active)
+}

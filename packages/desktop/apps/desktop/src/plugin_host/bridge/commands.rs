@@ -345,23 +345,11 @@ fn tool_result(ctx: &mut HostCtx<'_>, ok: bool, value: Val) -> McpResult {
 /// How long an MCP tool's task may run before its call fails.
 const TOOL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Explicit timer-arming state for MCP call timeout wakes so each deadline is armed once.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum McpWake {
-    #[default]
-    Idle,
-    Armed(rune::time::Instant),
-}
-
-thread_local! {
-    static MCP_WAKE: std::cell::Cell<McpWake> = const { std::cell::Cell::new(McpWake::Idle) };
-}
-
 /// Answers the MCP calls whose tools ran past their time, and asks for a wake at the next
-/// deadline; true when one was answered.
+/// deadline using per-window `RUNE_MCP_STAMP` state; true when one was answered.
 pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     if rune::Tracked::untracked(&app.plugins).mcp_calls.borrow().is_empty() {
-        MCP_WAKE.with(|c| if !matches!(c.get(), McpWake::Idle) { c.set(McpWake::Idle); });
+        crate::rune_mcp::reset_mcp_wake(app);
         return false;
     }
     let now = rune::time::Instant::now();
@@ -371,14 +359,8 @@ pub fn expire_calls(app: &mut App, tx: &mut Tx) -> bool {
     let ids: Vec<u64> = calls.iter().filter(|(_, (_, at))| *at <= now).map(|(id, _)| *id).collect();
     let late: Vec<McpCall> = ids.into_iter().filter_map(|id| calls.remove(&id)).map(|(call, _)| call).collect();
     let next = calls.values().map(|(_, at)| *at).min();
-    MCP_WAKE.with(|cell| match (cell.get(), next) {
-        (_, None) => cell.set(McpWake::Idle),
-        (McpWake::Armed(prev), Some(at)) if prev > now && prev <= at => {}
-        (_, Some(at)) => {
-            cell.set(McpWake::Armed(at));
-            tx.wake_after(at.saturating_duration_since(now));
-        }
-    });
+    drop(calls);
+    crate::rune_mcp::sync_mcp_wake(app, now, next, tx);
     let any = !late.is_empty();
     for call in late {
         call.respond(McpResult::error("The tool didn't answer in time"));

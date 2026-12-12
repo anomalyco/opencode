@@ -139,7 +139,7 @@ impl Hold {
     }
 
     /// True when no streaming text parts are currently tracked by Adaptive Drip.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.drip.borrow().is_empty()
     }
 

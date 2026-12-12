@@ -299,6 +299,14 @@ pub(crate) fn record_slash_poll_stamp(s: &mut App) {
     s.kernel.slots.untracked(&TICK_FRAME).cadence.record_slash(s);
 }
 
+/// Records the untracked `line_reveal.poll` input stamp immediately after `line_reveal.poll`
+/// executes so later systems in the same tick (e.g. `restore.persist`) cannot falsely certify
+/// their mutated route or transcript as already processed.
+pub(crate) fn record_line_reveal_poll_stamp(s: &mut App, tx: &Tx) {
+    ensure_tick_frame(s);
+    s.kernel.slots.untracked(&TICK_FRAME).cadence.record_line_reveal(s, tx);
+}
+
 fn finish_poll_cadence(
     s: &mut App, now: f64, mode: PollMode, skipped_mask: u32,
     pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,

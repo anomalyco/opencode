@@ -445,6 +445,25 @@ fn eval_sync<S: TimelineHost>(
     })
 }
 
+/// True when any `Working` timer or handoff deadline (armed wake, steady label dwell, turn-end
+/// settle, fade exit, finishing sweep pass, resting landing, or row label settle) is due at `now`.
+pub fn has_due_timer<S: TimelineHost>(s: &S, now: f64) -> bool {
+    let w = s.working_state();
+    let armed_due = match w.wake.get() {
+        WakeState::Disarmed => false,
+        WakeState::Armed { due, fade_check, .. } => {
+            now + 1e-6 >= due || fade_check.is_some_and(|u| now + 1e-6 >= u)
+        }
+    };
+    armed_due
+        || w.steady.borrow().due(Timing::of(s.knobs())).is_some_and(|u| now >= u)
+        || w.settle_deadline().is_some_and(|d| now >= d)
+        || w.fades.due(now)
+        || pass_end(s, w).is_some_and(|end| now >= end)
+        || resting_landing_due(s)
+        || crate::turns::has_due_settle(now)
+}
+
 /// Fast path when all host state inputs to [`sync`] are unchanged: updates `poll_clock`, arms
 /// `tx` for pending timers, and returns `true` when no deadline or post-turn drip drain is due.
 pub fn idle_tick<S: TimelineHost>(s: &S, tx: &mut rune::Tx) -> bool {

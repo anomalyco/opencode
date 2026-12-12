@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use rune::Tracked;
 use rune::time::Instant;
 
@@ -5,10 +7,10 @@ use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
 use super::super::session::is_idle_evictable;
-use super::super::{BROWSER_RPC, BrowserRpcState};
+use super::super::{BROWSER_RPC, BrowserRpcState, WorkerMsg};
 use super::{
-    HoldsBusyCache, HoldsBusyKey, HoldsQuietStamp, Step4Pre, TabsSyncStamp, cell, hash_str,
-    reconcile_stamp, session_summary,
+    HoldsBusyCache, HoldsBusyKey, HoldsQuietStamp, ReconcileStamp, Step4Pre, TabsSyncStamp, cell,
+    hash_str, reconcile_stamp, session_summary,
 };
 use crate::App;
 use crate::surfaces::browser::poll_fast::effective_browser_cell;
@@ -262,42 +264,211 @@ pub(in super::super) fn step4_quiet(
     Some(earliest_wake)
 }
 
-/// O(1) dormant fast exit at the top of `browser_rpc::poll`: returns `true` when zero sessions
-/// are attached, worker/CDP queues are empty, no holds/wakes/dirty syncs exist, and reconcile /
-/// probe inputs are unchanged since the last settled poll.
-pub(in super::super) fn is_dormant_poll(app: &mut App) -> bool {
-    {
-        let st = app.kernel.slots.untracked(&BROWSER_RPC);
-        if !st.sessions.is_empty()
-            || !st.holds.is_empty()
-            || !st.start_waiters.is_empty()
-            || !st.router.dirty_sync_sessions.is_empty()
-            || st.held_worker_msg.is_some()
-            || st.wake.get() != RpcWake::Idle
-            || st.idle_sweep.get() != IdleSweepState::Idle
-            || st.tunnels.next_wake().is_some()
+thread_local! {
+    /// Non-consuming worker-channel peek stash keyed by `BROWSER_RPC` slot `cell_id` so
+    /// immutable `&App` cadence probes never drop a `WorkerMsg` received from `worker_rx`.
+    static PEEKED_WORKER_MSGS: RefCell<Vec<(u64, WorkerMsg)>> = const { RefCell::new(Vec::new()) };
+}
+
+#[inline]
+fn has_peeked_worker_msg(cell_id: u64) -> bool {
+    PEEKED_WORKER_MSGS.with(|buf| buf.borrow().iter().any(|(id, _)| *id == cell_id))
+}
+
+fn push_peeked_worker_msg(cell_id: u64, msg: WorkerMsg) {
+    PEEKED_WORKER_MSGS.with(|buf| buf.borrow_mut().push((cell_id, msg)));
+}
+
+fn take_peeked_worker_msg(cell_id: u64) -> Option<WorkerMsg> {
+    PEEKED_WORKER_MSGS.with(|buf| {
+        let mut list = buf.borrow_mut();
+        let pos = list.iter().position(|(id, _)| *id == cell_id)?;
+        Some(list.remove(pos).1)
+    })
+}
+
+fn clear_peeked_worker_msgs(cell_id: u64) {
+    PEEKED_WORKER_MSGS.with(|buf| buf.borrow_mut().retain(|(id, _)| *id != cell_id));
+}
+
+impl ReconcileStamp {
+    /// True when only `route` and/or `pending_side_effects_ver` moved between `self` and `cur`.
+    #[inline]
+    pub(in super::super) fn only_route_and_side_effects_changed(&self, cur: &Self) -> bool {
+        let mut normalized = *self;
+        normalized.route = cur.route;
+        normalized.pending_side_effects_ver = cur.pending_side_effects_ver;
+        normalized == *cur
+    }
+
+    /// True while rapid tab cycling (`PendingRouteSideEffects::{Armed, ArmedImmediate}`) targets
+    /// an unattached, text-only session (no existing attachment/pin/in-flight command, no
+    /// `Blocked::Replaced` entry needing `Take`, and no browser/preserved tabs) with no other
+    /// reconcile input changed, letting `reconcile_sessions` skip multi-tab `BTreeMap` churn until
+    /// navigation settles.
+    pub(in super::super) fn is_deferring_text_route_reconcile(
+        &self,
+        app: &App,
+        st: &BrowserRpcState,
+        cur: &Self,
+    ) -> bool {
+        if !st.start_waiters.is_empty() || !self.only_route_and_side_effects_changed(cur) {
+            return false;
+        }
+        let crate::Route::Session { server: rk, id } = Tracked::untracked(&app.route) else {
+            return false;
+        };
+        if Tracked::untracked(&app.queue.starts).has(id)
+            || !crate::session::meta::open::is_side_effects_armed(app, rk, id)
+            || super::super::comes_back::has_active_engine_browser_tab(app, id)
         {
             return false;
         }
-        let host = &Tracked::untracked(&app.workspace_panes.browser).host;
-        if host.has_cdp_events() || host.cdp_events_dropped() > st.router.last_logged_cdp_drops {
+        let browser = Tracked::untracked(&app.workspace_panes.browser);
+        if browser.session_tabs.get(id.as_str()).is_some_and(|ids| !ids.is_empty())
+            || st.sessions.keys().any(|(srv, sid)| srv == rk && sid == id)
+            || st.preserved_wire_tabs.keys().any(|(srv, sid)| srv == rk && sid == id)
+        {
             return false;
         }
+        true
+    }
+}
+
+/// Shared O(1) quiet-settled verification (excluding `worker_rx.try_recv()`) that succeeds even
+/// when `!st.sessions.is_empty()` whenever every stamp matches, zero CDP/engine/renderer work
+/// is queued, `session_summary` has `!has_immediate_work()`, holds are settled, every armed
+/// deadline (`earliest_deadline`, `idle_prune`, `tunnels`) is strictly `> now`, and `st.wake`
+/// already covers the earliest combined deadline.
+fn is_settled_core(app: &App, now: Instant) -> bool {
+    let st = app.kernel.slots.untracked(&BROWSER_RPC);
+    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
+    if has_peeked_worker_msg(cell_id)
+        || st.held_worker_msg.is_some()
+        || !st.start_waiters.is_empty()
+        || !st.router.dirty_sync_sessions.is_empty()
+    {
+        return false;
+    }
+    let host = &Tracked::untracked(&app.workspace_panes.browser).host;
+    if host.has_cdp_events()
+        || host.cdp_events_dropped() > st.router.last_logged_cdp_drops
+        || host.renderer_epoch() != st.last_renderer_epoch
+    {
+        return false;
+    }
+    let (host_quiet, _, _) = host.quiet_snapshot(now);
+    if !host_quiet {
+        return false;
+    }
+    if !app.live() || app.browser_unsupported() {
+        return st.sessions.is_empty()
+            && st.holds.is_empty()
+            && st.wake.get() == RpcWake::Idle
+            && st.idle_sweep.get() == IdleSweepState::Idle
+            && st.tunnels.next_wake().is_none()
+            && st.reconcile_stamp.get().is_none();
+    }
+    let Some(prev_rec) = st.reconcile_stamp.get() else {
+        return false;
+    };
+    let cur_rec = reconcile_stamp(app, st);
+    if prev_rec != cur_rec
+        && (st.on_screen.is_some()
+            || !prev_rec.is_deferring_text_route_reconcile(app, st, &cur_rec))
+    {
+        return false;
+    }
+    let tunnel_wake = st.tunnels.next_wake();
+    if tunnel_wake.is_some_and(|d| now >= d) {
+        return false;
+    }
+    let idle_wake = match st.idle_sweep.get() {
+        IdleSweepState::Idle if st.sessions.is_empty() => None,
+        IdleSweepState::Idle => return false,
+        IdleSweepState::Armed { .. } if st.sessions.is_empty() => return false,
+        IdleSweepState::Armed { next_at, wake_at } => {
+            if now >= next_at || wake_at.is_some_and(|w| now >= w) {
+                return false;
+            }
+            wake_at
+        }
+    };
+    let tabs_stamp = tabs_sync_stamp(app, cur_rec.rpc_ver);
+    let Some(earliest_wake) = step4_quiet(app, st, now, cur_rec.rpc_ver, tabs_stamp) else {
+        return false;
+    };
+    let combined = [earliest_wake, idle_wake, tunnel_wake].into_iter().flatten().min();
+    match (st.wake.get(), combined) {
+        (RpcWake::Idle, None) => true,
+        (RpcWake::Armed(prev), Some(at)) if prev > now && prev <= at => true,
+        _ => false,
+    }
+}
+
+/// O(1) quiet-settled probe for `tick_cadence` (`SKIP_BROWSER_RPC_QUIET`): succeeds even when
+/// `!st.sessions.is_empty()` if every stamp, queue, hold, and armed deadline is settled.
+pub(in super::super) fn is_quiet_settled_poll(app: &App, now: Instant) -> bool {
+    if !is_settled_core(app, now) {
+        return false;
+    }
+    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
+    if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
+        push_peeked_worker_msg(cell_id, msg);
+        return false;
+    }
+    true
+}
+
+/// O(1) dormant/settled fast exit at the top of `browser_rpc::poll`: delivers any worker message
+/// peeked during cadence selection, and exits immediately whenever `is_settled_core` and
+/// `worker_rx` confirm zero pending work even with open sessions attached.
+pub(in super::super) fn is_dormant_poll(app: &mut App) -> bool {
+    let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
+    if let Some(msg) = take_peeked_worker_msg(cell_id) {
+        if app.kernel.slots.untracked(&BROWSER_RPC).held_worker_msg.is_none() {
+            app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(msg);
+        } else {
+            push_peeked_worker_msg(cell_id, msg);
+        }
+        return false;
+    }
+    let now = Instant::now();
+    if !is_settled_core(app, now) {
+        return false;
     }
     if let Ok(msg) = app.kernel.slots.untracked(&BROWSER_RPC).worker_rx.try_recv() {
         app.kernel.slots.get_mut(&BROWSER_RPC).held_worker_msg = Some(msg);
         return false;
     }
-    let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    if !app.live() || app.browser_unsupported() {
-        return st.reconcile_stamp.get().is_none();
+    true
+}
+
+impl App {
+    /// Crate-visible bridge for `tick_cadence` to query [`is_quiet_settled_poll`] without
+    /// widening `surfaces::browser::rpc::stamp`'s module visibility.
+    #[inline]
+    pub(crate) fn is_browser_rpc_quiet_settled(&self, now: Instant) -> bool {
+        is_quiet_settled_poll(self, now)
     }
-    let Some(prev) = st.reconcile_stamp.get() else {
-        return false;
-    };
-    let cur = reconcile_stamp(app, st);
-    if prev != cur {
-        return false;
+
+    /// Drops any worker message buffered by cadence probing when this window disposes `BROWSER_RPC`.
+    #[inline]
+    pub(in super::super) fn clear_browser_rpc_peeked_worker_msgs(&self) {
+        clear_peeked_worker_msgs(self.kernel.slots.cell_id(&BROWSER_RPC));
     }
-    st.preserved_captures.is_empty() || !session_summary(st, cur.rpc_ver).captures_over_cap()
+
+    /// Clears `BROWSER_RPC.on_screen` when leaving a previous session for a deferred text-only
+    /// route so returning to the previous session (`A -> B -> A`) still fires `came_on_screen` /
+    /// `AttachEvent::Take`, carrying forward `rpc_ver` on cached stamps while keeping `route`
+    /// stale until navigation settles.
+    pub(in super::super) fn clear_browser_rpc_on_screen_for_deferred_route(&mut self) {
+        if self.kernel.slots.untracked(&BROWSER_RPC).on_screen.is_none() {
+            return;
+        }
+        let pre_ver = self.kernel.slots.version(&BROWSER_RPC);
+        self.kernel.slots.get_mut(&BROWSER_RPC).on_screen = None;
+        let post_ver = self.kernel.slots.version(&BROWSER_RPC);
+        carry_forward_cdp_rpc_ver(self, pre_ver, post_ver, true);
+    }
 }

@@ -154,6 +154,22 @@ impl Live {
     #[inline]
     pub fn polled_ms(&self) -> Option<i64> { self.polled }
 
+    #[inline]
+    fn prune_due(&self, now_clock: f64) -> bool {
+        self.ended_count > 0
+            && !matches!(self.next_prune_clock.get(), Some((a, d)) if now_clock.is_finite() && now_clock >= a && now_clock + 1e-6 < d)
+    }
+
+    /// True when the 1 Hz subagent clock is requested/due or an ended-entry prune is due at `now_clock`.
+    pub fn has_due_timer(&self, now_clock: f64) -> bool {
+        let clock_due = match self.wake.get() {
+            ClockWake::Idle => false,
+            ClockWake::Requested => true,
+            ClockWake::Armed { armed_at, due_clock, .. } => !now_clock.is_finite() || now_clock < armed_at || now_clock + 1e-6 >= due_clock,
+        };
+        clock_due || self.prune_due(now_clock)
+    }
+
     /// True when subagent `id` currently has a `LiveRun::Running` observation.
     #[inline]
     pub fn is_child_running(&self, id: &str) -> bool {
@@ -474,20 +490,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     let mut cached_now_ms: Option<i64> = None;
     // Skip `SystemTime::now()` for 1-hour expiry unless at least one ended entry exists and its
     // monotonic `tx.clock()` deadline has elapsed (or has not been anchored yet).
-    let needs_prune_check = {
-        let rows = host.agent_rows();
-        if rows.ended_count == 0 {
-            false
-        } else {
-            !matches!(
-                rows.next_prune_clock.get(),
-                Some((armed_at, due_clock))
-                    if now_clock.is_finite()
-                        && now_clock >= armed_at
-                        && now_clock + 1e-6 < due_clock
-            )
-        }
-    };
+    let needs_prune_check = host.agent_rows().prune_due(now_clock);
     if needs_prune_check {
         let now = host.now_ms();
         cached_now_ms = Some(now);

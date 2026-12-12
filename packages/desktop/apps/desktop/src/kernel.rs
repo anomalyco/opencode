@@ -558,6 +558,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
                 tx.animated();
             }
         }
+        crate::tick::record_line_reveal_poll_stamp(s, tx);
         outcome.changed()
     });
     // Known: reads `line_hold` drained by `line_reveal.poll` so final drip steps enter `Handoff::Settling` immediately.

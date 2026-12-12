@@ -229,6 +229,16 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
         }
         (cur, prev)
     };
+    if let Some(prev) = prev_stamp
+        && prev.is_deferring_text_route_reconcile(
+            app,
+            app.kernel.slots.untracked(&BROWSER_RPC),
+            &cur_stamp,
+        )
+    {
+        app.clear_browser_rpc_on_screen_for_deferred_route();
+        return false;
+    }
     // Skip new-session starts until `POST /api/session` returns (`created_starts`).
     let stale_starts = app
         .kernel
@@ -584,6 +594,7 @@ pub fn on_server_replaced(app: &mut App, server_key: &ServerKey, old_base: &str)
 /// Disposes every attachment (active and parked), releases prompt-gate waiters, closes remote
 /// tunnels, and clears MCP suppression when the window closes.
 pub fn dispose_all(app: &mut App) {
+    app.clear_browser_rpc_peeked_worker_msgs();
     release_start_waiters(app);
     let now = Instant::now();
     let mut disposed = Vec::new();

@@ -7,9 +7,12 @@ mod background;
 mod browser;
 mod inputs;
 mod perf;
+mod rpc;
 mod second_clock;
+mod timeline;
 
 pub(crate) use background::*;
+use timeline::{TimelineQuiet, capture_timeline_quiet_input, step_timeline_quiet};
 use inputs::files_has_pending_work;
 pub(crate) use inputs::{
     QuietStamp, SlashPollStamp, capture_idle_activity, capture_quiet_stamp, capture_slash_stamp,
@@ -216,6 +219,7 @@ pub(crate) struct CadenceCells {
     pub(crate) cadence: std::cell::Cell<PollCadence>,
     pub(crate) timeline_quiet: std::cell::Cell<TimelineQuiet>,
     pub(crate) slash_stamp: std::cell::Cell<Option<SlashPollStamp>>,
+    pub(crate) line_reveal_quiet: std::cell::Cell<rpc::LineRevealQuiet>,
 }
 
 impl CadenceCells {
@@ -230,6 +234,13 @@ impl CadenceCells {
     pub(crate) fn record_slash(&self, s: &crate::App) {
         let (stamp, pending) = capture_slash_stamp(s);
         self.slash_stamp.set((!pending).then_some(stamp));
+    }
+
+    pub(crate) fn record_line_reveal(&self, s: &crate::App, tx: &Tx) {
+        let (stamp, drip_active) = rpc::capture_line_reveal_stamp(s, tx);
+        let mut lr = self.line_reveal_quiet.get();
+        rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Polled { stamp, drip_active });
+        self.line_reveal_quiet.set(lr);
     }
 
     pub(crate) fn begin(
@@ -259,8 +270,29 @@ impl CadenceCells {
         if decision.mode == PollMode::Quiet {
             decision.skip_mask |= quiet_extra_skip_mask(s, now, timeline_quiet, tx);
         }
-        if throttle && !slash_pending && self.slash_stamp.get() == Some(slash) {
-            decision.skip_mask |= SKIP_SLASH_IDLE;
+        if throttle {
+            if !slash_pending && self.slash_stamp.get() == Some(slash) {
+                decision.skip_mask |= SKIP_SLASH_IDLE;
+            }
+            if crate::tabs::navigation::is_idle(s) {
+                decision.skip_mask |= SKIP_NAV_IDLE;
+            }
+            let (lr_stamp, lr_active) = rpc::capture_line_reveal_stamp(s, tx);
+            if !lr_active && self.line_reveal_quiet.get() == rpc::LineRevealQuiet::Settled(lr_stamp) {
+                decision.skip_mask |= SKIP_LINE_REVEAL_QUIET;
+            } else if lr_active {
+                let mut lr = self.line_reveal_quiet.get();
+                rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
+                self.line_reveal_quiet.set(lr);
+            }
+            if matches!(decision.mode, PollMode::Full | PollMode::Quiet | PollMode::SameFrame)
+                && rpc::is_browser_rpc_quiet_settled(s)
+            {
+                decision.skip_mask |= SKIP_BROWSER_RPC_QUIET;
+            }
+            if rpc::is_rune_mcp_quiet_settled(s, decision.mode == PollMode::Full) {
+                decision.skip_mask |= SKIP_RUNE_MCP_QUIET;
+            }
         }
         let pre = CadencePreSnap {
             stamp,
@@ -277,33 +309,63 @@ impl CadenceCells {
         &self, s: &crate::App, now: f64, throttle: bool, mode: PollMode,
         skipped_mask: u32, pre: CadencePreSnap, app_changed: bool, tx: &mut Tx,
     ) {
-        // Reuse `pre` on unchanged `Quiet` / `SameFrame` ticks when zero `Tracked` cells, slots,
-        // or plugin epochs moved, avoiding redundant second `QuietStamp` / `SlashPollStamp` /
-        // `IdleActivity` capture passes.
-        if matches!(mode, PollMode::Quiet | PollMode::SameFrame)
-            && !app_changed
-            && rune::tracked::current_mutation_epoch() == pre.tracked_epoch
-            && crate::plugin_host::epoch() == pre.plugin_epoch
-            && crate::plugin_host::contrib::epoch() == pre.contrib_epoch
-        {
-            return;
-        }
         let mutated = app_changed
             || rune::tracked::current_mutation_epoch() != pre.tracked_epoch
             || crate::plugin_host::epoch() != pre.plugin_epoch
             || crate::plugin_host::contrib::epoch() != pre.contrib_epoch;
+        // Reuse `pre` on unchanged `Quiet` / `SameFrame` ticks when zero `Tracked` cells, slots,
+        // or plugin epochs moved, avoiding redundant second `QuietStamp` / `SlashPollStamp` /
+        // `IdleActivity` capture passes.
+        if matches!(mode, PollMode::Quiet | PollMode::SameFrame) && !mutated {
+            return;
+        }
         let post_stamp = if mode == PollMode::Drag { pre.stamp } else { capture_quiet_stamp(s, tx) };
         let mut post_active_mask = if skipped_mask != 0 {
             let mut m = capture_idle_activity(s).active_gate_mask();
             if mutated && (skipped_mask & SKIP_BROWSER_IDLE) != 0 && browser::is_active(s, now) {
                 m |= SKIP_BROWSER_IDLE;
             }
+            if mutated && (skipped_mask & SKIP_NAV_IDLE) != 0 && !crate::tabs::navigation::is_idle(s) {
+                m |= SKIP_NAV_IDLE;
+            }
+            if mutated
+                && !app_changed
+                && (skipped_mask & SKIP_BROWSER_RPC_QUIET) != 0
+                && !rpc::is_browser_rpc_quiet_settled(s)
+            {
+                m |= SKIP_BROWSER_RPC_QUIET;
+            }
+            if mutated
+                && !app_changed
+                && (skipped_mask & SKIP_RUNE_MCP_QUIET) != 0
+                && !rpc::is_rune_mcp_quiet_settled(s, mode == PollMode::Full)
+            {
+                m |= SKIP_RUNE_MCP_QUIET;
+            }
             m
         } else {
             0
         };
-        let (post_slash, post_slash_pending) = capture_slash_stamp(s);
         let mut recheck_now = false;
+        if throttle {
+            let (post_lr, post_lr_active) = rpc::capture_line_reveal_stamp(s, tx);
+            if post_lr_active {
+                let mut lr = self.line_reveal_quiet.get();
+                rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
+                self.line_reveal_quiet.set(lr);
+                if (skipped_mask & SKIP_LINE_REVEAL_QUIET) != 0 && !app_changed {
+                    post_active_mask |= SKIP_LINE_REVEAL_QUIET;
+                }
+            } else if self.line_reveal_quiet.get() != rpc::LineRevealQuiet::Settled(post_lr) {
+                // Either `line_reveal.poll` was skipped while inputs moved, or a later system
+                // (e.g. `restore.persist`) mutated route/transcript after `line_reveal.poll` ran.
+                let mut lr = self.line_reveal_quiet.get();
+                rpc::step_line_reveal_quiet(&mut lr, rpc::LineRevealQuietEvent::Invalidate);
+                self.line_reveal_quiet.set(lr);
+                recheck_now = true;
+            }
+        }
+        let (post_slash, post_slash_pending) = capture_slash_stamp(s);
         if (skipped_mask & SKIP_SLASH_IDLE) != 0 {
             if post_slash_pending || post_slash != pre.slash {
                 post_active_mask |= SKIP_SLASH_IDLE;
@@ -319,105 +381,6 @@ impl CadenceCells {
             tx,
         );
     }
-}
-
-/// Grace window (seconds) after live turn, transcript, disclosure, or media activity during
-/// which timeline-derive animations (Adaptive Drip, `Working` handoff/fades, fold springs, todo
-/// fills, partial projection climbs) keep running at full frame rate.
-const TIMELINE_QUIET_GRACE_SECS: f64 = 1.5;
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct TimelineStamp {
-    transcripts: u64, working: u64, line_hold: u64, expanded: u64, media_store: u64, route: u64,
-}
-
-/// Explicit state machine tracking whether timeline animations / streaming / post-turn settles
-/// are active or settled into quiet scrolling.
-#[derive(Clone, Copy, Default)]
-pub(crate) enum TimelineQuiet {
-    #[default]
-    Initial,
-    Active {
-        stamp: TimelineStamp,
-        until: f64,
-        /// True when driven by live busy work or a post-boot stamp transition (false during
-        /// silent cold-boot grace so idle startup jobs retain their full slice budget).
-        animating: bool,
-    },
-    Quiet { stamp: TimelineStamp },
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct TimelineQuietInput {
-    pub(crate) now: f64,
-    pub(crate) busy: bool,
-    pub(crate) stamp: TimelineStamp,
-}
-
-#[inline]
-pub(crate) fn step_timeline_quiet(state: &mut TimelineQuiet, i: TimelineQuietInput) -> (bool, bool) {
-    let next = match *state {
-        TimelineQuiet::Initial => TimelineQuiet::Active {
-            stamp: i.stamp, until: i.now + TIMELINE_QUIET_GRACE_SECS, animating: i.busy,
-        },
-        TimelineQuiet::Active { stamp, until, animating } => {
-            let clock_rewound = i.now + 1e-6 < until - TIMELINE_QUIET_GRACE_SECS;
-            if i.busy || i.stamp != stamp || clock_rewound {
-                TimelineQuiet::Active {
-                    stamp: i.stamp,
-                    until: i.now + TIMELINE_QUIET_GRACE_SECS,
-                    animating: i.busy || i.stamp != stamp || animating,
-                }
-            } else if i.now >= until {
-                TimelineQuiet::Quiet { stamp: i.stamp }
-            } else {
-                TimelineQuiet::Active { stamp, until, animating }
-            }
-        }
-        TimelineQuiet::Quiet { stamp } => {
-            if i.busy || i.stamp != stamp {
-                TimelineQuiet::Active { stamp: i.stamp, until: i.now + TIMELINE_QUIET_GRACE_SECS, animating: true }
-            } else {
-                TimelineQuiet::Quiet { stamp }
-            }
-        }
-    };
-    *state = next;
-    match next {
-        TimelineQuiet::Quiet { .. } => (true, false),
-        TimelineQuiet::Active { animating, .. } => (false, animating),
-        TimelineQuiet::Initial => (false, false),
-    }
-}
-
-/// Samples untracked live turn, animation, media, splash, projection, and disclosure versions.
-pub(crate) fn capture_timeline_quiet_input(s: &crate::App, now: f64) -> TimelineQuietInput {
-    use rune::Tracked;
-    let working = Tracked::untracked(&s.timeline_fx.working);
-    let store = Tracked::untracked(&s.composer_ext.attach.store);
-    let now_ms = *s.now_ms;
-    let shells_busy = s.kernel.slots.try_untracked(&crate::subagents::SHELLS).is_some_and(|sh| !sh.timers_quiet(now_ms, now));
-    let splash_active = s.kernel.slots.try_untracked(&crate::view::splash::SPLASH).is_some_and(|sp| !sp.is_revealed());
-    let busy = !Tracked::untracked(&s.running).is_empty()
-        || !Tracked::untracked(&s.pending).is_empty()
-        || !Tracked::untracked(&s.requests).is_empty()
-        || Tracked::untracked(&s.inboxes).values().any(|i| !i.items.is_empty())
-        || working.fades.due(now)
-        || store.viewing.is_some()
-        || store.zoom.gliding()
-        || store.has_active_playback()
-        || session_view::timeline::projection_climbing()
-        || splash_active
-        || shells_busy;
-    let stamp = TimelineStamp {
-        transcripts: Tracked::version(&s.transcripts),
-        working: Tracked::version(&s.timeline_fx.working),
-        line_hold: Tracked::version(&s.timeline_fx.line_hold),
-        expanded: Tracked::version(&s.timeline_fx.expanded),
-        media_store: Tracked::version(&s.composer_ext.attach.store),
-        route: Tracked::version(&s.route),
-    };
-    TimelineQuietInput { now, busy, stamp }
 }
 
 pub(crate) fn step_poll_cadence(state: &mut PollCadence, event: PollCadenceEvent) -> PollCadenceDecision {
@@ -581,6 +544,10 @@ const SKIP_DIAG_VIEWER_QUIET: u32 = 1 << 23;
 const SKIP_POPUP_QUIET: u32 = 1 << 24;
 const SKIP_PLUGINS_QUIET: u32 = 1 << 25;
 const SKIP_BROWSER_IDLE: u32 = 1 << 26;
+const SKIP_BROWSER_RPC_QUIET: u32 = 1 << 27;
+const SKIP_RUNE_MCP_QUIET: u32 = 1 << 28;
+const SKIP_LINE_REVEAL_QUIET: u32 = 1 << 29;
+const SKIP_NAV_IDLE: u32 = 1 << 30;
 
 /// Quiet-only skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive` system reports
 /// `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll), ensuring
@@ -589,7 +556,8 @@ const SKIP_BROWSER_IDLE: u32 = 1 << 26;
 pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u32 = SKIP_QUIET
     | SKIP_FILES_QUIET | SKIP_TIMELINE_QUIET | SKIP_PANELS_QUIET | SKIP_TERMINAL_QUIET
     | SKIP_DROPZONE_QUIET | SKIP_HISTORY_QUIET | SKIP_LAUNCH_QUIET | SKIP_LAYOUT_QUIET
-    | SKIP_DIAG_VIEWER_QUIET | SKIP_POPUP_QUIET | SKIP_PLUGINS_QUIET;
+    | SKIP_DIAG_VIEWER_QUIET | SKIP_POPUP_QUIET | SKIP_PLUGINS_QUIET
+    | SKIP_BROWSER_RPC_QUIET | SKIP_RUNE_MCP_QUIET | SKIP_LINE_REVEAL_QUIET | SKIP_NAV_IDLE;
 
 /// Evaluates narrow untracked quiet-mode predicates (called strictly on `PollMode::Quiet` ticks,
 /// never on `Full` ticks) so idle background subsystems step down to `12.5 Hz` during pure
@@ -688,8 +656,9 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u32 {
         | "plugin_host.pill_attention" | "narrow.poll" | "strip-motion.poll"
         | "restore.show_draft" | "settings.themes_catalog" => SKIP_QUIET,
         "working.sync" | "timeline.dock_morph" | "disclosure.poll" | "timeline.projection"
-        | "line_reveal.poll" | "timeline.images" | "subagents.shells"
+        | "timeline.images" | "subagents.shells"
         | "timeline_extras.todos" | "timeline_extras.agent_rows" | "splash.poll" => SKIP_TIMELINE_QUIET,
+        "line_reveal.poll" => SKIP_LINE_REVEAL_QUIET,
         "panels.poll" => SKIP_PANELS_QUIET,
         "terminal.poll" => SKIP_TERMINAL_QUIET,
         "composer_input.dropzone" => SKIP_DROPZONE_QUIET,
@@ -713,7 +682,9 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u32 {
         "files.poll" => SKIP_FILES_QUIET | SKIP_DRAG,
         "composer_input.commands" => SKIP_SLASH_IDLE,
         "browser.poll" => SKIP_BROWSER_IDLE,
-        "browser_rpc.poll" => SKIP_DRAG,
+        "browser_rpc.poll" => SKIP_BROWSER_RPC_QUIET | SKIP_DRAG,
+        "workspace_tools.rune_mcp" => SKIP_RUNE_MCP_QUIET,
+        "tabs.navigation" => SKIP_NAV_IDLE,
         _ => 0,
     }
 }

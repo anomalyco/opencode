@@ -226,6 +226,21 @@ pub(crate) fn before_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+/// O(1) idle predicate for `tabs.navigation` (`SKIP_NAV_IDLE`): true when neither a held-key
+/// navigation repeat nor deferred route side effects are armed.
+pub(crate) fn is_idle(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&NAVIGATION)
+        .is_none_or(|n| matches!(n, Navigation::Idle))
+        && s.kernel
+            .slots
+            .try_untracked(&crate::session::meta::open::PENDING_SIDE_EFFECTS)
+            .is_none_or(|p| {
+                matches!(p, crate::session::meta::open::PendingRouteSideEffects::Idle)
+            })
+}
+
 /// A pointer or window-focus change takes over from a queued repeat.
 pub(crate) fn cancel(s: &mut App) {
     if !matches!(s.kernel.slots.untracked(&NAVIGATION), Navigation::Idle) {
