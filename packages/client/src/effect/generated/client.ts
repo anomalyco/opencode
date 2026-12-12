@@ -323,6 +323,8 @@ import type {
   ExperimentalMachineFileReadOutput,
   ExperimentalMachineFileListInput,
   ExperimentalMachineFileListOutput,
+  ExperimentalProviderModelsInput,
+  ExperimentalProviderModelsOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -1034,7 +1036,9 @@ const adaptGroupModel = (raw: RawClient["server.model"]) => ({
 const EndpointExperimentalGenerateText =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTextInput) =>
     preserveEffect<ExperimentalGenerateTextOutput>()(
-      raw["generate.text"]({ payload: { prompt: input["prompt"], model: input["model"] } }).pipe(
+      raw["generate.text"]({
+        payload: { prompt: input["prompt"], model: input["model"], maxTokens: input["maxTokens"] },
+      }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),
@@ -2089,6 +2093,15 @@ const EndpointExperimentalMachineFileList =
       ),
     )
 
+const EndpointExperimentalProviderModels =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalProviderModelsInput) =>
+    preserveEffect<ExperimentalProviderModelsOutput>()(
+      raw["provider.models"]({
+        params: { providerID: input["providerID"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointExperimentalPushGet = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalPushGetOutput>()(
     raw["push.get"]({}).pipe(
@@ -2268,6 +2281,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
       list: EndpointExperimentalMachineFileList(raw),
     },
   },
+  provider: { models: EndpointExperimentalProviderModels(raw) },
   push: {
     get: EndpointExperimentalPushGet(raw),
     device: {
@@ -2506,7 +2520,12 @@ const adaptGroupConfig = (raw: RawClient["server.config"]) => ({
 const EndpointExperimentalConfigUpdate = (raw: RawClient["server.config"]) => (input?: ExperimentalConfigUpdateInput) =>
   preserveEffect<ExperimentalConfigUpdateOutput>()(
     raw["config.update"]({
-      payload: { shell: input?.["shell"], agents: input?.["agents"], experimental: input?.["experimental"] },
+      payload: {
+        shell: input?.["shell"],
+        agents: input?.["agents"],
+        experimental: input?.["experimental"],
+        providers: input?.["providers"],
+      },
     }).pipe(Effect.mapError(mapClientError)),
   )
 

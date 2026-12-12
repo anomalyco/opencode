@@ -46,7 +46,7 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   disabled: boolean
   onExpandedChange: (key: string, expanded: boolean) => void
   rows: (items: T[]) => JSX.Element
-  /** Trailing control in a direct provider's header. */
+  /** Trailing control in a direct provider's header. The free section gets none. */
   action?: (group: ModelGroup<T>) => JSX.Element
   /** Shows direct providers as cards like the Console's providers, instead of section headers. */
   cards?: boolean
@@ -54,18 +54,36 @@ export function ProviderModelSections<T extends ModelItem>(props: {
   onSetVisibility?: (providerID: string, visible: boolean, free: boolean) => void
   ref?: (providerID: string, element: HTMLElement) => void
 }) {
-  type Section = { group: ModelGroup<T>; free?: boolean }
-
   const language = useLanguage()
 
-  const sections = createMemo<Section[]>(() => {
-    const split = splitFreeModels(props.groups)
+  const split = createMemo(() => splitFreeModels(props.groups))
+  const freeGroup = createMemo(() => split().free)
+  const freeCategory = createMemo(() => freeGroup()?.category)
 
-    return [...split.groups.map((group) => ({ group })), ...(split.free ? [{ group: split.free, free: true }] : [])]
+  // Every section key maps to its group, so a section reads fresh models instead of being rebuilt when the catalog
+  // reloads. A config write triggers a bootstrap refetch that rebuilds the groups without changing the models.
+  const groupByKey = createMemo(() => {
+    const map = new Map<string, ModelGroup<T>>(split().groups.map((group) => [group.category, group] as const))
+    const free = freeGroup()
+
+    if (free) map.set(free.category, free)
+
+    return map
   })
 
-  const name = (section: Section, group: ModelGroup<T>) =>
-    section.free ? language.t("provider.connect.opencode.freeName") : group.items[0].provider.name
+  // Stable section keys in display order. Keys are strings so `<For>` reconciles them by value and keeps a section's
+  // DOM when the groups rebuild, so the settings scroll position survives a config write. Free models always list last.
+  const sectionKeys = createMemo(() => {
+    const keys = split().groups.map((group) => group.category)
+    const freeKey = freeCategory()
+
+    if (freeKey) keys.push(freeKey)
+
+    return keys
+  })
+
+  const name = (free: boolean, group: ModelGroup<T>) =>
+    free ? language.t("provider.connect.opencode.freeName") : group.items[0].provider.name
 
   function Header(input: { id: string; icon: JSX.Element; title: JSX.Element; action?: JSX.Element }) {
     return (
@@ -90,64 +108,69 @@ export function ProviderModelSections<T extends ModelItem>(props: {
     )
   }
 
-  return (
-    <For each={sections()}>
-      {(section) => (
-        <Show
-          when={props.cards}
-          fallback={
-            <section
-              ref={(element) => props.ref?.(section.group.category, element)}
-              class="settings-section"
-              data-component="settings-models-provider"
-              data-expanded={props.expanded(section.group.category) ? "" : undefined}
-            >
-              <Header
-                id={section.group.category}
-                icon={<ProviderModelIcon provider={section.group.items[0].provider} class="shrink-0" />}
-                title={name(section, section.group)}
-                action={
-                  <Show
-                    when={props.action}
-                    fallback={
-                      <Show when={props.onSetVisibility} keyed>
-                        {(setVisibility) => (
-                          <ProviderVisibilityMenu
-                            onSelect={(visible) =>
-                              setVisibility(section.group.items[0].provider.id, visible, !!section.free)
-                            }
-                          />
-                        )}
-                      </Show>
-                    }
-                  >
-                    {(action) => action()(section.group)}
-                  </Show>
-                }
-              />
-              <Show when={props.expanded(section.group.category)}>{props.rows(section.group.items)}</Show>
-            </section>
-          }
-        >
-          <ProviderModelGroup
-            ref={(element) => props.ref?.(section.group.category, element)}
-            provider={section.group.items[0].provider}
-            name={name(section, section.group)}
-            expanded={props.expanded(section.group.category)}
-            disabled={props.disabled}
-            onSetVisibility={
-              props.onSetVisibility
-                ? (visible) => props.onSetVisibility?.(section.group.items[0].provider.id, visible, !!section.free)
-                : undefined
+  function providerSection(key: string) {
+    const group = () => groupByKey().get(key)
+    const free = () => key === freeCategory()
+
+    return (
+      <Show when={group()}>
+        {(value) => (
+          <Show
+            when={props.cards}
+            fallback={
+              <section
+                ref={(element) => props.ref?.(value().category, element)}
+                class="settings-section"
+                data-component="settings-models-provider"
+                data-expanded={props.expanded(value().category) ? "" : undefined}
+              >
+                <Header
+                  id={value().category}
+                  icon={<ProviderModelIcon provider={value().items[0].provider} class="shrink-0" />}
+                  title={name(free(), value())}
+                  action={
+                    <Show
+                      when={!free() && props.action}
+                      fallback={
+                        <Show when={props.onSetVisibility} keyed>
+                          {(setVisibility) => (
+                            <ProviderVisibilityMenu
+                              onSelect={(visible) => setVisibility(value().items[0].provider.id, visible, !!free())}
+                            />
+                          )}
+                        </Show>
+                      }
+                    >
+                      {(action) => action()(value())}
+                    </Show>
+                  }
+                />
+                <Show when={props.expanded(value().category)}>{props.rows(value().items)}</Show>
+              </section>
             }
-            onExpandedChange={(value) => props.onExpandedChange(section.group.category, value)}
           >
-            {props.rows(section.group.items)}
-          </ProviderModelGroup>
-        </Show>
-      )}
-    </For>
-  )
+            <ProviderModelGroup
+              ref={(element) => props.ref?.(value().category, element)}
+              provider={value().items[0].provider}
+              name={name(free(), value())}
+              expanded={props.expanded(value().category)}
+              disabled={props.disabled}
+              onSetVisibility={
+                props.onSetVisibility
+                  ? (visible) => props.onSetVisibility?.(value().items[0].provider.id, visible, !!free())
+                  : undefined
+              }
+              onExpandedChange={(expanded) => props.onExpandedChange(value().category, expanded)}
+            >
+              {props.rows(value().items)}
+            </ProviderModelGroup>
+          </Show>
+        )}
+      </Show>
+    )
+  }
+
+  return <For each={sectionKeys()}>{(key) => providerSection(key)}</For>
 }
 
 function ProviderVisibilityMenu(props: { onSelect: (visible: boolean) => void }) {
@@ -178,6 +201,8 @@ export function ProviderModelGroup(props: {
   name?: string
   expanded: boolean
   disabled?: boolean
+  /** Controls shown at the end of the header, before the more-options menu. */
+  action?: JSX.Element
   onSetVisibility?: (visible: boolean) => void
   children: JSX.Element
   ref?: (element: HTMLElement) => void
@@ -208,12 +233,13 @@ export function ProviderModelGroup(props: {
             />
           </span>
         </button>
-        <Show when={props.onSetVisibility} keyed>
-          {(setVisibility) => (
-            <div class="provider-model-group-actions">
-              <ProviderVisibilityMenu onSelect={setVisibility} />
-            </div>
-          )}
+        <Show when={props.action || props.onSetVisibility}>
+          <div class="provider-model-group-actions">
+            {props.action}
+            <Show when={props.onSetVisibility} keyed>
+              {(setVisibility) => <ProviderVisibilityMenu onSelect={setVisibility} />}
+            </Show>
+          </div>
         </Show>
       </h3>
       <Show when={props.expanded}>

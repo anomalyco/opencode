@@ -464,6 +464,8 @@ export type MachineFileTicket = { url: string; expires?: number | undefined }
 
 export type MachineFileEntry = { path: string; type: "file" | "directory" }
 
+export type ProviderRemoteModel = { id: string; name?: string | undefined }
+
 export type PushSettings = { paused: boolean; until?: number }
 
 export type PushDeviceID = string
@@ -3096,6 +3098,7 @@ export type ConfigEntry =
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
+          provider_model_tools?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
@@ -3894,6 +3897,24 @@ export type MachineNotFoundError = {
 export const isMachineNotFoundError = (value: unknown): value is MachineNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MachineNotFoundError"
 
+export type ProviderModelsUnsupportedError = {
+  readonly _tag: "ProviderModelsUnsupportedError"
+  readonly providerID: string
+  readonly package: string
+  readonly message: string
+}
+export const isProviderModelsUnsupportedError = (value: unknown): value is ProviderModelsUnsupportedError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ProviderModelsUnsupportedError"
+
+export type ProviderModelsRequestError = {
+  readonly _tag: "ProviderModelsRequestError"
+  readonly providerID: string
+  readonly message: string
+  readonly status?: number | undefined
+}
+export const isProviderModelsRequestError = (value: unknown): value is ProviderModelsRequestError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ProviderModelsRequestError"
+
 export type PushDeviceNotFoundError = {
   readonly _tag: "PushDeviceNotFoundError"
   readonly deviceID: string
@@ -4611,6 +4632,7 @@ export type ModelDefaultOutput = { location: LocationPublicRef; data: ModelInfo 
 export type ExperimentalGenerateTextInput = {
   readonly prompt: string
   readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string } | null | undefined
+  readonly maxTokens?: number | null | undefined
 }
 
 export type ExperimentalGenerateTextOutput = GenerateTextResponse["data"]
@@ -5564,6 +5586,13 @@ export type ExperimentalMachineFileListInput = { readonly path: string }
 
 export type ExperimentalMachineFileListOutput = { data: Array<MachineFileEntry> }["data"]
 
+export type ExperimentalProviderModelsInput = {
+  readonly providerID: string
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalProviderModelsOutput = { location: LocationPublicRef; data: Array<ProviderRemoteModel> }
+
 export type ExperimentalPushGetOutput = { data: PushInfo }["data"]
 
 export type ExperimentalPushDeviceRegisterInput = {
@@ -5803,6 +5832,96 @@ export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
   readonly experimental?: { readonly mcp_apps?: boolean | null; readonly env_secrets?: boolean | null } | undefined
+  readonly providers?:
+    | {
+        readonly [x: string]: {
+          readonly models: {
+            readonly [x: string]: {
+              readonly modelID?: string
+              readonly type?:
+                | "chat"
+                | "decision"
+                | "image"
+                | "video"
+                | "realtime"
+                | "embedding"
+                | "transcription"
+                | (string & {})
+              readonly family?: string
+              readonly name?: string
+              readonly releaseDate?: string
+              readonly compatibility?: {
+                readonly reasoningField?: "reasoning" | "reasoning_content" | "reasoning_text" | (string & {})
+                readonly requireReasoning?: boolean
+                readonly maxTokensField?: "max_completion_tokens" | "max_tokens"
+                readonly requireFinishReason?: boolean
+                readonly requireAssistantAfterTool?: boolean
+                readonly supportsPromptCacheKey?: boolean
+                readonly streamUsage?: boolean
+                readonly cacheFormat?: "anthropic" | "alibaba"
+                readonly requireSignature?: boolean
+                readonly supportsThinkingBlockBinding?: boolean
+                readonly supportsEffortUpdates?: boolean
+                readonly supportsSystemUpdates?: boolean
+                readonly mediaInput?: "assets" | "state" | "root"
+              }
+              readonly package?: string
+              readonly settings?: {
+                readonly compaction?: { readonly type: "summary" } | { readonly type: "native" }
+                readonly cache?: {
+                  readonly ttl?: `${number}${"ms" | "s" | "m" | "h" | "d"}`
+                  readonly warming?:
+                    | boolean
+                    | { readonly interval?: "auto" | (string & {}); readonly duration?: string }
+                }
+                readonly encoding?: "zstd" | "gzip" | "none"
+              } & { readonly [x: string]: JsonValue | null }
+              readonly headers?: { readonly [x: string]: string }
+              readonly body?: { readonly [x: string]: JsonValue }
+              readonly capabilities?: {
+                readonly tools?: boolean
+                readonly freeform?: ReadonlyArray<"text" | "regex" | "lark">
+                readonly input?: ReadonlyArray<string>
+                readonly output?: ReadonlyArray<string>
+                readonly temperature?: boolean
+                readonly reasoning?:
+                  | { readonly supported: false }
+                  | {
+                      readonly supported: true
+                      readonly toggle?: boolean
+                      readonly effort?: ReadonlyArray<string>
+                      readonly budget?: { readonly min?: number; readonly max?: number }
+                    }
+              }
+              readonly variants?: ReadonlyArray<{
+                readonly id: string
+                readonly settings?: {
+                  readonly compaction?: { readonly type: "summary" } | { readonly type: "native" }
+                  readonly encoding?: "zstd" | "gzip" | "none"
+                } & { readonly [x: string]: JsonValue | null }
+                readonly headers?: { readonly [x: string]: string }
+                readonly body?: { readonly [x: string]: JsonValue }
+              }>
+              readonly cost?:
+                | {
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: number
+                    readonly output: number
+                    readonly cache?: { readonly read?: number; readonly write?: number }
+                  }
+                | ReadonlyArray<{
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: number
+                    readonly output: number
+                    readonly cache?: { readonly read?: number; readonly write?: number }
+                  }>
+              readonly disabled?: boolean
+              readonly limit?: { readonly context?: number; readonly input?: number; readonly output?: number }
+            } | null
+          }
+        }
+      }
+    | undefined
 }
 
 export type ExperimentalConfigUpdateOutput = void

@@ -89,6 +89,28 @@ export class ProviderNotFoundError extends Schema.TaggedError<ProviderNotFoundEr
   { httpApiStatus: 404 },
 ) {}
 
+/** The provider's package or settings give OpenCode no way to list its models. */
+export class ProviderModelsUnsupportedError extends Schema.TaggedError<ProviderModelsUnsupportedError>()(
+  "ProviderModelsUnsupportedError",
+  {
+    providerID: Schema.String,
+    package: Schema.String,
+    message: Schema.String,
+  },
+  { httpApiStatus: 422 },
+) {}
+
+/** The provider answered the model list request with an error or an unexpected body. */
+export class ProviderModelsRequestError extends Schema.TaggedError<ProviderModelsRequestError>()(
+  "ProviderModelsRequestError",
+  {
+    providerID: Schema.String,
+    message: Schema.String,
+    status: Schema.optional(Schema.Int),
+  },
+  { httpApiStatus: 502 },
+) {}
+
 export class IntegrationNotFoundError extends Schema.TaggedError<IntegrationNotFoundError>()(
   "IntegrationNotFoundError",
   {
