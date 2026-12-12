@@ -3,6 +3,7 @@ import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
+import { Plugin } from "@opencode/core/plugin"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { VcsInitNotSupportedError } from "@opencode/protocol/groups/vcs"
@@ -10,6 +11,10 @@ import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
 import { response } from "../location"
+
+// A cold location registers its VCS provider when its plugins activate, which happens asynchronously. Until then the
+// Vcs service has no provider and answers an empty diff, so wait for activation before reading it.
+const vcsService = Plugin.awaitActivation.pipe(Effect.andThen(Vcs.Service))
 
 export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
   Effect.gen(function* () {
@@ -22,7 +27,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           const location = yield* Location.Service
           const directory = location.project.directory
           const providerID = ctx.query.provider ?? "git"
-          const vcs = yield* Vcs.Service
+          const vcs = yield* vcsService
           yield* vcs.initialize(providerID).pipe(
             Effect.mapError((error) => {
               if (error.kind === "missing")
@@ -55,7 +60,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.get", () =>
         response(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
+            const vcs = yield* vcsService
             return yield* vcs.info()
           }),
         ),
@@ -63,7 +68,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.base", () =>
         response(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
+            const vcs = yield* vcsService
             return yield* vcs
               .base()
               .pipe(Effect.mapError((error) => new ServiceUnavailableError({ service: "vcs", message: error.message })))
@@ -73,7 +78,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.status", () =>
         response(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
+            const vcs = yield* vcsService
             return yield* vcs.status()
           }),
         ),
@@ -81,7 +86,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.branch.list", (ctx) =>
         response(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
+            const vcs = yield* vcsService
             return yield* vcs.branches({ search: ctx.query.search, limit: Math.min(ctx.query.limit ?? 50, 100) })
           }),
         ),
@@ -89,7 +94,7 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
       .handle("vcs.diff", (ctx) =>
         response(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
+            const vcs = yield* vcsService
             return yield* vcs
               .diff(ctx.query.mode, {
                 context: ctx.query.context,
