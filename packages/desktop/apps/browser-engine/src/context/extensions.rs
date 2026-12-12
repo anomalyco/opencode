@@ -116,12 +116,15 @@ pub fn disallow_extension_file_access(ext_id: &str, normalized_path: &str) -> bo
     if ctx.has_preference(Some(&key)) == 0 || ctx.can_set_preference(Some(&key)) == 0 {
         return false;
     }
-    let mut root_dict = ctx
-        .preference(Some(&key))
-        .and_then(|v| v.dictionary())
-        .and_then(|d| d.copy(0))
-        .or_else(cef::dictionary_value_create);
-    let Some(mut root_dict) = root_dict.take() else { return false };
+    // Keep the preference value bound while reading it: a dictionary got from `Value::dictionary`
+    // points into its parent, and on CEF 158 it reads as empty once that parent is dropped.
+    // An unreadable existing dictionary fails closed rather than being replaced by an empty one.
+    let settings = ctx.preference(Some(&key));
+    let root_dict = match settings.as_ref().and_then(|v| v.dictionary()) {
+        Some(existing) => existing.copy(0),
+        None => cef::dictionary_value_create(),
+    };
+    let Some(mut root_dict) = root_dict else { return false };
     let mut target_ids = vec![path_id];
     if !target_ids.iter().any(|id| id == ext_id) {
         target_ids.push(ext_id.to_owned());
@@ -176,13 +179,10 @@ pub fn verify_extension_file_access_disabled(loaded_id: &str) -> bool {
     const EXTENSION_ALLOW_FILE_ACCESS: i32 = 1 << 2;
     let Some(ctx) = cef::request_context_get_global_context() else { return false };
     let key = CefString::from("extensions.settings");
-    let Some(ext_dict) = ctx
-        .preference(Some(&key))
-        .and_then(|v| v.dictionary())
-        .and_then(|d| d.dictionary(Some(&CefString::from(loaded_id))))
-    else {
-        return false;
-    };
+    // Each parent stays bound while its children are read (see `disallow_extension_file_access`).
+    let Some(settings) = ctx.preference(Some(&key)) else { return false };
+    let Some(root_dict) = settings.dictionary() else { return false };
+    let Some(ext_dict) = root_dict.dictionary(Some(&CefString::from(loaded_id))) else { return false };
     let flags_key = CefString::from("creation_flags");
     if ext_dict.has_key(Some(&flags_key)) == 0
         || *ext_dict.get_type(Some(&flags_key)).as_ref() != sys::cef_value_type_t::VTYPE_INT

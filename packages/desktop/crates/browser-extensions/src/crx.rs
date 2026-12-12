@@ -97,7 +97,7 @@ pub fn store_download_url(target: &StoreTarget, chrome_version: &str) -> Option<
             {
                 chrome_version
             } else {
-                "156.0.0.0"
+                "158.0.0.0"
             };
             format!(
                 "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={ver}&acceptformat=crx3&x={query}"

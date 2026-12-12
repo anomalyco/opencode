@@ -30,13 +30,18 @@ if (-not $TargetDir) {
 $TargetDir = [IO.Path]::GetFullPath($TargetDir)
 if (-not $Out) { $Out = Join-Path $TargetDir 'package' }
 
-$CefVersion = '156.0.26+g8ea0c73+chromium-156.0.8078.88'
+# CEF archives: our own release (anomalyco/cef-builds) carries the proprietary codecs (H.264,
+# AAC, HEVC) the official builds leave out, for every target including windows-arm64.
+# CEF_DIST_BASE_URL overrides the release. Bump the pin with
+# apps/browser-engine/scripts/bump-cef.sh <release-tag>; it verifies every archive's SHA-256 and
+# updates these pins.
+$CefDistBaseUrl = if ($env:CEF_DIST_BASE_URL) { $env:CEF_DIST_BASE_URL } else { 'https://github.com/anomalyco/cef-builds/releases/download/158.0.7+g8900448+chromium-158.0.8127.108' }
 $Targets = @{
-  x64   = @{ Platform = 'windows64'; Dir = 'cef_windows_x86_64'; Triple = 'x86_64-pc-windows-msvc'; Sha256 = '2b0aa070793a6bb858b737f5edf9cb01a3ef7b9adcad5efe1e08affaf250f809' }
-  arm64 = @{ Platform = 'windowsarm64'; Dir = 'cef_windows_aarch64'; Triple = 'aarch64-pc-windows-msvc'; Sha256 = 'de261a5a24862082c1a0bfd7ffb6a0bb2c074bced7598b3bd69e3cdbadbb395d' }
+  x64   = @{ Platform = 'windows64'; Dir = 'cef_windows_x86_64'; Triple = 'x86_64-pc-windows-msvc'; Sha256 = 'c489f316efc1eab60e2d3c7b5af6b6431d1216581d21dfd0e54ff6e6248e32a7'; CefVersion = '158.0.7+g8900448+chromium-158.0.8127.108'; BaseUrl = $CefDistBaseUrl }
+  arm64 = @{ Platform = 'windowsarm64'; Dir = 'cef_windows_aarch64'; Triple = 'aarch64-pc-windows-msvc'; Sha256 = '1ed0a123ae09c412bc4928e10ed6af93694dcd0a48099d6b7ba9214a3d73708e'; CefVersion = '158.0.7+g8900448+chromium-158.0.8127.108'; BaseUrl = $CefDistBaseUrl }
 }
 $T = $Targets[$Arch]
-$CefBuild = $CefVersion.Split('+')[0]
+$CefBuild = $T.CefVersion.Split('+')[0]
 
 $installer = Get-Content -Raw (Join-Path $Repo 'crates\browser-pane\src\installer.rs')
 $Revision = [regex]::Match($installer, 'pub const ENGINE_REVISION: u32 = (\d+);').Groups[1].Value
@@ -44,7 +49,7 @@ if (-not $Revision) { throw 'ENGINE_REVISION not found in crates/browser-pane/sr
 $Version = "$CefBuild.$Revision"
 $lock = Get-Content -Raw (Join-Path $Engine 'Cargo.lock')
 if ($lock -notmatch "name = `"cef-dll-sys`"\r?\nversion = `"[^`"]+\+$([regex]::Escape($CefBuild))`"") {
-  throw "Cargo.lock's cef-dll-sys isn't CEF ${CefBuild}: update `$CefVersion and the SHA-256s here with it."
+  throw "Cargo.lock's cef-dll-sys isn't CEF ${CefBuild}: update the CEF version and the SHA-256s here with it."
 }
 
 $cefRuntimeFiles = @('libcef.dll', 'dxcompiler.dll', 'resources.pak', 'icudtl.dat', 'chrome_200_percent.pak', 'v8_context_snapshot.bin', 'chrome_100_percent.pak', 'CREDITS.html', 'LICENSE.txt')
@@ -85,13 +90,26 @@ if (-not $ArchiveOnly) {
 # 1. CEF, laid out as cef-dll-sys expects it under CEF_PATH (<build>\<dir>, with archive.json).
 $env:CEF_PATH = Join-Path $TargetDir 'cef'
 $cefDir = Join-Path $env:CEF_PATH "$CefBuild\$($T.Dir)"
-$archiveName = "cef_binary_${CefVersion}_$($T.Platform)_minimal.tar.bz2"
-if (-not (Test-Path (Join-Path $cefDir 'archive.json'))) {
+$archiveName = "cef_binary_$($T.CefVersion)_$($T.Platform)_minimal.tar.bz2"
+# cef-dll-sys downloads Spotify's stock build of this CEF version into the same folder when a build
+# runs without this script first. Its archive can carry the same filename as ours, so the SHA-256
+# recorded in archive.json is what tells them apart; anything else has no codecs and must not be
+# packaged in place of the pin.
+$archiveJson = Join-Path $cefDir 'archive.json'
+if (Test-Path $archiveJson) {
+  $cached = $null
+  try { $cached = Get-Content -Raw $archiveJson | ConvertFrom-Json } catch { }
+  if (-not $cached -or "$($cached.sha256)" -ne $T.Sha256) {
+    Write-Host "Replacing ${cefDir}: not the pinned codec build"
+    Remove-Item -Recurse -Force $cefDir
+  }
+}
+if (-not (Test-Path $archiveJson)) {
   $download = Join-Path $env:CEF_PATH $archiveName
   if (-not (Test-Path $download)) {
     New-Item -ItemType Directory -Force $env:CEF_PATH | Out-Null
     Write-Host "Downloading $archiveName"
-    curl.exe -fL --retry 3 -o "$download.part" ('https://cef-builds.spotifycdn.com/' + [uri]::EscapeDataString($archiveName))
+    curl.exe -fL --retry 3 -o "$download.part" ($T.BaseUrl + '/' + [uri]::EscapeDataString($archiveName))
     if ($LASTEXITCODE -ne 0) { throw "couldn't download $archiveName" }
     Move-Item -Force "$download.part" $download
   }
@@ -108,7 +126,7 @@ if (-not (Test-Path (Join-Path $cefDir 'archive.json'))) {
   Get-ChildItem (Join-Path $root 'Resources') | Move-Item -Destination $cefDir
   foreach ($name in 'CMakeLists.txt', 'cmake', 'include', 'libcef_dll', 'CREDITS.html', 'LICENSE.txt') { Move-Item (Join-Path $root $name) $cefDir }
   $sha1 = (Get-FileHash -Algorithm SHA1 $download).Hash.ToLower()
-  @{ type = 'minimal'; name = $archiveName; sha1 = $sha1 } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM (Join-Path $cefDir 'archive.json')
+  @{ type = 'minimal'; name = $archiveName; sha1 = $sha1; sha256 = $sha } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM (Join-Path $cefDir 'archive.json')
   Remove-Item -Recurse -Force $unpack
 }
 

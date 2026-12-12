@@ -10,8 +10,11 @@
 #   package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --assemble-only <unsigned.zip>
 #   package-release.sh [--arch arm64|x64] [--component combined|cef|wrapper] --sign-zip <unsigned.zip> <out-dir>
 #
-# CEF is Spotify's prebuilt minimal distribution, fetched once and checked against the SHA-256
-# pinned below; cef-dll-sys in Cargo.lock must name the same CEF build.
+# CEF is our own prebuilt minimal distribution (anomalyco/cef-builds) with the proprietary
+# codecs (H.264, AAC, HEVC) the official builds leave out, fetched once and checked against the
+# SHA-256 pinned below; cef-dll-sys in Cargo.lock must name the same CEF build. CEF_DIST_BASE_URL
+# overrides the release. Bump the pin with apps/browser-engine/scripts/bump-cef.sh <release-tag>;
+# it verifies every archive's SHA-256 and updates these pins.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +26,8 @@ ENGINE_VERSION="$CEF_BUILD.$ENGINE_REVISION"
 MANIFEST="$ENGINE_DIR/Cargo.toml"
 ENTITLEMENTS="$ENGINE_DIR/entitlements.plist"
 
-CEF_FULL_VERSION="156.0.26+g8ea0c73+chromium-156.0.8078.88"
+CEF_FULL_VERSION="158.0.7+g8900448+chromium-158.0.8127.108"
+CEF_DIST_BASE_URL="${CEF_DIST_BASE_URL:-https://github.com/anomalyco/cef-builds/releases/download/158.0.7+g8900448+chromium-158.0.8127.108}"
 if [ "$CEF_BUILD" != "${CEF_FULL_VERSION%%+*}" ]; then
   echo "Cargo.lock's cef-dll-sys is CEF $CEF_BUILD, not ${CEF_FULL_VERSION%%+*}: update CEF_FULL_VERSION and the pinned SHA-256s in package-release.sh." >&2
   exit 1
@@ -93,20 +97,28 @@ case "$ARCH" in
     RUST_TARGET="aarch64-apple-darwin"
     CEF_PLATFORM="macosarm64"
     CEF_DIR_NAME="cef_macos_aarch64"
-    CEF_SHA256="6d7936cdd55ef30cf351a6358b2d922becefe87b25a8a8870a2b9ff5af2d39f6"
+    CEF_SHA256="cdf694e055f7158de553ce39f71d65f69cba7f315092114ae72fa6dba66a72da"
     ;;
   x64 | x86_64)
     ARCH="x64"
     RUST_TARGET="x86_64-apple-darwin"
     CEF_PLATFORM="macosx64"
     CEF_DIR_NAME="cef_macos_x86_64"
-    CEF_SHA256="28b343526664cacb8d855891ce112c62437684b4d9cbdc55fb5a6d7e5eac18fb"
+    CEF_SHA256="6298cc61ccd8778ab3a9ac5e7b7727ccb4db05133f3f3fe7aff8c48c80e51b87"
     ;;
   *)
     echo "Unsupported macOS architecture '$ARCH' (expected arm64 or x64)" >&2
     exit 1
     ;;
 esac
+
+# cef-dll-sys downloads Spotify's stock build of this CEF version into the same folder when a build
+# runs without this script first. Its archive can carry the same filename as ours, so the SHA-256
+# recorded in archive.json is what tells them apart; anything else has no codecs and must not be
+# packaged in place of the pin.
+pinned_sha256() { # <cef dir>
+  [ -f "$1/archive.json" ] && grep -Eq "\"sha256\"[[:space:]]*:[[:space:]]*\"$CEF_SHA256\"" "$1/archive.json"
+}
 
 prepare_cef() {
   local archive_name="cef_binary_${CEF_FULL_VERSION}_${CEF_PLATFORM}_minimal.tar.bz2"
@@ -115,10 +127,14 @@ prepare_cef() {
 
   if [ ! -d "$versioned_dir" ] && [ -f "$CEF_PATH/archive.json" ] &&
      [ -d "$CEF_PATH/Chromium Embedded Framework.framework" ] &&
-     grep -Fq "cef_binary_${CEF_BUILD}+" "$CEF_PATH/archive.json" &&
-     grep -Fq "_${CEF_PLATFORM}_minimal.tar.bz2" "$CEF_PATH/archive.json"; then
+     pinned_sha256 "$CEF_PATH"; then
     printf '%s\n' "$CEF_PATH"
     return
+  fi
+
+  if [ -f "$cef_dir/archive.json" ] && ! pinned_sha256 "$cef_dir"; then
+    echo "Replacing $cef_dir: not the pinned codec build" >&2
+    rm -rf "$cef_dir"
   fi
 
   if [ ! -f "$cef_dir/archive.json" ] || [ ! -d "$cef_dir/Chromium Embedded Framework.framework" ]; then
@@ -126,7 +142,7 @@ prepare_cef() {
     if [ ! -f "$download" ]; then
       local url_name="${archive_name//+/%2B}"
       echo "Downloading $archive_name" >&2
-      curl -fsSL --retry 3 -o "$download.part" "https://cef-builds.spotifycdn.com/$url_name"
+      curl -fsSL --retry 3 -o "$download.part" "${CEF_DIST_BASE_URL%/}/$url_name"
       mv -f "$download.part" "$download"
     fi
     local sha256
@@ -150,7 +166,7 @@ prepare_cef() {
         mv "$root/$item" "$stage/"
       fi
     done
-    printf '{\n  "type": "minimal",\n  "name": "%s",\n  "sha1": "%s"\n}\n' "$archive_name" "$sha1" > "$stage/archive.json"
+    printf '{\n  "type": "minimal",\n  "name": "%s",\n  "sha1": "%s",\n  "sha256": "%s"\n}\n' "$archive_name" "$sha1" "$CEF_SHA256" > "$stage/archive.json"
     mkdir -p "$versioned_dir"
     rm -rf "$cef_dir"
     mv "$stage" "$cef_dir"

@@ -15,6 +15,8 @@ DEST_ROOT="${1:-$HOME/Library/Application Support/co.anomaly.opencode/browser-en
 
 MANIFEST="$ENGINE_DIR/Cargo.toml"
 
+# CEF_PATH must already hold the pinned CEF (package-release.sh or bump-cef.sh downloads our
+# build with the proprietary codecs); cef-dll-sys downloads the stock, codec-less build when it doesn't.
 export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
 mkdir -p "$CEF_PATH"
 

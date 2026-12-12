@@ -1,14 +1,16 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
+# same-revision: CEF 158.0.7 (anomalyco/cef-builds 158.0.7+g8900448+chromium-158.0.8127.108) at revision 58: the engine differs from dev's 156.0.26.58 by the CEF 158 pins, the packaging scripts and the CEF 158 extension-prefs fail-closed fix (2ea0e397f). An engine version is CEF + revision, so 158.0.7.58 cannot be mistaken for dev's 156.0.26.58, and no 158.0.7-58 engine has been published
 revision 58
-0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
-d6986d16addff224c664849e24b8117fea27140f apps/browser-engine/Cargo.toml
+8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
+6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
 a3defc5f8cfad8908ac2e1962ed06586ca21e7ae apps/browser-engine/entitlements.plist
-14ff2ede1bb95b85db561a65b1e15ee44ea28e04 apps/browser-engine/scripts/install-local.sh
-d4873d509db1efbfd9092d8d6abb51c0774ee3bd apps/browser-engine/scripts/package-linux.sh
-9742dc6c9418ec0c1ee23475555d9411994f9c80 apps/browser-engine/scripts/package-release.sh
-fd9a0a95d5d7b327f9bda08cbbab4a0bb2366264 apps/browser-engine/scripts/package-windows.ps1
+e66825be2d63836b6663b78e09c3d7c26a94b9ce apps/browser-engine/scripts/bump-cef.sh
+fc5316f797979a98a2eeeebe7bbade28b4231c51 apps/browser-engine/scripts/install-local.sh
+2a4beec5cad4e8ab1bbaf81c804cc1f4872b3d04 apps/browser-engine/scripts/package-linux.sh
+c70cc0243cabff681588804ef769389a63cc23eb apps/browser-engine/scripts/package-release.sh
+abcaa4ff81639599bc024691743d5d0539b3da73 apps/browser-engine/scripts/package-windows.ps1
 8aece42a321c1111250fd4792fe938853f8cca63 apps/browser-engine/scripts/serve.ts
 ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
@@ -20,7 +22,7 @@ ff71fb2c421234a9a7da58b1ae69c4dbc20c149c apps/browser-engine/src/cdp_ledger/obse
 d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
 6ab066a87ba81da0585c0305a111e65ea0fac1d6 apps/browser-engine/src/clear_storage.rs
 57f513e3d938531467b08feb03a1743b5ff389dc apps/browser-engine/src/clipboard_gate.rs
-9f119bbc0589b67d6382ccbd0c19a1e017e393a3 apps/browser-engine/src/context/extensions.rs
+7cc6d618cacf96f87c3c9768b7cdb7af97b8ad7f apps/browser-engine/src/context/extensions.rs
 63b7c58b98fe6fe033008911cef2ed636b794662 apps/browser-engine/src/context/isolated.rs
 dc62c70cba103c0e68687c6d6a008894c5937d1e apps/browser-engine/src/context/mod.rs
 0c32381a847623eee7d5e9f721ae4e7d7604a3fe apps/browser-engine/src/context/prefs.rs

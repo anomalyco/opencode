@@ -33,7 +33,7 @@ use rune::time::Instant;
 use crate::App;
 
 /// Chrome version token advertised when requesting CRX3 updates from the Chrome Web Store / Edge Add-ons.
-pub const CHROME_STORE_VERSION: &str = "156.0.0.0";
+pub const CHROME_STORE_VERSION: &str = "158.0.0.0";
 
 /// How long a worker-verified extension list snapshot stays fresh before the next Settings visit
 /// triggers a non-blocking background directory-stamp check.
