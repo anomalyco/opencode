@@ -10,6 +10,7 @@ export type PermissionPresentation = {
   diff?: string
   patch?: string
   file?: string
+  files?: { file: string; diff: string }[]
 }
 
 export type PermissionPresentationInput = {
@@ -31,8 +32,22 @@ export function permissionPresentation(
 
   if (action === "edit") {
     const file = text(input.path) || resources[0] || ""
-    const first = dict(Array.isArray(metadata.files) ? metadata.files[0] : undefined)
-    const diff = text(first.patch) || text(first.diff) || text(metadata.diff) || undefined
+    const changed = (Array.isArray(metadata.files) ? metadata.files : []).map(dict)
+    const files = changed.flatMap((item) => {
+      const diff = text(item.patch) || text(item.diff)
+      return diff ? [{ file: formatPath(text(item.file)), diff }] : []
+    })
+    if (files.length > 1) {
+      return {
+        icon: "→",
+        title: `Edit ${files.length} files`,
+        lines: [],
+        diff: text(metadata.diff) || files.map((item) => item.diff).join("\n"),
+        file,
+        files,
+      }
+    }
+    const diff = text(changed[0]?.patch) || text(changed[0]?.diff) || text(metadata.diff) || undefined
     return {
       icon: "→",
       title: `Edit ${formatPath(file)}`,
