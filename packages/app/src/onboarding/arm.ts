@@ -55,8 +55,8 @@ export function goOnboardingArmFor(desktop: boolean, flag: boolean, installID: s
 }
 
 /** Whether the new Go onboarding surfaces appear: Desktop, the flag is on, and this install is in the treatment arm. */
-export function goOnboardingEnabled(desktop: boolean, flag: boolean, installID: string | undefined) {
-  return goOnboardingArmFor(desktop, flag, installID) === "on"
+export function goOnboardingEnabled(desktop: boolean, flag: boolean, killed: boolean, installID: string | undefined) {
+  return !killed && goOnboardingArmFor(desktop, flag, installID) === "on"
 }
 
 /**
@@ -81,13 +81,17 @@ export function useGoOnboardingArm(directory?: Accessor<string | undefined>): Ac
   return () => goOnboardingArmFor(platform.platform === "desktop", flag(), installID?.())
 }
 
-/** Whether the new Go onboarding surfaces show. One gate for the card, the Go row and the free-limit subscribe. */
+/**
+ * Whether the new Go onboarding surfaces show. One gate for the card, the Go row and the free-limit subscribe. The
+ * remote kill switch forces the control arm's UI while the arm a client reports stays unchanged.
+ */
 export function useGoOnboardingEnabled(directory?: Accessor<string | undefined>): Accessor<boolean> {
   const platform = usePlatform()
   const flag = useServerFlag("go_onboarding", directory)
+  const killed = useServerFlag("desktop_go_onboarding_kill", directory)
   const installID = useInstallID(platform)
 
-  return () => goOnboardingEnabled(platform.platform === "desktop", flag(), installID?.())
+  return () => goOnboardingEnabled(platform.platform === "desktop", flag(), killed(), installID?.())
 }
 
 /** Desktop only: web never mints an install id, so it stays out of the experiment entirely. */

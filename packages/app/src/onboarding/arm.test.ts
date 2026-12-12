@@ -34,14 +34,19 @@ describe("goOnboardingArm", () => {
 
 describe("goOnboardingEnabled", () => {
   test("needs Desktop, the flag on, and this install in the treatment arm", () => {
-    expect(goOnboardingEnabled(true, true, on)).toBe(true)
-    expect(goOnboardingEnabled(true, true, off)).toBe(false)
-    expect(goOnboardingEnabled(true, false, on)).toBe(false)
-    expect(goOnboardingEnabled(true, true, undefined)).toBe(false)
+    expect(goOnboardingEnabled(true, true, false, on)).toBe(true)
+    expect(goOnboardingEnabled(true, true, false, off)).toBe(false)
+    expect(goOnboardingEnabled(true, false, false, on)).toBe(false)
+    expect(goOnboardingEnabled(true, true, false, undefined)).toBe(false)
+  })
+
+  test("the remote kill switch hides every Go surface, even in the treatment arm", () => {
+    expect(goOnboardingEnabled(true, true, true, on)).toBe(false)
+    expect(goOnboardingEnabled(true, true, true, off)).toBe(false)
   })
 
   test("keeps web out of the experiment even with the flag on", () => {
-    expect(goOnboardingEnabled(false, true, on)).toBe(false)
+    expect(goOnboardingEnabled(false, true, false, on)).toBe(false)
     expect(goOnboardingArmFor(false, true, on)).toBeUndefined()
   })
 

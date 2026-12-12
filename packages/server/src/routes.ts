@@ -82,6 +82,8 @@ const applicationServiceNodes = [
   // Read by the persistent PTY handoff, which saves running Code Mode scripts before the server stops.
   CodeModeSnapshotFile.node,
   Global.node,
+  // The catalog and its kill switch, which flag reporting reads without touching the network.
+  ModelsDev.node,
   FSUtil.node,
   Database.node,
   KV.node,

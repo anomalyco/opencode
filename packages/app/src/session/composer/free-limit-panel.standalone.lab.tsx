@@ -7,6 +7,7 @@ type Args = {
   reset: "today" | "tomorrow" | "unknown"
   paid: boolean
   goOnboarding: boolean
+  killed: boolean
   arm: "on" | "off"
   desktop: boolean
 }
@@ -33,10 +34,14 @@ function LimitLab(props: Args) {
 export default {
   title: "OpenCode/Session/Free limit",
   id: "session-free-limit",
-  args: { reset: "today", paid: false, goOnboarding: false, arm: "on", desktop: false } satisfies Args,
+  args: { reset: "today", paid: false, goOnboarding: false, killed: false, arm: "on", desktop: false } satisfies Args,
   argTypes: { reset: { options: ["today", "tomorrow", "unknown"] }, arm: { options: ["on", "off"] } },
   render: (args: Args) => (
-    <DialogLabRuntime flags={args.goOnboarding ? ["go_onboarding"] : []} arm={args.arm} desktop={args.desktop}>
+    <DialogLabRuntime
+      flags={[...(args.goOnboarding ? ["go_onboarding"] : []), ...(args.killed ? ["desktop_go_onboarding_kill"] : [])]}
+      arm={args.arm}
+      desktop={args.desktop}
+    >
       <LimitLab {...args} />
     </DialogLabRuntime>
   ),

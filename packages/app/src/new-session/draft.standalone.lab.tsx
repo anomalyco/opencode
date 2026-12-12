@@ -31,6 +31,7 @@ type DraftArgs = {
   prompt: string
   firstRun: boolean
   goOnboarding: boolean
+  killed: boolean
   arm: "on" | "off"
   desktop: boolean
 }
@@ -197,7 +198,15 @@ export default {
   title: "App/New Session/Draft landing",
   id: "app-new-session-draft",
   parameters: { layout: "fullscreen" },
-  args: { location: "main", prompt: "", firstRun: false, goOnboarding: false, arm: "on", desktop: false },
+  args: {
+    location: "main",
+    prompt: "",
+    firstRun: false,
+    goOnboarding: false,
+    killed: false,
+    arm: "on",
+    desktop: false,
+  },
   argTypes: {
     location: { control: "select", options: Object.keys(worktrees) },
     prompt: { control: "text" },
@@ -206,7 +215,7 @@ export default {
   render: (args: DraftArgs) => (
     <DialogLabRuntime
       firstRun={args.firstRun}
-      flags={args.goOnboarding ? ["go_onboarding"] : []}
+      flags={[...(args.goOnboarding ? ["go_onboarding"] : []), ...(args.killed ? ["desktop_go_onboarding_kill"] : [])]}
       arm={args.arm}
       desktop={args.desktop}
     >
