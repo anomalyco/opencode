@@ -2244,6 +2244,8 @@ impl ParserState {
             match r {
                 "max_output_tokens" => FinishReason::Length,
                 "content_filter" => FinishReason::ContentFilter,
+                "reasoning_deadline_exceeded" if self.has_function_call => FinishReason::ToolCalls,
+                "reasoning_deadline_exceeded" => FinishReason::Stop,
                 _ if self.has_function_call => FinishReason::ToolCalls,
                 _ => FinishReason::Unknown,
             }

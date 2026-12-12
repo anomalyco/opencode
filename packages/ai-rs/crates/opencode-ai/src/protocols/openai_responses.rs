@@ -385,6 +385,43 @@ pub struct OpenAiResponsesOptions {
     )]
     /// Context management.
     pub context_management: Option<Vec<ContextManagementEntry>>,
+    /// Experimental options. They may change without compatibility guarantees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<OpenAiResponsesExperimental>,
+}
+
+/// Experimental OpenAI Responses options (`experimental` native key). They may change without
+/// compatibility guarantees.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpenAiResponsesExperimental {
+    /// OpenAI's persistent reasoning (beta).
+    #[serde(
+        rename = "persistentReasoning",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub persistent_reasoning: Option<PersistentReasoning>,
+}
+
+/// OpenAI's persistent reasoning (beta): the model manages its own time until `deadline`.
+///
+/// The request sends `reasoning.experimental.persistent` without an effort and adds the hosted
+/// `clock` tool. Persistent reasoning rejects `truncation: "auto"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PersistentReasoning {
+    /// How long the turn may run. `"24h"` is the only value OpenAI accepts today.
+    pub deadline: String,
+}
+
+impl PersistentReasoning {
+    /// Persistent reasoning with the given deadline, such as `"24h"`.
+    pub fn new(deadline: impl Into<String>) -> Self {
+        Self {
+            deadline: deadline.into(),
+        }
+    }
 }
 
 impl OpenAiResponsesOptions {
@@ -475,6 +512,15 @@ impl OpenAiResponsesOptions {
     /// Set context management.
     pub fn context_management(mut self, entries: Vec<ContextManagementEntry>) -> Self {
         self.context_management = Some(entries);
+        self
+    }
+
+    /// Experimental: turn on OpenAI's persistent reasoning (beta). May change without
+    /// compatibility guarantees.
+    pub fn persistent_reasoning(mut self, persistent: PersistentReasoning) -> Self {
+        self.experimental
+            .get_or_insert_with(OpenAiResponsesExperimental::default)
+            .persistent_reasoning = Some(persistent);
         self
     }
 }
@@ -724,8 +770,48 @@ fn validate_context_management(native: &NativeOptions) -> Result<Option<Vec<Valu
     Ok(Some(out))
 }
 
+/// The persistent reasoning deadline from the `experimental.persistentReasoning` native option.
+pub(crate) fn persistent_reasoning_deadline(native: &NativeOptions) -> Result<Option<String>> {
+    let Some(experimental) = native.get("experimental") else {
+        return Ok(None);
+    };
+    let invalid = || {
+        AiError::invalid_request(
+            "Invalid experimental.persistentReasoning option: expected { deadline: string }",
+        )
+    };
+    let Some(experimental) = experimental.as_object() else {
+        return Err(invalid());
+    };
+    let Some(persistent) = experimental.get("persistentReasoning") else {
+        return Ok(None);
+    };
+    persistent
+        .get("deadline")
+        .and_then(Value::as_str)
+        .map(|deadline| Some(deadline.to_owned()))
+        .ok_or_else(invalid)
+}
+
+// Persistent reasoning's timing items. Replays must keep them whole, ids included, or OpenAI rejects the history.
+pub(crate) const PERSISTENT_ITEMS: [&str; 4] = [
+    "reasoning_deadline",
+    "current_time_reminder",
+    "clock_call",
+    "clock_call_output",
+];
+
 fn openai_supports_effort_updates(request: &Request) -> bool {
     if request.native.contains_key("contextManagement") {
+        return false;
+    }
+    // Persistent reasoning sends no effort at all.
+    if request
+        .native
+        .get("experimental")
+        .and_then(|e| e.get("persistentReasoning"))
+        .is_some_and(|v| !v.is_null())
+    {
         return false;
     }
     if request.native.get("reasoningMode").and_then(Value::as_str) == Some("pro") {
@@ -1335,8 +1421,12 @@ fn is_openai_hosted_tool_item(value: &Value) -> bool {
     if obj.get("id").and_then(Value::as_str).is_none() {
         return false;
     }
+    let has = |field: &str| obj.get(field).and_then(Value::as_str).is_some();
     match ty {
         "computer_call" | "web_search_preview_call" | "image_generation_call" => true,
+        "reasoning_deadline" => has("deadline"),
+        "current_time_reminder" => has("current_time"),
+        "clock_call" | "clock_call_output" => has("call_id"),
         "video_metadata_call"
         | "video_metadata_call_output"
         | "video_read_call"
@@ -1914,10 +2004,17 @@ pub(crate) fn insert_generation_fields(
 
 pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<String, Value>> {
     let management = validate_context_management(&request.native)?;
+    let persistent = persistent_reasoning_deadline(&request.native)?;
     let mut options = resolve_options(&request.native);
+    if persistent.is_some() && options.truncation.as_deref() == Some("auto") {
+        return Err(AiError::invalid_request(
+            "OpenAI persistent reasoning requires truncation: \"disabled\"",
+        ));
+    }
     let (updated_req, resolved_effort) =
         resolve_effort_updates(request, options.reasoning_effort.clone());
-    options.reasoning_effort = resolved_effort;
+    // Persistent reasoning replaces the effort: OpenAI rejects a request that sets both.
+    options.reasoning_effort = resolved_effort.filter(|_| persistent.is_none());
 
     let custom = resolve_freeform_tools(&updated_req);
 
@@ -1947,7 +2044,16 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         }
     }
 
-    let conversation = lower_conversation(&updated_req, true, !head_items.is_empty(), &custom)?;
+    let mut conversation = lower_conversation(&updated_req, true, !head_items.is_empty(), &custom)?;
+    // OpenAI treats a history holding timing items as persistent, so they go only while it stays on.
+    if persistent.is_none() {
+        conversation.retain(|item| {
+            !item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|ty| PERSISTENT_ITEMS.contains(&ty))
+        });
+    }
     let mut input = head_items;
     if crate::protocols::shared::served_by_meta(request) {
         input.extend(crate::protocols::shared::attach_tool_media(conversation));
@@ -1962,6 +2068,19 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
     );
     body.insert("input".into(), Value::Array(input));
     insert_generation_fields(&mut body, &updated_req, &options, true, true);
+    if let Some(deadline) = &persistent {
+        if let Value::Object(reasoning) = body
+            .entry("reasoning")
+            .or_insert_with(|| Value::Object(Map::new()))
+        {
+            reasoning.insert(
+                "experimental".into(),
+                json!({ "persistent": { "deadline": deadline } }),
+            );
+        }
+        // Persistent reasoning requires OpenAI's hosted clock.
+        top_tools.push(json!({ "type": "clock" }));
+    }
     let ttl = updated_req
         .cache
         .as_ref()
@@ -2679,6 +2798,26 @@ impl ResponsesParser {
                 "video_read",
                 json!({ "call_id": item.get("call_id").cloned().unwrap_or(Value::Null) }),
             ),
+            // Persistent reasoning's deadline, time reminders and hosted clock reads. Each item is kept whole for replay.
+            "reasoning_deadline" if self.is_openai => {
+                let mut input = Map::new();
+                input.insert(
+                    "deadline".into(),
+                    item.get("deadline").cloned().unwrap_or(Value::Null),
+                );
+                if let Some(reason) = item.get("reason").filter(|v| !v.is_null()) {
+                    input.insert("reason".into(), reason.clone());
+                }
+                ("reasoning_deadline", Value::Object(input))
+            }
+            "current_time_reminder" if self.is_openai => (
+                "current_time_reminder",
+                json!({ "current_time": item.get("current_time").cloned().unwrap_or(Value::Null) }),
+            ),
+            "clock_call" | "clock_call_output" if self.is_openai => (
+                "clock",
+                json!({ "call_id": item.get("call_id").cloned().unwrap_or(Value::Null) }),
+            ),
             _ => return Ok(false),
         };
 
@@ -3079,6 +3218,13 @@ impl ResponsesParser {
             }
             Some("max_output_tokens") => FinishReason::Length,
             Some("content_filter") => FinishReason::ContentFilter,
+            Some("reasoning_deadline_exceeded") => {
+                if self.has_function_call {
+                    FinishReason::ToolCalls
+                } else {
+                    FinishReason::Stop
+                }
+            }
             Some(_) => {
                 if self.has_function_call {
                     FinishReason::ToolCalls

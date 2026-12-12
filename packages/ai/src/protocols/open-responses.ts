@@ -1020,6 +1020,7 @@ const mapFinishReason = (event: Event, hasFunctionCall: boolean): FinishReason =
   }
   if (reason === "max_output_tokens") return "length"
   if (reason === "content_filter") return "content-filter"
+  if (reason === "reasoning_deadline_exceeded") return hasFunctionCall ? "tool-calls" : "stop"
   return hasFunctionCall ? "tool-calls" : "unknown"
 }
 

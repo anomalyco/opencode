@@ -44,6 +44,14 @@ const ReasoningOptions = Schema.Struct({
   reasoningContext: lenient(ReasoningContext),
 })
 
+/** Experimental: OpenAI's persistent reasoning (beta). `"24h"` is the only deadline OpenAI accepts today. */
+export const PersistentReasoning = Schema.Struct({ deadline: ProviderShared.knownString<"24h">() })
+export type PersistentReasoning = typeof PersistentReasoning.Type
+
+/** Experimental options: they may change without compatibility guarantees. */
+export const Experimental = Schema.Struct({ persistentReasoning: Schema.optional(PersistentReasoning) })
+export type Experimental = typeof Experimental.Type
+
 const OpenAIResponsesImageGenerationTool = Schema.Struct({
   type: Schema.tag("image_generation"),
   action: Schema.optional(Schema.Literals(["auto", "generate", "edit"])),
@@ -75,7 +83,20 @@ const videoReadItem = <Type extends string>(type: Type) =>
     JsonObject,
   ])
 
+// Persistent reasoning's timing items. Replays must keep them whole, ids included, or OpenAI rejects the history.
+const PERSISTENT_ITEMS = new Set(["reasoning_deadline", "current_time_reminder", "clock_call", "clock_call_output"])
+
+const isPersistentWireItem = (item: unknown) =>
+  ProviderShared.isRecord(item) && typeof item.type === "string" && PERSISTENT_ITEMS.has(item.type)
+
+const persistentItem = <Type extends string, Fields extends Schema.Struct.Fields>(type: Type, fields: Fields) =>
+  Schema.StructWithRest(Schema.Struct({ type: Schema.tag(type), id: Schema.String, ...fields }), [JsonObject])
+
 const OpenAIResponsesHostedToolItem = Schema.Union([
+  persistentItem("reasoning_deadline", { deadline: Schema.String }),
+  persistentItem("current_time_reminder", { current_time: Schema.String }),
+  persistentItem("clock_call", { call_id: Schema.String }),
+  persistentItem("clock_call_output", { call_id: Schema.String }),
   videoReadItem("video_metadata_call"),
   videoReadItem("video_metadata_call_output"),
   videoReadItem("video_read_call"),
@@ -124,6 +145,7 @@ type OpenAIResponsesTool =
     }
   | typeof OpenAIResponsesImageGenerationTool.Type
   | typeof OpenAIResponsesVideoReadTool.Type
+  | { readonly type: "clock" }
 
 export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" | "tool_choice" | "reasoning"> & {
   readonly prompt_cache_retention?: string
@@ -133,6 +155,7 @@ export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" 
   readonly reasoning?: NonNullable<OpenResponses.OpenResponsesBody["reasoning"]> & {
     readonly mode?: ReasoningMode
     readonly context?: ReasoningContext
+    readonly experimental?: { readonly persistent: { readonly deadline: string } }
   }
   readonly context_management?: ReadonlyArray<{ readonly type: "compaction"; readonly compact_threshold?: number }>
 }
@@ -158,8 +181,17 @@ const adapter = {
 
 // GPT-6 and later default to `configuration_update` support, except in `reasoning.mode: "pro"`
 // or alongside automatic `context_management` compaction.
+const persistentReasoningRequested = (request: LLMRequest) => {
+  const experimental = request.native?.experimental
+  return ProviderShared.isRecord(experimental) && experimental.persistentReasoning !== undefined
+}
+
+const decodeExperimental = ProviderShared.validateWith(Schema.decodeUnknownEffect(Schema.UndefinedOr(Experimental)))
+
 const supportsEffortUpdates = (request: LLMRequest) => {
   if (request.native?.contextManagement !== undefined) return false
+  // Persistent reasoning sends no effort at all.
+  if (persistentReasoningRequested(request)) return false
   if (request.native?.reasoningMode === "pro") return false
   if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(request.http?.body?.reasoning)) return false
   const override = request.model.capabilities?.reasoning?.updates
@@ -309,10 +341,18 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
   const management = yield* ProviderShared.validateWith(
     Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement)),
   )(request.native?.contextManagement)
+  const experimental = yield* decodeExperimental(request.native?.experimental)
+  const persistent = experimental?.persistentReasoning
   const options = OpenResponsesOptions.resolve(request)
+  if (persistent && options.truncation === "auto")
+    return yield* ProviderShared.invalidRequest('OpenAI persistent reasoning requires truncation: "disabled"')
   const reasoning = Schema.decodeUnknownSync(ReasoningOptions)(request.native ?? {})
   const updates = resolveEffortUpdates(request, options.reasoningEffort)
-  const generation = OpenResponses.lowerGeneration(request, { ...options, reasoningEffort: updates.effort })
+  // Persistent reasoning replaces the effort: OpenAI rejects a request that sets both.
+  const generation = OpenResponses.lowerGeneration(request, {
+    ...options,
+    reasoningEffort: persistent ? undefined : updates.effort,
+  })
   const custom = OpenAIFreeform.tools(request)
   const layout = yield* lowerToolLayout(request, custom)
   const conversation = yield* OpenResponses.lowerConversation(updates.request, {
@@ -321,20 +361,26 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
   })
   return {
     model: conversation.model,
-    input: [...layout.head, ...conversation.input],
+    // OpenAI treats a history holding timing items as persistent, so they go only while it stays on.
+    input: [
+      ...layout.head,
+      ...(persistent ? conversation.input : conversation.input.filter((item) => !isPersistentWireItem(item))),
+    ],
     ...generation,
     ...Cache.openAIRequestTTL(requestTTL(request)),
-    ...(generation.reasoning || reasoning.reasoningMode || reasoning.reasoningContext
+    ...(generation.reasoning || reasoning.reasoningMode || reasoning.reasoningContext || persistent
       ? {
           reasoning: {
             ...generation.reasoning,
             mode: reasoning.reasoningMode,
             context: reasoning.reasoningContext,
+            ...(persistent ? { experimental: { persistent: { deadline: persistent.deadline } } } : {}),
           },
         }
       : {}),
     context_management: management?.map((edit) => ({ type: edit.type, compact_threshold: edit.compactThreshold })),
-    tools: layout.tools,
+    // Persistent reasoning requires OpenAI's hosted clock.
+    tools: persistent ? [...(layout.tools ?? []), { type: "clock" as const }] : layout.tools,
     tool_choice: OpenResponses.lowerChoice(request, options, custom, (choice) =>
       lowerToolChoice(choice, request.tools, custom),
     ),
@@ -416,6 +462,17 @@ const HOSTED_TOOLS = {
   video_metadata_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
   video_read_call: { name: "video_read", input: videoReadCallInput },
   video_read_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
+  // Persistent reasoning's deadline, time reminders and hosted clock reads. Each item is kept whole for replay.
+  reasoning_deadline: {
+    name: "reasoning_deadline",
+    input: (item) => ({
+      deadline: item.deadline,
+      ...(item.reason !== undefined && item.reason !== null ? { reason: item.reason } : {}),
+    }),
+  },
+  current_time_reminder: { name: "current_time_reminder", input: (item) => ({ current_time: item.current_time }) },
+  clock_call: { name: "clock", input: (item) => ({ call_id: item.call_id }) },
+  clock_call_output: { name: "clock", input: (item) => ({ call_id: item.call_id }) },
 } as const satisfies ResponsesHostedTools.Definitions
 
 export const protocol = Protocol.make({
@@ -423,7 +480,12 @@ export const protocol = Protocol.make({
   body: {
     from: fromRequest,
   },
-  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(ReasoningOptions.fields), "contextManagement"],
+  nativeKeys: [
+    ...OpenResponses.nativeKeys,
+    ...Object.keys(ReasoningOptions.fields),
+    "contextManagement",
+    "experimental",
+  ],
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS),
   supportsEffortUpdates,
   toolUpdates,
@@ -441,10 +503,33 @@ export const transport = channelTransport({
 })
 
 const compact = {
-  endpoint: ResponsesCompaction.make(adapter, (request) => {
-    const custom = OpenAIFreeform.tools(request)
-    return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
-  }),
+  endpoint: ResponsesCompaction.make(
+    adapter,
+    (request) => {
+      const custom = OpenAIFreeform.tools(request)
+      return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
+    },
+    (request, body) =>
+      Effect.gen(function* () {
+        const experimental = yield* decodeExperimental(request.native?.experimental)
+        const persistent = experimental?.persistentReasoning
+        if (!persistent) {
+          return {
+            ...body,
+            input: body.input.filter((item) => !isPersistentWireItem(item)),
+          }
+        }
+        const reasoningEntries = Object.entries(body.reasoning ?? {}).filter(([key]) => key !== "effort")
+        return {
+          ...body,
+          reasoning: {
+            ...Object.fromEntries(reasoningEntries),
+            experimental: { persistent: { deadline: persistent.deadline } },
+          },
+          tools: [...(body.tools ?? []), { type: "clock" }],
+        }
+      }),
+  ),
   trigger: ResponsesCheckpoint.make(checkpointBody),
 }
 
