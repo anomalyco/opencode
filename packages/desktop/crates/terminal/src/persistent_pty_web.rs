@@ -11,16 +11,81 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::attachment_id;
 use rune_core::Waker;
+use rune_core::time::Instant;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use super::{Failure, Flow, Link, Worker, WsError, WsMsg, failed, fetch, finish};
 use crate::inbox::SocketWait;
 use crate::pty::{SessionStatus, SharedState, TerminalConfig, WorkerCmd};
+
+/// Hard bound on the browser WebSocket handshake (`PageWsPhase::Connecting`) so a stalled
+/// terminal connect fails cleanly instead of hanging forever.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Monotonic + wall-clock sample so OS/tab sleep cannot stretch the connect timeout indefinitely.
+#[derive(Clone, Copy)]
+struct ClockSample {
+    mono: Instant,
+    wall_ms: f64,
+}
+
+impl ClockSample {
+    fn now() -> Self {
+        Self { mono: Instant::now(), wall_ms: js_sys::Date::now() }
+    }
+
+    fn elapsed_since(self, earlier: Self) -> Duration {
+        let mono_ms = self
+            .mono
+            .saturating_duration_since(earlier.mono)
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        let wall_delta = self.wall_ms - earlier.wall_ms;
+        let wall_ms = if wall_delta.is_finite() { wall_delta.max(0.0) as u64 } else { 0 };
+        Duration::from_millis(mono_ms.max(wall_ms))
+    }
+}
+
+/// Dummy [`Link`] used while [`PageWsPhase::Connecting`] so `Worker::step` drains `cmd_rx`
+/// (reacting immediately to `WorkerCmd::Shutdown` / channel disconnect and buffering early
+/// resize/input commands in `Connection::Restoring`) without reading or writing the socket.
+struct ConnectingLink;
+
+impl Link for ConnectingLink {
+    fn read(&mut self) -> Result<WsMsg, WsError> {
+        Err(WsError::WouldBlock)
+    }
+
+    fn send_binary(&mut self, _bytes: Vec<u8>) -> Result<(), WsError> {
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), WsError> {
+        Ok(())
+    }
+}
+
+/// Decision for one iteration of the bounded `Connecting` handshake wait.
+enum ConnectStep {
+    Ready,
+    Failed,
+    Wait(Duration),
+}
+
+fn connect_step(phase: PageWsPhase, remaining: Duration) -> ConnectStep {
+    match phase {
+        PageWsPhase::Open | PageWsPhase::ClosedAfterOpen => ConnectStep::Ready,
+        PageWsPhase::ClosedBeforeOpen => ConnectStep::Failed,
+        PageWsPhase::Connecting if remaining.is_zero() => ConnectStep::Failed,
+        PageWsPhase::Connecting => ConnectStep::Wait(remaining),
+    }
+}
 
 /// Starts the attachment's task; it ends with the attachment, as the native thread does.
 #[allow(clippy::too_many_arguments)]
@@ -58,12 +123,33 @@ pub(crate) fn start(
             Err(status) => return finish(&shared, &waker, status),
         };
         let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else { return };
+        let mut connecting = ConnectingLink;
+        if let Flow::End(status) = worker.step(&cmd_rx, &mut connecting) {
+            if let Some(status) = status {
+                finish(&shared, &waker, status);
+            }
+            return;
+        }
         let Some(mut socket) = PageSocket::open(&url, wait.clone()) else { return worker.errored() };
+        let connect_started = ClockSample::now();
         loop {
-            match socket.phase() {
-                PageWsPhase::Open | PageWsPhase::ClosedAfterOpen => break,
-                PageWsPhase::ClosedBeforeOpen => return worker.errored(),
-                PageWsPhase::Connecting => wait.wait(None).await,
+            let worker_timeout = match worker.step(&cmd_rx, &mut connecting) {
+                Flow::Wait(timeout) => timeout,
+                Flow::End(status) => {
+                    if let Some(status) = status {
+                        finish(&shared, &waker, status);
+                    }
+                    return;
+                }
+            };
+            let remaining = CONNECT_TIMEOUT.saturating_sub(ClockSample::now().elapsed_since(connect_started));
+            match connect_step(socket.phase(), remaining) {
+                ConnectStep::Ready => break,
+                ConnectStep::Failed => return worker.errored(),
+                ConnectStep::Wait(remaining) => {
+                    let delay = worker_timeout.map_or(remaining, |t| t.min(remaining));
+                    wait.wait(Some(delay)).await;
+                }
             }
         }
         finish(&shared, &waker, SessionStatus::Connected);
@@ -75,7 +161,7 @@ pub(crate) fn start(
                 Flow::End(status) => break status,
             }
         };
-        socket.close();
+        drop(socket);
         if let Some(status) = end {
             finish(&shared, &waker, status);
         }
@@ -181,7 +267,19 @@ impl PageSocket {
         self.ws.set_onmessage(None);
         self.ws.set_onerror(None);
         self.ws.set_onclose(None);
-        self.ws.close_with_code(1000).ok();
+        if matches!(
+            self.ws.ready_state(),
+            web_sys::WebSocket::CONNECTING | web_sys::WebSocket::OPEN
+        ) && self.ws.close_with_code(1000).is_err()
+        {
+            self.ws.close().ok();
+        }
+    }
+}
+
+impl Drop for PageSocket {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
