@@ -15,12 +15,22 @@ const ARTIFACT_VIEW = /^\/api\/experimental\/artifacts\/[^/]+\/view(\/|$)/
 export function rejected(request: HttpServerRequest.HttpServerRequest, options?: CorsOptions) {
   const site = request.headers["sec-fetch-site"]
   if (site !== "cross-site" && site !== "same-site") return false
-  const pathname = new URL(request.url, "http://localhost").pathname
+  const pathname = requestPathname(request.url).toLowerCase()
   if (pathname !== "/api" && !pathname.startsWith("/api/")) return false
   if (ARTIFACT_VIEW.test(pathname)) return false
   if (request.headers["sec-fetch-mode"] === "navigate") return true
   const origin = request.headers.origin
   return origin !== undefined && !isAllowedRequestOrigin(origin, request.headers.host, options)
+}
+
+function requestPathname(url: string) {
+  const withoutOrigin = url.startsWith("/") ? url : url.replace(/^[^/]*\/\/[^/]*/, "")
+  const raw = withoutOrigin.split(/[?;#]/, 1)[0]
+  try {
+    return decodeURI(raw).replace(/\/+/g, "/")
+  } catch {
+    return raw.replace(/\/+/g, "/")
+  }
 }
 
 export const middleware = (options?: CorsOptions) =>

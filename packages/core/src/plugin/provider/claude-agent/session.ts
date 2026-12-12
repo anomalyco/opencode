@@ -1,13 +1,17 @@
 export * as ClaudeSessionHooks from "./session.js"
 
-import { AssistantMessage, ToolMessage, type ToolResultPart } from "@opencode/ai/effect"
+import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
 // OpenCode records stopped tools (including a plain permission rejection) with this structured error.
 const isAborted = Schema.is(Schema.Struct({ error: Schema.Struct({ type: Schema.Literal("aborted") }) }))
+
+// Hooks see provider metadata as `providerMetadata`.
+type ToolResultPart = Extract<SessionRequestMessage["content"][number], { readonly type: "tool-result" }>
 
 const flagToolError = (part: ToolResultPart): ToolResultPart => {
   if (part.result.type !== "error") return part

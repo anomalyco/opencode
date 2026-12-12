@@ -10,6 +10,7 @@ import { MenuScroll } from "@opencode/ui/menu-scroll"
 import { TextInput } from "@opencode/ui/text-input"
 import { useLanguage } from "@/runtime/i18n/language"
 import { createSessionForkController } from "@/session/fork"
+import type { SessionForkTarget } from "@/session/fork-machine"
 import "@/shell/commands/dialog.css"
 import "@/shell/palette-menu.css"
 import "@/shell/search-list.css"
@@ -18,6 +19,20 @@ interface ForkableMessage {
   id: string
   text: string
   time: string
+}
+
+interface ForkOption {
+  id: string
+  text: string
+  time?: string
+  target: SessionForkTarget
+}
+
+// Message IDs start with `msg_`, so the full-session row's key never matches one.
+const FULL_SESSION_KEY = "full"
+
+function targetKey(target: SessionForkTarget) {
+  return target.type === "full" ? FULL_SESSION_KEY : target.messageID
 }
 
 function formatTime(date: Date): string {
@@ -57,17 +72,17 @@ export const DialogFork: Component = () => {
     return result.reverse()
   })
 
-  const handleSelect = (messageID: string) => {
+  const handleSelect = (target: SessionForkTarget) => {
     const sessionID = params.id
 
-    if (sessionID) void fork.fork({ sessionID, messageID })
+    if (sessionID) void fork.fork({ sessionID, target })
   }
 
   return (
     <ForkDialog
       messages={messages()}
       disabled={fork.view().disabled}
-      pendingMessageID={fork.view().pendingMessageID}
+      pending={fork.view().pending}
       onSelect={handleSelect}
     />
   )
@@ -76,17 +91,32 @@ export const DialogFork: Component = () => {
 export function ForkDialog(props: {
   messages: ForkableMessage[]
   disabled?: boolean
-  pendingMessageID?: string
-  onSelect: (messageID: string) => void
+  pending?: SessionForkTarget
+  onSelect: (target: SessionForkTarget) => void
 }) {
   const language = useLanguage()
 
-  const select = (item: ForkableMessage | undefined) => {
-    if (item && !props.disabled) props.onSelect(item.id)
+  // As in the TUI, "Full session" sits above the prompts, newest first, so a bare Enter forks the whole session.
+  const options = createMemo((): ForkOption[] =>
+    props.messages.length === 0
+      ? []
+      : [
+          { id: FULL_SESSION_KEY, text: language.t("dialog.fork.full"), target: { type: "full" } },
+          ...props.messages.map((message) => ({
+            ...message,
+            target: { type: "before" as const, messageID: message.id },
+          })),
+        ],
+  )
+
+  const pendingKey = () => (props.pending ? targetKey(props.pending) : undefined)
+
+  const select = (item: ForkOption | undefined) => {
+    if (item && !props.disabled) props.onSelect(item.target)
   }
 
   const list = useFilteredList({
-    items: () => props.messages,
+    items: options,
     key: (x) => x.id,
     filterKeys: ["text"],
     onSelect: select,
@@ -102,7 +132,7 @@ export function ForkDialog(props: {
       return
     }
 
-    // The pointer leaving the rows clears the highlight, so Enter then forks from the newest match.
+    // The pointer leaving the rows clears the highlight, so Enter then forks from the first match.
     if (event.key === "Enter" && !event.isComposing && !list.active()) {
       event.preventDefault()
       select(list.flat()[0])
@@ -141,7 +171,7 @@ export function ForkDialog(props: {
             autofocus
             aria-label={language.t("common.search.placeholder")}
             showClearButton={!props.disabled && !!list.filter()}
-            clearIcon="circle-xmark"
+            clearIcon="close"
             clearLabel={language.t("common.clear")}
             onClearClick={() => list.clear()}
           />
@@ -165,7 +195,7 @@ export function ForkDialog(props: {
                     type="button"
                     role="option"
                     aria-selected={list.active() === item.id}
-                    aria-busy={props.pendingMessageID === item.id || undefined}
+                    aria-busy={pendingKey() === item.id || undefined}
                     disabled={props.disabled}
                     data-option-key={item.id}
                     data-active={list.active() === item.id ? "" : undefined}
@@ -182,7 +212,7 @@ export function ForkDialog(props: {
                       </span>
                     </span>
                     <span class="search-list-trailing" dir="auto">
-                      <Show when={props.pendingMessageID === item.id} fallback={item.time}>
+                      <Show when={pendingKey() === item.id} fallback={item.time}>
                         <Loader class="size-3 shrink-0" />
                       </Show>
                     </span>

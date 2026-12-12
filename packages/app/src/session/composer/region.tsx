@@ -5,7 +5,8 @@ import { useDialog } from "@opencode/ui/context/dialog"
 import { isScrollKeyTarget, scrollKey, scrollKeyOwner } from "@opencode/ui/scroll-view"
 import { makeEventListener } from "@solid-primitives/event-listener"
 import { useNavigate } from "@solidjs/router"
-import { createEffect, createMemo, on, onCleanup, onMount, Show, type Accessor } from "solid-js"
+import { Match } from "effect"
+import { createEffect, createMemo, mapArray, on, onCleanup, onMount, Show, untrack, type Accessor } from "solid-js"
 import { Composer } from "@/composer/composer"
 import { VoiceComposer } from "@/voice/composer"
 import { useComposerState } from "@/composer/persistence"
@@ -23,7 +24,7 @@ import { usePlatform } from "@/runtime/platform/platform"
 import { uuid } from "@opencode/util/uuid"
 import { contextItemKey } from "@/composer/schema"
 import type { QuoteSource } from "@/composer/quote-source"
-import type { ComposerQuoteAnchor } from "@opencode/plugin/gui"
+import type { ComposerDelivery, ComposerQuoteAnchor } from "@opencode/plugin/gui"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { requireServerKey, sessionHref } from "@/shell/routes/session"
 import { useComposerCommands } from "@/composer/commands"
@@ -37,9 +38,14 @@ import { useSessionFork } from "../fork"
 import { SessionComposerRegion } from "./session-composer-region"
 import { createSessionComposerController, type SessionComposerController } from "./controller"
 import { SessionQueuePanel } from "./queue-panel"
-import { SessionGoLimitTray } from "./go-limit-tray"
+import { claimFailure, recentFailure, SessionGoLimitTray } from "./go-limit-tray"
 import { SessionFreeLimitPanel, useFreeLimit } from "./free-limit-panel"
-import { SessionActivityChips, type SessionActivityItem } from "./activity-chips"
+import {
+  reuseActivityItems,
+  SessionActivityChips,
+  type SessionActivityItem,
+  type SessionActivityModel,
+} from "./activity-chips"
 import { SessionComposerLane, useComposerLaneAlignment } from "./composer-lane"
 import { SessionTodoPill } from "./todo-pill"
 import { sessionTodos, todoFinished } from "./todos"
@@ -47,6 +53,7 @@ import { useOpenSessionRoute } from "../session-identity-header"
 import { resolveSessionComposerSelection } from "./selection"
 import { composerModelLabelKey, composerModelLabels, composerProviderName } from "@/composer/model-label"
 import { useProviders } from "@/providers/catalog/providers"
+import { providerIconID } from "@/providers/provider-icon"
 import { SubagentBar } from "./subagent-bar"
 import { createSessionRequestModel } from "../requests/model"
 import type { Region } from "@/runtime/plugin/panels"
@@ -73,7 +80,7 @@ export function createActiveSessionRegion(input: {
   const platform = usePlatform()
   const prompt = useComposerState()
   const state = createSessionRequestModel()
-  const controls = createComposerControls()
+  const controls = createComposerControls({ sessionID: () => input.session.identity.params.id })
   let promptRef: HTMLDivElement | undefined
 
   createEffect(
@@ -140,10 +147,6 @@ export function createActiveSessionRegion(input: {
     void platform.revealPath(path).then((revealed) => {
       if (!revealed) download()
     }, download)
-  }
-
-  const focus = () => {
-    if (!input.session.data.isChild()) promptRef?.focus()
   }
 
   const openParent = () => {
@@ -250,45 +253,57 @@ export function createActiveSessionRegion(input: {
   const fork = useSessionFork()
   const forkMessage: NonNullable<SessionUserActions["fork"]> = (target) => fork(target).then(() => undefined)
 
-  const recalled = new Set<string>()
+  // The free allowance, a Go usage limit or Go's standing stops a prompt after it was sent. Hand its text back so
+  // switching models and resending is one step, unless the user has already started typing something else.
+  const recall = (event: Parameters<typeof claimFailure>[1]) => {
+    const sessionID = input.session.identity.params.id
+    const type = event.data.error.type
 
-  // The free allowance or a Go usage limit stops a prompt after it was sent. Hand its text back so switching models and
-  // resending is one step, unless the user has already started typing something else.
-  onCleanup(
-    location().event.on("session.step.failed", (event) => {
-      const sessionID = input.session.identity.params.id
-      const type = event.data.error.type
+    if (!sessionID || event.data.sessionID !== sessionID) return
 
-      if (!sessionID || event.data.sessionID !== sessionID) return
+    if (
+      type !== "provider.free-limit" &&
+      type !== "provider.go-limit" &&
+      type !== "provider.go-access" &&
+      type !== "provider.go-active"
+    )
+      return
 
-      if (type !== "provider.free-limit" && type !== "provider.go-limit") return
+    const messages = input.session.history.messages()
+    const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)
 
-      if (recalled.has(event.data.assistantMessageID)) return
-      recalled.add(event.data.assistantMessageID)
+    // The history may not hold the refused step yet; the effect below tries again once it does.
+    if (end < 0 || !claimFailure("recall", event)) return
 
-      if (
-        !prompt.ready() ||
-        !prompt.current().every((part) => part.type === "text" && part.content.length === 0) ||
-        prompt.context.items().length > 0
-      )
+    if (
+      !prompt.ready() ||
+      !prompt.current().every((part) => part.type === "text" && part.content.length === 0) ||
+      prompt.context.items().length > 0
+    )
+      return
+
+    for (let i = end - 1; i >= 0; i--) {
+      const item = messages[i]
+
+      if (!item || item.type === "shell" || item.type === "idle") return
+
+      if (item.type === "user" && !data.session.input.has(sessionID, item.id)) {
+        revert.recall(item)
+
         return
-
-      const messages = input.session.history.messages()
-      const end = messages.findIndex((item) => item.id === event.data.assistantMessageID)
-
-      for (let i = end - 1; i >= 0; i--) {
-        const item = messages[i]
-
-        if (!item || item.type === "shell" || item.type === "idle") return
-
-        if (item.type === "user" && !data.session.input.has(sessionID, item.id)) {
-          revert.recall(item)
-
-          return
-        }
       }
-    }),
-  )
+    }
+  }
+
+  onCleanup(location().event.on("session.step.failed", recall))
+
+  // A new session's first prompt can be refused before this view listens for the session, while the draft is still
+  // becoming the session; its history still has the refusal.
+  createEffect(() => {
+    const failure = recentFailure(input.session.identity.params.id, input.session.history.messages())
+
+    if (failure && prompt.ready()) untrack(() => recall(failure))
+  })
 
   const notifyFailed = () => {
     showToast({ title: language.t("common.requestFailed") })
@@ -319,7 +334,9 @@ export function createActiveSessionRegion(input: {
     navigateMessageByOffset: input.timeline.actions.navigateMessage,
     jumpToMessage: input.timeline.actions.jumpToMessage,
     revert,
-    focusInput: focus,
+    focusInput: () => {
+      if (promptRef && !input.session.data.isChild()) promptRef.focus()
+    },
     model: () => {
       const selection = controls().model.selection
       const model = selection.current()
@@ -364,6 +381,7 @@ export function createActiveSessionRegion(input: {
               sessionKey: input.session.identity.sessionKey,
               controls,
               dock,
+              takeBack: () => revert.takeBack(sessionID),
             })
           : undefined,
     ),
@@ -397,6 +415,18 @@ export function createActiveSessionRegion(input: {
         focusPrompt()
       },
       focus: focusPrompt,
+      delivery: (): ComposerDelivery | undefined => {
+        const send = active()?.composer.view.submit.comment
+
+        if (!send?.available()) return
+
+        return send.delivery() ?? "send"
+      },
+      send: (key: string, comment: string) => {
+        const send = active()?.composer.view.submit.comment
+
+        if (send?.available()) void send.onSubmit(key, comment)
+      },
     },
     actions: {
       // Each timeline passes its own session and child flag, which a kept timeline holds while another is routed.
@@ -449,30 +479,75 @@ export function ActiveSessionComposerRegion(props: {
     },
   )
 
-  const subagents = createMemo<SessionActivityItem[]>(() =>
-    props.model.region.state.background
-      .tasks()
-      .filter((task) => task.type === "subagent")
-      .map((task) => ({
+  const providers = useProviders(() => props.session.data.info()?.location.directory)
+
+  const modelLabels = createMemo(() =>
+    composerModelLabels(
+      providers.all(),
+      providers.connected().map((provider) => provider.id),
+    ),
+  )
+
+  const activityModel = (sessionID: string): SessionActivityModel | undefined => {
+    const ref =
+      data.session.get(sessionID)?.model ??
+      data.session.message.list(sessionID).findLast((message) => message.type === "assistant")?.model
+
+    if (!ref) return
+    const provider = providers.all().get(ref.providerID)
+    const catalogModel = provider?.models?.[ref.id]
+    const label = modelLabels().get(composerModelLabelKey(ref.providerID, ref.id))
+
+    return {
+      providerIcon: providerIconID({ id: ref.providerID, canonical: provider?.canonical }, ref.id),
+      name: label?.model ?? catalogModel?.name ?? ref.id,
+      variant: ref.variant,
+    }
+  }
+
+  const subagentTasks = createMemo(() =>
+    props.model.region.state.background.tasks().filter((task) => task.type === "subagent"),
+  )
+
+  // The tasks are listed again on every update to the parent or to any child, so each child resolves its model in a
+  // memo of its own, which runs again only when that child's session or messages change.
+  const subagentModels = mapArray(
+    () => subagentTasks().map((task) => task.sessionID),
+    (sessionID) => createMemo(() => activityModel(sessionID)),
+  )
+
+  const subagents = createMemo<SessionActivityItem[]>((previous = []) => {
+    const models = subagentModels()
+
+    return reuseActivityItems(
+      previous,
+      subagentTasks().map((task, index) => ({
         ...task,
         agent: task.agent ?? data.session.get(task.sessionID)?.agent,
+        model: models[index](),
         key: task.id,
         target: task.id,
       })),
+    )
+  })
+
+  const shells = createMemo<SessionActivityItem[]>((previous = []) =>
+    reuseActivityItems(
+      previous,
+      props.model.region.state.background
+        .tasks()
+        .flatMap((task) => (task.type === "shell" ? [{ ...task, key: task.id, target: task.id }] : [])),
+    ),
   )
 
-  const shells = createMemo<SessionActivityItem[]>(() =>
-    props.model.region.state.background
-      .tasks()
-      .flatMap((task) => (task.type === "shell" ? [{ ...task, key: task.id, target: task.id }] : [])),
+  const scripts = createMemo<SessionActivityItem[]>((previous = []) =>
+    reuseActivityItems(
+      previous,
+      props.model.region.state.background.scripts().map((task) => ({ ...task, key: task.id, target: task.id })),
+    ),
   )
 
   const alignment = useComposerLaneAlignment()
-  const todos = createMemo(() => sessionTodos(props.session.history.messages(), props.session.data.revertMessageID()))
-  // Like the old dock: the plan shows while the turn runs and still has work left, so stale todos never linger.
-
-  const todosVisible = () =>
-    todoEnabled() && props.session.data.working() && todos().length > 0 && !todos().every(todoFinished)
   // Matches the server: the highest-priority document that sets `experimental` decides. Migrated V1 sessions keep their
   // old `todowrite` calls, so without this check their last plan would come back.
 
@@ -482,14 +557,37 @@ export function ActiveSessionComposerRegion(props: {
       ?.flatMap((entry) => (entry.type === "document" && entry.info.experimental ? [entry.info.experimental] : []))
       .at(-1)?.todo === true
 
+  // Like the old dock: the plan shows while the turn runs and still has work left, so stale todos never linger. The
+  // transcript is read only then, so its changes cost nothing while no plan can show.
+  const todos = createMemo(() =>
+    todoEnabled() && props.session.data.working()
+      ? sessionTodos(props.session.history.messages(), props.session.data.revertMessageID())
+      : [],
+  )
+
+  const todosVisible = () => todos().length > 0 && !todos().every(todoFinished)
+
   const stop = (item: SessionActivityItem) => {
-    const request =
-      item.type === "subagent"
-        ? server.api.session.interrupt({ sessionID: item.sessionID })
-        : server.api.shell.remove({
-            id: item.target,
-            location: { directory: data.shell.get(item.target)?.location.directory ?? location().directory },
-          })
+    const background = props.model.region.state.background
+
+    // A subagent stops with everything its tree still runs.
+    const request: Promise<unknown> = Match.value(item).pipe(
+      Match.when({ type: "subagent" }, (subagent) =>
+        Promise.all([
+          ...(data.session.status(subagent.sessionID) === "running"
+            ? [server.api.session.interrupt({ sessionID: subagent.sessionID })]
+            : []),
+          ...(subagent.jobs ?? []).map(background.cancelJob),
+        ]),
+      ),
+      Match.when({ type: "script" }, (script) => background.cancelJob(script.target)),
+      Match.orElse((shell) =>
+        server.api.shell.remove({
+          id: shell.target,
+          location: { directory: data.shell.get(shell.target)?.location.directory ?? location().directory },
+        }),
+      ),
+    )
 
     return request.then(
       () => true,
@@ -519,15 +617,6 @@ export function ActiveSessionComposerRegion(props: {
         () => undefined,
       ),
   }
-
-  const providers = useProviders(() => props.session.data.info()?.location.directory)
-
-  const modelLabels = createMemo(() =>
-    composerModelLabels(
-      providers.all(),
-      providers.connected().map((provider) => provider.id),
-    ),
-  )
 
   const subagentModel = () => {
     const ref =
@@ -581,6 +670,7 @@ export function ActiveSessionComposerRegion(props: {
             <SessionActivityChips
               subagents={subagents()}
               shells={shells()}
+              scripts={scripts()}
               shell={shell}
               onOpen={(item) => {
                 const current = props.session.identity.params.id
@@ -598,6 +688,7 @@ export function ActiveSessionComposerRegion(props: {
           <SessionQueuePanel queue={props.model.queue} hidden={props.model.region.state.blocked()} />
           <SessionGoLimitTray
             sessionID={props.session.identity.params.id}
+            messages={props.session.history.messages}
             selection={() => props.model.composer.model.selection}
           />
         </Show>

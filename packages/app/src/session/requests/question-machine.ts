@@ -11,7 +11,18 @@ export type QuestionSpec = {
   readonly question: string
   readonly options: readonly { value: string; label: string; description?: string }[]
   readonly multiple: boolean
+  // Whether a typed answer is allowed: the field says so, or a text question has no preset answers to pick.
+  readonly custom: boolean
+  readonly required: boolean
+  readonly minItems?: number
+  readonly maxItems?: number
 }
+
+// Why a question's answer would be rejected, as the server checks it in `validateAnswer`.
+export type QuestionProblem =
+  | { readonly type: "required" }
+  | { readonly type: "min"; readonly count: number }
+  | { readonly type: "max"; readonly count: number }
 
 // One question's answer. Picked options and the typed answer are kept apart, so typing an option's value into the
 // field, or clearing the field, never picks or unpicks that option.
@@ -88,6 +99,10 @@ export function questionSpecs(request: FormInfo): QuestionSpec[] {
       question: field.description ?? field.title ?? "",
       options: field.type === "string" ? (field.options ?? []) : field.options,
       multiple: field.type === "multiselect",
+      custom: field.custom === true || (field.type === "string" && !field.options?.length),
+      required: field.required === true,
+      minItems: field.type === "multiselect" ? field.minItems : undefined,
+      maxItems: field.type === "multiselect" ? field.maxItems : undefined,
     }))
 }
 
@@ -270,6 +285,26 @@ export function questionAnswer(spec: Pick<QuestionSpec, "multiple">, draft: Ques
   if (!custom || draft.selected.includes(custom)) return [...draft.selected]
 
   return [...draft.selected, custom]
+}
+
+// An unanswered question that is not required is left out of the reply, so only its presence is checked.
+export function questionProblem(
+  spec: Pick<QuestionSpec, "multiple" | "required" | "minItems" | "maxItems">,
+  draft: QuestionDraft,
+): QuestionProblem | undefined {
+  const count = questionAnswer(spec, draft).length
+
+  if (count === 0) {
+    if (!spec.required) return undefined
+
+    return spec.minItems && spec.minItems > 1 ? { type: "min", count: spec.minItems } : { type: "required" }
+  }
+
+  if (spec.minItems !== undefined && count < spec.minItems) return { type: "min", count: spec.minItems }
+
+  if (spec.maxItems !== undefined && count > spec.maxItems) return { type: "max", count: spec.maxItems }
+
+  return undefined
 }
 
 export function buildFormAnswer(questions: readonly QuestionSpec[], drafts: readonly QuestionDraft[]): FormAnswer {

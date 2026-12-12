@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import {
   blobDataUrl,
   createDraftStore,
@@ -306,8 +306,27 @@ describe("draft store image retention", () => {
     return { memory, store: createDraftStore(memory.driver, { grace }) }
   }
 
-  // Release timers fire on the macrotask queue; a zero grace has fired after one tick.
-  const tick = () => new Promise((resolve) => setTimeout(resolve, 5))
+  // Release timers run on fake timers. A tick lets the store's pending promise work schedule its timers (setImmediate
+  // stays real), then fires timers until none is left, letting the work each one starts finish.
+  beforeEach(() => {
+    jest.useFakeTimers()
+  })
+
+  afterEach(async () => {
+    await tick()
+    jest.useRealTimers()
+  })
+
+  const turn = () => new Promise((resolve) => setImmediate(resolve))
+
+  const tick = async () => {
+    await turn()
+
+    while (jest.getTimerCount() > 0) {
+      jest.runOnlyPendingTimers()
+      await turn()
+    }
+  }
 
   // An image with no object URL left gets a new one when its bytes are uploaded again.
   const released = async (store: ReturnType<typeof createDraftStore>, byte: number, url: string) =>
@@ -324,7 +343,7 @@ describe("draft store image retention", () => {
     const { store } = fresh(50)
     const pasted = await store.putBlob(image(2))
     await store.setDocument("pinned", { prompt: [{ type: "image", blob: pasted }] })
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    jest.advanceTimersByTime(80)
     expect(await released(store, 2, pasted.url)).toBe(false)
   })
 
@@ -402,7 +421,7 @@ describe("draft store image retention", () => {
     }
 
     const saving = store.setDocument("slow", { prompt: [{ type: "image", blob: pasted }] })
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    jest.advanceTimersByTime(40)
     gate.resolve()
     await saving
     await tick()

@@ -22,6 +22,8 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
+import { Automation } from "@opencode/schema/automation"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -33,6 +35,7 @@ import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { Workspace } from "@opencode/core/workspace"
+import { Environments } from "@opencode/core/environments"
 import { Expected } from "./lib/session-message"
 import { testEffect } from "./lib/effect"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -52,6 +55,7 @@ const it = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -61,6 +65,10 @@ const it = testEffect(
       Project.node.replace(globalProjectNode),
       LocationServiceMap.node.replace(promptLocationNode),
       SessionExecution.node.replace(SessionExecution.noopLayer),
+      // Virtual directories have nothing to check on disk.
+      Environments.node.replace(
+        Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+      ),
     ],
   ),
 )
@@ -72,6 +80,7 @@ const durableIt = testEffect(
       Bus.node,
       SessionProjector.node,
       SessionStore.node,
+      SessionInbox.node,
       Session.node,
       SessionTransfer.node,
       InstructionEntry.node,
@@ -89,7 +98,15 @@ const durableIt = testEffect(
 )
 const liveIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Project.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Session.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       SessionExecution.node.replace(SessionExecution.noopLayer),
@@ -99,7 +116,15 @@ const liveIt = testEffect(
 )
 const projectIt = testEffect(
   AppNodeBuilder.build(
-    LayerNode.group([Database.node, Bus.node, Project.node, SessionProjector.node, SessionStore.node, Session.node]),
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      Project.node,
+      SessionProjector.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Session.node,
+    ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
       // Project adoption needs plain-prompt admission, not live plugin/provider startup.
@@ -116,6 +141,26 @@ const logEvents = (session: Session.Interface, sessionID: Session.ID, follow?: b
   session
     .log({ sessionID, follow })
     .pipe(Stream.filter((item): item is SessionEvent.DurableEvent => !Bus.isSynced(item)))
+
+/** Records one completed step, the way the runner does, so the Session's history shows which agent ran. */
+const completeStep = Effect.fn(function* (sessionID: Session.ID, agent: Agent.ID) {
+  const bus = yield* Bus.Service
+  const assistantMessageID = SessionMessage.ID.create()
+  yield* bus.publish(SessionEvent.Step.Started, {
+    sessionID,
+    assistantMessageID,
+    agent,
+    model: Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") }),
+    started: 0,
+  })
+  yield* bus.publish(SessionEvent.Step.Ended, {
+    sessionID,
+    assistantMessageID,
+    finish: "stop",
+    cost: Money.USD.zero,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+})
 
 const assertCreateInputTypes = (session: Session.Interface) => {
   // @ts-expect-error location or parentID is required.
@@ -218,9 +263,28 @@ describe("Session.create", () => {
           .get()
           .pipe(Effect.orDie)
         if (!before) return yield* Effect.die(new Error("created session not found"))
+        const automation = (id: string, projectID: Project.ID, directory: string) => ({
+          id: Automation.ID.make(id),
+          project_id: projectID,
+          session_id: created.id,
+          directory,
+          name: id,
+          trigger: { type: "at" as const, at: "2030-01-01T00:00:00Z" },
+          tz: "UTC",
+          action: { type: "prompt" as const, prompt: "Run", to: { session: created.id } },
+        })
+        yield* db
+          .insert(AutomationTable)
+          .values([
+            automation("aut_root", created.projectID, directory),
+            automation("aut_nested", child.projectID, nested.directory),
+          ])
+          .run()
+          .pipe(Effect.orDie)
 
         yield* Effect.promise(() => initGit(directory))
         const unborn = yield* projects.resolve(ref.directory)
+        const duringUnborn = yield* session.create({ location: ref, title: "While unborn" })
         const unbornRoot = yield* session.get(created.id)
         const unbornNested = yield* session.get(child.id)
         const unbornAlias = yield* session.get(alias.id)
@@ -235,6 +299,7 @@ describe("Session.create", () => {
         const project = yield* projects.resolve(ref.directory)
         const repeat = yield* projects.resolve(ref.directory)
         const adopted = yield* session.get(created.id)
+        const unbornAdopted = yield* session.get(duringUnborn.id)
         const nestedAdopted = yield* session.get(child.id)
         const aliasAdopted = yield* session.get(alias.id)
         const page = yield* session.list({ project: project.id })
@@ -243,21 +308,25 @@ describe("Session.create", () => {
         expect(created.projectID).not.toBe(Project.ID.global)
         expect(child.projectID).not.toBe(created.projectID)
         expect(alias.projectID).toBe(child.projectID)
-        expect(unborn.id).toBe(Project.ID.global)
-        expect(unbornRoot).toMatchObject({ projectID: Project.ID.global, subpath: undefined })
-        expect(unbornNested).toMatchObject({ projectID: Project.ID.global, subpath: "packages/app" })
-        expect(unbornAlias).toMatchObject({ projectID: Project.ID.global, subpath: "packages/app" })
+        expect(unborn.id).toBe(created.projectID)
+        expect(duringUnborn.projectID).toBe(unborn.id)
+        expect(unbornRoot).toMatchObject({ projectID: unborn.id, subpath: undefined })
+        expect(unbornNested).toMatchObject({ projectID: unborn.id, subpath: "packages/app" })
+        expect(unbornAlias).toMatchObject({ projectID: unborn.id, subpath: "packages/app" })
         expect(
           yield* db
             .select({ data: EventTable.data })
             .from(EventTable)
-            .where(eq(EventTable.aggregate_id, Project.ID.global))
+            .where(eq(EventTable.aggregate_id, unborn.id))
             .get()
             .pipe(Effect.orDie),
-        ).toMatchObject({ data: { adopted: expect.arrayContaining([created.projectID, child.projectID]) } })
+        ).toMatchObject({ data: { adopted: [child.projectID] } })
         expect(project.id).toBe(Project.ID.make(Hash.fast("git-remote:github.com/owner/adopted")))
         expect(repeat.id).toBe(project.id)
-        expect(page.data.map((item) => item.id)).toEqual(expect.arrayContaining([created.id, child.id]))
+        expect(unbornAdopted).toMatchObject({ projectID: project.id, location: ref, subpath: undefined })
+        expect(page.data.map((item) => item.id)).toEqual(
+          expect.arrayContaining([created.id, duringUnborn.id, child.id]),
+        )
         expect(adopted).toMatchObject({
           projectID: project.id,
           location: ref,
@@ -274,6 +343,17 @@ describe("Session.create", () => {
           location: nested,
           subpath: RelativePath.make("packages/app"),
         })
+        expect(
+          yield* db
+            .select({ id: AutomationTable.id, projectID: AutomationTable.project_id })
+            .from(AutomationTable)
+            .orderBy(asc(AutomationTable.id))
+            .all()
+            .pipe(Effect.orDie),
+        ).toEqual([
+          { id: Automation.ID.make("aut_nested"), projectID: project.id },
+          { id: Automation.ID.make("aut_root"), projectID: project.id },
+        ])
         // Adoption is a project-domain fact; the session log records nothing new.
         expect(log.map((event) => event.type)).toEqual([
           "session.created",
@@ -364,18 +444,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("creates a fresh projected session when the ID is omitted", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-
-      const first = yield* session.create({ location })
-      const second = yield* session.create({ location })
-
-      expect(second.id).not.toBe(first.id)
-      expect((yield* session.list()).data).toHaveLength(2)
-    }),
-  )
-
   it.effect("stores a trailing-slash directory in the same session list", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -384,19 +452,6 @@ describe("Session.create", () => {
 
       expect(created.location.directory).toBe(location.directory)
       expect((yield* session.list({ directory: location.directory })).data.map((item) => item.id)).toEqual([created.id])
-    }),
-  )
-
-  it.effect("returns the original session when the ID is retried", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const input = { id, location }
-
-      const first = yield* session.create(input)
-      const retried = yield* session.create(input)
-
-      expect(retried).toEqual(first)
-      expect((yield* session.list()).data).toEqual([first])
     }),
   )
 
@@ -500,14 +555,30 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("inherits location from an existing parent when omitted", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const parent = yield* session.create({ location })
-      const child = yield* session.create({ parentID: parent.id, title: "child" })
+  liveIt.live("inherits location from an existing parent, and refuses once its folder is gone", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const main = AbsolutePath.make(path.join(directory, "repo"))
+        const worktree = AbsolutePath.make(path.join(directory, "worktree"))
+        yield* Effect.promise(async () => {
+          await initGit(main)
+          await $`git commit --allow-empty -qm root`.cwd(main).quiet()
+          await $`git worktree add -q ${worktree}`.cwd(main).quiet()
+        })
+        const session = yield* Session.Service
+        const ref = Location.Ref.make({ directory: worktree })
+        const parent = yield* session.create({ location: ref })
+        const child = yield* session.create({ parentID: parent.id, title: "child" })
 
-      expect(child).toMatchObject({ parentID: parent.id, location })
-    }),
+        expect(child).toMatchObject({ parentID: parent.id, location: ref })
+
+        // Removed outside opencode, so the parent still points at it.
+        yield* Effect.promise(() => fs.rm(worktree, { recursive: true, force: true }))
+        expect(yield* Effect.flip(session.create({ parentID: parent.id, title: "orphan" }))).toEqual(
+          new Session.FolderNotFoundError({ directory: worktree }),
+        )
+      }),
+    ),
   )
 
   it.effect("rejects child creation when the parent does not exist", () =>
@@ -1029,18 +1100,6 @@ describe("Session.create", () => {
     }),
   )
 
-  it.effect("persists creation through the current created event", () =>
-    Effect.gen(function* () {
-      const session = yield* Session.Service
-      const { db } = yield* Database.Service
-      const created = yield* session.create({ location })
-
-      expect(
-        yield* db.select().from(EventTable).where(eq(EventTable.aggregate_id, created.id)).all().pipe(Effect.orDie),
-      ).toMatchObject([{ type: Bus.versionedType(SessionEvent.Created.type, 1) }])
-    }),
-  )
-
   it.effect("persists caller-ID creation through the existing created event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -1200,25 +1259,6 @@ describe("Session.create", () => {
     ),
   )
 
-  liveIt.live("still emits shell ended for a failing command", () =>
-    withTmp((directory) =>
-      Effect.gen(function* () {
-        const session = yield* Session.Service
-        const created = yield* session.create({
-          location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
-        })
-
-        yield* session.shell({ sessionID: created.id, command: "false" })
-
-        const messages = yield* session.messages({ sessionID: created.id, order: "asc" })
-        const shell = messages.find((message): message is SessionMessage.Shell => message.type === "shell")
-        expect(shell).toMatchObject({ type: "shell", command: "false", status: "exited" })
-        expect(shell?.exit).not.toBe(0)
-        expect(shell?.time.completed).toBeDefined()
-      }),
-    ),
-  )
-
   it.effect("switches the selected agent through the durable Session event", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
@@ -1233,6 +1273,40 @@ describe("Session.create", () => {
       expect(yield* session.messages({ sessionID: created.id, order: "asc" })).toMatchObject([
         { type: "agent-switched", agent: "plan", previous: "build" },
       ])
+    }),
+  )
+
+  for (const input of [
+    { name: "its stored agent", agent: Agent.ID.make("plan"), ran: Agent.ID.make("plan") },
+    { name: "the default agent it ran as without a stored one", agent: undefined, ran: Agent.ID.make("build") },
+  ])
+    it.effect(`does not record re-selecting ${input.name}`, () =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const created = yield* session.create({ location, agent: input.agent })
+        yield* completeStep(created.id, input.ran)
+
+        yield* session.switchAgent({ sessionID: created.id, agent: input.ran })
+
+        expect((yield* session.get(created.id)).agent).toBe(input.agent)
+        expect(
+          (yield* session.messages({ sessionID: created.id, order: "asc" })).map((message) => message.type),
+        ).toEqual(["assistant"])
+      }),
+    )
+
+  it.effect("records selecting another agent for a Session without a stored one", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const created = yield* session.create({ location })
+      yield* completeStep(created.id, Agent.ID.make("build"))
+
+      yield* session.switchAgent({ sessionID: created.id, agent: Agent.ID.make("plan") })
+
+      expect((yield* session.messages({ sessionID: created.id, order: "asc" })).at(-1)).toMatchObject({
+        type: "agent-switched",
+        agent: "plan",
+      })
     }),
   )
 

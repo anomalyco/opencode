@@ -6,11 +6,11 @@ import { Menu } from "@opencode/ui/menu"
 import { Tooltip } from "@opencode/ui/tooltip"
 import { showToast } from "@opencode/ui/toast"
 import { artifactKind } from "@opencode/util/artifact"
-import { getFilename } from "@opencode/util/path"
+import { getDirectory, getFilename } from "@opencode/util/path"
 import { usePlugin, type MountedSession, type SessionScreen } from "@opencode/plugin/gui"
 import { current, useShared } from "./context"
 import { OpenInAppMenuItemsV2, useOpenInApp } from "./open-in-app"
-import { resolveOpenInAppPath, workspaceFileUrl } from "./path"
+import { resolveOpenInAppPath } from "./path"
 
 export function ArtifactToolbar(props: {
   session: MountedSession
@@ -27,6 +27,13 @@ export function ArtifactToolbar(props: {
   const [store, setStore] = createStore({ open: false })
   const path = () => resolveOpenInAppPath(props.screen.file.root, props.path)
   const kind = () => artifactKind(props.path)
+
+  const directory = () => {
+    const root = props.screen.file.root.replace(/[/\\]+$/, "")
+    const relative = root && props.path.startsWith(root + "/") ? props.path.slice(root.length + 1) : props.path
+
+    return /[/\\]/.test(relative) ? getDirectory(relative) : ""
+  }
 
   const apps = useOpenInApp({
     get session() {
@@ -63,7 +70,12 @@ export function ArtifactToolbar(props: {
   return (
     <div data-slot="artifact-toolbar" data-menu-open={store.open || undefined}>
       <div data-slot="artifact-filename" title={props.path}>
-        <bdi>{getFilename(props.path)}</bdi>
+        <Show when={directory()}>
+          <span data-slot="artifact-filename-directory">
+            <bdi>{directory().slice(0, -1)}</bdi>/
+          </span>
+        </Show>
+        <bdi data-slot="artifact-filename-name">{getFilename(props.path)}</bdi>
       </div>
       <div data-slot="artifact-toolbar-trailing">
         <div data-slot="artifact-metadata">
@@ -89,7 +101,7 @@ export function ArtifactToolbar(props: {
                 size="large"
                 aria-label={modeLabel()}
                 onClick={toggleMode}
-                icon={<Icon name={props.mode === "preview" ? "outline-code-brackets" : "outline-eye"} size="normal" />}
+                icon={<Icon name={props.mode === "preview" ? "outline-code-brackets" : "eye"} size="normal" />}
               />
             </Tooltip>
           </Show>
@@ -100,7 +112,7 @@ export function ArtifactToolbar(props: {
                 size="large"
                 aria-label={ctx.t("view.copyContent")}
                 onClick={() => copy(props.text ?? "")}
-                icon={<Icon name="outline-copy" size="normal" />}
+                icon={<Icon name="copy" size="normal" />}
               />
             </Tooltip>
           </Show>
@@ -129,7 +141,7 @@ export function ArtifactToolbar(props: {
                 <Show when={browser()}>
                   {(pane) => (
                     <Menu.Item
-                      onSelect={() => pane().open(props.session, workspaceFileUrl(props.screen.file.root, props.path))}
+                      onSelect={() => pane().openFile(props.session, props.path)}
                     >
                       {ctx.t("view.openInBrowser")}
                     </Menu.Item>

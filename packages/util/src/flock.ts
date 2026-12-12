@@ -113,13 +113,30 @@ export namespace Flock {
     return performance.timeOrigin + mono()
   }
 
+  // Windows answers EPERM for a path whose deletion hasn't finished, where other systems say it exists or is gone.
+  function deleting(err: unknown) {
+    return process.platform === "win32" && code(err) === "EPERM"
+  }
+
   async function stats(file: string) {
     try {
       return await stat(file)
     } catch (err) {
       const errCode = code(err)
-      if (errCode === "ENOENT" || errCode === "ENOTDIR") return
+      if (errCode === "ENOENT" || errCode === "ENOTDIR" || deleting(err)) return
       throw err
+    }
+  }
+
+  // Waits out the previous owner's deletion, up to 2.5 seconds. A lock root that can't be written also answers EPERM on
+  // Windows, so this can't wait for as long as a held lock does.
+  async function makeLockDir(lockDir: string, attempt = 0): Promise<void> {
+    try {
+      await mkdir(lockDir, { mode: 0o700 })
+    } catch (err) {
+      if (!deleting(err) || attempt >= 8) throw err
+      await sleep(10 * 2 ** attempt)
+      return makeLockDir(lockDir, attempt + 1)
     }
   }
 
@@ -150,7 +167,7 @@ export namespace Flock {
     const heartbeatPath = path.join(lockDir, "heartbeat")
 
     try {
-      await mkdir(lockDir, { mode: 0o700 })
+      await makeLockDir(lockDir)
     } catch (err) {
       if (code(err) !== "EEXIST") {
         throw err
@@ -173,7 +190,7 @@ export namespace Flock {
           return { acquired: false }
         }
 
-        if (errCode === "ENOENT" || errCode === "ENOTDIR") {
+        if (errCode === "ENOENT" || errCode === "ENOTDIR" || deleting(claimErr)) {
           return { acquired: false }
         }
 
@@ -189,7 +206,7 @@ export namespace Flock {
         await rm(lockDir, { recursive: true, force: true })
 
         try {
-          await mkdir(lockDir, { mode: 0o700 })
+          await makeLockDir(lockDir)
         } catch (retryErr) {
           const errCode = code(retryErr)
           if (errCode === "EEXIST" || errCode === "ENOTEMPTY") {

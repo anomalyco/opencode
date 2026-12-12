@@ -71,6 +71,7 @@ export type SessionReviewLineComment = {
   selection: SelectedLineRange
   comment: string
   preview?: string
+  send?: boolean
 }
 
 export type SessionReviewCommentUpdate = SessionReviewLineComment & {
@@ -141,7 +142,7 @@ function ReviewCommentMenu(props: {
       <Menu appearance="standard" gutter={4} placement="bottom-end">
         <Menu.Trigger
           as={IconButton}
-          icon={<Icon name="dot-grid" />}
+          icon={<Icon name="outline-dots" />}
           variant="ghost"
           size="small"
           class="size-6 rounded-md"
@@ -617,7 +618,7 @@ export const SessionReview = (props: SessionReviewProps) => {
                                 <Show when={!props.changeSummary || !diffCanRender()}>{changes()}</Show>
                                 <Show when={diffCanRender()}>
                                   <span data-slot="session-review-diff-chevron">
-                                    <Icon name="chevron-down" size="small" />
+                                    <Icon name="chevron-down" />
                                   </span>
                                 </Show>
                               </div>
@@ -703,6 +704,7 @@ export const SessionReview = (props: SessionReviewProps) => {
                                     renderGutterUtility={
                                       props.onLineComment ? commentsUi.renderGutterUtility : undefined
                                     }
+                                    onCommentSelection={props.onLineComment ? commentsUi.commentSelection() : undefined}
                                     selectedLines={commentsUi.selected()}
                                     commentedLines={commentedLines()}
                                     media={{

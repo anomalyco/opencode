@@ -77,6 +77,7 @@ export function createTimelineCache(
         const directory = select(() => data.directory)
         const sessionID = select(() => data.sessionID)
         const agents = select(() => data.agents)
+        const flags = select(() => data.flags)
         // Local file links are not held: each view provides its own link handling for its session.
         const readImage = select(() => markdown?.readImage)
         const openSession = select(() => markdown?.openSession)
@@ -120,13 +121,19 @@ export function createTimelineCache(
                 get agents() {
                   return agents()
                 },
-                get copyAlwaysVisible() {
-                  return data.copyAlwaysVisible
+                get flags() {
+                  return flags()
                 },
+                flag: (key) => flags()?.[key] === true,
                 navigateToSession: data.navigateToSession,
                 sessionHref: data.sessionHref,
+                get secretRequest() {
+                  return data.secretRequest
+                },
                 readMedia: data.readMedia,
                 peekMedia: data.peekMedia,
+                toolFile: data.toolFile,
+                mcpApp: data.mcpApp,
                 shellRunning: data.shellRunning,
                 // A hidden running shell stops polling its output and resumes from its cursor once selected.
                 get shellOutput() {
@@ -151,6 +158,10 @@ export function createTimelineCache(
                     },
                     get sessionMenu() {
                       return sessionMenu()
+                    },
+                    // An app-wide setting, so every view follows it, detached or not.
+                    get codeWrap() {
+                      return markdown?.codeWrap
                     },
                   },
                   view,

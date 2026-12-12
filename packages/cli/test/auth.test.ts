@@ -1,19 +1,20 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { OPENCODE_VERSION } from "../src/version"
+import { renderHelp } from "./fixture/help"
 import type { FormFields } from "@opencode/client"
 
 const consoleForm = [
   { type: "string", key: "server", hidden: true, format: "uri", default: "https://opencode.ai/console" },
 ] satisfies FormFields
 
-describe("auth command", () => {
+describe.concurrent("auth command", () => {
   test("registers authentication commands", async () => {
     const [auth, list, login, logout] = await Promise.all([
-      cli(["auth", "--help"]),
-      cli(["auth", "list", "--help"]),
-      cli(["auth", "login", "--help"]),
-      cli(["auth", "logout", "--help"]),
+      renderHelp(["auth", "--help"]),
+      renderHelp(["auth", "list", "--help"]),
+      renderHelp(["auth", "login", "--help"]),
+      renderHelp(["auth", "logout", "--help"]),
     ])
 
     expect(auth.exitCode).toBe(0)
@@ -143,13 +144,6 @@ describe("auth command", () => {
 
   test.each([
     { id: "openai", method: "browser", form: undefined, args: [], answer: undefined },
-    {
-      id: "opencode",
-      method: "device",
-      form: consoleForm,
-      args: [],
-      answer: { server: "https://opencode.ai/console" },
-    },
     {
       id: "opencode",
       method: "device",

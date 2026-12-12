@@ -250,7 +250,7 @@ test.describe("static projection", () => {
       "aria-label",
       "Used 2 Patch, Read",
     )
-    await expect(page.locator('[data-timeline-spacing="tool"]')).toHaveCSS("padding-top", "8px")
+    await expect(page.locator('[data-timeline-spacing="tool"]')).toHaveCSS("padding-top", "16px")
   })
 })
 
@@ -914,7 +914,7 @@ test.describe("Working", () => {
 
       const trigger = page
         .locator('[data-component="collapsed-tool-group"]')
-        .getByRole("button", { name: "Used 2 Shell", exact: true, includeHidden: true })
+        .getByRole("button", { name: "Used 2 Shell", exact: true })
 
       await expect(trigger).toHaveAttribute("aria-expanded", "false")
       await expect(working).toBeVisible()
@@ -1279,7 +1279,8 @@ test.describe("background work", () => {
     const inset = glyph!.x - (await capsule.boundingBox())!.x
 
     await capsule.click()
-    await expect(list.locator('[data-slot="menu-v2-group-label"], [data-slot="menu-v2-separator"]')).toHaveCount(0)
+    await expect(list.locator('[data-slot="menu-v2-group-label"]')).toHaveCount(0)
+    await expect(list.locator('[data-slot="menu-v2-separator"]')).toHaveCount(1)
     await expect(list.getByText(summary, { exact: true })).toHaveCount(0)
     await expect(label).toBeVisible()
 
@@ -1296,7 +1297,9 @@ test.describe("background work", () => {
 
             return [
               content?.querySelector(":scope > :first-child")?.getBoundingClientRect().left ?? NaN,
-              content?.querySelector(":scope > span:not([data-slot])")?.getBoundingClientRect().left ?? NaN,
+              content
+                ?.querySelector(':scope > [data-slot="session-activity-headline"], :scope > span:not([data-slot])')
+                ?.getBoundingClientRect().left ?? NaN,
               item.querySelector('[data-slot="session-activity-elapsed"]')?.getBoundingClientRect().right ?? NaN,
             ]
           }),
@@ -1483,22 +1486,19 @@ test.describe("background work", () => {
 
     const title = header.getByRole("heading")
     const before = await title.boundingBox()
-    const exit = await pauseExitAnimations(working)
+    const exit = await seekExit(working, 100)
 
     await timeline.transport.send(status("idle", 1, childID))
-    await expect.poll(() => exit.evaluate((animations) => animations.length)).toBeGreaterThan(0)
-    await exit.evaluate((animations) => animations.forEach((animation) => (animation.currentTime = 100)))
-    await expect(working).toBeAttached()
 
-    const midway = await title.boundingBox()
+    const midway = await exit.evaluate((state) => state.sibling)
 
-    expect(midway!.x).toBeLessThan(before!.x)
-    await exit.evaluate((animations) => animations.forEach((animation) => animation.finish()))
+    expect(midway).toBeLessThan(before!.x)
+    await exit.evaluate((state) => state.animations.forEach((animation) => animation.finish()))
     await expect(working).toHaveCount(0)
 
     const after = await title.boundingBox()
 
-    expect(after!.x).toBeLessThan(midway!.x)
+    expect(after!.x).toBeLessThan(midway)
     expect(after!.x).toBeCloseTo(before!.x - 24, 0)
     await exit.dispose()
     await header.locator('[data-slot="session-title-parent"]').click()
@@ -1588,6 +1588,28 @@ test.describe("compaction", () => {
     await expect(compaction).toContainText("Automatic details.")
   })
 
+  for (const reason of ["manual", "auto"] as const) {
+    test(`hides Working in the New timeline while a ${reason} compaction runs`, async ({ page }) => {
+      const timeline = await setupTimeline(page, {
+        settings: { newTimeline: true },
+        sessionMessages: [user, completed],
+        sessionStatus: { [sessionID]: { type: "busy" } },
+      })
+
+      const working = page.locator('[data-component="session-working"]')
+      await expect(working).toBeVisible()
+
+      await timeline.send(compactionStarted({ sessionID, reason, recent: "" }))
+      const compaction = page.locator('[data-component="session-compaction-message"]')
+      await expect(compaction).toBeVisible()
+      await expect(working).toHaveCount(0)
+
+      await timeline.send(compactionEnded({ sessionID, reason, text: "## Checkpoint\n\nDetails.", recent: "" }))
+      await expect(compaction.locator('[data-component="text-shimmer"][data-active="true"]')).toHaveCount(0)
+      await expect(working).toBeVisible()
+    })
+  }
+
   const outcomes = {
     failed: {
       reason: "auto",
@@ -1664,7 +1686,7 @@ test.describe("compaction", () => {
       for (const [index, name] of names.entries()) {
         const outcome = outcomes[name]
         const compaction = compactions.nth(index)
-        await expect(compaction.getByText("Session compaction started", { exact: true })).toBeVisible()
+        await expect(compaction.getByText("Session compaction started", { exact: true })).toHaveCount(0)
         await expect(compaction.getByText(outcome.label, { exact: true })).toBeVisible()
 
         for (const other of labels.filter((label) => label !== outcome.label))
@@ -2040,18 +2062,17 @@ test("quotes plain timeline text into the composer, with or without a comment", 
     .poll(() => prompts)
     .toEqual([
       [
-        "The user quoted the following from earlier in the conversation:",
         "> Explain the build",
-        "> ",
-        "> It has two steps:",
-        "> compile",
-        "> bundle",
-        "The user quoted the following from earlier in the conversation:",
+        ">",
         "> It has two steps:",
         "> compile",
         "> bundle",
         "",
-        "The user made the following comment regarding this quote: Why two?",
+        "> It has two steps:",
+        "> compile",
+        "> bundle",
+        "",
+        "Why two?",
       ].join("\n"),
     ])
   expect(metadata).toEqual([
@@ -2818,14 +2839,13 @@ test("quotes table rows and diff lines selected across a diff viewer", async ({ 
     .poll(() => prompts)
     .toEqual([
       [
-        "The user quoted the following from earlier in the conversation:",
         "> a.ts\trename",
-        "> ",
+        ">",
         "> -export const value = 'before'",
         "> +export const value = 'after'",
-        "The user quoted the following from earlier in the conversation:",
+        "",
         "> a.ts\trename",
-        "> ",
+        ">",
         "> -export const value = 'before'",
       ].join("\n"),
     ])
@@ -3106,6 +3126,8 @@ test("opens an optional comment beside the quote action and skips it with Alt-cl
   await chips.nth(0).hover()
   await page.getByRole("button", { name: "Remove attachment" }).click()
   await expect(chips).toHaveCount(0)
+  // Removing the last chip hands focus back to the editor a task later, and its caret would replace the next selection.
+  await expect(editor).toBeFocused()
 
   // A slow tooltip names the action and its shortcut.
   await select("The first sentence to quote.")
@@ -3322,22 +3344,29 @@ test("reaches the quote action from the keyboard and blocks a selection over the
   await page.mouse.up()
 })
 
-function pauseExitAnimations(locator: Locator) {
-  return locator.evaluateHandle((element) => {
+// Presence unmounts an element once its exit's duration has passed, even while the exit is paused, so a paused exit
+// cannot be held across test round trips. Seek and measure the next sibling in the task that starts the exit instead.
+function seekExit(locator: Locator, ms: number) {
+  return locator.evaluateHandle((element, ms) => {
     const animations: Animation[] = []
 
-    const pause = (event: AnimationEvent) => {
-      if (event.target !== element || event.animationName !== "exit") return
+    const sibling = new Promise<number>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (element.getAttribute("data-visible") !== "false") return
+        observer.disconnect()
+        animations.push(...element.getAnimations())
+        animations.forEach((animation) => {
+          animation.pause()
+          animation.currentTime = ms
+        })
+        resolve(element.nextElementSibling!.getBoundingClientRect().x)
+      })
 
-      animations.push(...element.getAnimations())
-      animations.forEach((animation) => animation.pause())
-      element.removeEventListener("animationstart", pause)
-    }
+      observer.observe(element, { attributes: true, attributeFilter: ["data-visible"] })
+    })
 
-    element.addEventListener("animationstart", pause)
-
-    return animations
-  })
+    return { animations, sibling }
+  }, ms)
 }
 
 function notes(label: string, count: number) {

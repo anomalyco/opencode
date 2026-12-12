@@ -4,6 +4,7 @@ import { batch, createMemo } from "solid-js"
 import { reconcile, type SetStoreFunction, type Store } from "solid-js/store"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { ServerScope } from "@/runtime/server/scope"
+import { sameLoopbackServer } from "./loopback"
 import type { PluginServerStatus } from "./plugin-machine"
 import { ServerHttp, ServerHttpBase, ServerKey, ServerState } from "./persistence"
 
@@ -38,15 +39,6 @@ export function serverLabel(conn: ServerConnection.Any, current?: { hostname?: s
   return serverName(conn)
 }
 
-function loopbackOrigin(url: string) {
-  if (!URL.canParse(url)) return
-  const parsed = new URL(url)
-
-  if (parsed.hostname !== "localhost" && parsed.hostname !== "127.0.0.1" && parsed.hostname !== "[::1]") return
-
-  return `${parsed.protocol}//127.0.0.1:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`
-}
-
 // Project data comes from the server; this keeps which projects this client has used and the last one.
 export function createServerProjects(input: {
   scope: () => ServerScope
@@ -55,11 +47,22 @@ export function createServerProjects(input: {
 }) {
   const used = () => input.store.usedProjectIDs[input.scope()] ?? []
 
+  const closed = () => input.store.closedProjectIDs[input.scope()] ?? []
+
   const use = (projectIDs: string[]) => {
     const current = used()
     const next = [...new Set([...current, ...projectIDs])]
 
-    if (next.length !== current.length) input.setStore("usedProjectIDs", input.scope(), next)
+    batch(() => {
+      if (next.length !== current.length) input.setStore("usedProjectIDs", input.scope(), next)
+
+      if (closed().some((id) => projectIDs.includes(id)))
+        input.setStore(
+          "closedProjectIDs",
+          input.scope(),
+          closed().filter((id) => !projectIDs.includes(id)),
+        )
+    })
   }
 
   return {
@@ -74,12 +77,16 @@ export function createServerProjects(input: {
     },
     used,
     use,
+    closed,
     hide(projectIDs: string[]) {
-      input.setStore(
-        "usedProjectIDs",
-        input.scope(),
-        used().filter((id) => !projectIDs.includes(id)),
-      )
+      batch(() => {
+        input.setStore(
+          "usedProjectIDs",
+          input.scope(),
+          used().filter((id) => !projectIDs.includes(id)),
+        )
+        input.setStore("closedProjectIDs", input.scope(), [...new Set([...closed(), ...projectIDs])])
+      })
     },
     /** Directories an older build listed for this server, until `migrate` consumes them. */
     legacy() {
@@ -220,10 +227,7 @@ export namespace ServerConnection {
 
     if (builtin(conn)) return true
 
-    if (conn.type !== "http" || !ownUrl) return false
-    const origin = loopbackOrigin(conn.http.url)
-
-    return !!origin && origin === loopbackOrigin(ownUrl)
+    return conn.type === "http" && sameLoopbackServer(conn.http.url, ownUrl)
   }
 }
 
@@ -238,7 +242,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
         previousKey: "server.v3",
       },
       ServerState,
-      { list: [], hidden: {}, lastProjectID: {}, usedProjectIDs: {}, hostnames: {}, projects: {} },
+      { list: [], hidden: {}, lastProjectID: {}, usedProjectIDs: {}, closedProjectIDs: {}, hostnames: {}, projects: {} },
     )
 
     const language = useLanguage()
@@ -355,7 +359,7 @@ export const { use: useServers, provider: ServersProvider } = createSimpleContex
       label,
       /** The name a list row shows next to its item: nothing for the current server or when it is the only one. */
       tag(conn: ServerConnection.Any) {
-        return allServers().length < 2 || current(conn) ? undefined : label(conn)
+        return visibleServers().length < 2 || current(conn) ? undefined : label(conn)
       },
       /** "This computer" beside the current server's name, unless the name already says it. */
       hint(conn: ServerConnection.Any) {
