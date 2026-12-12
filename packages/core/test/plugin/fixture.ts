@@ -71,6 +71,7 @@ const npmLayer = Layer.succeed(
     follows: () => Effect.succeed(false),
     reject: () => Effect.succeed(false),
     which: () => Effect.undefined,
+    prune: () => Effect.void,
   }),
 )
 

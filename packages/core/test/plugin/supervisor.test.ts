@@ -104,6 +104,7 @@ const instances = Layer.effect(
             follows: (pkg) => Effect.succeed(!packages.stays.includes(pkg)),
             reject: () => Effect.succeed(false),
             which: () => Effect.undefined,
+            prune: () => Effect.void,
           }),
         ),
       ),
