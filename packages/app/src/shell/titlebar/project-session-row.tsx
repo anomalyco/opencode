@@ -166,12 +166,12 @@ export function ProjectSessionRow(props: {
         as="button"
         type="button"
         data-titlebar-tab-action
-        data-sidebar-select-key={sidebarSelection ? selectionKey() : undefined}
+        data-sidebar-select-key={sidebarSelection?.enabled() ? selectionKey() : undefined}
         data-selected={multiSelected() ? "true" : undefined}
         data-state={props.active ? "pressed" : undefined}
         class="relative flex h-7 w-full shrink-0 items-center gap-2 rounded-[6px] ps-8 pe-2 text-start text-[13px] leading-[var(--line-height-compact)] font-medium"
         classList={{
-          "select-none": !!sidebarSelection,
+          "select-none": !!sidebarSelection?.enabled(),
           "text-v2-text-text-base": props.active,
           "text-v2-text-text-faint": !props.active,
         }}
@@ -180,7 +180,8 @@ export function ProjectSessionRow(props: {
         style={props.depth ? { "padding-inline-start": `calc(2rem + ${props.depth * 14}px)` } : undefined}
         onContextMenu={() => sidebarSelection?.prepareContextMenu(selectionKey())}
         onMouseDown={(event) => {
-          if (event.button === 0 && sidebarSelection && isSidebarSelectionModifier(event)) event.preventDefault()
+          if (event.button === 0 && sidebarSelection?.enabled() && isSidebarSelectionModifier(event))
+            event.preventDefault()
         }}
         onClick={(event) => {
           if (sidebarSelection?.handleClick(selectionKey(), event)) return

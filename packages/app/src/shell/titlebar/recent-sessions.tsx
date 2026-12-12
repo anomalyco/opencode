@@ -1046,7 +1046,7 @@ export function RecentSessions(
                 sensors={[
                   PointerSensor.configure({
                     activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
-                    preventActivation: (event) => !!sidebarSelection && isSidebarSelectionModifier(event),
+                    preventActivation: (event) => !!sidebarSelection?.enabled() && isSidebarSelectionModifier(event),
                   }),
                 ]}
                 modifiers={[RestrictToVerticalAxis]}
