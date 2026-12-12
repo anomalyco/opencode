@@ -56,9 +56,12 @@ export const listen = Effect.fn("Iroh.listen")(function* (admit: Effect.Effect<b
   const binding = yield* Effect.tryPromise(() => testing.load())
   if (!binding) return yield* Effect.fail(new Error("no Iroh build for this platform"))
   const seed = Array.from(yield* identity.seed())
+  const disableDiscovery = ["1", "true"].includes(
+    globalThis.process?.env?.OPENCODE_DISABLE_IROH_DISCOVERY?.toLowerCase() ?? "",
+  )
   const builder = yield* Effect.try(() => {
     const builder = binding.Endpoint.builder()
-    configureBuilder(builder, binding, testing.offline, options?.relays)
+    configureBuilder(builder, binding, testing.offline, options?.relays, disableDiscovery)
     builder.secretKey(seed)
     builder.alpns([ALPN])
     return builder
@@ -90,10 +93,21 @@ function configureBuilder(
   binding: Binding,
   offline: boolean,
   relays: ReadonlyArray<string> | false | undefined,
+  disableDiscovery: boolean,
 ) {
   if (offline) {
     builder.applyMinimal()
     builder.bindAddr("127.0.0.1:0")
+    return
+  }
+  if (disableDiscovery) {
+    // applyMinimal() installs the crypto provider without n0's public pkarr DNS discovery or relays.
+    builder.applyMinimal()
+    if (Array.isArray(relays) && relays.length > 0) {
+      builder.relayMode(binding.RelayMode.customFromUrls([...relays]))
+      return
+    }
+    if (relays === undefined) builder.relayMode(binding.RelayMode.defaultMode())
     return
   }
   if (relays === false || (Array.isArray(relays) && relays.length === 0)) {
