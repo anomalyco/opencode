@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "84e4cba058",
-  "post_1114_commit_count": 1870,
-  "post_1114_in_ledger": 571,
+  "rune_desktop_head": "2bf6ef86b3",
+  "post_1114_commit_count": 1871,
+  "post_1114_in_ledger": 572,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 592,
+  "total_ledger_rows": 593,
   "status_counts": {
     "have it": 412,
-    "not applicable": 173,
+    "not applicable": 174,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16377,6 +16377,30 @@
       "rune_files": [],
       "status_evidence": "Server/schema/generated flag registration and SolidJS helper refactor only with zero desktop UI consumers: packages/schema/src/config/flag.ts adds go_onboarding to registry and ui (plus UiKey), regenerating packages/protocol/openapi.json, packages/client/src/promise/generated/types.ts, and packages/cli-rs flag bindings (+ core/server flag tests), while packages/app/src/runtime/server/flag.ts and packages/app/src/secrets/enabled.ts extract createServerFlag/useServerFlag from createEnvSecretsEnabled with no runtime behavior change and zero UI readers of go_onboarding (only flag.test.ts reads it). Rune desktop already stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> and already exposes generic flag readers (flag, server_flag_state, any_server_flag) in apps/desktop/src/session/meta/flags.rs.",
       "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-572",
+      "window": "post-1120",
+      "pr": 70447,
+      "sha": "f53c25226f",
+      "title": "feat(app): add Go onboarding dialog",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/go-dialog.tsx",
+        "packages/app/src/onboarding/go-onboarding.standalone.lab.tsx",
+        "packages/app/src/runtime/i18n/en.ts"
+      ],
+      "summary": "Adds the GoOnboardingView SolidJS dialog component covering intro, sign-in, checking, checkout, slow, stalled, activating, not-admin, failed, and active states, its standalone Components Lab preview, Playwright component tests, and 38 go.onboarding.* English copy strings without wiring any runtime callers yet.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Preparatory unwired SolidJS dialog view, standalone Components Lab preview, and English copy only with zero user-visible desktop UI or runtime change: packages/app/src/onboarding/go-dialog.tsx (GoOnboardingView) is imported exclusively by packages/app/src/onboarding/go-onboarding.standalone.lab.tsx (exercised by packages/app/component-tests/go-onboarding.spec.ts) with zero dialog host, route, command, composer, free-limit panel, connect dialog, settings, or deep-link callers in packages/app/src/ or packages/desktop/src/; the 38 go.onboarding.* keys added to packages/app/src/runtime/i18n/en.ts are referenced exclusively by go-dialog.tsx. Consistent with UP-570 (unwired Go onboarding state machine) and UP-571 (unwired go_onboarding flag), the Rust Go onboarding state machine, dialog UI, and i18n strings will be ported together once upstream lands the wired Go onboarding UI PRs.",
+      "depends_on": "UP-570",
       "risks": "none",
       "workstream": "N/A"
     }
