@@ -15,6 +15,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
+use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
     flatten_tools, join_text, json_number_f64, prompt_cache_key, reported_billing, subtract_tokens,
     sum_tokens, tool_call_from_json_text, tool_result_text,
@@ -1090,7 +1091,7 @@ enum SummaryStatus {
 struct ReasoningStreamItem {
     encrypted_content: Option<Value>,
     summary_parts: BTreeMap<usize, SummaryStatus>,
-    delta_indexes: BTreeSet<usize>,
+    text: ReasoningText,
 }
 
 #[derive(Debug, Clone)]
@@ -1458,23 +1459,8 @@ impl ParserState {
             }
             "response.reasoning.delta"
             | "response.reasoning_summary_text.delta"
-            | "response.reasoning_text.delta" => {
-                let Some(item_id) = self.route_item_id(obj) else {
-                    return Err(AiError::invalid_output(
-                        self.adapter.id(),
-                        format!("{ev_type} is missing item_id"),
-                        Some(raw_str.to_owned()),
-                    ));
-                };
-                if let Some(delta) = obj.get("delta").and_then(Value::as_str) {
-                    let summary_idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
-                    self.on_reasoning_delta(&item_id, summary_idx, delta, &mut events);
-                }
-            }
-            "response.reasoning.done"
+            | "response.reasoning_text.delta"
+            | "response.reasoning.done"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_text.done" => {
                 let Some(item_id) = self.route_item_id(obj) else {
@@ -1484,18 +1470,13 @@ impl ParserState {
                         Some(raw_str.to_owned()),
                     ));
                 };
-                if let Some(text) = obj.get("text").and_then(Value::as_str) {
-                    let summary_idx = obj
-                        .get("summary_index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
-                    let already_streamed = self
-                        .reasoning_items
-                        .get(&item_id)
-                        .is_some_and(|r| r.delta_indexes.contains(&summary_idx));
-                    if !already_streamed {
-                        self.on_reasoning_delta(&item_id, summary_idx, text, &mut events);
-                    }
+                let done = ev_type.ends_with(".done");
+                if let Some(text) = obj
+                    .get(if done { "text" } else { "delta" })
+                    .and_then(Value::as_str)
+                {
+                    let channel = Channel::from_event(ev_type, obj);
+                    self.on_reasoning_text(&item_id, channel, text, done, &mut events);
                 }
             }
             "response.reasoning_summary_part.added" => {
@@ -1693,7 +1674,7 @@ impl ParserState {
                     ReasoningStreamItem {
                         encrypted_content: encrypted,
                         summary_parts,
-                        delta_indexes: BTreeSet::new(),
+                        text: ReasoningText::default(),
                     },
                 );
             }
@@ -1766,7 +1747,7 @@ impl ParserState {
         index: usize,
         events: &mut Vec<StreamEvent>,
     ) {
-        let Some(item) = self.reasoning_items.get(item_id) else {
+        let Some(item) = self.reasoning_items.get_mut(item_id) else {
             return;
         };
         if index == 0 || item.summary_parts.contains_key(&index) {
@@ -1779,6 +1760,7 @@ impl ParserState {
             .map(|(&idx, _)| idx)
             .collect();
         let encrypted = item.encrypted_content.clone();
+        let mut correction = item.text.split();
 
         for idx in &to_close {
             let block_id = format!("{item_id}:{idx}");
@@ -1787,7 +1769,7 @@ impl ParserState {
                 inner.insert("itemId".into(), Value::String(item_id.to_owned()));
                 events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                     id: block_id,
-                    text: None,
+                    text: correction.take(),
                     native: Some(self.meta(inner)),
                 }));
             }
@@ -1809,32 +1791,33 @@ impl ParserState {
         }
     }
 
-    fn on_reasoning_delta(
+    fn on_reasoning_text(
         &mut self,
         item_id: &str,
-        summary_idx: usize,
-        delta: &str,
+        channel: Channel,
+        text: &str,
+        done: bool,
         events: &mut Vec<StreamEvent>,
     ) {
-        if delta.is_empty() {
+        let index = channel.fragment() as usize;
+        if text.is_empty() && !(done && matches!(channel, Channel::Raw(_))) {
             return;
         }
-        let Some(item) = self.reasoning_items.get(item_id) else {
+        self.start_reasoning_summary_part(item_id, index, events);
+        let Some(item) = self.reasoning_items.get_mut(item_id) else {
             return;
         };
-        if item.summary_parts.get(&summary_idx) == Some(&SummaryStatus::Concluded) {
+        if item.summary_parts.get(&index) == Some(&SummaryStatus::Concluded)
+            || !item.text.push(channel, text, done)
+            || text.is_empty()
+        {
             return;
         }
-        self.start_reasoning_summary_part(item_id, summary_idx, events);
-        let block_id = format!("{item_id}:{summary_idx}");
         events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
-            id: block_id,
-            text: delta.to_owned(),
+            id: format!("{item_id}:{index}"),
+            text: text.to_owned(),
             native: None,
         }));
-        if let Some(item) = self.reasoning_items.get_mut(item_id) {
-            item.delta_indexes.insert(summary_idx);
-        }
     }
 
     fn on_function_call_args(
@@ -2147,7 +2130,11 @@ impl ParserState {
                     .iter()
                     .any(|s| !s.is_empty())
                     .then(|| content_texts.join("\n\n"));
-                let item_text = summary_joined.or(content_joined);
+                let item_text =
+                    summary_joined.or_else(|| match self.reasoning_items.get(item_id) {
+                        Some(item) => item.text.finish(content_joined),
+                        None => content_joined,
+                    });
 
                 if let Some(ritem) = self.reasoning_items.remove(item_id) {
                     let count = ritem.summary_parts.len();
@@ -2160,9 +2147,11 @@ impl ParserState {
                         let final_text = if count == 1 {
                             item_text.clone()
                         } else {
-                            summary.get(idx).and_then(|opt| opt.map(str::to_owned))
-                        }
-                        .filter(|s| !s.is_empty());
+                            summary
+                                .get(idx)
+                                .and_then(|opt| opt.map(str::to_owned))
+                                .filter(|s| !s.is_empty())
+                        };
                         events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                             id: block_id,
                             text: final_text,
@@ -2223,9 +2212,13 @@ impl ParserState {
             .into_iter()
             .collect();
         for id in open_reasonings {
+            let text = id
+                .strip_suffix(":0")
+                .and_then(|key| self.reasoning_items.get(key))
+                .and_then(|item| item.text.finish(None));
             events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
                 id,
-                text: None,
+                text,
                 native: None,
             }));
         }
@@ -2656,29 +2649,85 @@ fn decode_stream_inner(
 mod tests {
     use super::*;
     use crate::provider::{AuthSource, Provider};
+    use crate::response::ResponseFold;
+    use crate::schema::messages::AssistantMessage;
     use crate::schema::tools::ToolChoice;
 
-    #[test]
-    fn streams_raw_reasoning_deltas_without_repeating_the_final_text() {
+    fn reasoning(events: &[Value], summary: Value) -> (Vec<String>, AssistantMessage) {
         let provider = Provider::builder("fixture").api(api()).build().unwrap();
         let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
         let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
-        let mut step = |event: Value| parser.step(&event, &event.to_string()).unwrap();
-        step(
-            json!({ "type": "response.output_item.added", "item": { "type": "reasoning", "id": "rs_1" } }),
-        );
-        for delta in ["Think", "ing"] {
-            let events = step(
-                json!({ "type": "response.reasoning_text.delta", "item_id": "rs_1", "delta": delta }),
-            );
-            assert!(
-                matches!(events.as_slice(), [StreamEvent::ReasoningDelta(e)] if e.text == delta)
-            );
+        #[cfg(feature = "openai-responses")]
+        let mut native = crate::protocols::openai_responses::ResponsesParser::new(&request, true);
+        let mut fold = ResponseFold::new();
+        let mut deltas = Vec::new();
+        let added = json!({"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs_1"}});
+        let done = json!({"type": "response.output_item.done", "item": {"type": "reasoning", "id": "rs_1", "summary": summary}});
+        for frame in std::iter::once(&added).chain(events).chain([&done]) {
+            let raw = frame.to_string();
+            let emitted = parser.step(frame, &raw).unwrap();
+            #[cfg(feature = "openai-responses")]
+            assert_eq!(native.step_frame(&raw, false).unwrap(), emitted);
+            for event in emitted {
+                if let Some(delta) = event.as_reasoning_delta() {
+                    deltas.push(delta.to_owned());
+                }
+                fold.push(event);
+            }
         }
-        let done = step(
-            json!({ "type": "response.reasoning_text.done", "item_id": "rs_1", "text": "Thinking" }),
+        (deltas, fold.assistant_message())
+    }
+
+    #[test]
+    fn streams_raw_reasoning_deltas_without_repeating_the_final_text() {
+        let (deltas, message) = reasoning(
+            &[
+                json!({"type":"response.reasoning_text.delta","item_id":"rs_1","delta":"Think"}),
+                json!({"type":"response.reasoning_text.delta","item_id":"rs_1","delta":"ing"}),
+                json!({"type":"response.reasoning_text.done","item_id":"rs_1","text":"Thinking"}),
+            ],
+            json!([]),
         );
-        assert!(done.is_empty());
+        assert_eq!(deltas, ["Think", "ing"]);
+        assert_eq!(message.reasoning(), "Thinking");
+    }
+
+    #[test]
+    fn corrects_partial_raw_reasoning_and_keeps_done_only_content_indexes() {
+        let parts = [
+            json!({"type":"response.reasoning_text.delta","item_id":"rs_1","content_index":0,"delta":"Th"}),
+            json!({"type":"response.reasoning_text.done","item_id":"rs_1","content_index":0,"text":"Thinking"}),
+            json!({"type":"response.reasoning_text.done","item_id":"rs_1","content_index":1,"text":"More"}),
+        ];
+        let (deltas, message) = reasoning(&parts[..2], json!([]));
+        assert_eq!(deltas, ["Th"]);
+        assert_eq!(message.reasoning(), "Thinking");
+
+        let (deltas, message) = reasoning(&parts, json!([]));
+        assert_eq!(deltas, ["Th", "More"]);
+        assert_eq!(message.reasoning(), "Thinking\n\nMore");
+    }
+
+    #[test]
+    fn keeps_raw_reasoning_out_of_summary_fragments() {
+        let summary =
+            json!([{"type":"summary_text","text":"First"},{"type":"summary_text","text":"Second"}]);
+        let (_, message) = reasoning(
+            &[
+                json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_1","summary_index":0,"delta":"First"}),
+                json!({"type":"response.reasoning_text.delta","item_id":"rs_1","content_index":0,"delta":"Raw"}),
+                json!({"type":"response.reasoning_summary_text.delta","item_id":"rs_1","summary_index":1,"delta":"Second"}),
+            ],
+            summary.clone(),
+        );
+        assert_eq!(message.reasoning(), "FirstSecond");
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let replay = Request::messages(
+            provider.try_model("model").unwrap(),
+            [Message::Assistant(message)],
+        );
+        let body = encode_request_inner(&replay, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(body["input"][0]["summary"], summary);
     }
 
     #[test]

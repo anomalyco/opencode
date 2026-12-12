@@ -3,6 +3,7 @@ import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { openaiCompatible } from "../../src/providers/openai-compatible.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -104,6 +105,51 @@ describe("Open Responses completed item reasoning", () => {
         "ing",
       ])
       expect(response.reasoning).toBe("Thinking")
+    }),
+  )
+  ;[
+    { name: "a corrected final", extra: [], deltas: ["Th"], text: "Thinking" },
+    {
+      name: "a corrected final and a done-only second part",
+      extra: [{ type: "response.reasoning_text.done", item_id: "rs_1", content_index: 1, text: "More" }],
+      deltas: ["Th", "More"],
+      text: "Thinking\n\nMore",
+    },
+  ].forEach((fixture) => {
+    it.effect(`saves raw reasoning with ${fixture.name} without repeating deltas`, () =>
+      Effect.gen(function* () {
+        const response = yield* generate(
+          { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+          { type: "response.reasoning_text.delta", item_id: "rs_1", content_index: 0, delta: "Th" },
+          { type: "response.reasoning_text.done", item_id: "rs_1", content_index: 0, text: "Thinking" },
+          ...fixture.extra,
+          { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1" } },
+          completed,
+        )
+        const deltas = response.events.filter((event) => event.type === "reasoning-delta")
+        expect(deltas.map((event) => event.text)).toEqual(fixture.deltas)
+        expect(response.reasoning).toBe(fixture.text)
+      }),
+    )
+  })
+
+  it.effect("keeps raw text out of saved and replayed summary fragments", () =>
+    Effect.gen(function* () {
+      const summary = [
+        { type: "summary_text", text: "First" },
+        { type: "summary_text", text: "Second" },
+      ]
+      const response = yield* generate(
+        { type: "response.output_item.added", item: { type: "reasoning", id: "rs_1" } },
+        { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 0, delta: "First" },
+        { type: "response.reasoning_text.delta", item_id: "rs_1", content_index: 0, delta: "Raw" },
+        { type: "response.reasoning_summary_text.delta", item_id: "rs_1", summary_index: 1, delta: "Second" },
+        { type: "response.output_item.done", item: { type: "reasoning", id: "rs_1", summary } },
+        completed,
+      )
+      expect(response.reasoning).toBe("FirstSecond")
+      const replay = yield* compileRequest(ai.request({ model: request.model, messages: [response.message] }))
+      expect(replay.body.input).toMatchObject([{ type: "reasoning", id: "rs_1", summary }])
     }),
   )
   ;[
