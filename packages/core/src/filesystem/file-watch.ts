@@ -88,7 +88,7 @@ export const layer = (options?: Options) =>
         const child = yield* Scope.fork(scope)
         yield* Effect.gen(function* () {
           const updates = yield* watcher.subscribe({ path: input.file, type: "file" })
-          yield* Stream.runForEach(updates, () =>
+          yield* Stream.runForEachArray(updates, () =>
             Effect.gen(function* () {
               const exists = yield* fs.existsSafe(input.file)
               yield* bus.publish(
