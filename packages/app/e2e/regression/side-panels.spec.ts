@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test"
 import { fileDiff, fileNode, openSession } from "../utils/workspace"
-import { openFileLauncher, openReviewLauncher, storedStrips } from "../utils/side-panel"
+import { openReviewLauncher, storedStrips } from "../utils/side-panel"
 import { expectSessionTitle } from "../utils/waits"
 import { base64Encode } from "@opencode/util/encode"
 
@@ -304,7 +304,7 @@ test("a session open in a shell tab keeps its side tabs when the layout forgets 
   // The person opens a file in the session on screen and scrolls it, which stores a 51st session and prunes again.
   const panel = page.locator("#review-panel")
   await page.getByRole("button", { name: "Toggle review" }).click()
-  await openFileLauncher(panel)
+  await panel.getByRole("button", { name: /^Open file/ }).click()
   await panel.getByRole("treeitem", { name: "long.txt" }).click()
   await expect(panel.getByRole("tab", { name: "long.txt", exact: true })).toHaveAttribute("aria-selected", "true")
   const code = panel.locator("[data-scrollable]", { has: page.locator('[data-component="file"]') })
