@@ -22,11 +22,11 @@ pub const PRESET_SLOTS: usize = 9;
 /// Effort levels lowest first. A catalog's other variant names list after these, by name.
 const EFFORT_ORDER: [&str; 8] = ["none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// Bolt icon from `packages/ui/src/icons/catalog.ts` (`opencode#69456`).
+/// Rune's Inline speed mark. Keep the same solid silhouette even when the toggle is off.
 pub static BOLT: Icon = Icon {
-    name: "bolt",
-    view: 16.0,
-    body: r#"<path d="M9 1.5L3.5 9H7.5L7 14.5L12.5 7H8.5L9 1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
+    name: "preset-bolt-filled",
+    view: 11.0,
+    body: r#"<path d="M6.4 .4 1 6.6Q.7 7 1.3 7H4L3.2 10.6Q3.1 11 3.6 10.7L9.8 4.3Q10.1 3.9 9.5 3.9H6.2L6.9 .6Q7 .1 6.4 .4Z" fill="currentColor" stroke="none"/>"#,
 };
 
 /// Outline star icon from `packages/ui/src/icons/catalog.ts` (`opencode#69456`).

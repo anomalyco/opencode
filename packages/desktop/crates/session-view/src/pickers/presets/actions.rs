@@ -5,7 +5,7 @@ use rune::Tx;
 
 use super::list::CATALOG;
 use super::state::{
-    PresetView, Row, RowKind, active_row, current_preset, effective_view, is_favorite_model,
+    PresetView, Row, RowKind, SpeedEvent, active_row, current_preset, effective_view, is_favorite_model,
     listed_models, own_id, presets_list, rows, valid_presets,
 };
 use super::{Preset, ordered_speeds, same_models, same_preset, toggle_speed};
@@ -71,7 +71,7 @@ pub fn highlight_row<S: PickerHost>(s: &mut S, id: String, tx: &mut Tx) {
     let row = format!("model-presets-row-{id}");
     let pm = &mut s.pickers_mut().preset_menu;
     pm.active = id;
-    pm.speeds_open = None;
+    pm.speed_menu.step(SpeedEvent::Close);
     tx.scroll_into_view_in("model-presets-scroll", row);
 }
 
@@ -95,7 +95,7 @@ pub fn set_view<S: PickerHost>(s: &mut S, next: PresetView, tx: &mut Tx) {
         let pk = s.pickers_mut();
         pk.preset_menu.view = next;
         pk.preset_menu.active.clear();
-        pk.preset_menu.speeds_open = None;
+        pk.preset_menu.speed_menu.step(SpeedEvent::Close);
         pk.search.text.clear();
         pk.search.set_selection(0, 0);
         pk.search.focused = true;
@@ -163,7 +163,7 @@ pub fn set_speed<S: PickerHost>(s: &mut S, speed: Option<String>, apply_now: boo
         Some((row.id, row.kind, row.preset))
     });
     let Some((id, kind, cur)) = info else { return };
-    s.pickers_mut().preset_menu.speeds_open = None;
+    s.pickers_mut().preset_menu.speed_menu.step(SpeedEvent::Close);
     let next = Preset { speed, ..cur.clone() };
     adjust_row(s, &id, kind, &cur, next, apply_now);
 }
@@ -192,7 +192,7 @@ pub fn open_speeds<S: PickerHost>(s: &mut S, open: bool) {
             Some(order.iter().position(|sp| *sp == row.preset.speed).unwrap_or(0))
         })
     };
-    s.pickers_mut().preset_menu.speeds_open = next_idx;
+    s.pickers_mut().preset_menu.speed_menu.step(next_idx.map_or(SpeedEvent::Close, SpeedEvent::OpenAt));
 }
 
 pub fn next_provider<S: PickerHost>(s: &mut S) {
@@ -230,6 +230,7 @@ pub fn next_provider<S: PickerHost>(s: &mut S) {
         Some((row.id, row.kind, row.preset, next))
     });
     if let Some((id, kind, cur, next)) = change {
+        s.pickers_mut().preset_menu.speed_menu.step(SpeedEvent::Close);
         adjust_row(s, &id, kind, &cur, next, false);
     }
 }
@@ -323,6 +324,7 @@ fn favorite_at<S: PickerHost>(s: &mut S, preset: Preset) {
     let key = preset.key();
     let already = is_favorite_model(s.pickers(), &preset);
     let pk = s.pickers_mut();
+    pk.preset_menu.speed_menu.step(SpeedEvent::Close);
     pk.presets_store.save(list);
     if !already {
         pk.toggle_favorite_key(&key);
@@ -337,6 +339,7 @@ fn unfavorite_at<S: PickerHost>(s: &mut S, index: usize) {
     let key = removed.key();
     let was_fav = is_favorite_model(s.pickers(), &removed);
     let pk = s.pickers_mut();
+    pk.preset_menu.speed_menu.step(SpeedEvent::Close);
     pk.presets_store.save(rest);
     if !still_has && was_fav {
         pk.toggle_favorite_key(&key);
@@ -390,7 +393,7 @@ pub fn choose_row<S: PickerHost>(s: &mut S, row_id: &str, tx: &mut Tx) {
     {
         let pm = &mut s.pickers_mut().preset_menu;
         pm.active = plan.1;
-        pm.speeds_open = None;
+        pm.speed_menu.step(SpeedEvent::Close);
     }
     apply_preset(s, &plan.2);
 }

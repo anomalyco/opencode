@@ -19,6 +19,35 @@ pub enum PresetView {
     All,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) enum SpeedMenu {
+    #[default]
+    Closed,
+    Open(usize),
+}
+
+pub(super) enum SpeedEvent {
+    OpenAt(usize),
+    Move { delta: isize, last: usize },
+    Close,
+}
+
+impl SpeedMenu {
+    pub(super) fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+
+    pub(super) fn step(&mut self, event: SpeedEvent) {
+        *self = match (*self, event) {
+            (_, SpeedEvent::Close) | (Self::Closed, SpeedEvent::Move { .. }) => Self::Closed,
+            (_, SpeedEvent::OpenAt(index)) => Self::Open(index),
+            (Self::Open(index), SpeedEvent::Move { delta, last }) => {
+                Self::Open(index.saturating_add_signed(delta).min(last))
+            }
+        };
+    }
+}
+
 /// Ephemeral UI state while the composer preset menu is open.
 #[derive(Clone, Debug, Default)]
 pub struct PresetMenuState {
@@ -26,7 +55,7 @@ pub struct PresetMenuState {
     pub(super) drag: super::reorder::State,
     pub active: String,
     pub tweak: HashMap<String, Preset>,
-    pub speeds_open: Option<usize>,
+    pub(super) speed_menu: SpeedMenu,
     /// The one list's Recent models (`super::list`), as they stood when the menu opened: a click
     /// applies a row with the menu open, and the rows must not move under the pointer.
     pub recent: Vec<String>,
@@ -38,7 +67,7 @@ impl PresetMenuState {
         self.drag = Default::default();
         self.active.clear();
         self.tweak.clear();
-        self.speeds_open = None;
+        self.speed_menu.step(SpeedEvent::Close);
         self.recent.clear();
     }
 }

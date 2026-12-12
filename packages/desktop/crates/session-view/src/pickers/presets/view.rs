@@ -9,8 +9,7 @@ use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col
 
 use super::actions::set_view;
 use super::state::{
-    Entry, PresetView, active_row, catalog_offers_speeds, current_model, current_preset,
-    effective_view, entries,
+    Entry, PresetView, SpeedEvent, SpeedMenu, active_row, current_model, current_preset, effective_view, entries,
 };
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, offer_label, speed_name};
 use crate::palette::{Elevate as _, Pal};
@@ -64,21 +63,20 @@ fn maker_icon(p: &Pal, pk: &crate::pickers::Pickers, model: &Model) -> El {
         .child(icon(glyph, 16.0).color(p.icon_muted))
 }
 
-pub(super) fn speed_icon(speed: Option<&str>, offered: &[Speed], color: Color) -> El {
-    let Some(speed) = speed else {
-        return el().size(14.0, 14.0);
-    };
-    let bolts = bolts_of(speed, offered);
-    if bolts == 0 {
-        icon(&CLOCK, 14.0).color(color)
-    } else if bolts > 1 {
-        row()
+const SPEED_SIZE: f32 = 11.0;
+const BOLT_OFFSET: f32 = 8.0;
+
+// The composer, picker rows, tuning button and price menu all use this same mark.
+pub(super) fn speed_icon(p: &Pal, bolts: u8) -> El {
+    let bolt = || icon(&BOLT, SPEED_SIZE).color(p.text);
+    match bolts {
+        0 => icon(&CLOCK, SPEED_SIZE).color(p.text),
+        1 => bolt(),
+        _ => row()
             .key("speed-bolts")
             .center_y()
-            .child(icon(&BOLT, 14.0).color(color))
-            .child(icon(&BOLT, 14.0).color(color).ml(-5.0))
-    } else {
-        icon(&BOLT, 14.0).color(color)
+            .child(bolt())
+            .child(bolt().ml(BOLT_OFFSET - SPEED_SIZE)),
     }
 }
 
@@ -90,7 +88,7 @@ fn speed_mark(p: &Pal, speed: &str, offered: &[Speed]) -> El {
         .help(title.clone())
         .help_above()
         .label(title)
-        .child(speed_icon(Some(speed), offered, p.icon_muted))
+        .child(speed_icon(p, bolts_of(speed, offered)))
 }
 
 /// Composer trigger for the experimental model preset menu (`ModelPresetControl`).
@@ -160,8 +158,11 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
     if let Some(variant) = cur.as_ref().and_then(|c| c.variant.as_deref()) {
         w += 6.0 + measure(&effort_label(variant));
     }
-    if cur.as_ref().and_then(|c| c.speed.as_deref()).is_some() {
-        w += 6.0 + 16.0;
+    if let (Some(item), Some(speed)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
+        w += 6.0 + SPEED_SIZE;
+        if bolts_of(speed, &pk.speeds_for(&item.key)) > 1 {
+            w += BOLT_OFFSET;
+        }
     }
     [w, w]
 }
@@ -188,17 +189,23 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let row_count = entry_list.iter().filter(|e| matches!(e, Entry::Row { .. })).count();
     let active = active_row(s);
     let current = current_preset(s);
-    let has_any_speeds = catalog_offers_speeds(pk);
     let active_speeds: Vec<Speed> = active
         .as_ref()
         .map(|r| pk.speeds_for(&r.model.key))
         .unwrap_or_default();
 
-    let search_bar = search_header::<S>(s, p, view, single, query, row_count, active.as_ref().map(|r| r.id.as_str()));
+    // Keep text input focused while assistive tech follows the selected speed option.
+    let active_desc = match pk.preset_menu.speed_menu {
+        SpeedMenu::Open(index) if active_speeds.len() >= 2 => super::ordered_speeds(&active_speeds)
+            .get(index)
+            .map(|speed| super::tune::option_key(speed.as_deref())),
+        _ => active.as_ref().map(|r| format!("model-presets-row-{}", r.id)),
+    };
+    let search_bar = search_header::<S>(s, p, view, single, query, row_count, active_desc.unwrap_or_default());
     let list_body = sections::list_section::<S>(s, p, view, single, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
-        .map(|row| super::tune::tune_bar::<S>(s, p, row, has_any_speeds, &active_speeds));
+        .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds));
     let hints = super::tune::hints_footer(p, view, single, active.as_ref(), !active_speeds.is_empty());
 
     // The clip goes on a child: on the surface it would clip its own elevation shadows and ring.
@@ -235,10 +242,10 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let anchored = pop::place_pinned(s.knobs(), surface, Kind::Model.key(), s.picker_presets_side(), Align::Start, 6.0);
     let mut out = vec![scrim, anchored];
 
-    if let (Some(sel_idx), Some(row)) = (pk.preset_menu.speeds_open, active.as_ref())
+    if let (SpeedMenu::Open(sel_idx), Some(row)) = (pk.preset_menu.speed_menu, active.as_ref())
         && active_speeds.len() >= 2
     {
-        out.push(super::tune::speed_submenu::<S>(s, p, row, &active_speeds, sel_idx));
+        out.push(super::tune::speed_submenu::<S>(s, p, row, &active_speeds, sel_idx, menu_w, win_w));
     }
     out
 }
@@ -250,14 +257,13 @@ fn search_header<S: PickerHost>(
     single: bool,
     query: &str,
     row_count: usize,
-    active_id: Option<&str>,
+    active_desc: String,
 ) -> El {
     let placeholder = if view == PresetView::All && !single {
         opencode_i18n::t!("model.presets.searchAll")
     } else {
         opencode_i18n::t!("dialog.model.search.placeholder")
     };
-    let active_desc = active_id.map(|id| format!("model-presets-row-{id}")).unwrap_or_default();
     let field = pop::search_field(p, "model-presets-search", &s.pickers().search, placeholder)
         .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .active_descendant(active_desc)
@@ -267,7 +273,7 @@ fn search_header<S: PickerHost>(
             let pm = &mut s.pickers_mut().preset_menu;
             pm.drag.cancel();
             pm.active.clear();
-            pm.speeds_open = None;
+            pm.speed_menu.step(SpeedEvent::Close);
             tx.scroll_to_y("model-presets-scroll", 0.0);
         })
         .on_input_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));

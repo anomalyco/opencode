@@ -7,7 +7,7 @@ use super::actions::{
     apply_preset, flip_speed, move_highlight, next_provider, open_speeds, remove_active_preset,
     reorder_active_preset, set_effort, set_speed, set_view, toggle_favorite_row,
 };
-use super::state::{Entry, PresetView, active_row, effective_view, entries};
+use super::state::{Entry, PresetView, SpeedEvent, SpeedMenu, active_row, effective_view, entries};
 use super::{effort_scale, ordered_speeds, step_effort};
 use crate::pickers::{PickerHost, menu};
 
@@ -67,21 +67,33 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 
     // While the speed submenu is open, arrows, Enter, and Escape stay in it.
-    if let Some(speed_idx) = s.pickers().preset_menu.speeds_open
+    if let SpeedMenu::Open(speed_idx) = s.pickers().preset_menu.speed_menu
         && !any_mod
     {
-        let speeds = active_row(s).map(|row| ordered_speeds(&s.pickers().speeds_for(&row.model.key)));
-        if let Some(speeds) = speeds {
+        // A catalog refresh can remove the submenu while search still has focus.
+        let offered = active_row(s).map(|row| s.pickers().speeds_for(&row.model.key)).unwrap_or_default();
+        if offered.len() < 2 {
+            open_speeds(s, false);
+        } else {
+            let speeds = ordered_speeds(&offered);
             match ev.key {
                 Key::Down | Key::Up => {
-                    let delta = if ev.key == Key::Down { 1i32 } else { -1i32 };
-                    let next = (speed_idx as i32 + delta).clamp(0, (speeds.len().saturating_sub(1)) as i32) as usize;
-                    s.pickers_mut().preset_menu.speeds_open = Some(next);
+                    let delta = if ev.key == Key::Down { 1 } else { -1 };
+                    let last = speeds.len().saturating_sub(1);
+                    let menu = &mut s.pickers_mut().preset_menu.speed_menu;
+                    menu.step(SpeedEvent::Move { delta, last });
+                    if let SpeedMenu::Open(index) = *menu {
+                        tx.scroll_into_view_in("speed-options", super::tune::option_key(speeds[index].as_deref()));
+                    }
                     return true;
                 }
                 Key::Enter => {
-                    let chosen = speeds.get(speed_idx).cloned().flatten();
-                    set_speed(s, chosen, false);
+                    if let Some(chosen) = speeds.get(speed_idx) {
+                        set_speed(s, chosen.clone(), false);
+                    } else {
+                        // A vanished tier isn't a selection of Standard.
+                        open_speeds(s, false);
+                    }
                     return true;
                 }
                 Key::Escape => {
@@ -145,7 +157,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // Alt+F toggles fast speed; Alt+Shift+F opens/closes the speed submenu.
     if alt_only && letter_key(ev, tx, 'f') {
         if ev.mods.shift {
-            let was_open = s.pickers().preset_menu.speeds_open.is_some();
+            let was_open = s.pickers().preset_menu.speed_menu.is_open();
             open_speeds(s, !was_open);
         } else {
             flip_speed(s, false);
@@ -164,7 +176,7 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
             pk.search.text.clear();
             pk.search.set_selection(0, 0);
             pk.preset_menu.active.clear();
-            pk.preset_menu.speeds_open = None;
+            pk.preset_menu.speed_menu.step(SpeedEvent::Close);
             tx.scroll_to_y("model-presets-scroll", 0.0);
         } else {
             s.close_picker_with(menu::CloseReason::Escape, tx);

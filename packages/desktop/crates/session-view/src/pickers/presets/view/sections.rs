@@ -4,12 +4,12 @@ use rune::{El, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::rows::memo_preset_row;
-use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label};
+use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label, speed_icon};
 use crate::palette::Pal;
 use crate::pickers::PickerHost;
 use crate::pickers::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
 use crate::pickers::presets::state::{Entry, PresetView, Row, RowKind, row_offer};
-use crate::pickers::presets::{BOLT, CLOCK, Preset, STAR, same_preset, speed_name, speed_query, tune};
+use crate::pickers::presets::{Preset, STAR, same_preset, speed_name, speed_query, tune};
 use crate::popover as pop;
 
 const PRESET_BANNER_EST_H: f32 = 34.0;
@@ -179,7 +179,7 @@ pub(super) fn list_section<S: PickerHost>(
                             .center_y()
                             .radius(5.0)
                             .fill(p.hover)
-                            .child(icon(&BOLT, 16.0).color(p.icon_muted))
+                            .child(speed_icon(p, 1))
                             // The note wraps in the room between its icon and its close button, as
                             // Desktop's does (`min-w-0 flex-1` on a wrapping span): on one line it ran
                             // under its keycap and pushed the close button out of the menu. Its
@@ -206,14 +206,18 @@ pub(super) fn list_section<S: PickerHost>(
                 }
                 Entry::Found { speed, count } => {
                     body = flush_gap(body, &mut skipped);
-                    let sp_icon = if speed == "flex" || speed == "standby" { &CLOCK } else { &BOLT };
+                    let bolts = match speed.as_str() {
+                        "flex" | "standby" => 0,
+                        "ultrafast" => 2,
+                        _ => 1,
+                    };
                     let sp_name = speed_name(Some(speed));
                     let msg = if *count > 0 {
                         opencode_i18n::plural!("model.presets.speeds.found", *count, speed = sp_name)
                     } else {
                         opencode_i18n::t!("model.presets.speeds.none", speed = sp_name)
                     };
-                    body = body.child(note_banner(p, "model-presets-found", sp_icon, msg));
+                    body = body.child(note_banner(p, "model-presets-found", speed_icon(p, bolts), msg));
                     y += PRESET_BANNER_EST_H;
                 }
                 Entry::Offered { free, count } => {
@@ -227,7 +231,7 @@ pub(super) fn list_section<S: PickerHost>(
                     } else {
                         opencode_i18n::t!("model.presets.offers.none").to_owned()
                     };
-                    body = body.child(note_banner(p, "model-presets-offered", &STAR, msg));
+                    body = body.child(note_banner(p, "model-presets-offered", icon(&STAR, 16.0).color(p.icon_muted), msg));
                     y += PRESET_BANNER_EST_H;
                 }
             }
@@ -246,7 +250,7 @@ pub(super) fn list_section<S: PickerHost>(
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
 }
 
-fn note_banner(p: &Pal, key: &'static str, glyph: &'static rune::Icon, msg: String) -> El {
+fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {
     row()
         .key(key)
         .w_full()
@@ -258,6 +262,6 @@ fn note_banner(p: &Pal, key: &'static str, glyph: &'static rune::Icon, msg: Stri
         .center_y()
         .radius(5.0)
         .fill(p.hover)
-        .child(icon(glyph, 16.0).color(p.icon_muted))
+        .child(glyph)
         .child(text(msg).font(SMALL).color(p.muted).wrap().grow(1.0).min_w(0.0))
 }
