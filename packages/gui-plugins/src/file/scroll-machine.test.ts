@@ -205,16 +205,18 @@ describe("revealing", () => {
   test("a revealed line range drops the unsaved offset so it cannot overwrite the reveal", () => {
     const revealed = transitionFileScroll(unsaved(), FILE_SCROLL_REVEAL_REQUESTED)
 
-    expect(revealed.effects).toEqual([{ type: "frame.cancel" }, { type: "frame.restore", attempt: 4 }])
-    expect(revealed.state).toMatchObject({ status: "restoring", restoreQueued: true })
+    expect(revealed.effects).toEqual([{ type: "frame.cancel" }])
+    expect(revealed.state).toMatchObject({ status: "settled", pending: undefined })
   })
 
-  test("a hidden view reveals once it shows", () => {
-    const hidden = play(createFileScrollState(), synced({ ...shown, shown: false }), FILE_SCROLL_REVEAL_REQUESTED)
+  test("a line jump cancels a stored scroll restore and saves the viewer's new scroll", () => {
+    const revealed = play(createFileScrollState(), synced(shown), FILE_SCROLL_REVEAL_REQUESTED)
 
-    expect(hidden.effects).toEqual([])
-
-    expect(transitionFileScroll(hidden.state, synced(shown)).effects).toEqual([{ type: "frame.restore", attempt: 2 }])
+    expect(revealed.effects).toEqual([{ type: "frame.restore", attempt: 1 }, { type: "frame.cancel" }])
+    expect(play(revealed.state, scrolled(420), { type: "save.stepped", attempt: 3 }).effects).toEqual([
+      { type: "frame.save", attempt: 3 },
+      write(420),
+    ])
   })
 })
 

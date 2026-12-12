@@ -1,6 +1,7 @@
 import { sampledChecksum } from "@opencode/util/encode"
 import {
   areOptionsEqual,
+  CodeView,
   DEFAULT_VIRTUAL_FILE_METRICS,
   type DiffLineAnnotation,
   type FileContents,
@@ -101,6 +102,15 @@ export type FileSearchControl = {
   register: (handle: FileSearchHandle | null) => void
 }
 
+export type FileScrollControl = {
+  mount: (element: HTMLDivElement) => void
+  onScroll: (event: Event & { currentTarget: HTMLDivElement }) => void
+  /** One-shot line navigation. A new request can target the same range. */
+  readonly reveal?: SelectedLineRange
+  /** Hands scroll ownership to the line jump and consumes the request. */
+  takingReveal: () => void
+}
+
 export type TextFileProps<T = {}> = FileOptions<T, undefined> &
   SharedProps<T> & {
     mode: "text"
@@ -133,7 +143,12 @@ type DiffPatchProps<T> = DiffBaseProps<T> & {
 
 export type DiffFileProps<T = {}> = DiffPairProps<T> | DiffPatchProps<T>
 
-export type FileProps<T = {}> = TextFileProps<T> | DiffFileProps<T>
+export type FileProps<T = {}> =
+  | (TextFileProps<T> & {
+      /** Owns a bounded scroll viewport and supports explicit jumps to a line. */
+      scroll?: FileScrollControl
+    })
+  | DiffFileProps<T>
 
 const sharedKeys = [
   "mode",
@@ -890,22 +905,32 @@ function ViewerShell(props: {
   class: string | undefined
   classList: ComponentProps<"div">["classList"] | undefined
   onCommentSelection: ((range: SelectedLineRange) => void) | undefined
+  scroll?: FileScrollControl
 }) {
   return (
     <div
       data-component="file"
       data-mode={props.mode}
+      data-scrollable={props.scroll ? "" : undefined}
       dir="ltr"
       style={styleVariables}
-      class="relative select-text"
+      class={props.scroll ? "relative min-h-0 flex-1 select-text overflow-y-auto" : "relative select-text"}
       classList={{
         ...props.classList,
         [props.class ?? ""]: !!props.class,
       }}
-      ref={(el) => (props.viewer.wrapper = el)}
+      ref={(el) => {
+        props.viewer.wrapper = el
+
+        if (props.scroll) {
+          props.viewer.container = el
+          props.scroll.mount(el)
+        }
+      }}
       tabIndex={-1}
       onPointerDown={props.viewer.find.onPointerDown}
       onFocus={props.viewer.find.onFocus}
+      onScroll={props.scroll?.onScroll}
     >
       <Show when={props.viewer.find.open()}>
         <FileSearchBar
@@ -921,7 +946,9 @@ function ViewerShell(props: {
           onNext={() => props.viewer.find.next(1)}
         />
       </Show>
-      <div ref={(el) => (props.viewer.container = el)} />
+      <Show when={!props.scroll}>
+        <div ref={(el) => (props.viewer.container = el)} />
+      </Show>
       <div ref={(el) => (props.viewer.overlay = el)} class="pointer-events-none absolute inset-0 z-0" />
       <Show when={props.onCommentSelection}>
         {(onComment) => (
@@ -939,6 +966,101 @@ function ViewerShell(props: {
 // ---------------------------------------------------------------------------
 // TextViewer
 // ---------------------------------------------------------------------------
+
+function ScrollableTextViewer<T>(props: TextFileProps<T>, scroll: FileScrollControl) {
+  const [local, others] = splitProps(props, textKeys)
+  const id = "source"
+  const code = new CodeView<T, undefined>(undefined, getWorkerPool())
+
+  let version = 0
+  let rendered: number | undefined
+
+  const viewer = useFileViewer({
+    enableLineSelection: () => others.enableLineSelection === true,
+    selectedLines: () => local.selectedLines,
+    callbacks: local,
+    lineForElement: parseLine,
+    lineForNode: findFileLineNumber,
+    sideForNode: findCodeSelectionSide,
+    applySelection: (range) => code.setSelectedLines(range ? { id, range } : null),
+  })
+
+  useSearchHandle({ search: () => local.search, find: viewer.find })
+
+  createEffect(() => {
+    code.setOptions({
+      ...createDefaultOptions<T>("unified"),
+      ...viewer.lineCallbacks,
+      enableLineSelection: others.enableLineSelection,
+      enableGutterUtility: others.enableGutterUtility,
+      renderAnnotation: (annotation, file) =>
+        "contents" in file ? others.renderAnnotation?.(annotation, file) : undefined,
+      renderGutterUtility: (hovered) => others.renderGutterUtility?.(hovered),
+      itemMetrics: codeMetrics,
+      layout: { paddingTop: 0, paddingBottom: 160, gap: 0 },
+      stickyHeaders: false,
+      searchOptions: { disableShortcuts: true },
+      onPostRender: (node, instance, phase, item) => {
+        if (instance.type !== "file") return
+
+        others.onPostRender?.(node, instance, phase)
+
+        if (phase === "unmount") return
+
+        const root = node.shadowRoot
+
+        if (root) markCommentedFileLines(root, local.commentedLines ?? [])
+
+        if (phase === "mount") applyViewerScheme(node)
+
+        if (item.version === rendered) return
+
+        rendered = item.version
+
+        viewer.find.refresh({ reset: true })
+        local.onRendered?.()
+      },
+    })
+  })
+
+  onMount(() => code.setup(viewer.container))
+  onCleanup(() => code.cleanUp())
+
+  createEffect(
+    on([() => local.file, () => local.annotations], ([file, annotations]) =>
+      code.setItems([{ id, type: "file", file, annotations, version: ++version }]),
+    ),
+  )
+
+  createEffect(
+    on(() => scroll.reveal, (range) => {
+      if (!range) return
+
+      scroll.takingReveal()
+      code.scrollTo({ type: "line", id, lineNumber: range.start, align: "start", offset: 72, behavior: "instant" })
+      // Draw the target window before the pane can paint the previous position.
+      code.render(true)
+    }),
+  )
+
+  createEffect(() => {
+    const ranges = local.commentedLines ?? []
+    const root = viewer.getRoot()
+
+    if (root) markCommentedFileLines(root, ranges)
+  })
+
+  return (
+    <ViewerShell
+      mode="text"
+      viewer={viewer}
+      class={local.class}
+      classList={local.classList}
+      onCommentSelection={local.onCommentSelection}
+      scroll={scroll}
+    />
+  )
+}
 
 function TextViewer<T>(props: TextFileProps<T>) {
   let viewer!: Viewer
@@ -1293,7 +1415,14 @@ function DiffViewer<T>(props: DiffFileProps<T>) {
 
 export function File<T>(props: FileProps<T>) {
   if (props.mode === "text") {
-    return <FileMedia media={props.media} fallback={() => TextViewer(props)} />
+    const [viewport, text] = splitProps(props, ["scroll"])
+
+    return (
+      <FileMedia
+        media={text.media}
+        fallback={() => (viewport.scroll ? ScrollableTextViewer(text, viewport.scroll) : TextViewer(text))}
+      />
+    )
   }
 
   return <FileMedia media={props.media} fallback={() => DiffViewer(props)} />
