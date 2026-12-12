@@ -1,3 +1,4 @@
+import aiTextExample from "../../../../packages/ai/examples/basics/text.ts?raw"
 import { anomalyApps, anomalyProducts } from "~/component/site/links"
 import { extensionPages, type ExtensionSlug } from "~/component/site/extension-data"
 import {
@@ -7,7 +8,6 @@ import {
   allProductPages,
   productPages,
   aiDocs,
-  aiSnippet,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -22,6 +22,28 @@ import { fourthClips } from "~/component/site/videos"
 import { english } from "~/i18n/english"
 import { blocks, codeFence, link, type MarkdownContext } from "~/lib/markdown"
 
+function extractRegion(source: string, id: string) {
+  const lines = source.split("\n")
+  const marker = /^\s*\/\/ #(?:region|endregion)\b/
+  const parts: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].trim() !== `// #region ${id}`) continue
+    const end = lines.findIndex((line, at) => {
+      if (at <= i) return false
+      const match = /^\s*\/\/ #endregion(?:\s+(\S+))?\s*$/.exec(line)
+      return match !== null && (match[1] === undefined || match[1] === id)
+    })
+    if (end === -1) throw new Error(`Region ${id} has no #endregion`)
+    const slice = lines.slice(i + 1, end).filter((line) => !marker.test(line))
+    const indent = Math.min(...slice.filter((line) => line.trim() !== "").map((line) => /^ */.exec(line)![0].length))
+    parts.push(slice.map((line) => line.slice(indent)).join("\n").trimEnd())
+  }
+  if (!parts.length) throw new Error(`Region ${id} not found`)
+  return parts.join("\n\n")
+}
+
+const aiSnippet = extractRegion(aiTextExample, "docs")
+
 /** A product page as Markdown: the intro, how to get it, its features and its latest releases. */
 export function productMarkdown(slug: PageSlug) {
   return (context: MarkdownContext) => {
@@ -32,6 +54,7 @@ export function productMarkdown(slug: PageSlug) {
     return blocks(
       `# ${product.name}`,
       productDetails[slug].intro,
+      slug === "ai" && codeFence("ts", aiSnippet),
       // The clips the page shows: the first three, and a fourth once its footage exists or when it
       // has no clip at all (a row whose clip is still to come).
       ...productDetails[slug].showcase

@@ -46,8 +46,6 @@ import {
   productPages,
   products,
   aiDocs,
-  aiSnippet,
-  highlightSnippet,
   sdkDocs,
   sdkSnippet,
   type PageSlug,
@@ -496,29 +494,6 @@ export function ProductGrid() {
               >
                 <Show when={"isNew" in product && product.isNew}>
                   <span data-slot="badge">{i18n.t("home.banner.badge")}</span>
-                </Show>
-                <Show when={!pageMedia(siteSettings.productVideos, product.slug, "portrait", language.locale()) && product.slug === "ai"}>
-                  <pre data-slot="code">
-                    <code>
-                      <For each={highlightSnippet(aiSnippet)}>
-                        {(token) =>
-                          token.slot === "c" ? (
-                            <span data-c>{token.text}</span>
-                          ) : token.slot === "k" ? (
-                            <span data-k>{token.text}</span>
-                          ) : token.slot === "f" ? (
-                            <span data-f>{token.text}</span>
-                          ) : token.slot === "s" ? (
-                            <span data-s>{token.text}</span>
-                          ) : token.slot === "o" ? (
-                            <span data-o>{token.text}</span>
-                          ) : (
-                            token.text
-                          )
-                        }
-                      </For>
-                    </code>
-                  </pre>
                 </Show>
                 <Show when={pageMedia(siteSettings.productVideos, product.slug, "portrait", language.locale())}>
                   {(media) => (

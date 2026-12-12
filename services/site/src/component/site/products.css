@@ -429,26 +429,7 @@
 
   /* OpenCode dark theme syntax colors for the SDK snippet, in the card and on its page.
      grey-ok: the OpenCode theme's own syntax colours */
-  [data-product="ai"] [data-slot="code"] {
-    margin: 0;
-    padding: 1.5rem;
-    max-width: 100%;
-    overflow-x: auto;
-    font-family: var(--font-mono);
-    font-size: var(--mono-size);
-    line-height: 1.6;
-    color: #eeeeee;
-
-    code {
-      padding: 0;
-      border: 0;
-      background: none;
-      color: inherit;
-      font-size: inherit;
-    }
-  }
-
-  :is([data-product="sdk"], [data-product="ai"]) [data-slot="code"] {
+  [data-product="sdk"] [data-slot="code"] {
     [data-c] {
       color: #808080;
     }

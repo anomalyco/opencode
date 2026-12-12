@@ -1,4 +1,5 @@
 import { moreProducts, type MoreSlug, type PageSlug, type ProductSlug } from "./product-data"
+import { heroStills, type HeroMedia } from "./product-hero"
 import { siteSettings } from "./settings"
 
 type VideoFiles = { portrait: string; landscape: string; portraitPoster: string; landscapePoster: string }
@@ -90,12 +91,17 @@ export function pageMedia(
       poster: string
       still?: string
       loop?: string
-      themes?: ReturnType<typeof heroThemes>
+      themes?: HeroMedia["themes"]
       matchesLoop?: boolean
       demo?: boolean
     }
   | undefined {
   if (!moreProducts.some((item) => item.slug === slug)) return productVideo(setId, slug as ProductSlug, aspect, locale)
+  if (slug in moreStills) {
+    if (aspect === "landscape") return heroStills(slug)
+    const poster = `${coverFile(slug, locale)}.webp`
+    return { poster, still: poster }
+  }
   if (!moreMedia[slug as MoreSlug]) return
   const poster = `/product-videos/more/${slug}-${aspect}.jpg`
   const src = `/product-videos/more/${slug}-${aspect}.mp4`
@@ -116,6 +122,8 @@ export function pageMedia(
  * The cards after the carousel's four with a resting loop in card-loops: Mini's is real `opencode
  * mini` sitting idle, its caret blinking (made in product-videos/mini next to the checkout).
  */
+const moreStills: Partial<Record<MoreSlug, true>> = { ai: true }
+
 const moreLoops: Partial<Record<MoreSlug, true>> = { mini: true }
 
 /**
