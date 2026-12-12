@@ -716,6 +716,8 @@ pub trait TimelineHost: Sized + 'static {
     fn secret_dismiss(&mut self, _form_id: &str, _tx: &mut Tx) {}
     /// Records one per-window timeline cache (`projection`, `stamp_cache`, `group_hash`) lookup.
     fn record_cache_lookup(&self, _hit: bool) {}
+    /// Marks `session`'s current poll frame as a non-live prefix prepend (`SettleTail`).
+    fn note_tail_settled(&mut self, _session: &str) {}
 }
 
 /// Full timeline region: virtualized message stack, stationary top/bottom edge overlays, live
@@ -761,10 +763,10 @@ pub(crate) fn plain_click(tx: &Tx) -> bool {
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     changed |= turn_errors::poll(s, tx);
-    changed |= working::sync(s, tx);
     changed |= disclosure::poll(s, now, tx);
     changed |= timeline::projection_poll(s, tx);
     changed |= line_reveal::poll(s, now, tx);
+    changed |= working::sync(s, tx);
     changed |= copied::poll(s, now, tx);
     changed |= diagram::poll(s, now, tx);
     changed |= images::poll(s, now, tx);

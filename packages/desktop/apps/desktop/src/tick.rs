@@ -554,6 +554,11 @@ pub(crate) fn poll_stream(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             tf.asked_dock_face.borrow_mut().capture(current);
         }
     }
+    if let Some(sid) = s.active_session_id().map(str::to_owned)
+        && Tracked::untracked(&s.timeline_fx.expanded).tail_settle_due_for(&sid, now)
+    {
+        s.tail_page(&sid);
+    }
     let mut changed = incoming::poll(s, tx);
     while s.fixture_run.playback.front().is_some_and(|e| e.0 <= now + 1e-9) {
         let Some((at, ty, mut data)) = s.fixture_run.playback.pop_front() else { break };

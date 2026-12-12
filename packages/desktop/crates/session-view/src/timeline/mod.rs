@@ -317,13 +317,6 @@ pub fn turn_of(t: &Transcript, message: usize) -> (usize, usize) {
     with_prompt_indices(t, |ps| (ps.partition_point(|&i| i < message) + 1, ps.len()))
 }
 
-/// Nearest `Message::User` ID strictly before `message`, in `O(log prompts)` via `TURN_OF`.
-pub(super) fn prompt_before<'a>(t: &'a Transcript, message: usize) -> Option<&'a str> {
-    let idx = with_prompt_indices(t, |ps| ps.partition_point(|&i| i < message).checked_sub(1).map(|k| ps[k]))?;
-    t.messages.get(idx).map(Message::id)
-}
-
-
 
 /// Desktop's `tailSize`, the room under the timeline's last row (`virtualizer.tsx:156-160`, its
 /// `paddingEnd`): 36 pt Working lane, 14 pt gap, 32 pt activity pill (44 on touch) and 10 pt
@@ -346,7 +339,7 @@ struct TimelineVirtualEnv {
     pal: Pal,
     sticky: f32,
     layout: u64,
-    est: Option<(f32, Option<usize>)>,
+    est: Option<(f32, Option<Box<str>>)>,
 }
 
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
@@ -432,7 +425,8 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
         let row_ctx = stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, e.word_fade, latest_copy);
-        let est = layout_info.col_w.map(|col_w| (col_w, t.and_then(|t| row_height::settling_from(s, t))));
+        let est = layout_info.col_w.map(|col_w| (col_w, row_height::settling_row(s, id)));
+        let settling_est = est.as_ref().and_then(|(_, sr)| sr.as_deref());
         let n = specs.len();
         // A projection kept from the last build has the keys it had: the list needn't ask each
         // row's again.
@@ -445,7 +439,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         let heights_ver = has_version
             .then(|| row_height::heights_version(s, id, &specs, &marks, layout));
         let estimates_ver = has_version
-            .then(|| row_height::estimates_version(s, id, &specs, layout));
+            .then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
             id: Box::from(id),
@@ -556,14 +550,15 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         // clears `measured[r]`, skips already-measured rows, and sits strictly below `known[r]`.
         if has_est {
             stack = stack.virtual_row_estimates(move |s: &S, i| {
-                let (col_w, settling_from) = env.est?;
+                let (col_w, settling_row) = env.est.as_ref()?;
+                let (col_w, settling_row) = (*col_w, settling_row.as_deref());
                 if i >= env.specs.stable_rows {
                     return None;
                 }
                 let r = env.specs.get(i)?;
                 let _paused = rune::tracked::Paused::new();
                 s.with_transcript(&env.id, |t| {
-                    row_height::estimate(s, t, r, col_w, env.row_ctx.fold_user, env.row_ctx.wrap_code, settling_from)
+                    row_height::estimate(s, t, r, col_w, env.row_ctx.fold_user, env.row_ctx.wrap_code, settling_row)
                 })
                 .flatten()
             });

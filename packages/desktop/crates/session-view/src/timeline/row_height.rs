@@ -193,12 +193,11 @@ fn quote_open_stamp(expanded: &crate::disclosure::Disclosures, id: &str) -> Opti
     Some(sum)
 }
 
-/// Whether the nearest preceding prompt before `message` is still in `Handoff::Settling`.
+/// Whether `TurnText` row `row_key` on `session` is currently in `Handoff::Settling`.
 /// Reads `working_state` tracked so `VirtualList::row_reads` invalidates on `Settling -> Settled`.
 #[inline]
-pub(super) fn is_turn_text_settling<S: TimelineHost>(s: &S, t: &Transcript, message: usize) -> bool {
-    let w = s.working_state();
-    super::prompt_before(t, message).is_some_and(|id| w.is_settling(&t.session, id))
+pub(super) fn is_turn_text_settling<S: TimelineHost>(s: &S, session: &str, row_key: &str) -> bool {
+    s.working_state().is_settling_row_key(session, row_key)
 }
 
 pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
@@ -295,7 +294,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     {
         let _paused = prefix.then(rune::tracked::Paused::new);
         if !s.line_hold().is_empty() && s.line_hold().paced(&t.session, &a.id, *part).is_some() { return None; }
-        if is_turn_text_settling(s, t, *message) { return None; }
+        if is_turn_text_settling(s, &t.session, &r.key) { return None; }
     }
     let Part::Text { text: body } = a.parts.get(*part)? else { return None };
     let scan = text_scan_prose(a.part_gen(*part), t.text_append_proof(*message, *part), body, false);
@@ -322,31 +321,19 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
 /// Version stamp for `El::virtual_row_estimates_version`: omits `marks.resting_stamp()` and async
 /// media/math versions so recalled writes, image decodes, and tail token deltas never trigger a
 /// `0..specs.len()` scan. Rune skips already-measured rows even when this version bumps.
-pub(super) fn estimates_version<S: TimelineHost>(s: &S, session: &str, specs: &super::Projection, layout: u64) -> u64 {
+pub(super) fn estimates_version<S: TimelineHost>(s: &S, session: &str, specs: &super::Projection, layout: u64, settling: Option<&str>) -> u64 {
     let _paused = rune::tracked::Paused::new();
     let mut h = DefaultHasher::new();
     (s.transcript_source_id(), session, specs.heights_generation, layout, s.session_directory(session),
-        s.expanded().file_diff_stamp(), crate::style::narrow(), s.fold_user_messages(), s.wrap_code_blocks()).hash(&mut h);
+        s.expanded().file_diff_stamp(), crate::style::narrow(), s.fold_user_messages(), s.wrap_code_blocks(), settling).hash(&mut h);
     h.finish()
 }
 
-/// First `User` message index of the active settling turn (if any), computed once per timeline
-/// view under `Paused` so `estimate` skips settling rows in O(1). `last_activity` clears on
-/// `Idle`/`Settled` and persists across `Handoff::Settling` (`working.rs:482-486`).
-pub(super) fn settling_from<S: TimelineHost>(s: &S, t: &Transcript) -> Option<usize> {
+/// Active `Handoff::Settling` `TurnText` row key on `session` (if any), snapshotted once per
+/// timeline build under `Paused` so `estimate` skips only that settling row in O(1).
+pub(super) fn settling_row<S: TimelineHost>(s: &S, session: &str) -> Option<Box<str>> {
     let _paused = rune::tracked::Paused::new();
-    let w = s.working_state();
-    if w.settling_activity(&t.session).is_none() || s.is_session_live(&t.session) { return None; }
-    let vis = &t.messages[..t.visible_len(s.session_revert(&t.session))];
-    let mut saw_body = false;
-    for (i, m) in vis.iter().enumerate().rev() {
-        match m {
-            Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle => if saw_body { break; },
-            Message::User { id, .. } => { saw_body = true; if w.is_settling(&t.session, id) { return Some(i); } }
-            _ => saw_body = true,
-        }
-    }
-    None
+    (!s.is_session_live(session)).then(|| s.working_state().settling_row_key(session).map(Box::from)).flatten()
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
@@ -367,7 +354,7 @@ fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {
 /// Only estimates `User` prompts and settled `TurnText` rows; collapsible/media rows return `None`.
 /// Caller (`timeline/mod.rs`) holds `rune::tracked::Paused` around this call.
 pub(super) fn estimate<S: TimelineHost>(
-    s: &S, t: &Transcript, r: &RowSpec, col_w: f32, fold_user: bool, wrap_code: bool, settling_from: Option<usize>,
+    s: &S, t: &Transcript, r: &RowSpec, col_w: f32, fold_user: bool, wrap_code: bool, settling_row: Option<&str>,
 ) -> Option<f32> {
     if !col_w.is_finite() || col_w < MIN_ESTIMATE_COL_W { return None; }
     match &r.content {
@@ -376,7 +363,7 @@ pub(super) fn estimate<S: TimelineHost>(
             _ => None,
         },
         RowContent::TurnText { message, part, live: false, .. } => {
-            if r.streaming || settling_from.is_some_and(|from| *message > from) { return None; }
+            if r.streaming || settling_row == Some(r.key.as_str()) { return None; }
             let Message::Assistant(a) = t.messages.get(*message)? else { return None };
             let Part::Text { text: body } = a.parts.get(*part)? else { return None };
             if body.is_empty() || crate::disclosure::is_shutting(s, &r.key) { return None; }

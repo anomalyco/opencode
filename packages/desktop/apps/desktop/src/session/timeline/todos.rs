@@ -193,6 +193,7 @@ impl Feature<App> for TimelineExtrasFeature {
                     && !*s.appearance_state.reduced_motion
                     && session_view::activity::tiles::timer_of(&s.diag.knobs)
                         == session_view::activity::tiles::SubagentTimer::Rolling
+                    && !matches!(s.kernel.slots.untracked(&crate::events::TAIL_CHANGE), crate::events::TailChange::Page)
                 {
                     tx.animated();
                 }

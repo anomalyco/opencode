@@ -165,7 +165,9 @@ impl RowSpec {
         } else { Vec::new() };
         let (md_el, max_w, pl) = super::markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, Some(message), prompt, body_scan, &media_skip, stream_key);
         let md_el = if trim_bottom > 0.0 { md_el.mb(-trim_bottom) } else { md_el };
-        let row = self.wrap_text(s, max_w, pl, streaming, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
+        let landing = s.working_state().settling_owner_for(&t.session, &self.key, message, part)
+            .or_else(|| streaming.then(|| crate::working::row_owner(s, &t.session, &self.key, message, part)).flatten());
+        let row = self.wrap_text(s, max_w, pl, streaming, landing, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
         match reply_hover(t, mi, part, live, footer) {
             Some(group) => row.hover_group_shared(group).hover_motion(crate::style::INSTANT, crate::style::INSTANT),
             None => row,
@@ -248,19 +250,16 @@ impl RowSpec {
                         let own = parts::has_reply_hover(t, *message, *part, *live, footer).then(|| t.messages[*message].id());
                         let chips = body_scan.has(FLAG_SES).then(|| body.with_str(|b| crate::session_chips::version(s, paced_slice.map_or(b, |n| &b[..n]))));
                         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
-                        let videos = (!streaming && body_scan.has(FLAG_VIDEO)).then(|| {
-                            (
-                                s.media_store().videos.version(),
-                                s.session_directory(&t.session),
-                            )
-                        });
+                        let videos = (!streaming && body_scan.has(FLAG_VIDEO))
+                            .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
                         let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
                             .then(|| crate::media::turn::text_media_stamp(s, t, *message, ctx.media_cfg, ctx.detail));
                         let reveal = if streaming { fade } else { 0.0 };
+                        let claiming = s.working_state().settling_row(&t.session, &self.key, &a.id, *part);
                         let ver = (
                             cx.base,
                             (body_scan.hash, shown_len),
-                            [*live, ui_on],
+                            [*live, ui_on, claiming],
                             [pt.to_bits(), reveal.to_bits()],
                             dw,
                             body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
@@ -268,7 +267,7 @@ impl RowSpec {
                             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
                         );
                         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_TEXT, ver);
-                        if let Some(w) = cache && !streaming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
+                        if let Some(w) = cache && !streaming && !claiming && !body_scan.has(FLAG_UI) && !body_scan.has(FLAG_MERMAID) && !body_scan.has(FLAG_SES) {
                             let turn_end = stamp_cache::turn_dep_end(t, *message);
                             let dep_end = if turn_end != usize::MAX || (s.transcript_media() && body_scan.has(FLAG_TICK)) {
                                 turn_end
@@ -351,17 +350,18 @@ impl RowSpec {
                                 let closed_hash = (!open && !shutting).then_some(slice_hash);
                                 if live && let Some(sh) = closed_hash { turns::note_live_slice(&self.key, sh); }
                                 let label_settling = !live && turns::group_settling(s, &self.key, closed_hash);
+                                let settling_tail = open && s.expanded().is_settling_tail(&disclosure);
                                 let ver = (
                                     turn_cx,
                                     slice_hash,
                                     (open || shutting).then_some((*start, range.end)),
                                     (group.is_empty().then_some(block), group.as_ref()),
-                                    ([live, label_settling, open, shutting, after], s.expanded().opening_tail_skip(&disclosure)),
+                                    ([live, label_settling, open, shutting, after, settling_tail], s.expanded().opening_tail_skip(&disclosure)),
                                     [pt.to_bits(), fade.to_bits()],
                                     (open_aux, tile_ver),
                                 );
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_GROUP, ver);
-                                if let Some(w) = cache && !live && !label_settling && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
+                                if let Some(w) = cache && !live && !label_settling && !settling_tail && !group.is_empty() && !(ctx.tiles() && disclosure.contains(":events:")) {
                                     let ids = cached_steps.as_deref().map_or_else(|| Box::new([]) as Box<[Box<str>]>, stamp_cache::collect_action_ids);
                                     let shell_ver = (open || shutting).then(|| s.shell_output_version());
                                     stamp_cache::store_with_files(s, t, self, proj, ctx, w, ver_hash, range.end, group_has_math, false, shell_ver, group_file_ver, ids);

@@ -29,6 +29,7 @@ pub use heights::press_group;
 pub(crate) use label_settle::{group_settling, has_due_settle, next_settle_due, note_live_slice, settle_due};
 pub use labels::{Label, label};
 pub use view::{group, group_disclosure_key};
+pub(crate) use view::group_step_path;
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ProseText, ReasoningText, ToolFileSummary, ToolPayload, ToolStatus, ToolSummary};
 
@@ -466,15 +467,13 @@ pub fn fold_with_flags<'a>(
                     // An empty text part shows nothing, live or not: its row arrives with its first words.
                     if text.is_blank() { continue; }
                     ends_on_thought = false;
-                    let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
-                    let msg_stem = if a.id.is_empty() { fallback_step_id(scope, loc) } else { a.id.clone() };
-                    let placement = if commentary.binary_search(&(mi, pi)).is_ok() { detail.placement(Category::Commentary) } else { Placement::Separate };
+                    let (loc, placement, key) = text_placement_and_key(scope, &commentary, detail, &a.id, (mi, pi, n));
                     match placement {
                         Placement::Hidden => {}
-                        Placement::Grouped => acc.push_grouped(|| format!("c-{msg_stem}-t{n}"), Step::Text { body: text }, loc),
+                        Placement::Grouped => acc.push_grouped(|| key, Step::Text { body: text }, loc),
                         Placement::Separate => {
                             acc.flush();
-                            acc.out.push(Block::Text { key: format!("t-{msg_stem}-{n}"), body: text, msg: mi, part: pi, live: is_last });
+                            acc.out.push(Block::Text { key, body: text, msg: mi, part: pi, live: is_last });
                         }
                     }
                 }
@@ -584,6 +583,50 @@ pub fn fold_with_flags<'a>(
 /// from watches, subagents and jobs add idle-bounded runs to it, and each run keeps its own answer
 /// out of the activity group. A run an idle marker closed is settled; the turn's last run is
 /// settled once the turn is (`settled`). Sorted, for `binary_search`.
+#[inline]
+fn text_placement_and_key(
+    scope: (&str, usize),
+    commentary: &[(usize, usize)],
+    detail: &Detail,
+    a_id: &str,
+    (mi, pi, n): (usize, usize, usize),
+) -> (Loc, Placement, String) {
+    let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
+    let stem = if a_id.is_empty() { fallback_step_id(scope, loc) } else { a_id.to_owned() };
+    let placement = if commentary.binary_search(&(mi, pi)).is_ok() {
+        detail.placement(Category::Commentary)
+    } else {
+        Placement::Separate
+    };
+    let (prefix, sep) = if placement == Placement::Separate { ("t", "-") } else { ("c", "-t") };
+    (loc, placement, format!("{prefix}-{stem}{sep}{n}"))
+}
+
+/// Returns `(entry_offset, part_index, row_key)` of the last non-blank `Part::Text` in `entries`
+/// that emits a top-level `Block::Text` (`Placement::Separate`).
+pub(crate) fn last_separate_text(
+    scope: (&str, usize),
+    entries: &[Entry<'_>],
+    settled: bool,
+    detail: &Detail,
+) -> Option<(usize, usize, String)> {
+    let comm = commentary(entries, settled);
+    for (mi, e) in entries.iter().enumerate().rev() {
+        let Entry::Step(a) = e else { continue };
+        let mut rem = a.parts.iter().filter(|p| matches!(p, Part::Text { .. })).count();
+        for (pi, part) in a.parts.iter().enumerate().rev() {
+            let Part::Text { text } = part else { continue };
+            rem -= 1;
+            if text.is_blank() { continue; }
+            let (_, placement, key) = text_placement_and_key(scope, &comm, detail, &a.id, (mi, pi, rem));
+            if placement == Placement::Separate {
+                return Some((mi, pi, key));
+            }
+        }
+    }
+    None
+}
+
 fn commentary(entries: &[Entry], settled: bool) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;

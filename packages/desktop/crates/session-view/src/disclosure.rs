@@ -12,6 +12,7 @@
 //! body in the frame it opens.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rune::machine::Effects;
 use rune::{El, Spring, Transition, Tx, el};
@@ -43,13 +44,16 @@ pub const FOLD_TRAVEL_CAP: Knob = Knob::new("End sweep cap", 200.0, 2000.0, 1000
 pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, FOLD_FEATHER, FOLD_MOTION, FOLD_TRAVEL_CAP]).under("Timeline");
 
 /// One disclosure the reader toggled.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Disclosure {
     /// `status: "open"`, touched.
     Open,
-    /// Staged tall-group open at the pinned end: mounts `items[skip..]` while rising, then
-    /// settles to [`Disclosure::Open`] and prepends earlier rows offscreen above the sticky header.
-    OpeningTail { until: f64, skip: usize },
+    /// Staged tall-group open at the pinned end on `session`: mounts `items[skip..]` while rising,
+    /// then settles via [`Disclosure::SettlingTail`] to [`Disclosure::Open`].
+    OpeningTail { session: Arc<str>, until: f64, skip: usize },
+    /// One-commit tracked settle after [`Disclosure::OpeningTail`]: prepends withheld rows inside
+    /// `rows` with `El::instant_changes()`, then transitions to [`Disclosure::Open`].
+    SettlingTail { until: f64 },
     /// `status: "closed"`, touched: shut where its default shows it open.
     Shut,
     /// Springing shut under the row's clip until `until` (preserving any staged `skip` on mid-rise
@@ -58,33 +62,36 @@ pub enum Disclosure {
 }
 
 impl Disclosure {
-    /// Whether this disclosure currently shows as open (including a staged pinned-end rise).
     #[inline]
-    pub fn is_open(self) -> bool {
-        matches!(self, Disclosure::Open | Disclosure::OpeningTail { .. })
+    pub(crate) fn open(&self) -> bool {
+        matches!(self, Self::Open | Self::OpeningTail { .. } | Self::SettlingTail { .. })
     }
 
-    fn due(self) -> Option<f64> {
+    /// Whether this disclosure currently shows as open (including staged rise and settle).
+    #[inline]
+    pub fn is_open(self) -> bool { self.open() }
+
+    fn due(&self) -> Option<f64> {
         match self {
-            Disclosure::OpeningTail { until, .. } | Disclosure::Shutting { until, .. } => Some(until),
-            Disclosure::Open | Disclosure::Shut => None,
+            Self::OpeningTail { until, .. } | Self::SettlingTail { until } | Self::Shutting { until, .. } => Some(*until),
+            Self::Open | Self::Shut => None,
         }
     }
 }
 
 /// `toggle.requested` and the fold's own timer.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Event {
+pub enum Event<'a> {
     /// The reader opened it.
     Open,
-    /// A tall group opens at the pinned end: rise only its trailing rows (`items[skip..]`) until
-    /// `until`, then settle to full [`Disclosure::Open`].
-    OpenTail { until: f64, skip: usize },
+    /// A tall group opens at the pinned end on `session`: rise trailing rows (`items[skip..]`)
+    /// until `until`, then settle to full [`Disclosure::Open`].
+    OpenTail { session: &'a str, until: f64, skip: usize },
     /// The reader shut it; `default_open` is what it shows untouched.
     Shut { default_open: bool },
     /// A fold shuts: it springs shut until `until`.
     Fold { until: f64, default_open: bool },
-    /// It follows its default again (a story or test resetting it).
+    /// It follows its default again (a story resetting it).
     Forget,
     /// The app clock reached `now`: folds that finished shutting drop and staged opens settle.
     Tick { now: f64 },
@@ -95,7 +102,9 @@ pub enum Effect {
     /// A fold's body unmounts or finishes staged opening at this time on the app clock.
     WakeAt(f64),
     /// A staged tall-group open finished rising: snap the full list in above the sticky header.
-    SettleTail(String),
+    SettleTail { session: Arc<str>, group: String, rise: u64 },
+    /// Drops any saved `TailSight` on `session` for `group` when a staged rise cancels or finishes.
+    ClearTail { session: Arc<str>, group: String },
 }
 
 fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
@@ -106,52 +115,53 @@ fn key_matches_parts(k: &str, a: &str, b: &str, c: &str) -> bool {
 #[derive(Clone, Debug, Default)]
 pub struct Disclosures(HashMap<String, Disclosure>, crate::fold::FoldMaskMap);
 
+fn clear_replaced(prev: Option<Disclosure>, key: &str) -> Effects<Effect> {
+    match prev {
+        Some(Disclosure::OpeningTail { session, .. }) => Effects::one(Effect::ClearTail { session, group: key.to_owned() }),
+        _ => Effects::none(),
+    }
+}
+
 impl Disclosures {
     /// One transition of disclosure `key`.
-    pub fn step(&mut self, key: &str, event: Event) -> Effects<Effect> {
+    pub fn step(&mut self, key: &str, event: Event<'_>) -> Effects<Effect> {
         match event {
-            Event::Open => {
-                self.0.insert(key.to_owned(), Disclosure::Open);
-                Effects::none()
+            Event::Open => clear_replaced(self.0.insert(key.to_owned(), Disclosure::Open), key),
+            Event::OpenTail { session, until, skip } => {
+                let prev = self.0.insert(key.to_owned(), Disclosure::OpeningTail { session: Arc::from(session), until, skip });
+                let mut fx = clear_replaced(prev, key);
+                fx.push(Effect::WakeAt(until));
+                fx
             }
-            Event::OpenTail { until, skip } => {
-                self.0.insert(key.to_owned(), Disclosure::OpeningTail { until, skip });
-                Effects::one(Effect::WakeAt(until))
-            }
-            Event::Shut { default_open: true } => {
-                self.0.insert(key.to_owned(), Disclosure::Shut);
-                Effects::none()
-            }
-            Event::Shut { default_open: false } | Event::Forget => {
-                self.0.remove(key);
-                Effects::none()
-            }
+            Event::Shut { default_open: true } => clear_replaced(self.0.insert(key.to_owned(), Disclosure::Shut), key),
+            Event::Shut { default_open: false } | Event::Forget => clear_replaced(self.0.remove(key), key),
             Event::Fold { until, default_open } => {
                 let skip = match self.0.get(key) {
                     Some(Disclosure::OpeningTail { skip, .. } | Disclosure::Shutting { skip, .. }) => *skip,
                     _ => 0,
                 };
-                self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip });
-                Effects::one(Effect::WakeAt(until))
+                let mut fx = clear_replaced(self.0.insert(key.to_owned(), Disclosure::Shutting { until, default_open, skip }), key);
+                fx.push(Effect::WakeAt(until));
+                fx
             }
             Event::Tick { now } => {
                 let mut effects = Effects::none();
-                // Single pass: settle staged opens and drop/demote finished shutting folds.
-                self.0.retain(|k, d| match *d {
-                    Disclosure::OpeningTail { until, skip } if until <= now + 1e-9 => {
-                        *d = Disclosure::Open;
+                // Single pass: settle staged opens, clear 1-commit settles, and drop finished folds.
+                self.0.retain(|k, d| match d {
+                    Disclosure::OpeningTail { session, until, skip } if *until <= now + 1e-9 => {
+                        let (session, rise, skip) = (Arc::clone(session), until.to_bits(), *skip);
                         if skip > 0 {
-                            effects.push(Effect::SettleTail(k.clone()));
+                            *d = Disclosure::SettlingTail { until: now + 1e-3 };
+                            effects.push(Effect::SettleTail { session, group: k.clone(), rise });
+                        } else {
+                            *d = Disclosure::Open;
+                            effects.push(Effect::ClearTail { session, group: k.clone() });
                         }
                         true
                     }
-                    Disclosure::Shutting { until, default_open, .. } if until <= now + 1e-9 => {
-                        if default_open {
-                            *d = Disclosure::Shut;
-                            true
-                        } else {
-                            false
-                        }
+                    Disclosure::SettlingTail { until } if *until <= now + 1e-9 => { *d = Disclosure::Open; true }
+                    Disclosure::Shutting { until, default_open, .. } if *until <= now + 1e-9 => {
+                        if *default_open { *d = Disclosure::Shut; true } else { false }
                     }
                     _ => true,
                 });
@@ -163,26 +173,20 @@ impl Disclosures {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<Disclosure> {
-        self.0.get(key).copied()
-    }
+    pub fn get(&self, key: &str) -> Option<Disclosure> { self.0.get(key).cloned() }
 
     /// Allocation-free lookup for a key formed by concatenating `prefix` and `suffix`.
-    pub fn get_prefixed(&self, prefix: &str, suffix: &str) -> Option<Disclosure> {
-        self.get_parts(prefix, suffix, "")
-    }
+    pub fn get_prefixed(&self, prefix: &str, suffix: &str) -> Option<Disclosure> { self.get_parts(prefix, suffix, "") }
 
     pub(crate) fn open_and_shutting_prefixed(&self, prefix: &str, suffix: &str, default_open: bool) -> (bool, bool) {
         let st = self.get_prefixed(prefix, suffix);
-        let open = st.map_or(default_open, |d| d == Disclosure::Open);
+        let open = st.as_ref().map_or(default_open, |d| *d == Disclosure::Open);
         (open, matches!(st, Some(Disclosure::Shutting { .. })))
     }
 
     /// Allocation-free lookup for a key formed by concatenating `a`, `b`, and `c`.
     pub fn get_parts(&self, a: &str, b: &str, c: &str) -> Option<Disclosure> {
-        if self.0.is_empty() {
-            return None;
-        }
+        if self.0.is_empty() { return None; }
         let total = a.len() + b.len() + c.len();
         let mut buf = [0u8; 128];
         if total <= buf.len() {
@@ -191,28 +195,45 @@ impl Disclosures {
             buf[a.len()..ab].copy_from_slice(b.as_bytes());
             buf[ab..total].copy_from_slice(c.as_bytes());
             if let Ok(key) = std::str::from_utf8(&buf[..total]) {
-                return self.0.get(key).copied();
+                return self.0.get(key).cloned();
             }
         }
         let mut owned = String::with_capacity(total);
         owned.push_str(a);
         owned.push_str(b);
         owned.push_str(c);
-        self.0.get(&owned).copied()
+        self.0.get(&owned).cloned()
     }
 
     /// Whether the reader opened `key`.
-    pub fn contains(&self, key: &str) -> bool {
-        self.get(key).is_some_and(Disclosure::is_open)
-    }
+    pub fn contains(&self, key: &str) -> bool { self.0.get(key).is_some_and(Disclosure::open) }
 
     /// Leading row count withheld while `key` is rising (or reversing shut from) its trailing page.
     pub fn opening_tail_skip(&self, key: &str) -> Option<usize> {
-        match self.get(key) {
-            Some(Disclosure::OpeningTail { skip, .. }) => Some(skip),
-            Some(Disclosure::Shutting { skip, .. }) if skip > 0 => Some(skip),
+        match self.0.get(key) {
+            Some(Disclosure::OpeningTail { skip, .. }) => Some(*skip),
+            Some(Disclosure::Shutting { skip, .. }) if *skip > 0 => Some(*skip),
             _ => None,
         }
+    }
+
+    /// Rise deadline for `key` while in [`Disclosure::OpeningTail`] with a withheld prefix.
+    pub(crate) fn opening_tail_until(&self, key: &str) -> Option<f64> {
+        match self.0.get(key) {
+            Some(Disclosure::OpeningTail { until, skip, .. }) if *skip > 0 => Some(*until),
+            _ => None,
+        }
+    }
+
+    /// True on the tracked settle commit immediately following [`Disclosure::OpeningTail`].
+    #[inline]
+    pub fn is_settling_tail(&self, key: &str) -> bool {
+        matches!(self.0.get(key), Some(Disclosure::SettlingTail { .. }))
+    }
+
+    /// Whether `session` has a staged tall-group open due to settle at `now`.
+    pub fn tail_settle_due_for(&self, session: &str, now: f64) -> bool {
+        self.0.values().any(|d| matches!(d, Disclosure::OpeningTail { session: s, until, skip } if &**s == session && *skip > 0 && *until <= now + 1e-9))
     }
 
     /// True when no disclosures have been toggled in any state.
@@ -225,7 +246,7 @@ impl Disclosures {
     pub fn any_script_file_active(&self) -> bool {
         !self.0.is_empty()
             && self.0.iter().any(|(k, d)| {
-                (d.is_open() || matches!(d, Disclosure::Shutting { .. }))
+                (d.open() || matches!(d, Disclosure::Shutting { .. }))
                     && !k.starts_with(DIFF_GAP_PREFIX)
                     && k.contains("-file-")
                     && k.contains("/file:")
@@ -293,22 +314,18 @@ impl Disclosures {
 
     /// The keys the reader opened.
     pub fn iter(&self) -> impl Iterator<Item = &String> {
-        self.0.iter().filter(|(_, d)| d.is_open()).map(|(k, _)| k)
+        self.0.iter().filter(|(_, d)| d.open()).map(|(k, _)| k)
     }
 
     /// How many the reader opened.
-    pub fn len(&self) -> usize {
-        self.iter().count()
-    }
+    pub fn len(&self) -> usize { self.iter().count() }
 
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
 
     /// Every disclosure the reader opened (`true`) or shut (`false`), for keeping across a
     /// restart; one springing shut counts as shut.
     pub fn touched(&self) -> impl Iterator<Item = (&String, bool)> {
-        self.0.iter().map(|(k, d)| (k, d.is_open()))
+        self.0.iter().map(|(k, d)| (k, d.open()))
     }
 
     /// Takes back what [`Disclosures::touched`] kept; what the reader toggled since stays.
@@ -335,7 +352,7 @@ impl Disclosures {
 
     /// When the next fold finishes shutting or staged opening.
     fn next_due(&self) -> Option<f64> {
-        self.0.values().filter_map(|d| d.due()).reduce(f64::min)
+        self.0.values().filter_map(Disclosure::due).reduce(f64::min)
     }
 }
 
@@ -372,11 +389,32 @@ pub fn open_tail_secs(k: &Knobs) -> f64 {
     2.0 * crate::knobs::secs(k, &crate::knobs::ROW_GROWTH)
 }
 
-/// Opens `key` if the reader hadn't, else lets it follow its default (shut); true when it is now
-/// open.
+fn apply_effects<S: TimelineHost>(s: &mut S, mut tx: Option<&mut Tx>, effects: Effects<Effect>) {
+    for effect in effects {
+        match effect {
+            Effect::WakeAt(due) => if let Some(tx) = tx.as_deref_mut() { tx.wake_at(due); },
+            Effect::ClearTail { session, group } => s.ends().recall.marks(&session).clear_tail_anchor(&group),
+            Effect::SettleTail { session, group, rise } => {
+                s.note_tail_settled(&session);
+                let marks = s.ends().recall.marks(&session);
+                let anchor = marks.take_tail_anchor(&session, &group, rise);
+                let detached = s.active_session_id() == Some(&*session) && !s.ends().at_end(&session);
+                if detached
+                    && marks.group_spans_sticky_top(&group)
+                    && let (Some(tx), Some(anchor)) = (tx.as_deref_mut(), anchor)
+                {
+                    tx.keep_on_screen(crate::turns::group_step_path(&group, &anchor));
+                }
+            }
+        }
+    }
+}
+
+/// Opens `key` if the reader hadn't, else lets it follow its default (shut); true when it is now open.
 pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     let opening = !s.expanded().contains(key);
-    s.expanded_mut().step(key, if opening { Event::Open } else { Event::Forget });
+    let fx = s.expanded_mut().step(key, if opening { Event::Open } else { Event::Forget });
+    apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !opening, false);
     opening
 }
@@ -384,21 +422,16 @@ pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
 /// Whether disclosure `key` is open: as last opened or shut, else `default` (Timeline detail's
 /// Collapse setting for shells, edits and thinking, as Desktop's `disclosure.value(id) ?? default`).
 pub fn is_open<S: TimelineHost>(s: &S, key: &str, default: bool) -> bool {
-    match s.expanded().get(key) {
-        Some(d) => d.is_open(),
-        None => default,
-    }
+    s.expanded().0.get(key).map_or(default, Disclosure::open)
 }
 
 /// Opens or shuts `key` whatever its default.
-pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) {
-    shut_or_open(s, key, open, true);
-}
+pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { shut_or_open(s, key, open, true); }
 
-/// Opens `key`, or shuts it for good when `default_open` says it would show open untouched, and
-/// takes the reader's state back to `default_open` otherwise.
+/// Opens `key`, or shuts it for good when `default_open` says it would show open untouched.
 fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open: bool) {
-    s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open } });
+    let fx = s.expanded_mut().step(key, if open { Event::Open } else { Event::Shut { default_open } });
+    apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !open, false);
 }
 
@@ -650,15 +683,14 @@ pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mu
 fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: bool) -> bool {
     let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
     // The fold's own wake comes from `poll`, which runs after every event.
-    let _ = s.expanded_mut().step(key, event);
+    let fx = s.expanded_mut().step(key, event);
+    apply_effects(s, None, fx);
     s.expanded().set_fold_mask(key, !opening, true);
     opening
 }
 
 /// Flips fold `key`, a timeline row that folds on its own spring (`RowSpec::wrap`); true when it
-/// is now open. Shutting, it keeps what it shows mounted until `poll` drops it, so the row's
-/// clip folds it away, and a press mid-motion springs back from there (never an instant snap,
-/// #460).
+/// is now open. Shutting keeps what showed mounted until `poll` drops it (#460).
 pub fn flip_fold<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     let opening = !s.expanded().contains(key);
     fold_to(s, key, opening, false)
@@ -683,15 +715,12 @@ pub fn press_fold<S: TimelineHost>(s: &mut S, tx: &mut Tx, key: &str, row: &str,
     }
 }
 
-/// Opens or shuts tool group `key` (`turns::group`) on the fold spring: scrolled up, holds the
-/// row/header; at the pinned end, opens from the bottom and cuts offscreen height above the stuck
-/// header on close so only what shows glides shut (p277).
+/// Opens or shuts tool group `key` (`turns::group`) on the fold spring (p277).
 pub fn toggle_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     toggle_group_with(key, 0.0)
 }
 
-/// [`toggle_group`] with `hint`, fallback body height estimate when the open row has not been
-/// measured, for the pinned-end collapse sweep cap.
+/// [`toggle_group`] with `hint`, fallback body height estimate for the pinned-end sweep cap.
 pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         press_fold(s, tx, &key, &key, &format!("{key}/trigger"), hint);
@@ -703,6 +732,7 @@ pub fn toggle_group_with<S: TimelineHost>(key: String, hint: f32) -> impl Fn(&mu
 pub(crate) fn press_group_lazy<S: TimelineHost>(
     s: &mut S,
     tx: &mut Tx,
+    session: Option<&str>,
     key: &str,
     hint: f32,
     tail_skip: impl FnOnce(&S, f32) -> Option<usize>,
@@ -714,9 +744,11 @@ pub(crate) fn press_group_lazy<S: TimelineHost>(
         } else {
             pinned_end_viewport(s).and_then(|vh| tail_skip(s, vh))
         };
-        if let Some(skip) = skip.filter(|&n| n > 0) {
+        let owner = session.map(str::to_owned).or_else(|| s.active_session_id().map(str::to_owned));
+        if let (Some(skip), Some(sid)) = (skip.filter(|&n| n > 0), owner.as_deref()) {
             let until = s.clock() + open_tail_secs(s.knobs());
-            let _ = s.expanded_mut().step(key, Event::OpenTail { until, skip });
+            let fx = s.expanded_mut().step(key, Event::OpenTail { session: sid, until, skip });
+            apply_effects(s, Some(tx), fx);
             // Land the sticky header's opaque `bg_base` fill immediately so rising steps never bleed.
             tx.color_motion(Spring::NONE);
             return;
@@ -725,17 +757,14 @@ pub(crate) fn press_group_lazy<S: TimelineHost>(
     press_fold(s, tx, key, key, &format!("{key}/trigger"), hint);
 }
 
-/// [`toggle_group_with`] for a virtualized tool group of `rows` planned items: opening at the
-/// pinned end rises only the last viewportful of items smoothly from the pinned bottom, then
-/// settles the earlier items offscreen above the sticky header with zero movement on screen.
+/// [`toggle_group_with`] for a virtualized tool group of `rows` planned items.
 pub fn toggle_group_rows<S: TimelineHost>(key: String, hint: f32, rows: usize) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
-        press_group_lazy(s, tx, &key, hint, |_, vh| tail_skip_by(vh, rows, |_| TAIL_ROW_H));
+        press_group_lazy(s, tx, None, &key, hint, |_, vh| tail_skip_by(vh, rows, |_| TAIL_ROW_H));
     }
 }
 
-/// Collapses tool group `key` if it is currently open (`nested-rail.ts`): pressing a nested rail
-/// mid-fold is a no-op rather than re-opening it (#460).
+/// Collapses tool group `key` if it is currently open (`nested-rail.ts`, #460).
 pub fn collapse_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) + 'static {
     move |s: &mut S, tx: &mut Tx| {
         if !s.expanded().contains(&key) || is_shutting(s, &key) {
@@ -748,7 +777,6 @@ pub fn collapse_group<S: TimelineHost>(key: String) -> impl Fn(&mut S, &mut Tx) 
 /// Drops the bodies of folds that have finished shutting, settles staged tall-group opens once
 /// their trailing page finishes rising, and wakes for the next timer.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    // Every poll comes here: the disclosures are written only when one finished shutting or rising.
     let landed = s.expanded().0.values().any(|d| d.due().is_some_and(|until| until <= now + 1e-9));
     if !landed {
         if let Some(due) = s.expanded().next_due() {
@@ -757,24 +785,6 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let effects = s.expanded_mut().step("", Event::Tick { now });
-    let active = s.active_session_id().map(str::to_owned);
-    let detached = active.as_deref().is_some_and(|id| !s.ends().at_end(id));
-    for effect in effects {
-        match effect {
-            Effect::WakeAt(due) => tx.wake_at(due),
-            Effect::SettleTail(group_key) => {
-                // Prepend the earlier rows offscreen above the sticky header with no height spring:
-                // while pinned, stick-bottom advances the offset by the exact prepended height;
-                // if the reader scrolled up mid-rise, anchor the first visible tail item in place.
-                tx.instant();
-                if let Some(id) = active.as_deref()
-                    && let Some(anchor) = s.ends().recall.marks(id).take_tail_anchor(&group_key)
-                    && detached
-                {
-                    tx.keep_on_screen(anchor);
-                }
-            }
-        }
-    }
+    apply_effects(s, Some(tx), effects);
     true
 }

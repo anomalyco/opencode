@@ -436,7 +436,7 @@ pub(super) fn spec_sig<S: TimelineHost>(
     let mut h = DefaultHasher::new();
     match &r.content {
         RowContent::TurnText { message, part, live: false, pt } => {
-            if super::row_height::is_turn_text_settling(s, t, *message) { return None; }
+            if super::row_height::is_turn_text_settling(s, &t.session, &r.key) { return None; }
             let Message::Assistant(a) = t.messages.get(*message)? else { return None };
             let part_gen: NonZeroU64 = a.part_gen(*part)?;
             let hold = s.line_hold();
@@ -461,6 +461,7 @@ pub(super) fn spec_sig<S: TimelineHost>(
             match &row.kind {
                 TurnRowKind::Group { after_changes, group, .. } if !group.is_empty() && !(ctx.tiles() && r.disclosure().contains(":events:")) => {
                     let disc = r.disclosure();
+                    if s.expanded().is_settling_tail(&disc) { return None; }
                     let open = crate::disclosure::is_open(s, &disc, disc.starts_with("r-") && ctx.detail.expanded(crate::detail::Category::Thinking));
                     let shutting = !open && crate::disclosure::is_shutting(s, &disc);
                     (TAG_GROUP, *start, pt.to_bits(), *after_changes, group.as_ref(), [open, shutting], s.expanded().opening_tail_skip(&disc)).hash(&mut h);

@@ -13,7 +13,7 @@ use crate::TimelineHost;
 /// trailing row heights lazily from the cached [`crate::timeline::Projection`] only when opening
 /// at the pinned end.
 pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str, group_key: &str) {
-    crate::disclosure::press_group_lazy(s, tx, group_key, 0.0, |s, vh| {
+    crate::disclosure::press_group_lazy(s, tx, Some(session), group_key, 0.0, |s, vh| {
         if s.active_session_id() != Some(session) {
             return None;
         }

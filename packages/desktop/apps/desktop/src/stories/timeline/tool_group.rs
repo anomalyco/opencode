@@ -9,6 +9,8 @@ use rune::{Play, Tx};
 use crate::App;
 use crate::stories::{Trigger, replay, sid};
 
+#[path = "tool_group/drip.rs"] mod tool_group_drip;
+
 pub const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'o', label: "Open or shut the group", run: |s, tx| flip(s, tx) },
@@ -31,6 +33,8 @@ const GROUP_VARIANTS: &[(&str, usize)] = &[
     ("In progress (50 actions)", 1),
     ("Interactive (50 in progress)", 2),
     ("Tall Code Mode (64 actions)", 3),
+    ("Settled (40 tools, measured)", 4),
+    ("Simultaneous drip", 5),
 ];
 
 /// Ends session `session` with a prompt, a turn that used [`TOOLS`] tools, and its answer.
@@ -155,6 +159,13 @@ fn open(s: &mut App, tx: &mut Play<App>) {
             tx.after(0.8, |s, tx| flip(s, tx));
             tx.after(2.2, |s, tx| flip(s, tx));
         }
+        4 => {
+            add_long_group(s, &id);
+            tx.after(0.6, |s, tx| flip(s, tx));
+            tx.after(0.95, |s, tx| scroll(s, tx));
+            tx.after(2.8, |s, tx| flip(s, tx));
+        }
+        5 => tool_group_drip::open(s, tx, &id),
         _ => {
             add_long_group(s, &id);
             tx.after(0.6, |s, tx| flip(s, tx));
@@ -164,24 +175,24 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     }
 }
 
-/// Opens or shuts the group, as a press on its header does. The tall variant calls
-/// [`session_view::turns::press_group`] directly so the story exercises the real lazy backward
-/// row-height estimator on the session's transcript.
+/// Opens or shuts the group, as a press on its header does. Variants 3–5 call
+/// [`session_view::turns::press_group`] directly to exercise the lazy backward height estimator.
 fn flip(s: &mut App, tx: &mut Tx) {
-    if *s.fixture_run.variant == 3 {
-        let id = sid(s);
-        crate::turns::press_group(s, tx, &id, TALL_GROUP);
-        return;
+    match *s.fixture_run.variant {
+        3 => return crate::turns::press_group(s, tx, &sid(s), TALL_GROUP),
+        4 | 5 => return crate::turns::press_group(s, tx, &sid(s), GROUP),
+        _ => {}
     }
-    let count = if *s.fixture_run.variant >= 1 { LIVE_TOOLS } else { TOOLS };
+    let count = if matches!(*s.fixture_run.variant, 1 | 2) { LIVE_TOOLS } else { TOOLS };
     crate::disclosure::toggle_group_rows(GROUP.into(), count as f32 * 32.0, count)(s, tx);
 }
 
-/// Scrolls the open group's twentieth step to the middle of the timeline, under its stuck header.
+/// Scrolls into the open group under its stuck header (picking a mounted tail step while rising).
 fn scroll(s: &mut App, tx: &mut Tx) {
-    let (group, step) = if *s.fixture_run.variant == 3 { (TALL_GROUP, "tool-call_tall_20") } else { (GROUP, "tool-call_fold_20") };
+    let (group, prefix) = if *s.fixture_run.variant == 3 { (TALL_GROUP, "tool-call_tall_") } else { (GROUP, "tool-call_fold_") };
     if s.timeline_fx.expanded.contains(group) {
-        tx.scroll_key_to(step, 160.0);
+        let idx = s.timeline_fx.expanded.opening_tail_skip(group).map_or(20, |skip| (skip + 4).min(TOOLS - 1));
+        tx.scroll_key_to(format!("{prefix}{idx:02}"), 160.0);
     }
 }
 

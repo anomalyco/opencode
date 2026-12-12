@@ -159,11 +159,19 @@ impl RowSpec {
     }
 
     pub(super) fn wrap<S: TimelineHost>(&self, s: &S, el: El) -> El {
-        self.wrap_row(s, None, el, None, None, crate::style::content_w(), 0.0, self.streaming)
+        self.wrap_row(s, None, el, None, None, crate::style::content_w(), 0.0, self.streaming, None)
     }
 
-    pub(super) fn wrap_text<S: TimelineHost>(&self, s: &S, max_w: f32, pl: f32, streaming: bool, el: El) -> El {
-        self.wrap_row(s, None, el, None, None, max_w, pl, streaming)
+    pub(super) fn wrap_text<S: TimelineHost>(
+        &self,
+        s: &S,
+        max_w: f32,
+        pl: f32,
+        streaming: bool,
+        landing: Option<crate::working::LandingOwner>,
+        el: El,
+    ) -> El {
+        self.wrap_row(s, None, el, None, None, max_w, pl, streaming, landing)
     }
 
     pub(super) fn wrap_question<S: TimelineHost>(
@@ -175,7 +183,7 @@ impl RowSpec {
         el: El,
     ) -> El {
         let open = crate::question_row::is_open(s, id, status, payload);
-        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming)
+        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -200,7 +208,7 @@ impl RowSpec {
                 }
             }),
         };
-        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming)
+        self.wrap_row(s, None, el, None, Some(open), crate::style::content_w(), 0.0, self.streaming, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -231,7 +239,7 @@ impl RowSpec {
     }
 
     pub(super) fn wrap_tail<S: TimelineHost>(&self, s: &S, el: El, fold: super::tail::TailFold) -> El {
-        self.wrap_row(s, None, el, Some(fold), None, crate::style::content_w(), 0.0, self.streaming)
+        self.wrap_row(s, None, el, Some(fold), None, crate::style::content_w(), 0.0, self.streaming, None)
     }
 
     /// A prompt's row: [`Self::wrap`] with its turn heading first, so a reader reaches the
@@ -250,7 +258,7 @@ impl RowSpec {
             .role("heading")
             .level(2)
             .label(turn_words(turn, more, text));
-        self.wrap_row(s, Some(heading), bubble, None, None, crate::style::content_w(), 0.0, self.streaming)
+        self.wrap_row(s, Some(heading), bubble, None, None, crate::style::content_w(), 0.0, self.streaming, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -264,6 +272,7 @@ impl RowSpec {
         max_w: f32,
         pl: f32,
         streaming: bool,
+        landing: Option<crate::working::LandingOwner>,
     ) -> El {
         // Inter-turn and pre-divider spacing lives in standalone `RowContent::Gap` rows so
         // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
@@ -294,12 +303,41 @@ impl RowSpec {
             };
         }
         let smooth = s.smooth_timeline();
-        let row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && smooth {
+        let mut row = if matches!(self.content, RowContent::User { .. } | RowContent::Pending { .. }) && smooth {
             row.joined_row_face("bubble")
         } else { row };
         let k = s.knobs();
-        if streaming {
-            row.streaming(true).on_growth_settled_tx(crate::working::on_growth_settled::<S>)
+        let claiming = landing.as_ref().is_some_and(|owner| s.working_state().settling_owner(owner));
+        // While settling the row is unshaped: write its laid-out target and release Copy immediately
+        // when drawn already rests at target, or wake once on first paint if never drawn yet.
+        if claiming
+            && let Some(owner) = &landing
+            && let Some([drawn, target]) = s.ends().recall.marks(&owner.session).drawn_and_target(&owner.row_key)
+        {
+            let owner = owner.clone();
+            row = row.on_layout_tx(move |s: &mut S, rect, tx| {
+                target.set(rect);
+                let [_, _, dw, dh] = drawn.get();
+                if dh > 0.0 && dw > 0.0 && (dh - rect[3]).abs() < 0.001 && (dw - rect[2]).abs() < 0.001 {
+                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
+                } else {
+                    tx.live_only();
+                    if dh <= 0.0 || dw <= 0.0 {
+                        tx.wake_after(std::time::Duration::ZERO);
+                    }
+                }
+            });
+        }
+        // Register the owning row's handler while settling, even after it stops streaming: the
+        // ordinary text row would otherwise drop the callback before its final growth lands.
+        if streaming || claiming {
+            let owner = landing.clone();
+            let row = if streaming { row.streaming(true) } else { row };
+            row.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
+                if let Some(owner) = &owner {
+                    crate::working::on_growth_settled_row::<S>(s, tx, owner.clone());
+                }
+            })
         } else if matches!(self.content, RowContent::TurnTail { .. }) {
             // The running turn's tail glides on `growth(k)` (`0.32 s`) in smooth mode (matching
             // arriving closed/compact rows) or `actions_tail(k)` (`0.34 s`) in plain mode for
