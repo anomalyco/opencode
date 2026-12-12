@@ -357,11 +357,18 @@ HTTP `403`을 반환합니다. 예를 들어 워크스페이스에 활성 Go 구
 | Iceman Contributor Free    | ZDR 아님    |
 | SubQ Savant 1.4 Free       | ZDR 아님    |
 | Hy4 flash                  | 0일         |
+| Jev 1.14                   | 0일         |
+| Gemini Decision 1          | 55일        |
+| GPT 6 Luna Decision        | 30일        |
+| text-embedding-3-small     | 30일        |
+| Qwen3 Embedding 8B         | ZDR 아님    |
+| Gemini Embedding 2         | 55일        |
 
 - **Grok 4.7:** ZDR은 저장된 데이터에 의존하는 중요한 API 기능(상태 저장형 Responses API, Files and Collections, Batch API 포함)을 비활성화합니다. [자세히 알아보기](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
-- **GPT 6 Luna / GPT 5.6 Luna:** 어떤 API 기능을 사용하든 남용 모니터링 로그가 생성되며 최대 30일 동안 보관됩니다. [자세히 알아보기](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small:** 어떤 API 기능을 사용하든 남용 모니터링 로그가 생성되며 최대 30일 동안 보관됩니다. [자세히 알아보기](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** 요청은 [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage)에 따라 30일 동안 보관됩니다.
-- **Gemini 4 Argon:** 요청은 [Google의 Gemini API 약관](https://ai.google.dev/gemini-api/terms)에 따라 남용 모니터링을 위해 최대 55일 동안 보관됩니다.
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2:** 요청은 [Google의 Gemini API 약관](https://ai.google.dev/gemini-api/terms)에 따라 남용 모니터링을 위해 최대 55일 동안 보관됩니다.
+- **Qwen3 Embedding 8B:** 데이터로 학습하지 않습니다. 요청은 모델 학습에 사용되지 않지만, 제공자가 보관할 수 있습니다.
 - **Muse Spark 1.3 Contributor:** 향후 Meta 모델 학습에 사용자의 프롬프트와 생성 결과를 사용할 수 있도록 허용하는 대신 토큰 가격이 대폭 할인됩니다. Meta의 [지리적 사용 정책](https://ai.developer.meta.com/legal/geographic-use-policy)이 허용하는 리전에서만 사용할 수 있습니다. [자세히 알아보기](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** 향후 Meta 모델 학습에 사용자의 프롬프트와 생성 결과를 사용할 수 있도록 허용하는 대신 토큰 가격이 대폭 할인됩니다. Meta의 [지리적 사용 정책](https://ai.developer.meta.com/legal/geographic-use-policy)이 허용하는 리전에서만 사용할 수 있습니다. [자세히 알아보기](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** 프롬프트와 생성 결과를 모델 개선에 사용할 수 있도록 허용하는 대신 기간 한정으로 무료입니다.

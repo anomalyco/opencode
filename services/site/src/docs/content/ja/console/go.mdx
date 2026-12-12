@@ -322,11 +322,18 @@ Go で使用しているのと同じキーを使います。Go と Go Plus で�
 | Iceman Contributor Free    | ZDR 対象外 |
 | SubQ Savant 1.4 Free       | ZDR 対象外 |
 | Hy4 flash                  | 0 日       |
+| Jev 1.14                   | 0 日       |
+| Gemini Decision 1          | 55 日      |
+| GPT 6 Luna Decision        | 30 日      |
+| text-embedding-3-small     | 30 日      |
+| Qwen3 Embedding 8B         | ZDR 対象外 |
+| Gemini Embedding 2         | 55 日      |
 
 - **Grok 4.7：** ZDR では、保存データに依存する重要な API 機能（ステートフルな Responses API、Files と Collections、Batch API など）が無効になります。[詳細](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr)。
-- **GPT 6 Luna / GPT 5.6 Luna：** すべての API 機能の使用に対して不正利用監視のログが生成され、最大 30 日間保持されます。[詳細](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small：** すべての API 機能の使用に対して不正利用監視のログが生成され、最大 30 日間保持されます。[詳細](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
 - **Claude Haiku 5.5：** リクエストは [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage) に従って 30 日間保持されます。
-- **Gemini 4 Argon：** 不正利用の監視のため、[Google の Gemini API 利用規約](https://ai.google.dev/gemini-api/terms)に従ってリクエストが最大 55 日間保持されます。
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2：** 不正利用の監視のため、[Google の Gemini API 利用規約](https://ai.google.dev/gemini-api/terms)に従ってリクエストが最大 55 日間保持されます。
+- **Qwen3 Embedding 8B：** データの学習利用はありません。リクエストはモデルの学習には使用されませんが、プロバイダーによって保持される場合があります。
 - **Muse Spark 1.3 Contributor：** プロンプトと補完結果を将来の Meta モデルの学習に使用することを許可する代わりに、トークン料金が大幅に割引されます。利用できるのは、Meta の[地理的利用ポリシー](https://ai.developer.meta.com/legal/geographic-use-policy)で許可されたリージョンに限られます。[詳細](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Muse Spark 1.2 Contributor：** プロンプトと補完結果を将来の Meta モデルの学習に使用することを許可する代わりに、トークン料金が大幅に割引されます。利用できるのは、Meta の[地理的利用ポリシー](https://ai.developer.meta.com/legal/geographic-use-policy)で許可されたリージョンに限られます。[詳細](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Iceman Contributor Free：** プロンプトと補完結果をモデルの改善に使用することを許可する代わりに、期間限定で無料です。

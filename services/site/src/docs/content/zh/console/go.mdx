@@ -321,11 +321,18 @@ curl https://opencode.ai/inference/go/v1/usage \
 | Iceman Contributor Free    | 非 ZDR   |
 | SubQ Savant 1.4 Free       | 非 ZDR   |
 | Hy4 flash                  | 0 天     |
+| Jev 1.14                   | 0 天     |
+| Gemini Decision 1          | 55 天    |
+| GPT 6 Luna Decision        | 30 天    |
+| text-embedding-3-small     | 30 天    |
+| Qwen3 Embedding 8B         | 非 ZDR   |
+| Gemini Embedding 2         | 55 天    |
 
 - **Grok 4.7：** ZDR 会禁用依赖存储数据的重要 API 功能，包括有状态的 Responses API、Files and Collections 以及 Batch API。[了解更多](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr)。
-- **GPT 6 Luna / GPT 5.6 Luna：** 所有 API 功能用量都会生成滥用监控日志，并最多保留 30 天。[了解更多](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small：** 所有 API 功能用量都会生成滥用监控日志，并最多保留 30 天。[了解更多](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring)。
 - **Claude Haiku 5.5：** 根据 [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage)，请求会保留 30 天。
-- **Gemini 4 Argon：** 请求最多保留 55 天，用于滥用监控，依据 [Google 的 Gemini API 条款](https://ai.google.dev/gemini-api/terms)。
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2：** 请求最多保留 55 天，用于滥用监控，依据 [Google 的 Gemini API 条款](https://ai.google.dev/gemini-api/terms)。
+- **Qwen3 Embedding 8B：** 不用于数据训练：你的请求不会用于训练模型，但提供商可能会保留请求。
 - **Muse Spark 1.3 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Muse Spark 1.2 Contributor：** 大幅折扣的 token 价格，以换取使用你的提示词和补全内容来训练未来的 Meta 模型。仅在 Meta [地理使用政策](https://ai.developer.meta.com/legal/geographic-use-policy)允许的地区提供。[了解更多](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier)。
 - **Iceman Contributor Free：** 限时免费，以换取使用你的提示词和补全内容来改进模型。

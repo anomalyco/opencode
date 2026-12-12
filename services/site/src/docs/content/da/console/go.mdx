@@ -346,11 +346,18 @@ Se, om hver model [træner på dine data](https://opencode.ai/console/go#privacy
 | Iceman Contributor Free    | Uden ZDR       |
 | SubQ Savant 1.4 Free       | Uden ZDR       |
 | Hy4 flash                  | 0 dage         |
+| Jev 1.14                   | 0 dage         |
+| Gemini Decision 1          | 55 dage        |
+| GPT 6 Luna Decision        | 30 dage        |
+| text-embedding-3-small     | 30 dage        |
+| Qwen3 Embedding 8B         | Uden ZDR       |
+| Gemini Embedding 2         | 55 dage        |
 
 - **Grok 4.7:** ZDR deaktiverer vigtige API-funktioner, der kræver lagrede data, herunder Responses-API'et med tilstandsbevaring, Files and Collections og Batch-API'et. [Læs mere](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
-- **GPT 6 Luna / GPT 5.6 Luna:** Der genereres logfiler til misbrugsovervågning for al brug af API-funktioner, og de opbevares i op til 30 dage. [Læs mere](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
+- **GPT 6 Luna / GPT 5.6 Luna / GPT 6 Luna Decision / text-embedding-3-small:** Der genereres logfiler til misbrugsovervågning for al brug af API-funktioner, og de opbevares i op til 30 dage. [Læs mere](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
 - **Claude Haiku 5.5:** Anmodninger opbevares i 30 dage i overensstemmelse med [Anthropic's Data Policies](https://docs.anthropic.com/en/docs/claude-code/data-usage).
-- **Gemini 4 Argon:** Anmodninger opbevares i op til 55 dage til misbrugsovervågning i overensstemmelse med [Googles Gemini API-vilkår](https://ai.google.dev/gemini-api/terms).
+- **Gemini 4 Argon / Gemini Decision 1 / Gemini Embedding 2:** Anmodninger opbevares i op til 55 dage til misbrugsovervågning i overensstemmelse med [Googles Gemini API-vilkår](https://ai.google.dev/gemini-api/terms).
+- **Qwen3 Embedding 8B:** Ingen datatræning: Dine anmodninger bruges ikke til at træne modeller, men kan opbevares af udbyderen.
 - **Muse Spark 1.3 Contributor:** Kraftigt nedsatte tokenpriser til gengæld for tilladelse til at bruge dine prompts og svar til at træne fremtidige Meta-modeller. Tilgængeligheden er begrænset til regioner, som Metas [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) tillader. [Læs mere](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor:** Kraftigt nedsatte tokenpriser til gengæld for tilladelse til at bruge dine prompts og svar til at træne fremtidige Meta-modeller. Tilgængeligheden er begrænset til regioner, som Metas [Geographic Use Policy](https://ai.developer.meta.com/legal/geographic-use-policy) tillader. [Læs mere](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free:** Gratis i en begrænset periode til gengæld for tilladelse til at bruge dine prompts og svar til at forbedre modellen.
