@@ -9,21 +9,27 @@ if (needsSlash) location.replace(`${location.pathname}/${location.search}${locat
 // a moment later too. Until it's here the page shows nothing that has words.
 /* bounded-response-reader */
 // When `scripts/web-page.mjs` runs, it injects `crates/ureq-web/src/body.js` above (`boundedBody`).
-// Keep an inline fallback with identical limits and `{ status, headers, body }` shape so
-// `startFirstReads()` still works if this script is loaded directly without that build step.
-const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url) {
+// Keep an inline fallback with identical limits and
+// `{ status, headers, body, type, redirected, exceeded, limit, length }` shape so
+// `startFirstReads()` and `knock()` still work if this script is loaded directly without that build step.
+const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async function (response, url, maxBytes) {
   if (response.type === 'opaqueredirect') {
-    return { status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true };
+    return { status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true, exceeded: false, limit: 0, length: null };
   }
   const path = new URL(url, location.href).pathname;
   const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
   const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
-  const large = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx|pdf)$/i.test(path);
-  const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : large ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
-  const length = Number(response.headers.get('content-length'));
-  const budget = response.status >= 300 ? limit : length > limit ? (message ? 8192 : 0) : limit + 1;
+  const explicit = typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : null;
+  const defaultLimit = single ? 64 << 20 : message ? 32 << 20 : 64 << 20;
+  const limit = response.status >= 300 ? 65536 : explicit !== null ? explicit : defaultLimit;
+  const rawLength = response.headers.get('content-length');
+  const parsedLength = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : NaN;
+  const length = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
+  const declaredOver = response.status < 300 && length !== null && length > limit;
+  const budget = response.status >= 300 ? limit : declaredOver ? (message ? 8192 : 0) : limit + 1;
   const chunks = [];
   let size = 0;
+  let truncated = declaredOver;
   if (response.body) {
     const reader = response.body.getReader();
     try {
@@ -34,13 +40,28 @@ const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async 
         chunks.push(n === value.length ? value : value.slice(0, n));
         size += n;
       }
-      if (size === budget) await reader.cancel();
+      if (size === budget) {
+        if (response.status < 300 && !declaredOver && size > limit) {
+          truncated = true;
+        }
+        await reader.cancel();
+      }
     } finally { reader.releaseLock(); }
   }
+  const exceeded = response.status < 300 && (declaredOver || truncated || size > limit);
   const body = new Uint8Array(size);
   let pos = 0;
   for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
-  return { status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected };
+  return {
+    status: response.status,
+    headers: [...response.headers],
+    body,
+    type: response.type ?? 'default',
+    redirected: !!response.redirected,
+    exceeded,
+    limit,
+    length,
+  };
 };
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
 const isPlayground = PAGE.playground === true;
@@ -442,7 +463,8 @@ let password = rawCredential?.trim() || null;
 if (!needsSlash && (rawPassword !== null || rawAuthToken !== null)) {
   params.delete('password');
   params.delete('auth_token');
-  history.replaceState(null, '', location.pathname + (params.size ? `?${params}` : ''));
+  const q = params.toString();
+  history.replaceState(null, '', location.pathname + (q ? `?${q}` : '') + location.hash);
 }
 // The module, fetched and stream-compiled as the page starts so every supported browser
 // (including Safari/WebKit) compiles Wasm in the background during `/api/info`, sign-in, i18n,
@@ -640,12 +662,21 @@ if (warmState.kind === 'active' && wasmLoad) {
     initialLanes.forEach((worker, lane) => run(worker, lane));
   }, () => stopWarming());
 }
-const originOf = url => URL.parse(url)?.origin ?? '';
+// `URL.parse` landed in Safari 18 / Chrome 126 / Firefox 126; guard with `new URL` so
+// pre-17.4 iOS Safari reaches the localized `needsJspi` error instead of throwing a `TypeError`.
+const parseUrl = (input, base) => {
+  try {
+    return base === undefined ? new URL(input) : new URL(input, base);
+  } catch {
+    return null;
+  }
+};
+const originOf = url => parseUrl(url)?.origin ?? '';
 const isSameOrigin = url => !!location.origin && location.origin !== 'null' && originOf(url) === location.origin;
 const loopback = host => ['localhost', '127.0.0.1', '[::1]'].includes(host);
 const basic = pw => `Basic ${btoa(String.fromCharCode(...new TextEncoder().encode(`opencode:${pw.trim()}`)))}`;
 const authOf = pw => pw?.trim() ? basic(pw) : '';
-const isBlockedHttp = base => location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(URL.parse(base)?.hostname ?? '');
+const isBlockedHttp = base => location.protocol === 'https:' && /^http:\/\//i.test(base) && !loopback(parseUrl(base)?.hostname ?? '');
 // Explicit state for pre-started API reads handed off via `window.opencodeStarted`:
 // `{ kind: 'idle' } | { kind: 'active', base, auth, controllers, map }`.
 let firstReads = { kind: 'idle' };
@@ -1487,6 +1518,7 @@ async function knock(server, pw) {
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType && !/\bjson\b/i.test(contentType)) return 'notServer';
     const done = await readBoundedBody(response, infoUrl);
+    if (done.exceeded) return 'notServer';
     let info = null;
     try { info = JSON.parse(new TextDecoder().decode(done.body)); } catch {}
     if (!(info && typeof info === 'object' && !Array.isArray(info) && typeof info.version === 'string' && info.version.length > 0)) {
@@ -1668,7 +1700,7 @@ function connect(next, answered) {
   serverVerified = !!answered;
   if (isSameOrigin(next)) hostedByServer = true;
   params.set('server', next);
-  history.replaceState(null, '', `${location.pathname}?${params}`);
+  history.replaceState(null, '', `${location.pathname}?${params}${location.hash}`);
   if (answered) {
     try { localStorage.setItem(SERVER_KEY, next); } catch {}
     writeCookie(SERVER_COOKIE, next);
@@ -1727,7 +1759,7 @@ async function ask(at, error, why) {
   // An http address of this page's own host, which an https page can't call: its https
   // address is one tap away.
   const offerOrigin = address => {
-    const same = location.protocol === 'https:' && /^http:\/\//i.test(address ?? '') && URL.parse(address)?.hostname === location.hostname;
+    const same = location.protocol === 'https:' && /^http:\/\//i.test(address ?? '') && parseUrl(address)?.hostname === location.hostname;
     useOrigin.hidden = !same;
     if (same) useOrigin.textContent = say('rune.web.connect.useOrigin', { origin: location.origin });
   };
