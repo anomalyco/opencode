@@ -10,9 +10,58 @@
 //! durable on SQLite disk. While another draft shows, the composer's own editor is kept too
 //! (`Restore::edits`), so its undo history is there when it shows again.
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
+
+const MAX_PARKED_UPLOAD_SLOTS: usize = 64;
+
+thread_local! {
+    /// Server-qualified remote uploads parked off the active composer, keyed by
+    /// `(window_id, ServerKey, draft_key)` so remote paths from Server A can never restore onto
+    /// Server B under the same draft key and never pollute persisted `Restore::parked` keys.
+    static PARKED_UPLOADS: RefCell<HashMap<(String, opencode_kit::servers::ServerKey, String), Vec<PathAttachment>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn push_parked_upload(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str, r: PathAttachment) {
+    PARKED_UPLOADS.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.len() >= MAX_PARKED_UPLOAD_SLOTS {
+            map.retain(|_, paths| !paths.is_empty());
+        }
+        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
+        let paths = map.entry(key).or_default();
+        if !paths.iter().any(|x| x.path == r.path) {
+            paths.push(r);
+        }
+    });
+}
+
+fn take_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<PathAttachment> {
+    PARKED_UPLOADS.with(|map| {
+        let mut map = map.borrow_mut();
+        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
+        map.remove(&key).unwrap_or_default()
+    })
+}
+
+fn clone_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> Vec<PathAttachment> {
+    PARKED_UPLOADS.with(|map| {
+        let map = map.borrow();
+        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
+        map.get(&key).cloned().unwrap_or_default()
+    })
+}
+
+fn has_parked_uploads(window_id: &str, server: &opencode_kit::servers::ServerKey, draft: &str) -> bool {
+    PARKED_UPLOADS.with(|map| {
+        let map = map.borrow();
+        let key = (window_id.to_owned(), server.clone(), draft.to_owned());
+        map.get(&key).is_some_and(|v| !v.is_empty())
+    })
+}
 
 use opencode_kit::client::{Mention, PathAttachment};
 use opencode_kit::model::{Attachment, PromptComment};
@@ -384,6 +433,11 @@ pub fn draft_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
     } else {
         host.restore().parked.get(key).cloned().unwrap_or_default()
     };
+    for r in clone_parked_uploads(host.window_id(), &host.active_server(), key) {
+        if !p.paths.iter().any(|x| x.path == r.path) {
+            p.paths.push(r);
+        }
+    }
     for (slot, stub) in host.restore().blobs.all_stub_files_slotted(key) {
         let idx = slot.min(p.files.len());
         p.files.insert(idx, ParkedFile::Dehydrated(stub));
@@ -484,7 +538,7 @@ pub(crate) fn take_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>)
 /// hydration for any [`ParkedFile::Dehydrated`] attachments.
 pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) {
     let text = key.and_then(|k| host.restore().draft_text_owned(k)).unwrap_or_default();
-    let (parked, kept) = match key {
+    let (mut parked, kept) = match key {
         Some(k) if host.restore().parked.contains_key(k) || host.restore().edits.contains_key(k) => {
             let r = host.restore_mut();
             let parked = r.parked.remove(k).unwrap_or_default();
@@ -494,6 +548,13 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
         }
         _ => (Parked::default(), None),
     };
+    if let Some(k) = key {
+        for r in take_parked_uploads(host.window_id(), &host.active_server(), k) {
+            if !parked.paths.iter().any(|x| x.path == r.path) {
+                parked.paths.push(r);
+            }
+        }
+    }
     let edit = kept.unwrap_or_else(|| parked.edit(&text));
     let mut loaded = Vec::new();
     let mut dehydrated = Vec::new();
@@ -534,6 +595,7 @@ pub fn draft_has_content(host: &dyn RestoreHost, key: &str) -> bool {
     r.drafts.contains_key(key)
         || r.parked.get(key).is_some_and(|p| !p.is_empty())
         || r.blobs.has_any_for(key)
+        || has_parked_uploads(host.window_id(), &host.active_server(), key)
 }
 
 /// The shown draft's tab closed but the draft stays (it can be reopened): it's parked as a
@@ -558,10 +620,11 @@ pub fn park_shown_draft(host: &mut dyn RestoreHost) {
 /// and holds no draft until the next shows.
 pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     let dropped = if host.restore().shown.is_some() { host.restore_mut().shown.take() } else { None };
-    if let Some(key) = dropped
-        && host.restore().blobs.has_any_for(&key)
-    {
-        host.restore_mut().blobs.clear_draft(&key);
+    if let Some(key) = dropped {
+        let _ = take_parked_uploads(host.window_id(), &host.active_server(), &key);
+        if host.restore().blobs.has_any_for(&key) {
+            host.restore_mut().blobs.clear_draft(&key);
+        }
     }
     let _ = take_composer_draft(host, None);
     let composer = host.composer_mut();
@@ -570,15 +633,18 @@ pub fn drop_shown_draft(host: &mut dyn RestoreHost) {
     composer.focused = focused;
 }
 
-/// A finished upload lands in the draft that started it, shown or not.
-pub fn land_upload(host: &mut dyn RestoreHost, key: Option<&str>, r: PathAttachment) {
+/// A finished upload lands in the draft that started it on `server`, shown or not.
+/// Parks off-composer uploads under `(window_id, server, draft_key)` so remote paths from
+/// Server A can never restore onto Server B under the same draft key.
+pub fn land_upload(host: &mut dyn RestoreHost, server: &opencode_kit::servers::ServerKey, key: Option<&str>, r: PathAttachment) {
+    let same_server = host.active_server() == *server;
     match key {
-        Some(k) if !composer_holds(host, k) => {
-            let paths = &mut host.restore_mut().parked.entry(k.to_owned()).or_default().paths;
-            if !paths.iter().any(|x| x.path == r.path) {
-                paths.push(r);
-            }
+        Some(k) if same_server && composer_holds(host, k) => host.add_attach_path(r),
+        Some(k) if same_server || host.tabs().iter().any(|t| t.id == k && t.server == *server) => {
+            push_parked_upload(host.window_id(), server, k, r);
         }
-        _ => host.add_attach_path(r),
+        Some(_) => {}
+        None if same_server => host.add_attach_path(r),
+        None => {}
     }
 }

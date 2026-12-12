@@ -72,6 +72,9 @@ pub enum Event {
     NetworkChanged,
     /// Another call failed on the link itself at `now` (not the server's answer).
     CallFailed { now: f64 },
+    /// An HTTP call (not the event stream itself) was intercepted by an SSO/proxy redirect or
+    /// `2xx` HTML login wall at `now`.
+    CallIntercepted { now: f64 },
     /// The server answered something.
     Heard,
     /// After a network change or a wake, the server didn't answer a check at `now`, with what it
@@ -95,9 +98,10 @@ impl Link {
         use Effect::*;
         let before = self.clone();
         let effects = match (&*self, event) {
-            // Only the stream clears a stream something else answers: a proxy that mangles the
-            // event stream alone (buffering it, a sign-in page for it) leaves the probe answering.
-            (_, Event::StreamUp) | (Link::Connecting | Link::Slow { .. } | Link::Offline { .. } | Link::SignedOut | Link::Incompatible, Event::Healthy { compatible: true }) => {
+            // A healthy `/api/info` probe also clears `Link::Intercepted` so an HTTP mutation
+            // redirect/login wall that happened while SSE stayed open recovers cleanly once auth
+            // or the proxy clears instead of wedging the outbox.
+            (_, Event::StreamUp) | (Link::Connecting | Link::Slow { .. } | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }, Event::Healthy { compatible: true }) => {
                 *self = Link::Online;
                 Effects::none()
             }
@@ -168,7 +172,11 @@ impl Link {
                 *self = Link::Suspect { since: now, shown: false };
                 Effects::one(WakeAt(now + QUIET))
             }
-            (Link::Suspect { .. } | Link::Slow { .. }, Event::Heard) => {
+            (_, Event::CallIntercepted { now }) => {
+                *self = Link::Intercepted { since: now };
+                Effects::none()
+            }
+            (Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }, Event::Heard) => {
                 *self = Link::Online;
                 Effects::none()
             }

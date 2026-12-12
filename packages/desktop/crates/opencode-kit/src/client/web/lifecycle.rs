@@ -11,8 +11,8 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-use super::machine::{ClockSample, PageEffect, PageEvent, PageState, Visibility, page_step};
-use super::{ClearTimeout, ProbePolicy};
+use super::ProbePolicy;
+use super::machine::{ClockSample, ConnectionSnapshot, PageEffect, PageEvent, PageState, Visibility, page_step};
 use crate::client::Server;
 use crate::client::worker::CONNECT_TIMEOUT;
 
@@ -546,9 +546,9 @@ impl PageListeners {
                 let c = Rc::clone(control);
                 let win = window.clone();
                 let tgt = target.clone();
-                let mut last = ConnectionSnapshot::read(&tgt, &win, loopback);
+                let mut last = ConnectionSnapshot::read(&tgt, is_window_online(&win, loopback));
                 let cb = Closure::<dyn FnMut()>::new(move || {
-                    let next = ConnectionSnapshot::read(&tgt, &win, loopback);
+                    let next = ConnectionSnapshot::read(&tgt, is_window_online(&win, loopback));
                     if next == last {
                         return;
                     }
@@ -592,25 +592,6 @@ pub(super) struct StreamGuard {
     token: u64,
 }
 
-/// Snapshot of `navigator.connection` fields indicating an interface or quality-tier transition,
-/// ignoring pure `rtt`/`downlink` jitter from Chromium's `NetworkQualityEstimator`.
-#[derive(Clone, PartialEq, Eq)]
-struct ConnectionSnapshot {
-    online: bool,
-    kind: Option<String>,
-    effective_type: Option<String>,
-}
-
-impl ConnectionSnapshot {
-    fn read(target: &web_sys::EventTarget, window: &web_sys::Window, loopback: bool) -> Self {
-        let prop = |key: &str| js_sys::Reflect::get(target, &JsValue::from_str(key)).ok().and_then(|v| v.as_string());
-        Self {
-            online: is_window_online(window, loopback),
-            kind: prop("type"),
-            effective_type: prop("effectiveType"),
-        }
-    }
-}
 
 impl StreamGuard {
     pub(super) fn new(abort: web_sys::AbortController, control: &Rc<RefCell<PageControl>>) -> Self {
@@ -675,101 +656,40 @@ impl Drop for StreamGuard {
     }
 }
 
-pub(super) async fn wait_until_resumed(control: &Rc<RefCell<PageControl>>) {
-    while is_parked(control) && !is_closed(control) {
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            let immediate = {
-                let mut ctrl = control.borrow_mut();
-                if ctrl.closed.load(Ordering::Acquire) {
-                    Some(resolve)
-                } else {
-                    ctrl.state.set_parked_wake(resolve).err()
-                }
-            };
-            if let Some(resolve) = immediate {
-                resolve.call0(&JsValue::NULL).ok();
-            }
-        });
-        JsFuture::from(promise).await.ok();
+pub(super) fn register_parked_wake(
+    control: &Rc<RefCell<PageControl>>,
+    resolve: js_sys::Function,
+) -> Result<(), js_sys::Function> {
+    let mut ctrl = control.borrow_mut();
+    if ctrl.closed.load(Ordering::Acquire) {
+        Err(resolve)
+    } else {
+        ctrl.state.set_parked_wake(resolve)
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WaitOutcome {
-    Elapsed,
-    Interrupted,
-}
-
-/// Sleeps up to `delay_ms` using one browser `setTimeout` raced against an event-driven wake
-/// promise (zero periodic polling wakeups), returning immediately on `wake_reconnects()`, page
-/// lifecycle resyncs, suspension, or hub shutdown.
-pub(super) async fn wait_retry(
+/// Registers a wake callback for an active retry sleep, or returns `Err(resolve)` when the sleep
+/// must wake immediately due to a newer retry generation, revision, suspension, or shutdown.
+pub(super) fn register_retry_wake(
     control: &Rc<RefCell<PageControl>>,
-    delay_ms: u64,
     generation: u64,
     revision: u64,
-) -> WaitOutcome {
-    if is_closed(control) {
-        return WaitOutcome::Interrupted;
-    }
-    if is_parked(control) {
-        wait_until_resumed(control).await;
-        return WaitOutcome::Interrupted;
-    }
-    if current_retry_generation() != generation || page_revision(control) != revision {
-        return WaitOutcome::Interrupted;
-    }
-
-    let mut handle = None;
-    let ms = delay_ms.min(i32::MAX as u64) as i32;
-    let timer = js_sys::Promise::new(&mut |resolve, _| {
-        handle = web_sys::window().and_then(|w| {
-            w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &JsValue::from_str("timeout")).ok()
-        });
-        if handle.is_none() {
-            resolve.call1(&JsValue::NULL, &JsValue::from_str("timeout")).ok();
-        }
-    });
-    let _clear = ClearTimeout(handle);
-
-    let wake_promise = js_sys::Promise::new(&mut |resolve, _| {
-        let immediate = {
-            let mut ctrl = control.borrow_mut();
-            if current_retry_generation() != generation
-                || ctrl.revision != revision
-                || ctrl.state.is_parked()
-                || ctrl.state.is_closed()
-                || ctrl.closed.load(Ordering::Acquire)
-            {
-                Some(resolve)
-            } else {
-                ctrl.retry_wake = Some(resolve);
-                None
-            }
-        };
-        if let Some(resolve) = immediate {
-            resolve.call0(&JsValue::NULL).ok();
-        }
-    });
-
-    let raced = js_sys::Promise::race(&js_sys::Array::of2(&timer, &wake_promise));
-    let answer = JsFuture::from(raced).await;
-    control.borrow_mut().retry_wake = None;
-    drop(_clear);
-
-    if is_closed(control) {
-        return WaitOutcome::Interrupted;
-    }
-    if is_parked(control) {
-        wait_until_resumed(control).await;
-        return WaitOutcome::Interrupted;
-    }
-    if answer.ok().and_then(|v| v.as_string()).as_deref() == Some("timeout")
-        && current_retry_generation() == generation
-        && page_revision(control) == revision
+    resolve: js_sys::Function,
+) -> Result<(), js_sys::Function> {
+    let mut ctrl = control.borrow_mut();
+    if current_retry_generation() != generation
+        || ctrl.revision != revision
+        || ctrl.state.is_parked()
+        || ctrl.state.is_closed()
+        || ctrl.closed.load(Ordering::Acquire)
     {
-        WaitOutcome::Elapsed
+        Err(resolve)
     } else {
-        WaitOutcome::Interrupted
+        ctrl.retry_wake = Some(resolve);
+        Ok(())
     }
+}
+
+pub(super) fn clear_retry_wake(control: &Rc<RefCell<PageControl>>) {
+    control.borrow_mut().retry_wake = None;
 }

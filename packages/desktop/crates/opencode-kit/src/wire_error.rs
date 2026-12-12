@@ -3,6 +3,11 @@
 //! didn't come from OpenCode at all (a captive portal's sign-in page, a proxy's error page).
 
 use std::fmt;
+use std::time::Duration;
+
+/// Maximum `Retry-After` delay honoured by client backoff (`5 min`) so a bogus or distant header
+/// cannot wedge reconnects indefinitely.
+pub const MAX_RETRY_AFTER_SECS: u64 = 300;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireError {
@@ -85,23 +90,119 @@ impl WireError {
         }
     }
 
-    /// Whether the call certainly never reached OpenCode: no connection was made, or OpenCode
-    /// refused it (a 4xx or a pre-admission `SkillLoadError`). A timeout, a dropped connection or
-    /// any other 5xx may have arrived.
+    /// Whether a `2xx` HTML response (captive portal / SSO login wall) answered in place of
+    /// OpenCode's JSON/bytes. Restricted to `200..300` so `502`/`503`/`504` gateway HTML error
+    /// pages are never misclassified as auth walls.
+    pub fn is_html_login_wall(&self) -> bool {
+        matches!(
+            &self.kind,
+            WireKind::NotOpenCode { status, what }
+                if (200..300).contains(status) && contains_ignore_ascii_case(what, b"text/html")
+        )
+    }
+
+    /// Whether the error indicates expired/rejected credentials (`401`/`403`), an SSO/proxy
+    /// redirect (`3xx`), or a `2xx` HTML login wall answering in OpenCode's place.
+    pub fn is_auth_or_redirect(&self) -> bool {
+        matches!(self.kind, WireKind::Status { status: 401 | 403, .. } | WireKind::Redirected { .. })
+            || self.is_html_login_wall()
+    }
+
+    /// Whether the call certainly never reached OpenCode: no connection was made, a redirect
+    /// or `2xx` HTML login wall intercepted the request under `max_redirects(0)` (e.g. expired
+    /// Cloudflare Access / SSO), or OpenCode refused it (a 4xx or a pre-admission
+    /// `SkillLoadError`). A timeout, a dropped connection or any other 5xx may have arrived.
     pub fn failed_for_sure(&self) -> bool {
-        matches!(self.kind, WireKind::Unreachable(_))
+        matches!(self.kind, WireKind::Unreachable(_) | WireKind::Redirected { .. })
+            || self.is_html_login_wall()
             || self.status().is_some_and(|s| (400..500).contains(&s))
             || self.is_skill_load_error()
     }
 
-    /// Whether the same call is worth asking again: the server may be busy or briefly gone. A 4xx,
-    /// a structured `SkillLoadError` (HTTP 502), or an answer that isn't OpenCode's won't change
-    /// on a retry.
+    /// Whether the same call is worth asking again: the server may be rate-limiting (`429`), busy,
+    /// or briefly gone. Other 4xx responses, a structured `SkillLoadError` (HTTP 502), or an
+    /// answer that isn't OpenCode's won't change on a retry.
     pub fn transient(&self) -> bool {
         matches!(self.kind, WireKind::Unreachable(_) | WireKind::TimedOut | WireKind::Dropped(_))
-            || matches!(&self.kind, WireKind::Status { status: 502..=504, tag, .. } if tag.as_deref() != Some("SkillLoadError"))
+            || matches!(&self.kind, WireKind::Status { status: 429 | 502..=504, tag, .. } if tag.as_deref() != Some("SkillLoadError"))
     }
+}
 
+/// Parses an RFC 9110 `Retry-After` header value (delta-seconds or IMF-fixdate HTTP-date),
+/// clamped to [`MAX_RETRY_AFTER_SECS`].
+pub fn parse_retry_after(raw: &str) -> Option<Duration> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)));
+    }
+    parse_retry_after_date(trimmed)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
+    let target_ms = js_sys::Date::parse(trimmed);
+    if !target_ms.is_finite() {
+        return None;
+    }
+    let delta_ms = (target_ms - js_sys::Date::now()).max(0.0);
+    let max_ms = (MAX_RETRY_AFTER_SECS * 1_000) as f64;
+    Some(Duration::from_millis(delta_ms.min(max_ms) as u64))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_retry_after_date(trimmed: &str) -> Option<Duration> {
+    let target_secs = parse_imf_fixdate(trimmed)?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    let delta = (target_secs - now_secs).max(0) as u64;
+    Some(Duration::from_secs(delta.min(MAX_RETRY_AFTER_SECS)))
+}
+
+/// Parses RFC 9110 IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`) into Unix epoch seconds.
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_imf_fixdate(s: &str) -> Option<i64> {
+    let rest = s.split_once(',').map_or(s, |(_, r)| r).trim();
+    let mut parts = rest.split_ascii_whitespace();
+    let day: i64 = parts.next()?.parse().ok()?;
+    let month_str = parts.next()?;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let time_str = parts.next()?;
+    let tz = parts.next()?;
+    if !tz.eq_ignore_ascii_case("GMT") && !tz.eq_ignore_ascii_case("UTC") {
+        return None;
+    }
+    let month: i64 = match month_str {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let mut t = time_str.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+    if t.next().is_some()
+        || !(1..=31).contains(&day)
+        || !(1970..=9999).contains(&year)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    // Howard Hinnant's civil-from-days inverse (`days_from_civil`), UTC.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + min * 60 + sec)
 }
 
 impl fmt::Display for WireError {

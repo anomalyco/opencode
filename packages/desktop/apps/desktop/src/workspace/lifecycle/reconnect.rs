@@ -303,6 +303,7 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
+    let call_intercepted = matches!(event, Event::CallIntercepted { .. });
     let stream_closed = matches!(
         event,
         Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. }
@@ -311,7 +312,10 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
     let signed_out = matches!(state, Link::SignedOut);
     if opened {
         s.services.server_links.stream_open.insert(server.to_owned());
-    } else if stream_closed || matches!(state, Link::Connecting | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }) {
+    } else if stream_closed
+        || (!call_intercepted
+            && matches!(state, Link::Connecting | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }))
+    {
         s.services.server_links.stream_open.remove(server);
     }
     let streaming_now = state == Link::Online && s.services.server_links.stream_open.contains(server);
@@ -418,15 +422,80 @@ pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut 
     step_link(s, &server, Event::Unanswered { now, error: Some(e) }, tx);
 }
 
-/// Another call failed: one that failed on the link itself (no connection, no answer in time,
-/// dropped), not on the server's answer, makes the link suspect.
+fn server_base_url(s: &App, key: &opencode_kit::servers::ServerKey) -> Option<String> {
+    if let Some(listed) = crate::servers::runtime::listed().into_iter().find(|l| l.key == *key)
+        && let Some(http) = listed.conn.http()
+    {
+        return Some(http.url.clone());
+    }
+    if key.is_sidecar()
+        && let Source::Live { server, .. } = &*s.source
+    {
+        return Some(server.base.clone());
+    }
+    None
+}
+
+/// Another call failed: an auth refusal (`401`/`403`) or SSO/proxy redirect (`3xx` / `2xx` HTML
+/// login wall) immediately transitions `Link` and nudges server health even while SSE is still
+/// open (without emitting a bogus `StreamDown`); link-level transport failures make the link suspect.
 pub fn call_failed(s: &mut App, e: &opencode_kit::wire_error::WireError, tx: &mut Tx) {
     use opencode_kit::wire_error::WireKind;
     let Some(server) = server_of(s) else { return };
-    if matches!(e.kind, WireKind::Unreachable(_) | WireKind::TimedOut | WireKind::Dropped(_)) {
-        let now = *s.clock;
-        step_link(s, &server, Event::CallFailed { now }, tx);
+    let key = opencode_kit::servers::ServerKey::new(&server);
+    match &e.kind {
+        WireKind::Status { status: 401 | 403, .. } => {
+            if let Some(url) = server_base_url(s, &key) {
+                opencode_kit::servers::probe::clear_intercepted(&url);
+            }
+            s.services.server_links.heard.remove(&server);
+            step_link(s, &server, Event::Unauthorized, tx);
+            crate::servers::health::nudge(s, &key, tx);
+        }
+        WireKind::Redirected { .. } => {
+            if let Some(url) = server_base_url(s, &key) {
+                opencode_kit::servers::probe::note_intercepted(&url);
+            }
+            let now = *s.clock;
+            s.services.server_links.heard.remove(&server);
+            step_link(s, &server, Event::CallIntercepted { now }, tx);
+            crate::servers::health::nudge(s, &key, tx);
+        }
+        _ if e.is_html_login_wall() => {
+            if let Some(url) = server_base_url(s, &key) {
+                opencode_kit::servers::probe::note_intercepted(&url);
+            }
+            let now = *s.clock;
+            s.services.server_links.heard.remove(&server);
+            step_link(s, &server, Event::CallIntercepted { now }, tx);
+            crate::servers::health::nudge(s, &key, tx);
+        }
+        WireKind::Unreachable(_) | WireKind::TimedOut | WireKind::Dropped(_) => {
+            let now = *s.clock;
+            step_link(s, &server, Event::CallFailed { now }, tx);
+        }
+        _ => {}
     }
+}
+
+/// An attachment upload hit `401`/`403` or an SSO/proxy redirect (`3xx`/`2xx` HTML login wall) on
+/// `server`: transition that server's `Link` and nudge health immediately even while SSE is open.
+pub fn upload_auth_failed(s: &mut App, server: &opencode_kit::servers::ServerKey, _status: u16, redirected: bool) {
+    let mut tx = Tx::default();
+    s.services.server_links.heard.remove(server.as_str());
+    if redirected {
+        if let Some(url) = server_base_url(s, server) {
+            opencode_kit::servers::probe::note_intercepted(&url);
+        }
+        let now = *s.clock;
+        step_link(s, server.as_str(), Event::CallIntercepted { now }, &mut tx);
+    } else {
+        if let Some(url) = server_base_url(s, server) {
+            opencode_kit::servers::probe::clear_intercepted(&url);
+        }
+        step_link(s, server.as_str(), Event::Unauthorized, &mut tx);
+    }
+    crate::servers::health::nudge(s, server, &mut tx);
 }
 
 /// The stream is back.
@@ -435,10 +504,14 @@ pub fn back(s: &mut App) {
     step_link(s, &server, Event::StreamUp, &mut Tx::default());
 }
 
-/// The server answered something: a suspect or slow link is fine. True when the header changed.
+/// The server answered something: a suspect, slow, or call-intercepted link is fine. True when
+/// the header changed.
 pub fn heard(s: &mut App) -> bool {
     let Some(server) = server_of(s) else { return false };
-    if !matches!(s.services.server_links.state(&server), Link::Suspect { .. } | Link::Slow { .. }) {
+    if !matches!(
+        s.services.server_links.state(&server),
+        Link::Suspect { .. } | Link::Slow { .. } | Link::Intercepted { .. }
+    ) {
         return false;
     }
     step_link(s, &server, Event::Heard, &mut Tx::default())

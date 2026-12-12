@@ -322,3 +322,23 @@ pub(super) fn page_step(state: &mut PageState, event: PageEvent) -> (PageEffect,
         }
     }
 }
+
+/// Snapshot of `navigator.connection` fields indicating an interface or quality-tier transition,
+/// ignoring pure `rtt`/`downlink` jitter from Chromium's `NetworkQualityEstimator`.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct ConnectionSnapshot {
+    pub(super) online: bool,
+    kind: Option<String>,
+    effective_type: Option<String>,
+}
+
+impl ConnectionSnapshot {
+    pub(super) fn read(target: &web_sys::EventTarget, online: bool) -> Self {
+        let prop = |key: &str| {
+            js_sys::Reflect::get(target, &wasm_bindgen::JsValue::from_str(key))
+                .ok()
+                .and_then(|v| v.as_string())
+        };
+        Self { online, kind: prop("type"), effective_type: prop("effectiveType") }
+    }
+}

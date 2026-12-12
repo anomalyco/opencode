@@ -4,39 +4,98 @@
 //! `XMLHttpRequest`'s `upload.onprogress` does there.
 
 use std::io::Read;
+use std::time::Duration;
 
+#[cfg(not(target_arch = "wasm32"))]
+use rune_core::time::Instant;
 use serde_json::Value;
 
 use super::{Server, encode_component, message_id};
+use crate::wire_error::WireKind;
 
-/// Why an upload didn't land (`16 B` on 64-bit via `NonNull` niche).
+/// Maximum time an upload waits for HTTP response headers and body after the request body finishes
+/// sending (`Transfer::Sent`), preventing hung or trickling responses from wedging the composer.
+pub const UPLOAD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[cfg(not(target_arch = "wasm32"))]
+const UPLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(target_arch = "wasm32"))]
+const UPLOAD_PER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_UPLOAD_RESPONSE_BYTES: u64 = 64 << 10;
+
+/// Why an upload didn't land (`<= 16 B` on 64-bit).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UploadError {
     /// `sent` asked it to stop (cancelled, or stalled).
     Aborted,
-    Failed(Box<str>),
+    /// Server rejected credentials (`401` / `403`).
+    Unauthorized(u16),
+    /// A proxy or SSO login wall intercepted the upload (`3xx` redirect or `2xx` HTML login page).
+    Redirected(u16),
+    Failed(Box<String>),
 }
 
 impl UploadError {
     #[cold]
     #[inline(never)]
-    pub fn failed(msg: impl Into<Box<str>>) -> Self {
-        Self::Failed(msg.into())
+    pub fn failed(msg: impl Into<String>) -> Self {
+        Self::Failed(Box::new(msg.into()))
     }
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<UploadError>() == 16);
+const _: () = assert!(std::mem::size_of::<UploadError>() <= 16);
 
 impl Server {
+    /// Aborts any in-flight browser `fetch` upload associated with `tag` immediately.
+    pub fn abort_upload(tag: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ureq_web::abort_tag(tag);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = tag;
+        }
+    }
+
     /// Streams `size` bytes from `body` into the server's temporary directory as `name` and
     /// returns the path there. `sent` hears the bytes sent so far after each piece goes; when it
-    /// answers false the request ends there. Like Desktop's, the request has no time limit of its
-    /// own: the caller decides when a body that stops moving has stalled.
+    /// answers false the request ends there. Waiting for the server's response after the body
+    /// finishes sending is bounded by [`UPLOAD_RESPONSE_TIMEOUT`], and auth/SSO responses
+    /// (`401`/`403`/`302`/HTML login walls) are surfaced distinctly.
     pub fn upload(&self, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+        self.upload_inner(directory, name, body, size, sent)
+    }
+
+    /// Like [`Server::upload`], attaching `tag` on `wasm32` so [`Server::abort_upload`] cancels
+    /// the underlying browser `AbortController` immediately on cancel or stall timeout.
+    pub fn upload_tagged(&self, tag: &str, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let (res, aborted) = ureq_web::with_abort_tag(tag, || self.upload_inner(directory, name, body, size, sent));
+            if aborted {
+                return Err(UploadError::Aborted);
+            }
+            res
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = tag;
+            self.upload_inner(directory, name, body, size, sent)
+        }
+    }
+
+    fn upload_inner(&self, directory: &str, name: &str, body: &mut dyn Read, size: u64, sent: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
         // What Desktop's request rejects with (`destination.ts:60-64`): its status, or nothing more.
         let failed = |status: Option<u16>| UploadError::failed(status.map_or_else(|| "Upload failed".to_owned(), |n| format!("Upload failed with status {n}")));
-        let info = self.get("/api/info").map_err(|e| UploadError::failed(e.to_string()))?;
+        let info = self.get("/api/info").map_err(|e| match e.kind {
+            WireKind::Status { status: status @ (401 | 403), .. } => UploadError::Unauthorized(status),
+            WireKind::Redirected { status, .. } => UploadError::Redirected(status),
+            WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => UploadError::Redirected(status),
+            _ => UploadError::failed(e.to_string()),
+        })?;
         let tmp = info["paths"]["tmp"].as_str().ok_or_else(|| UploadError::failed("GET /api/info: no paths.tmp"))?;
         let target = format!("{}/uploads/{}/{name}", tmp.trim_end_matches('/'), message_id());
         let path = format!(
@@ -44,8 +103,29 @@ impl Server {
             encode_component(directory),
             encode_component(&target)
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let agent = {
+            let cfg = net_trust::agent_config_for(&self.base)
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_connect(Some(UPLOAD_CONNECT_TIMEOUT))
+                .timeout_recv_response(Some(UPLOAD_RESPONSE_TIMEOUT))
+                .timeout_per_read(Some(UPLOAD_PER_READ_TIMEOUT));
+            let built = if super::http::loopback(&self.base) {
+                cfg.proxy(None).build()
+            } else {
+                cfg.build()
+            };
+            net_trust::build_agent(built)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let agent = self.agent();
+        #[cfg(target_arch = "wasm32")]
+        let timeout = Some(UPLOAD_RESPONSE_TIMEOUT);
+        #[cfg(not(target_arch = "wasm32"))]
+        let timeout = None;
         let req = self
-            .dress(self.agent().post(format!("{}{path}", self.base)), &[], None)
+            .dress(agent.post(format!("{}{path}", self.base)), &[], timeout)
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
@@ -53,15 +133,68 @@ impl Server {
         if reader.stopped {
             return Err(UploadError::Aborted);
         }
-        let mut resp = result.map_err(|_| failed(None))?;
+        let mut resp = result.map_err(|e| match e {
+            ureq::Error::Timeout(_) => UploadError::failed("Upload timed out waiting for server response"),
+            _ => failed(None),
+        })?;
         let status = resp.status().as_u16();
+        if (300..400).contains(&status) {
+            return Err(UploadError::Redirected(status));
+        }
+        if matches!(status, 401 | 403) {
+            return Err(UploadError::Unauthorized(status));
+        }
         if !(200..300).contains(&status) {
             return Err(failed(Some(status)));
         }
-        let text = resp.body_mut().read_to_string().map_err(|_| failed(None))?;
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html")) {
+            return Err(UploadError::Redirected(status));
+        }
+        let text = read_response_bounded(resp.body_mut(), reader.sent, reader.report)?;
         let v: Value = crate::json::from_str(&text).map_err(|_| failed(None))?;
         v["data"]["path"].as_str().map(str::to_owned).ok_or_else(|| failed(None))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_response_bounded(body: &mut ureq::Body, sent: u64, report: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+    let deadline = Instant::now() + UPLOAD_RESPONSE_TIMEOUT;
+    let mut reader = body.as_reader().take(MAX_UPLOAD_RESPONSE_BYTES);
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if !report(sent) {
+            return Err(UploadError::Aborted);
+        }
+        if Instant::now() >= deadline {
+            return Err(UploadError::failed("Upload timed out waiting for server response"));
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => {
+                if !report(sent) {
+                    return Err(UploadError::Aborted);
+                }
+                return Err(UploadError::failed("Upload timed out waiting for server response"));
+            }
+            Err(_) => return Err(UploadError::failed("Upload failed")),
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| UploadError::failed("Upload failed"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_response_bounded(body: &mut ureq::Body, _sent: u64, _report: &mut dyn FnMut(u64) -> bool) -> Result<String, UploadError> {
+    body.with_config()
+        .limit(64 << 10)
+        .read_to_string()
+        .map_err(|_| UploadError::failed("Upload failed"))
 }
 
 /// The body as it's read for sending, counting what has gone.

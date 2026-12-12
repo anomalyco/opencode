@@ -4,7 +4,7 @@
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_servers::health::{self, Health};
-use rune::{El, Tx, col, icon, text};
+use rune::{El, Tx, col, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
@@ -61,40 +61,77 @@ fn close_tab(p: &Pal, tab: &str) -> El {
         .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(&tab, tx)).build(&crate::palette::kit(p)).key("session-state-close")
 }
 
-/// `ServerUnavailablePanel`: the hexagonal warning in the danger ink, why, and Close tab.
+/// `ServerUnavailablePanel`: the hexagonal warning in the danger ink, why, an actionable
+/// recovery control ("Sign in / Reload" on SSO/proxy interception or "Reconnect" on unreachable),
+/// and Close tab.
 pub fn unavailable(p: &Pal, reason: Reason, server: &ServerKey, close: Option<&str>) -> El {
     let name = runtime::label(server);
+    let intercepted = reason == Reason::Unreachable && is_server_intercepted(server);
     let (key, title, description) = match reason {
-        Reason::Unreachable => ("session-unreachable", t!("session.error.unreachable"), t!("session.error.unreachable.description", server = name).to_owned()),
+        Reason::Unreachable if intercepted => (
+            "session-unreachable",
+            t!("session.error.signedOut"),
+            t!("rune.session.interceptedCopy").to_owned(),
+        ),
+        Reason::Unreachable => (
+            "session-unreachable",
+            t!("session.error.unreachable"),
+            t!("session.error.unreachable.description", server = name).to_owned(),
+        ),
         Reason::Incompatible => {
             let version = health::version(runtime::health(server).as_ref()).unwrap_or("1").to_owned();
             ("session-incompatible", t!("session.error.incompatible"), t!("session.error.incompatible.description", server = name, version = version).to_owned())
         }
     };
     let mut children = vec![icon(&ic::OUTLINE_HEXAGONAL_WARNING, 20.0).color(p.danger), heading(p, title.to_owned(), description)];
-    children.extend(close.map(|tab| close_tab(p, tab)));
+    let mut actions = Vec::new();
+    if reason == Reason::Unreachable {
+        let action = Recovery::for_unavailable(server, intercepted);
+        let btn = crate::widgets::button(action.label(), ButtonVariant::Neutral)
+            .on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx))
+            .build(&crate::palette::kit(p))
+            .key("session-state-recover");
+        actions.push(btn);
+    }
+    if let Some(tab) = close {
+        actions.push(close_tab(p, tab));
+    }
+    if actions.len() == 1 {
+        children.extend(actions);
+    } else if !actions.is_empty() {
+        children.push(row().key("session-state-actions").gap(8.0).center_y().children(actions));
+    }
     frame(key, children)
 }
 
-/// How the user recovers from a signed-out server in [`signed_out`], [`signed_out_status`], and Home's server auth action so no server kind ends at a bare non-interactive label.
+/// How the user recovers from a signed-out or SSO-intercepted server in [`signed_out`],
+/// [`signed_out_status`], [`unavailable`], and Home's server auth action so no server kind ends
+/// at a bare non-interactive label or "Close tab" dead end.
 #[derive(Clone, Debug)]
 enum Recovery {
     /// A server saved in `servers.json`: open Edit server to update its password or pairing link.
     EditSaved(String),
     /// The browser page's own server (`apps/web`): drop the saved password and show sign-in again.
     PageSignIn,
+    /// The browser page hit an SSO/Cloudflare Access login wall or redirect: reload the page to
+    /// complete interactive sign-in (falling back to reconnect/health nudge if reload unavailable).
+    PageReload(ServerKey),
     /// A plugin-contributed server: run the plugin's authenticate/reconnect handler, falling back to Settings › Servers if none exists.
     Plugin(ServerKey),
     /// The app's managed local sidecar (`ServerKey::sidecar()`): re-discover `service.json` and reconnect/restart the local background service.
     ReconnectLocal,
+    /// Wake reconnects and nudge health directly for `server`.
+    Reconnect(ServerKey),
     /// An explicit `--server` / `OPENCODE_SERVER_URL` or unlisted server not in `servers.json`: nudge health and open Settings › Servers so the user can inspect or add it.
     OpenServerSettings(ServerKey),
 }
 
 impl Recovery {
     fn for_server(server: &ServerKey) -> Self {
+        let intercepted = is_server_intercepted(server);
         match saved_url(server) {
             Some(url) => Self::EditSaved(url),
+            None if intercepted && can_reload_page() => Self::PageReload(server.clone()),
             None if server.is_sidecar() && crate::page_sign_in::can_sign_out() => Self::PageSignIn,
             None if server.is_sidecar() && is_managed_sidecar() => Self::ReconnectLocal,
             None if !server.is_sidecar() && is_plugin_server(server) => Self::Plugin(server.clone()),
@@ -102,10 +139,25 @@ impl Recovery {
         }
     }
 
-    fn label(&self) -> &'static str {
+    fn for_unavailable(server: &ServerKey, intercepted: bool) -> Self {
+        if intercepted {
+            if can_reload_page() {
+                return Self::PageReload(server.clone());
+            }
+            return Self::for_server(server);
+        }
+        if server.is_sidecar() && is_managed_sidecar() {
+            Self::ReconnectLocal
+        } else {
+            Self::Reconnect(server.clone())
+        }
+    }
+
+    fn label(&self) -> String {
         match self {
-            Self::EditSaved(_) | Self::PageSignIn | Self::Plugin(_) => t!("session.error.signedOut.signIn"),
-            Self::ReconnectLocal | Self::OpenServerSettings(_) => t!("project.start.reconnect"),
+            Self::PageReload(_) => format!("{} / {}", t!("rune.browser.prompt.auth.signIn"), t!("rune.browser.menu.reload")),
+            Self::EditSaved(_) | Self::PageSignIn | Self::Plugin(_) => t!("session.error.signedOut.signIn").to_owned(),
+            Self::ReconnectLocal | Self::Reconnect(_) | Self::OpenServerSettings(_) => t!("project.start.reconnect").to_owned(),
         }
     }
 
@@ -113,6 +165,12 @@ impl Recovery {
         match self {
             Self::EditSaved(url) => crate::servers::dialog::open(s, Some(url), tx),
             Self::PageSignIn => crate::page_sign_in::sign_out(),
+            Self::PageReload(key) => {
+                tx.instant();
+                if !reload_page() {
+                    wake(s, key, tx);
+                }
+            }
             Self::Plugin(key) => {
                 tx.instant();
                 if !crate::plugin_host::servers::reauthenticate(s, key.as_str(), tx) { open_server_settings(s, key, tx); }
@@ -122,9 +180,51 @@ impl Recovery {
                 wake(s, &ServerKey::sidecar(), tx);
                 if crate::launch::offline(s) { crate::launch::retry(s, tx); }
             }
+            Self::Reconnect(key) => {
+                tx.instant();
+                wake(s, key, tx);
+            }
             Self::OpenServerSettings(key) => { tx.instant(); open_server_settings(s, key, tx) }
         }
     }
+}
+
+fn is_server_intercepted(server: &ServerKey) -> bool {
+    if let Some(listed) = runtime::listed().into_iter().find(|l| l.key == *server)
+        && let Some(http) = listed.conn.http()
+        && opencode_kit::servers::probe::is_intercepted(&http.url)
+    {
+        return true;
+    }
+    opencode_kit::servers::probe::is_intercepted(server.as_str())
+        || (server.is_sidecar()
+            && crate::arg("--server")
+                .is_some_and(|url| opencode_kit::servers::probe::is_intercepted(&url)))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn can_reload_page() -> bool {
+    web_sys::window().is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn can_reload_page() -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reload_page() -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else { return false };
+    let Ok(loc) = js_sys::Reflect::get(&window, &JsValue::from_str("location")) else { return false };
+    let Ok(reload) = js_sys::Reflect::get(&loc, &JsValue::from_str("reload")) else { return false };
+    let Ok(func) = reload.dyn_into::<js_sys::Function>() else { return false };
+    func.call0(&loc).is_ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_page() -> bool {
+    false
 }
 
 /// Wakes every reconnect loop and nudges `key`'s health check.
@@ -153,7 +253,7 @@ fn is_plugin_server(key: &ServerKey) -> bool {
     runtime::listed().iter().any(|l| l.key == *key && matches!(l.conn, opencode_servers::ServerConn::Plugin { .. })) || crate::plugin_host::servers::can_authenticate(key.as_str())
 }
 
-/// `ServerSignedOutPanel`: the lock, signed out, and an actionable recovery button (Sign in again for saved/plugin/page servers, Reconnect for the local sidecar or unlisted servers).
+/// `ServerSignedOutPanel`: the lock, signed out, and an actionable recovery button (Sign in again / Sign in / Reload for saved/plugin/page servers, Reconnect for the local sidecar or unlisted servers).
 pub fn signed_out(p: &Pal, server: &ServerKey) -> El {
     let name = runtime::label(server);
     let action = Recovery::for_server(server);
@@ -169,8 +269,8 @@ pub fn signed_out(p: &Pal, server: &ServerKey) -> El {
 pub fn signed_out_status(p: &Pal, server: &ServerKey) -> El {
     let label = text(t!("session.error.signedOut").to_owned()).font(crate::view::UI_SMALL).color(p.faint);
     let action = Recovery::for_server(server);
-    let link = text(action.label().to_owned()).key("connection-sign-in").role("button").font(crate::view::UI_SMALL).color(p.text);
-    rune::row().key("connection-status").gap(6.0).center_y().child(label).child(link.on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx)))
+    let link = text(action.label()).key("connection-sign-in").role("button").font(crate::view::UI_SMALL).color(p.text);
+    row().key("connection-status").gap(6.0).center_y().child(label).child(link.on_press(move |s: &mut App, tx: &mut Tx| action.run(s, tx)))
 }
 
 /// The `servers.json` address of server `key`, when it was added by address.

@@ -3,10 +3,58 @@
 //! value types. Blocking, so off the app's thread only.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rune_core::time::Instant;
 use serde_json::Value;
+
+/// Maximum number of normalized server base URLs tracked for SSO/proxy interception hints.
+const MAX_INTERCEPTED_TRACKED: usize = 64;
+
+static INTERCEPTED_URLS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn normalized_base(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// Records that `url` answered with an SSO/proxy redirect (`3xx`) or HTML login wall so UI panels
+/// can offer an actionable "Sign in / Reload" recovery instead of treating it as dead/unreachable.
+pub fn note_intercepted(url: &str) {
+    let key = normalized_base(url);
+    if key.is_empty() {
+        return;
+    }
+    let set = INTERCEPTED_URLS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MAX_INTERCEPTED_TRACKED && !guard.contains(key) {
+        guard.clear();
+    }
+    guard.insert(key.to_owned());
+}
+
+/// Clears any recorded SSO/proxy interception hint for `url` once OpenCode itself answers.
+pub fn clear_intercepted(url: &str) {
+    let key = normalized_base(url);
+    if key.is_empty() {
+        return;
+    }
+    if let Some(set) = INTERCEPTED_URLS.get() {
+        set.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
+}
+
+/// Whether the last probe or call to `url` hit a redirect (`3xx`) or HTML login-wall interception.
+pub fn is_intercepted(url: &str) -> bool {
+    let key = normalized_base(url);
+    if key.is_empty() {
+        return false;
+    }
+    INTERCEPTED_URLS
+        .get()
+        .is_some_and(|set| set.lock().unwrap_or_else(|e| e.into_inner()).contains(key))
+}
 
 /// Masks userinfo in an authority, including scheme-less addresses and older double-prefixed URLs.
 pub fn redact_url_userinfo(raw: &str) -> Cow<'_, str> {
@@ -163,6 +211,8 @@ pub enum RequestError {
     Timeout,
     /// The server answered with this status.
     Status(u16),
+    /// A proxy or SSO login wall redirected or returned an HTML sign-in page instead of OpenCode.
+    Intercepted(Box<str>),
     /// The server answered something that isn't the JSON asked for.
     Body(Box<str>),
 }
@@ -176,6 +226,12 @@ impl RequestError {
 
     #[cold]
     #[inline(never)]
+    pub fn intercepted(msg: impl Into<Box<str>>) -> Self {
+        Self::Intercepted(msg.into())
+    }
+
+    #[cold]
+    #[inline(never)]
     pub fn body(msg: impl Into<Box<str>>) -> Self {
         Self::Body(msg.into())
     }
@@ -184,7 +240,8 @@ impl RequestError {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<RequestError>() == 24);
 
-/// `checkServerHealth`: healthy with the version and hostname it reports, unauthorized on 401/403,
+/// `checkServerHealth`: healthy with the version and hostname it reports, unauthorized on
+/// `401`/`403` or an SSO/proxy redirect / HTML login wall (recorded via [`note_intercepted`]),
 /// unreachable otherwise. Only a transport failure tries again, within [`PROBE_TIMEOUT`].
 pub fn probe(http: &HttpBase) -> ProbeResult {
     probe_with(http, PROBE_TIMEOUT, PROBE_RETRIES, PROBE_RETRY_DELAY)
@@ -199,9 +256,19 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
             return ProbeResult::Unreachable;
         }
         match get_json(http, "/api/info", left).map(|v| ServerInfo::from_json(&v)) {
-            Ok(Some(info)) => return ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname },
+            Ok(Some(info)) => {
+                clear_intercepted(&http.url);
+                return ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname };
+            }
             Ok(None) => return ProbeResult::Unreachable,
-            Err(RequestError::Status(401 | 403)) => return ProbeResult::Unauthorized,
+            Err(RequestError::Intercepted(_)) => {
+                note_intercepted(&http.url);
+                return ProbeResult::Unauthorized;
+            }
+            Err(RequestError::Status(401 | 403)) => {
+                clear_intercepted(&http.url);
+                return ProbeResult::Unauthorized;
+            }
             Err(RequestError::Transport(_)) if count < retries => {
                 count += 1;
                 let wait = delay * count;
@@ -222,8 +289,8 @@ pub fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestErr
 }
 
 /// `GET <url><path>` with Basic auth when the endpoint has a password, parsed as JSON.
-/// A redirect or an answer that isn't OpenCode's (a captive portal's page) is `Body`: whatever
-/// answered, it wasn't this server.
+/// A redirect or an HTML login wall is [`RequestError::Intercepted`]; any other non-OpenCode
+/// answer is [`RequestError::Body`].
 pub(super) fn get_json(http: &HttpBase, path: &str, timeout: Duration) -> Result<Value, RequestError> {
     use crate::wire_error::WireKind;
     let base = http.url.trim_end_matches('/');
@@ -232,6 +299,8 @@ pub(super) fn get_json(http: &HttpBase, path: &str, timeout: Duration) -> Result
         WireKind::TimedOut => RequestError::Timeout,
         WireKind::Status { status, .. } => RequestError::Status(status),
         WireKind::Unreachable(_) | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => RequestError::transport(e.to_string()),
-        WireKind::Redirected { .. } | WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::body(e.to_string()),
+        WireKind::Redirected { .. } => RequestError::intercepted(e.to_string()),
+        WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => RequestError::intercepted(e.to_string()),
+        WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::body(e.to_string()),
     })
 }

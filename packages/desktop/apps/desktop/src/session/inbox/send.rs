@@ -255,6 +255,8 @@ impl App {
             crate::surfaces::browser::rpc::person_came(self, &id);
         }
         if prompt.command.is_some() {
+            // `send_command` moves `composer_ext.attach.files` into `PendingExec` on send so
+            // they never leak into the next prompt and restore cleanly if the command fails.
             return self.send_command(prompt, alternate, tx);
         }
         let quotes = prompt.comments.clone();

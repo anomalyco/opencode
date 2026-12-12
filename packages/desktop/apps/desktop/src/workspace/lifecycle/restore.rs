@@ -387,7 +387,7 @@ impl App {
     }
     pub(crate) fn park_shown_draft(&mut self) { park_shown_draft(self); }
     pub(crate) fn drop_shown_draft(&mut self) { drop_shown_draft(self); }
-    pub(crate) fn land_upload(&mut self, key: Option<&str>, r: PathAttachment) { land_upload(self, key, r); }
+    pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
     pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }
     pub(crate) fn poll_preview(&mut self, now: bool) { poll_preview(self, now); }

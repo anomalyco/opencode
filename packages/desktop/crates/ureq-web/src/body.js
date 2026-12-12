@@ -1,18 +1,23 @@
 // The same reader serves a GET started by the page and one started by a Rune task. Stop
 // reading before allocating wasm memory. Only a bounded prefix goes to Rust on refusal.
-export async function boundedBody(response, url) {
+export async function boundedBody(response, url, maxBytes) {
   if (response.type === 'opaqueredirect') {
-    return {status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true};
+    return {status: 302, headers: [], body: new Uint8Array(0), type: 'opaqueredirect', redirected: true, exceeded: false, limit: 0, length: null};
   }
   const path = new URL(url, location.href).pathname;
   const message = /\/api\/session\/[^/]+\/message(?:\/|$)/.test(path);
   const single = message && (/[?&]limit=1(?:&|$)/.test(url) || /\/api\/session\/[^/]+\/message\/[^/?]+$/.test(path));
-  const large = path.includes('/api/fs/read/') && /\.(?:docx|xlsx|pptx|pdf)$/i.test(path);
-  const limit = response.status >= 300 ? 65536 : single ? 64 << 20 : message ? 32 << 20 : large ? 64 << 20 : path.includes('/api/fs/read/') ? 16 << 20 : 64 << 20;
-  const length = Number(response.headers.get('content-length'));
-  const budget = response.status >= 300 ? limit : length > limit ? (message ? 8192 : 0) : limit + 1;
+  const explicit = typeof maxBytes === 'number' && Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.floor(maxBytes) : null;
+  const defaultLimit = single ? 64 << 20 : message ? 32 << 20 : 64 << 20;
+  const limit = response.status >= 300 ? 65536 : explicit !== null ? explicit : defaultLimit;
+  const rawLength = response.headers.get('content-length');
+  const parsedLength = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : NaN;
+  const length = Number.isFinite(parsedLength) && parsedLength >= 0 ? parsedLength : null;
+  const declaredOver = response.status < 300 && length !== null && length > limit;
+  const budget = response.status >= 300 ? limit : declaredOver ? (message ? 8192 : 0) : limit + 1;
   const chunks = [];
   let size = 0;
+  let truncated = declaredOver;
   if (response.body) {
     const reader = response.body.getReader();
     try {
@@ -23,18 +28,33 @@ export async function boundedBody(response, url) {
         chunks.push(n === value.length ? value : value.slice(0, n));
         size += n;
       }
-      if (size === budget) await reader.cancel();
+      if (size === budget) {
+        if (response.status < 300 && !declaredOver && size > limit) {
+          truncated = true;
+        }
+        await reader.cancel();
+      }
     } finally { reader.releaseLock(); }
   }
+  const exceeded = response.status < 300 && (declaredOver || truncated || size > limit);
   const body = new Uint8Array(size);
   let pos = 0;
   for (const chunk of chunks) { body.set(chunk, pos); pos += chunk.length; }
-  return {status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected};
+  return {
+    status: response.status,
+    headers: [...response.headers],
+    body,
+    type: response.type ?? 'default',
+    redirected: !!response.redirected,
+    exceeded,
+    limit,
+    length,
+  };
 }
 
-export function readAhead(promise, url) {
+export function readAhead(promise, url, maxBytes) {
   const entry = {done: undefined};
-  entry.promise = promise.then(r => boundedBody(r, url)).then(done => (entry.done = done));
+  entry.promise = promise.then(r => boundedBody(r, url, maxBytes)).then(done => (entry.done = done));
   entry.promise.catch(() => {});
   return entry;
 }

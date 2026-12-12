@@ -67,6 +67,11 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
     /// Requests the next older page of messages for `session` toward a jump target.
     fn read_toward_place(&mut self, _session: &str, _tx: &mut Tx) {}
 
+    /// Active server key the window is currently checked out on (scopes off-thread history loads).
+    fn active_server(&self) -> opencode_kit::servers::ServerKey {
+        opencode_kit::servers::ServerKey::sidecar()
+    }
+
     /// Spawns off-thread history loading (`jump::fetch_history`) and delivers the resulting
     /// [`jump::HistoryReply`] via [`jump::apply_history_reply`]. Returns `false` if spawning failed.
     fn spawn_history_load(&mut self, _request: jump::HistoryRequest) -> bool {

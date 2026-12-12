@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::model::Message;
+use opencode_kit::servers::ServerKey;
 use opencode_search::query::{cycle, percent_encode};
 use opencode_ui::dialog as dlg;
 use opencode_ui::widgets::{DialogSize, button, dialog_window};
@@ -28,16 +29,20 @@ pub use machine::Prompt;
 /// Overlay stack identifier for the Jump to message dialog (`opencode_kernel::OverlayStack`).
 pub const JUMP_OVERLAY_ID: &str = "dialog.jump";
 
-/// Off-thread request to page through all older user prompts for a session.
+/// Off-thread request to page through all older user prompts for a session on `server`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryRequest {
+    pub server: ServerKey,
     pub session: String,
     pub attempt: u32,
 }
 
-/// Result of [`fetch_history`], applied on the UI thread via [`apply_history_reply`].
+/// Result of [`fetch_history`], applied on the UI thread via [`apply_history_reply`] only while
+/// the dialog is still open on the same `server` and `session`.
 #[derive(Clone, Debug)]
 pub struct HistoryReply {
+    pub server: ServerKey,
+    pub session: String,
     pub attempt: u32,
     pub result: Result<Vec<Prompt>, String>,
 }
@@ -46,6 +51,7 @@ pub struct HistoryReply {
 /// (`dialog-jump-to-message.tsx`, `jump-to-message.tsx`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OpenDialog {
+    server: ServerKey,
     session: String,
     active: Option<String>,
     restore_composer: bool,
@@ -114,8 +120,9 @@ pub fn open(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         j.search = TextEdit::new("");
         j.search.focused = true;
     }
+    let server = host.active_server();
     host.on_overlay_opened(JUMP_OVERLAY_ID, return_focus);
-    step_jump(host, Event::Start(OpenDialog { session: sid, active: None, restore_composer: restore }), tx);
+    step_jump(host, Event::Start(OpenDialog { server, session: sid, active: None, restore_composer: restore }), tx);
     let first = rows(host).first().map(|r| r.prompt.id.clone());
     host.jump_mut().set_active(first);
     true
@@ -175,11 +182,17 @@ fn step_jump(host: &mut dyn MessageNavHost, event: Event<OpenDialog>, tx: &mut T
 /// A session whose first page holds all of it has none.
 fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
     let sid = host.jump().session().to_owned();
+    let server = host
+        .jump()
+        .machine
+        .open_data()
+        .map(|d| d.server.clone())
+        .unwrap_or_else(|| host.active_server());
     if host.all_pages_loaded(&sid) || !host.is_live() {
         step_jump(host, Event::HistoryLoaded { attempt, history: Vec::new() }, tx);
         return;
     }
-    if !host.spawn_history_load(HistoryRequest { session: sid, attempt }) {
+    if !host.spawn_history_load(HistoryRequest { server, session: sid, attempt }) {
         step_jump(host, Event::HistoryFailed { attempt }, tx);
     }
 }
@@ -188,6 +201,8 @@ fn load_history(host: &mut dyn MessageNavHost, attempt: u32, tx: &mut Tx) {
 pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply {
     let attachment = opencode_i18n::t!("common.attachment");
     HistoryReply {
+        server: request.server.clone(),
+        session: request.session.clone(),
         attempt: request.attempt,
         result: history(server, &request.session, attachment),
     }
@@ -195,7 +210,10 @@ pub fn fetch_history(server: &Server, request: &HistoryRequest) -> HistoryReply 
 
 /// Applies a completed [`HistoryReply`] back onto `host` on the UI thread.
 pub fn apply_history_reply(host: &mut dyn MessageNavHost, reply: HistoryReply, tx: &mut Tx) {
-    if !host.jump().open() {
+    let matches_open = host.jump().machine.open_data().is_some_and(|d| {
+        d.server == reply.server && d.session == reply.session && d.server == host.active_server()
+    });
+    if !matches_open {
         return;
     }
     let event = match reply.result {
@@ -490,7 +508,12 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         return false;
     }
     let sid = host.jump().session().to_owned();
-    if host.displayed_session_id().or_else(|| host.active_session_id()) != Some(sid.as_str()) {
+    let server_changed = host
+        .jump()
+        .machine
+        .open_data()
+        .is_some_and(|d| d.server != host.active_server());
+    if server_changed || host.displayed_session_id().or_else(|| host.active_session_id()) != Some(sid.as_str()) {
         close(host, false);
         return true;
     }
