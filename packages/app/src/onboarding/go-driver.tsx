@@ -20,12 +20,21 @@ import type { GoOnboardingAction } from "./go-dialog"
 import {
   createGoMachine,
   goPollDelay,
+  selectGoModel,
   transitionGoMachine,
   type GoMachineEffect,
   type GoMachineEvent,
 } from "./go-machine"
 
-type SignIn = { status: () => "pending" | "complete" | "failed"; dispose: () => void }
+type SignIn = {
+  status: () => "pending" | "complete" | "failed"
+  /** The browser didn't open, so the dialog offers the sign-in link instead. */
+  browserFailed: () => boolean
+  copied: () => boolean
+  openBrowser: () => void
+  copyLink: () => void
+  dispose: () => void
+}
 
 // One focus recheck at a time, however many cancelled dialogs closed before the app regained focus.
 let recheck: AbortController | undefined
@@ -49,7 +58,7 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
   // The machine decides when sign-in and checkout polling stop; these only hold the timers and the sign-in.
   let statusTimer: ReturnType<typeof setTimeout> | undefined
   let pollTimer: ReturnType<typeof setTimeout> | undefined
-  let signIn: SignIn | undefined
+  const [signIn, setSignIn] = createSignal<SignIn>()
 
   const catalog = createMemo(() =>
     options.selection
@@ -118,15 +127,18 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
     pollTimer = undefined
 
     // Abandons a sign-in still in the browser; one that completed keeps its credential.
-    if (signIn?.status() !== "pending") return
-    signIn.dispose()
-    signIn = undefined
+    const current = untrack(signIn)
+
+    if (current?.status() !== "pending") return
+    current.dispose()
+    setSignIn(undefined)
   }
 
   // Device sign-in through the provider controller, headless: it picks the OpenCode sign-in method on its own.
   const connect = () => {
-    signIn?.dispose()
-    signIn = runWithOwner(owner, () =>
+    untrack(signIn)?.dispose()
+
+    const next = runWithOwner(owner, () =>
       createRoot((dispose) => {
         const [status, setStatus] = createSignal<"pending" | "complete" | "failed">("pending")
 
@@ -146,9 +158,22 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
           if (view.connect?.status === "failed") setStatus("failed")
         })
 
-        return { status, dispose }
+        return {
+          status,
+          browserFailed: () => !!controller.view().connect?.browserFailed,
+          copied: () => {
+            const body = controller.view().body
+
+            return body.kind === "console-sign-in" && body.copy === "copied"
+          },
+          openBrowser: () => controller.input({ type: "browser.open" }),
+          copyLink: () => void controller.copyLink(),
+          dispose,
+        }
       }),
     )
+
+    setSignIn(next)
   }
 
   const checkSignIn = () => {
@@ -156,8 +181,8 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
 
     if (untrack(state).type !== "signing-in") return
 
-    if (!signIn) connect()
-    const status = signIn?.status()
+    if (!untrack(signIn)) connect()
+    const status = untrack(signIn)?.status()
 
     if (status === "complete") return dispatch({ type: "signInComplete", at: Date.now() })
 
@@ -227,6 +252,10 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
   const onBlur = focus(false)
   window.addEventListener("focus", onFocus)
   window.addEventListener("blur", onBlur)
+  // This dialog runs its own checks, so a recheck left by an earlier one is dropped.
+  recheck?.abort()
+  recheck = undefined
+
   const ticker = setInterval(() => dispatch({ type: "tick", now: Date.now() }), 1_000)
   void data.location.usage.sync(usageRef()).catch(() => undefined)
 
@@ -237,23 +266,36 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
     clearInterval(ticker)
     clearTimeout(statusTimer)
     clearTimeout(pollTimer)
-    signIn?.dispose()
+    untrack(signIn)?.dispose()
 
     if (untrack(state).type !== "cancelled") return
 
-    // A cancelled checkout checks once more on the next app focus, so a payment finished after closing still lands.
     recheck?.abort()
     recheck = new AbortController()
-
-    window.addEventListener(
-      "focus",
-      () => {
-        data.location.usage.invalidate(usageRef())
-        void refresh()
-      },
-      { once: true, signal: recheck.signal },
-    )
+    window.addEventListener("focus", () => void activateLate().catch(() => undefined), {
+      once: true,
+      signal: recheck.signal,
+    })
   })
+
+  // A cancelled checkout checks once more on the next app focus, as the machine's cancelled state does, so a payment
+  // finished after closing still activates Go: the dialog is gone, so this runs its activation directly.
+  const activateLate = async () => {
+    const ref = usageRef()
+    data.location.usage.invalidate(ref)
+    await data.location.usage.sync(ref)
+
+    if (!data.location.usage.limits(ref)?.go) return
+    await refresh()
+
+    const selection = options.selection
+
+    if (!selection) return
+    const current = selection.current()
+    const model = selectGoModel(selection.list(), current && { providerID: current.provider.id, modelID: current.id })
+
+    if (model) selection.set(model, { recent: true })
+  }
 
   const chooseModel = () => {
     const selection = options.selection
@@ -293,6 +335,12 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
 
       return selected && catalog().find((m) => m.provider.id === selected.providerID && m.id === selected.modelID)?.name
     },
+    /** Set while a sign-in waits on a browser that didn't open. */
+    signInHelp: () => {
+      const current = signIn()
+
+      return current?.browserFailed() ? { copied: current.copied() } : undefined
+    },
     act: (action: GoOnboardingAction) => {
       if (action === "start") return dispatch({ type: "start", at: Date.now() })
 
@@ -309,6 +357,10 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
       if (action === "chooseModel") return chooseModel()
 
       if (action === "switchWorkspace") return switchWorkspace()
+
+      if (action === "openSignIn") return untrack(signIn)?.openBrowser()
+
+      if (action === "copySignIn") return untrack(signIn)?.copyLink()
       dialog.close()
     },
   }

@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test"
 import { expect, test } from "../../lab/playwright/test"
 
 const cases = [
@@ -136,4 +137,70 @@ test("the driven dialog starts sign-in, cancels back to the intro, and closes on
 
   await dialog.locator('[data-action="close"]').click()
   await expect(dialog).toHaveCount(0)
+})
+
+test("the driven sign-in offers the link when the browser doesn't open", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven-browser-failed")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "signing-in")
+  await expect(dialog).toContainText("We couldn't open your browser.")
+  await expect(dialog.locator('[data-action="copySignIn"]')).toHaveText("Copy sign-in link")
+  await expect(dialog.locator('[data-action="openSignIn"]')).toHaveText("Open browser again")
+})
+
+const pay = (page: Page) =>
+  page.evaluate(() => {
+    document.querySelector<HTMLElement>('[data-testid="go-lab-pay"]')?.click()
+    window.dispatchEvent(new Event("focus"))
+  })
+
+test("the driven checkout activates Go and selects a Go model over the free one", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven-signed-in")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+  const model = page.getByTestId("go-lab-model")
+
+  await expect(model).toHaveText("Big Pickle")
+  await expect(dialog.locator('[data-action="start"]')).toHaveText("Continue to checkout")
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "checkout")
+
+  await pay(page)
+  await expect(dialog).toHaveAttribute("data-state", "active")
+  await expect(dialog).toContainText("DeepSeek V4 Pro")
+  await expect(model).toHaveText("DeepSeek V4 Pro")
+})
+
+test("a checkout closed with Cancel still activates Go on the next app focus", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven-signed-in")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "checkout")
+  await dialog.locator('[data-action="cancel"]').click()
+  await expect(dialog).toHaveCount(0)
+
+  await pay(page)
+  await expect(page.getByTestId("go-lab-model")).toHaveText("DeepSeek V4 Pro")
+})
+
+test("reopening the dialog drops the recheck a cancelled checkout left", async ({ mount, page }) => {
+  await mount("app-go-onboarding--driven-signed-in")
+  const dialog = page.locator('[data-component="go-onboarding"]')
+
+  await dialog.locator('[data-action="start"]').click()
+  await expect(dialog).toHaveAttribute("data-state", "checkout")
+  await dialog.locator('[data-action="cancel"]').click()
+  await expect(dialog).toHaveCount(0)
+
+  await page.getByRole("button", { name: "Open" }).click()
+  await dialog.locator('[data-action="close"]').click()
+  await expect(dialog).toHaveCount(0)
+
+  await pay(page)
+  // The usage read a live recheck would start has had time to land and select a model.
+  await page.waitForTimeout(500)
+  await expect(page.getByTestId("go-lab-model")).toHaveText("Big Pickle")
 })
