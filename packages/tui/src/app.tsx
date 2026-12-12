@@ -1454,9 +1454,19 @@ function App() {
         if (copyOnSelectEnabled()) return
         if (evt.button !== MouseButton.RIGHT) return
 
-        if (!Selection.copy(renderer, toast, clipboard)) return
+        // With an active text selection, right-click copies it (legacy behavior).
+        if (Selection.copy(renderer, toast, clipboard)) {
+          evt.preventDefault()
+          evt.stopPropagation()
+          return
+        }
+
+        // Otherwise right-click pastes the system clipboard into the prompt,
+        // matching other agent CLIs. Reuses the built-in prompt.paste command,
+        // which handles text, images, bracketed paste, and the paste chip.
         evt.preventDefault()
         evt.stopPropagation()
+        keymap.dispatch("prompt.paste")
       }}
       onMouseUp={(event) => {
         const url = clickedLink(renderer, event)
