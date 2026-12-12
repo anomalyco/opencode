@@ -28,17 +28,18 @@ whatsnew.isDevVersion = function (version) {
 };
 
 whatsnew.init = function (input) {
-    const version = input.version;
-    const previousTag = text(input.previousTag);
-    if (!version || input.previousVersion === version) {
+    const version = trimmedString(input.version);
+    const previousVersion = trimmedString(input.previousVersion);
+    const previousTag = trimmedString(input.previousTag);
+    if (!version || previousVersion === version) {
         return [DONE, []];
     }
-    if (!input.previousVersion || !input.enabled || input.channel === "dev" || whatsnew.isDevVersion(version)) {
+    if (!previousVersion || !input.enabled || input.channel === "dev" || whatsnew.isDevVersion(version)) {
         return [DONE, [{ type: "mark-seen", version, tag: previousTag }]];
     }
     return [
         { status: "loading", version, previousTag },
-        [{ type: "load", previousVersion: input.previousVersion, previousTag, version, timeout: whatsnew.TIMEOUT }],
+        [{ type: "load", previousVersion, previousTag, version, timeout: whatsnew.TIMEOUT }],
     ];
 };
 
@@ -65,6 +66,15 @@ whatsnew.transition = function (state, event) {
     seen.push({ type: "open", content });
     return [DONE, seen];
 };
+
+// A trimmed, non-empty string (rejects non-strings such as numbers so startup state agrees with `init.js`).
+function trimmedString(value) {
+    if (typeof value !== "string") {
+        return null;
+    }
+    const trimmed = value.trim();
+    return trimmed === "" ? null : trimmed;
+}
 
 // A trimmed, non-empty string, or a number written out.
 function text(value) {

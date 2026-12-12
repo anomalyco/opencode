@@ -38,8 +38,6 @@ const ELECTRON_KEYBIND_RENAMES: &[(&str, &str)] = &[
 ];
 
 pub(super) struct ExtractedSettings {
-    /// Canonical validated & migrated `settings.v3` object (if present in Electron).
-    pub(super) raw_v3: Option<Value>,
     /// Final serialized `settings.v3` string to write into `opencode.global.dat`.
     pub(super) v3_json: Option<String>,
     /// Synthesized `rune.settings` JSON string (only when at least one field was extracted).
@@ -93,7 +91,7 @@ pub(super) fn extract_settings(
         v3_obj = read_valid_object(state, "opencode.global.dat", "settings.v3", MAX_SETTINGS_V3_BYTES, notes)?;
     }
 
-    let raw_v3 = v3_obj.as_ref().map(|m| Value::Object(m.clone()));
+    let has_v3 = v3_obj.is_some();
 
     // Check `plugin.review.mobileDiff` (`{ wrap: bool }`, fallback `extension.review.mobileDiff`).
     let plugin_mobile_diff_wrap =
@@ -189,14 +187,13 @@ pub(super) fn extract_settings(
         Some(explicit) => explicit,
         None => {
             dir.join("opencode.settings").exists()
-                || raw_v3.is_some()
+                || has_v3
                 || state.has_any()
                 || super::snapshot::has_window_state_files(dir)?
         }
     };
 
     Ok(ExtractedSettings {
-        raw_v3,
         v3_json,
         rune_settings_json,
         language_json,

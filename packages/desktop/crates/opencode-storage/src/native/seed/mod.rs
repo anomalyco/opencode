@@ -21,7 +21,7 @@
 //!    (`plugin.ssh/servers`), saved WSL distros (`plugin.wsl/servers`), `plugin.servers`
 //!    inventory, pairing (`keepScreenActive`, `address`), browser preferences (incl.
 //!    `remoteSignIns`) & `rune.sitePermissions`. Excludes genuinely cross-runtime/incompatible
-//!    items (`bundledCliVersion`, `plugin` third-party table, `plugin.updater/{ready,seen}`,
+//!    items (`bundledCliVersion`, `plugin` third-party table, `plugin.updater/ready`,
 //!    `plugin.browser/{history,tabs,welcomed}`, and encrypted Chromium partitions).
 //! 4. **Reserved budgets + compact boot record:** global, window, plugin, and comment bytes have
 //!    independent caps so large globals never displace `windowIds`/`tabs`/`lastActiveUrl`.
@@ -351,7 +351,6 @@ fn collect_bundle(dir: &Path, snap: &snapshot::Snapshot, now_ms: i64) -> Result<
         &native_settings,
         raw_layout.as_ref(),
         globals.raw_review_panel.as_ref(),
-        ext.raw_v3.as_ref(),
         &mut plugin_budget,
         &mut notes,
     )?;

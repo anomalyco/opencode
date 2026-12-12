@@ -468,13 +468,13 @@ pub(crate) fn needs_whats_new() -> bool {
     struct SeenPref {
         version: Option<String>,
     }
-    let version = build_version();
+    let version = build_version().trim();
     if version.is_empty() {
         return false;
     }
     let seen = crate::plugin_host::stores::text("updater", "plugin.updater", "seen")
         .and_then(|raw| serde_json::from_str::<SeenPref>(&raw).ok()?.version);
-    seen.as_deref() != Some(version)
+    seen.as_deref().map(str::trim) != Some(version)
 }
 
 /// Running version shown in Settings › About (bundle version once reported, else build version).

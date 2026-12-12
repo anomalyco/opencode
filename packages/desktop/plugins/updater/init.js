@@ -384,21 +384,22 @@ module.exports = plugin.defineWindow((ctx) => {
     // What's New after an update (`whats-new-machine.ts`). Skip loading `whatsnew.js` on
     // unchanged versions, first runs, disabled release notes, and dev builds (same transition as
     // `whatsnew.init`).
+    const currentVersion = typeof App.Version === "string" && App.Version.trim() !== "" ? App.Version.trim() : null;
     const previous = asObject(seen.Get());
-    const previousVersion = typeof previous.version === "string" ? previous.version : null;
+    const previousVersion = typeof previous.version === "string" && previous.version.trim() !== "" ? previous.version.trim() : null;
     const previousTag = typeof previous.tag === "string" && previous.tag.trim() !== "" ? previous.tag.trim() : null;
     const notesEnabled = boolPref(releaseNotes.Get(), true);
     let whatsState;
     let startEffects;
-    if (!App.Version || previousVersion === App.Version) {
+    if (!currentVersion || previousVersion === currentVersion) {
         whatsState = { status: "done" };
         startEffects = [];
-    } else if (!previousVersion || !notesEnabled || App.Channel === "dev" || getWhatsNew().isDevVersion(App.Version)) {
+    } else if (!previousVersion || !notesEnabled || App.Channel === "dev" || getWhatsNew().isDevVersion(currentVersion)) {
         whatsState = { status: "done" };
-        startEffects = [{ type: "mark-seen", version: App.Version, tag: previousTag }];
+        startEffects = [{ type: "mark-seen", version: currentVersion, tag: previousTag }];
     } else {
         [whatsState, startEffects] = getWhatsNew().init({
-            version: App.Version,
+            version: currentVersion,
             previousVersion,
             previousTag,
             enabled: notesEnabled,
