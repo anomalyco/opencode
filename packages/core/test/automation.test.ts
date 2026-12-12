@@ -2145,7 +2145,9 @@ describe("Automation", () => {
             sessionID,
             name: "note",
             trigger: every("1 minute"),
-            action: code(["// @input: note <<'EOF'", body, "EOF", "return { state: inputs.note }"].join("\n")),
+            action: code(
+              ["// @input: note <<'EOF'", body, "EOF", "return { state: { sessionID, note: inputs.note } }"].join("\n"),
+            ),
           },
           invocation,
         )
@@ -2155,7 +2157,10 @@ describe("Automation", () => {
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         expect(asked).toHaveLength(1)
-        expect(yield* automations.get(automation.id)).toMatchObject({ lastOutcome: "fired", state: body })
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          lastOutcome: "fired",
+          state: { sessionID, note: body },
+        })
         expect(slack.posts).toEqual([])
       }),
     )
