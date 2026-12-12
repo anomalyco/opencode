@@ -14,6 +14,7 @@ use rune::machine::Attempt;
 use rune::{TextEdit, Tx};
 use opencode_ui::prompt_history::Entry;
 
+pub mod delivery;
 pub mod drag;
 pub mod edit;
 pub mod machine;
@@ -22,11 +23,12 @@ pub mod run;
 pub mod transfer;
 pub mod view;
 
+pub use delivery::{TimelineEnds, delivered_ends, ends_for};
 pub use edit::{ConfirmedEdit, base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, leave_removed_queue, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
 pub use transfer::{Descent, flush as flush_descents};
-pub use view::{alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key};
+pub use view::{alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key, row_key_id};
 
 use crate::send_failed::{self, SendFailedHost, Sent, State as SendState};
 use machine::{Effect, Event, Operation, Stage};
@@ -738,8 +740,8 @@ pub(crate) fn sync_queue(host: &mut dyn QueueHost, sid: &str, show: Option<Strin
 
 /// Reconciles `sid`'s shared inbox when `session.user.message` or `session.prompted` delivers
 /// `id` into the transcript ahead of `session.inbox.delivered` (covering both pending steers and
-/// optimistic `Delivery::Queue` / active `Requeue` items).
-pub fn prompt_delivered(host: &mut dyn QueueHost, sid: &str, id: &str) -> bool {
+/// queued prompts), returning the removed item so callers can react by delivery kind.
+pub fn prompt_delivered(host: &mut dyn QueueHost, sid: &str, id: &str) -> Option<InboxItem> {
     let removed = host.inboxes_mut().get_mut(sid).and_then(|i| i.remove(id));
     if let Some(item) = &removed {
         if !item.files.is_empty() {
@@ -748,7 +750,7 @@ pub fn prompt_delivered(host: &mut dyn QueueHost, sid: &str, id: &str) -> bool {
         model::forget_inbox_payload(id);
     }
     transfer::reconcile(host, sid);
-    removed.is_some()
+    removed
 }
 
 /// Window-local counterpart to [`prompt_delivered`]: settles durable-outbox state, active

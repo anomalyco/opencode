@@ -62,19 +62,25 @@ impl App {
                 tx.unclipped_flights();
             }
             // A queued delivery launches out of the tray into its new bubble while the tray
-            // collapses. As for direct sends, never fly over pills or a detached timeline.
-            let from = if smooth
-                && e.done.queued_delivery
+            // collapses. As for direct sends, never fly over pills or a detached timeline. Both
+            // ends are the rows this window and the projection drew: the strip row keeps its
+            // prompt's first key through an edit (`queued-{origin}`), and a files-only delivery
+            // mounts `ui-{id}`, never a bubble.
+            let from = if e.done.queued_delivery
+                && crate::queue::QueueHost::queue_flights(self, id)
                 && self.timeline_fx.ends.can_launch_prompt(id)
+                && let Some(face) = &e.done.queued_face
             {
-                if let Some(qid) = e.data["inboxID"].as_str() {
-                    tx.motion(opencode_ui::roll::SLIDE);
-                    let gate = session_view::TimelineHost::working_state(self)
-                        .fades
-                        .launch(qid);
-                    tx.launch_gated(format!("queued-{qid}"), format!("u-{qid}/bubble"), gate);
-                }
-                e.data["inboxID"].as_str().map(|id| format!("u-{id}"))
+                let key = crate::queue::row_key_id(
+                    crate::queue::QueueHost::queue_ops(self).get(id),
+                    &face.id,
+                );
+                tx.motion(opencode_ui::roll::SLIDE);
+                let gate = session_view::TimelineHost::working_state(self)
+                    .fades
+                    .launch(&face.id);
+                tx.launch_gated(key, face.face.clone(), gate);
+                Some(face.row.clone())
             } else {
                 None
             };

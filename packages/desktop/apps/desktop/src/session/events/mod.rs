@@ -108,6 +108,10 @@ pub struct Done {
     pub inbox_notice: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
+    /// The timeline row and face a queued delivery mounts (`u-{id}`/`u-{id}/bubble`, or
+    /// `ui-{id}`/`ui-{id}/attachments` for files alone), read while the inbox still held the
+    /// item so the flight and the tray's room hand off to the row that actually mounts.
+    pub queued_face: Option<crate::queue::TimelineEnds>,
     /// The delivered item was a Pending steer under the run's tail.
     pub steer_delivery: bool,
     /// A revert's mark moved.
@@ -272,6 +276,10 @@ impl App {
             let waiting = |i: &opencode_kit::model::Inbox, id: &str| i.waiting_notices().any(|n| n.id == id) || i.compaction.as_deref() == Some(id);
             let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
             done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
+            if done.queued_delivery && let Some(id) = data["inboxID"].as_str() {
+                let item = self.inboxes.get(sid).and_then(|i| i.items.iter().find(|i| i.id == id));
+                done.queued_face = item.and_then(crate::queue::delivered_ends);
+            }
             done.steer_delivery = delivered(|i, id| i.steering().any(|item| item.id == id));
             let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
             let had_waiting = in_inbox(&self.inboxes, waiting);
@@ -292,12 +300,25 @@ impl App {
         if Transcript::may_apply(ty) {
             (done.transcript, done.child_summary) = self.apply_transcript_event(ty, data, sid, now);
         }
-        // An echo can land before its inbox delivery: drop its inbox entry so it never mounts twice.
-        if done.transcript && matches!(ty, "session.user.message" | "session.prompted")
-            && data["messageID"].as_str().is_some_and(|id| crate::queue::prompt_delivered(self, sid, id))
+        // An echo can land before its inbox delivery: drop its inbox entry so it never mounts twice,
+        // and fly a queued delivery once from its strip row instead of replaying on the late delivery.
+        if done.transcript
+            && matches!(ty, "session.user.message" | "session.prompted")
+            && let Some(id) = data["messageID"].as_str()
+            && let Some(item) = crate::queue::prompt_delivered(self, sid, id)
         {
             self.prune_empty_inbox(sid);
-            (done.inbox, done.steer_delivery) = (true, true);
+            done.inbox = true;
+            match item.delivery {
+                opencode_kit::model::Delivery::Queue => {
+                    // `apply_transcript_event` mounted `Message::User` from wire `data["text"]`
+                    // (non-blank on path-attachment prompts even when `item.text` is empty).
+                    let has_words = data["text"].as_str().is_some_and(|t| !t.trim().is_empty());
+                    done.queued_delivery = true;
+                    done.queued_face = crate::queue::ends_for(&item.id, has_words, !item.files.is_empty());
+                }
+                opencode_kit::model::Delivery::Steer => done.steer_delivery = true,
+            }
         }
         if !sid.is_empty()
             && (done.transcript || !rune::Tracked::untracked(&self.transcripts).contains_key(sid))

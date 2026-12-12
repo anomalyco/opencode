@@ -230,9 +230,16 @@ pub(super) fn run_queue_op(host: &mut dyn QueueHost, session: &str, attempt: Att
 /// An edit or reorder: its chain runs off the app's thread and reports back here.
 fn run_rewrite(host: &mut dyn QueueHost, session: &str, attempt: Attempt, operation: Operation) {
     if host.is_fixture() {
+        if let Operation::Edit(e) = &operation
+            && !e.moved.is_empty()
+        {
+            super::step_queue(host, session, Event::Moved { attempt, moved: e.moved.clone() });
+        }
         fixture_rewrite(host, session, &operation);
         let now = host.clock();
-        return super::step_queue(host, session, Event::Succeeded { attempt, now });
+        super::step_queue(host, session, Event::Succeeded { attempt, now });
+        super::sync_queue(host, session, None);
+        return;
     }
     if !host.can_write() {
         let now = host.clock();
@@ -308,11 +315,7 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
                 inbox.items.extend(queued);
             }
             Operation::Edit(e) if e.delivery == Delivery::Queue => {
-                if let Some(item) = inbox.items.iter_mut().find(|i| i.id == e.original) {
-                    item.text.clone_from(&e.text);
-                    item.files.clone_from(&e.prompt.files);
-                    item.delivery = e.delivery;
-                }
+                remap_fixture_queued_edit(inbox, e);
             }
             Operation::Edit(e) => {
                 steered_id = Some(e.as_ref().clone());
@@ -322,6 +325,65 @@ fn fixture_rewrite(host: &mut dyn QueueHost, session: &str, operation: &Operatio
     }
     if let Some(e) = steered_id {
         optimistic_steer_edit(host, session, &e, true);
+    }
+}
+
+fn remap_fixture_queued_edit(inbox: &mut opencode_kit::model::Inbox, e: &EditOp) {
+    for (old, next) in &e.moved {
+        if let Some(item) = inbox.items.iter_mut().find(|i| i.id == *old) {
+            item.id.clone_from(next);
+            if *old == e.original {
+                item.text.clone_from(&e.text);
+                item.files.clone_from(&e.prompt.files);
+                item.delivery = e.delivery;
+            }
+        }
+        if old == next {
+            continue;
+        }
+        let had_payload = opencode_kit::model::inbox_payload(old).is_some();
+        let comments = opencode_kit::model::user_comments(old).to_vec();
+        let secrets = opencode_kit::model::user_secrets(old).to_vec();
+        if *old == e.original {
+            let _ = opencode_kit::model::parse_inbox_item(&serde_json::json!({
+                "id": next,
+                "type": "user",
+                "delivery": "queue",
+                "payload": e.admission,
+            }));
+            opencode_kit::mention::set_user_path_attachments(next, e.prompt.paths.clone());
+            if !had_payload && !comments.is_empty() {
+                opencode_kit::model::set_user_comments(next, comments);
+            }
+        } else {
+            let files = opencode_kit::model::user_files(old).to_vec();
+            let paths = opencode_kit::mention::user_path_attachments(old).to_vec();
+            if let Some(payload) = opencode_kit::model::inbox_payload(old) {
+                let _ = opencode_kit::model::parse_inbox_item(&serde_json::json!({
+                    "id": next,
+                    "type": "user",
+                    "delivery": "queue",
+                    "payload": payload,
+                }));
+            }
+            if !files.is_empty() {
+                opencode_kit::model::set_user_files(next, files);
+            }
+            if !paths.is_empty() {
+                opencode_kit::mention::set_user_path_attachments(next, paths);
+            }
+            if !comments.is_empty() && opencode_kit::model::user_comments(next).is_empty() {
+                opencode_kit::model::set_user_comments(next, comments);
+            }
+        }
+        if !secrets.is_empty() && opencode_kit::model::user_secrets(next).is_empty() {
+            opencode_kit::model::set_user_secrets(next, secrets);
+        }
+        opencode_kit::model::forget_inbox_payload(old);
+        opencode_kit::model::set_user_files(old, Vec::new());
+        opencode_kit::mention::set_user_path_attachments(old, Vec::new());
+        opencode_kit::model::set_user_comments(old, Vec::new());
+        opencode_kit::model::set_user_secrets(old, Vec::new());
     }
 }
 

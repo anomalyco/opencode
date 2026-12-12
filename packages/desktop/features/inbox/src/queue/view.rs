@@ -63,14 +63,10 @@ pub struct Row {
 impl Row {
     /// Timeline destination key when this queued row promotes to a pending/delivered steer:
     /// attachment-only rows (with zero comments of any kind, including `PromptComment::File`)
-    /// mount `ui-{id}/attachments` without a `u-{id}/bubble` text bubble (`span.rs`).
+    /// mount `ui-{id}/attachments` without a `u-{id}/bubble` text bubble (`span.rs`,
+    /// `delivery.rs`).
     pub fn steer_target_key(&self) -> String {
-        let has_comments = self.comments > 0 || !model::user_comments(&self.id).is_empty();
-        if self.text.is_empty() && self.preview.is_none() && self.quotes == 0 && !has_comments && self.files > 0 {
-            format!("ui-{}/attachments", self.id)
-        } else {
-            format!("u-{}/bubble", self.id)
-        }
+        self.timeline_ends().map_or_else(|| format!("u-{}/bubble", self.id), |ends| ends.face)
     }
 }
 
@@ -452,9 +448,17 @@ fn on_handle_key(host: &mut dyn QueueHost, session: &str, id: &str, ids: &[Strin
     true
 }
 
+/// The `queued-{origin}` element key for prompt `id` across edits and reorders.
+pub fn row_key_id(ops: Option<&Queue>, id: &str) -> String {
+    match ops {
+        Some(q) => format!("queued-{}", q.origin(id)),
+        None => format!("queued-{id}"),
+    }
+}
+
 /// A row's key: its prompt's, as it was first queued while a change moves it.
 pub fn row_key(ops: Option<&Queue>, r: &QueueRow) -> String {
-    format!("queued-{}", ops.map_or_else(|| r.id.clone(), |q| q.origin(&r.id)))
+    row_key_id(ops, &r.id)
 }
 
 /// Row `k`'s state as it stands. While the turn is stopped the queue is parked: the first prompt

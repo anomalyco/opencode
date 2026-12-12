@@ -49,6 +49,7 @@ pub const VARIANTS: &[(&str, usize)] = &[
     ("User sends & queue", 24), ("User sends & queue, plain", 25),
     ("Big prompts & Pending", 26),
     ("Large transcript transitions", 28),
+    ("Queue delivery", 30), ("Queue delivery, plain", 31),
 ];
 
 type Ev = (f64, &'static str, Value);
@@ -480,6 +481,9 @@ fn open(s: &mut App, tx: &mut Play<App>) {
     if v == 26 {
         return open_big_prompts_gauntlet(s, tx, id);
     }
+    if v / 2 == 15 {
+        return open_queue_delivery(s, tx, id);
+    }
     s.running.insert(id.clone());
     let base_ms = *s.now_ms as f64 + 300.0;
     let events = match v / 2 {
@@ -625,6 +629,90 @@ fn open_big_prompts_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
         evs.push((0.3, "session.execution.succeeded", json!({})));
         let at = *s.clock;
         schedule_evs(s, &id, at, evs);
+    });
+}
+
+/// Three queued prompts delivered one after another out of the open tray — A edited in place
+/// (`queued-{A}` -> `u-{A'}/bubble`), B (files alone, rewritten behind A) into `ui-{B'}`, and C
+/// into its bubble — then a fourth whose echo lands after `M[3]` finishes and ahead of its
+/// delivery event, flying once on the echo commit and never replaying on `delivered`.
+const QD: [&str; 4] = ["msg_zzzzqd_a", "msg_zzzzqd_b", "msg_zzzzqd_c", "msg_zzzzqd_d"];
+const QD_TEXT: [&str; 4] = [
+    "Then write up what changed in the PR description",
+    "",
+    "And run the full suite before the PR",
+    "One more quick check of the logs",
+];
+const QD_EDITED: &str = "Then write up what changed and why in the PR description";
+const QD_CSV: &str = "YSxiCjEsMgo=";
+
+fn open_queue_delivery(s: &mut App, tx: &mut Play<App>, id: String) {
+    use crate::session::inbox::send::SubmitMode::Default;
+    s.fixture_run.fixture["reply"] = json!([]);
+    s.leave_session_queue_edit(&id);
+    crate::queue::QueueHost::queue_ops_mut(s).remove(&id);
+    s.inboxes.remove(&id);
+    s.running.insert(id.clone());
+    let (id_enq, id_edit, live) = (id.clone(), id.clone(), id);
+    tx.after(0.15, move |s, _| {
+        let mut evs: Vec<Ev> = Vec::new();
+        begin(&mut evs, M[0], 0.0);
+        let _ = words(&mut evs, M[0], "Patch is in; checking the last edge cases before taking the queued asks next.", 0.05, 0.08);
+        evs.push((0.20, "session.inbox.enqueued", json!({ "inboxID": QD[0], "item": { "type": "user", "delivery": "queue", "payload": { "text": QD_TEXT[0] } } })));
+        evs.push((0.26, "session.inbox.enqueued", json!({ "inboxID": QD[1], "item": { "type": "user", "delivery": "queue", "payload": { "text": "", "files": [{ "type": "file", "mime": "text/csv", "name": "results.csv", "data": QD_CSV }] } } })));
+        evs.push((0.32, "session.inbox.enqueued", json!({ "inboxID": QD[2], "item": { "type": "user", "delivery": "queue", "payload": { "text": QD_TEXT[2] } } })));
+        let at = *s.clock;
+        schedule_evs(s, &id_enq, at, evs);
+    });
+    // Edit row A while it sits in the tray so its wire id moves A -> A' while the strip keeps `queued-A`.
+    tx.after(0.75, move |s, tx| {
+        tx.animated();
+        s.edit_queued(&id_edit, QD[0]);
+    });
+    tx.after(0.95, |s, tx| {
+        tx.animated();
+        tx.follow_edge();
+        *s.composer = TextEdit::new(QD_EDITED);
+    });
+    tx.after(1.15, move |s, tx| {
+        s.submit_mode(Default, tx);
+        let [qa, qb, qc] = &inbox_ids(s, &live, true)[..] else { return };
+        let mut evs: Vec<Ev> = Vec::new();
+        done(&mut evs, M[0], 0.40);
+        // A': edited words out of `queued-{QD[0]}` into `u-{qa}/bubble`.
+        let d1 = 0.70;
+        deliver(&mut evs, qa, d1);
+        evs.push((d1 + 0.02, "session.prompted", json!({ "messageID": qa, "text": QD_EDITED })));
+        evs.push((d1 + 0.05, "session.execution.started", json!({ "assistantMessageID": M[1] })));
+        begin(&mut evs, M[1], d1 + 0.1);
+        let t2 = words(&mut evs, M[1], "Here is the description: the backoff resets only after a healthy minute.", d1 + 0.15, 0.03);
+        done(&mut evs, M[1], t2 + 0.2);
+        // B': files alone (re-admitted behind A'), mounting `ui-{qb}` and never a bubble.
+        let d2 = t2 + 0.45;
+        deliver(&mut evs, qb, d2);
+        evs.push((d2 + 0.05, "session.execution.started", json!({ "assistantMessageID": M[2] })));
+        begin(&mut evs, M[2], d2 + 0.1);
+        let t3 = words(&mut evs, M[2], "Read the results; the suite is green.", d2 + 0.15, 0.03);
+        done(&mut evs, M[2], t3 + 0.2);
+        // C': back into a bubble from `queued-{QD[2]}`.
+        let d3 = t3 + 0.45;
+        deliver(&mut evs, qc, d3);
+        evs.push((d3 + 0.02, "session.prompted", json!({ "messageID": qc, "text": QD_TEXT[2] })));
+        evs.push((d3 + 0.05, "session.execution.started", json!({ "assistantMessageID": M[3] })));
+        begin(&mut evs, M[3], d3 + 0.1);
+        let t4 = words(&mut evs, M[3], "Running the full suite now.", d3 + 0.15, 0.03);
+        evs.push((d3 + 0.25, "session.inbox.enqueued", json!({ "inboxID": QD[3], "item": { "type": "user", "delivery": "queue", "payload": { "text": QD_TEXT[3] } } })));
+        done(&mut evs, M[3], t4 + 0.2);
+        // D: after M[3] finishes, its echo lands ahead of `delivered` — flies once, never twice.
+        let d4 = t4 + 0.45;
+        evs.push((d4, "session.prompted", json!({ "messageID": QD[3], "text": QD_TEXT[3] })));
+        deliver(&mut evs, QD[3], d4 + 0.08);
+        evs.push((d4 + 0.10, "session.execution.started", json!({ "assistantMessageID": "msg_zzzzaudit_e" })));
+        begin(&mut evs, "msg_zzzzaudit_e", d4 + 0.15);
+        let t5 = words(&mut evs, "msg_zzzzaudit_e", "Logs are clean; ready to merge.", d4 + 0.20, 0.03);
+        done(&mut evs, "msg_zzzzaudit_e", t5 + 0.2);
+        let at = *s.clock;
+        schedule_evs(s, &live, at, evs);
     });
 }
 

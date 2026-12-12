@@ -15,7 +15,7 @@ use opencode_ui::prompt_history::Entry;
 
 use super::QueueHost;
 use super::machine::{Effect, Event, Queue, Row};
-use super::view::row_label;
+use super::view::{row_key_id, row_label};
 
 /// What the composer holds, or held before an edit opened (`EditStash`): its words and pills,
 /// caret, files, paths, context, quotes and mode.
@@ -192,10 +192,6 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
     let Some(original) = host.queue_ops().get(&session).and_then(|q| q.editing()).map(str::to_owned) else {
         return ConfirmedEdit::None;
     };
-    let origin = host
-        .queue_ops()
-        .get(&session)
-        .map_or_else(|| original.clone(), |q| q.origin(&original));
     let wire = host.edit_wire();
     let mut refs = host.composer_paths().to_vec();
     for r in &mut refs {
@@ -252,14 +248,14 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
         }
     }
     let current = rows(host, &session);
-    let Some((k, _)) = current.iter().enumerate().find(|(_, r)| {
+    let Some((k, r)) = current.iter().enumerate().find(|(_, r)| {
         r.id == original || first_new_id.as_deref().is_some_and(|nid| r.id == nid)
     }) else {
         return ConfirmedEdit::None;
     };
     let parked = !host.queue_can_wait(&session) && k == 0;
     let also_full = !parked && !opencode_ui::style::hover_none();
-    ConfirmedEdit::Queued { row_key: format!("queued-{origin}"), also_full }
+    ConfirmedEdit::Queued { row_key: row_key_id(host.queue_ops().get(&session), &r.id), also_full }
 }
 
 /// Parks an open edit in `session` when its composer swaps out (`show_draft`): saves the user's
