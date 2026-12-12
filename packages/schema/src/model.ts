@@ -53,9 +53,18 @@ export type Family = typeof Family.Type
  * What a model produces, from models.dev. Open-ended: new types keep being added. Only chat models are offered for
  * sessions; an unset type means chat. Realtime models that answer in speech are offered as voice models.
  */
-export type Type = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | (string & {})
+export type Type =
+  | "chat"
+  | "decision"
+  | "image"
+  | "video"
+  | "realtime"
+  | "embedding"
+  | "transcription"
+  | "speech"
+  | (string & {})
 export const Type: Schema.Codec<Type> = Schema.Union([
-  Schema.Literals(["chat", "decision", "image", "video", "realtime", "embedding", "transcription"]),
+  Schema.Literals(["chat", "decision", "image", "video", "realtime", "embedding", "transcription", "speech"]),
   Schema.String,
 ]).annotate({ identifier: "Model.Type" })
 

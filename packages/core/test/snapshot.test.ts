@@ -80,6 +80,48 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live(
+    "doesn't snapshot a home folder, or a folder that holds OpenCode's data, as a Git worktree",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const home = path.join(tmp.path, "home")
+          const data = path.join(tmp.path, "data")
+          const plain = path.join(tmp.path, "plain")
+          // A project that holds the data folder, as a home folder holds ~/.local/share/opencode.
+          const holder = path.join(tmp.path, "holder")
+          const held = path.join(holder, ".local", "share", "opencode")
+          yield* Effect.promise(async () => {
+            for (const directory of [home, plain, holder]) {
+              await fs.mkdir(directory, { recursive: true })
+              await fs.writeFile(path.join(directory, "tracked.txt"), "one\n")
+              await initGit(directory)
+            }
+            await fs.mkdir(data, { recursive: true })
+            await fs.mkdir(held, { recursive: true })
+          })
+          const capture = (directory: string, store: string) =>
+            Effect.gen(function* () {
+              return yield* (yield* Snapshot.Service).capture()
+            }).pipe(
+              Effect.provide(
+                AppNodeBuilder.build(Snapshot.node, [
+                  Location.node.replace(
+                    Location.boundNode(Location.Ref.make({ directory: AbsolutePath.make(directory) })),
+                  ),
+                  Global.node.replace(Global.layerWith({ data: store, config: path.join(store, "config"), home })),
+                ]),
+              ),
+            )
+
+          expect(yield* capture(home, data)).toBeUndefined()
+          expect(yield* capture(holder, held)).toBeUndefined()
+          expect(yield* exists(path.join(data, "snapshot"))).toBe(false)
+          expect(yield* exists(path.join(held, "snapshot"))).toBe(false)
+          expect(yield* capture(plain, data)).toBeDefined()
+        }),
+      ),
+  )
   testEffect(Layer.empty).live("captures and restores Location-scoped changes", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

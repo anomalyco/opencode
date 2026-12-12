@@ -1,21 +1,30 @@
 import { describe, expect } from "bun:test"
-import { AssistantMessage, LanguageModel, Message, ReasoningPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
+import { AssistantMessage, Message, ReasoningPart, SystemPart, TextPart, ToolDefinition } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
 import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { SessionModelRequest } from "@opencode/core/session/model-request"
+import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { DateTime, Effect, Stream } from "effect"
+import { Context, DateTime, Effect } from "effect"
+import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
+import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
+import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
+import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
+import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
+import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -30,7 +39,7 @@ const session = Session.Info.make({
   location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
 })
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({
+  languageModel({
     id: "gpt-5.5",
     provider: "test",
     api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -42,7 +51,7 @@ const model = SessionRunnerModel.resolved(
   },
 )
 const transport = SessionModelTransport.Service.of({
-  bind: () => ({ execute: () => Effect.die("unused WebSocket execution") }),
+  context: () => Context.empty(),
   close: () => Effect.void,
   closeAll: Effect.void,
 })
@@ -327,7 +336,7 @@ describe("SessionModelRequest HTTP hooks", () => {
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
-  it.effect("offers the WebSocket executor alongside HTTP hooks and routes the WebSocket hooks", () =>
+  it.effect("offers WebSocket alongside HTTP hooks and routes the WebSocket hooks", () =>
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const seen: string[] = []
@@ -351,22 +360,12 @@ describe("SessionModelRequest HTTP hooks", () => {
           event.frame = event.frame.toUpperCase()
         }),
       )
-      const bound: Array<{ url: string; headers: Record<string, string> }> = []
-      const frames: string[] = []
+      let interceptor: SessionModelTransport.Interceptor | undefined
       const websocketTransport = SessionModelTransport.Service.of({
-        bind: (_sessionID, interceptor) => ({
-          execute: () =>
-            Effect.gen(function* () {
-              if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
-                throw new Error("Expected a full WebSocket interceptor")
-              bound.push(
-                yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
-              )
-              frames.push(yield* interceptor.send("create"))
-              frames.push(yield* interceptor.receive("created"))
-              return { frames: Stream.empty, complete: Effect.void }
-            }),
-        }),
+        context: (given) => {
+          interceptor = given
+          return Context.empty()
+        },
         close: () => Effect.void,
         closeAll: Effect.void,
       })
@@ -378,7 +377,7 @@ describe("SessionModelRequest HTTP hooks", () => {
         session,
         agent: Agent.ID.make("build"),
         model: SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "gpt-5.5",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1" }),
@@ -397,7 +396,12 @@ describe("SessionModelRequest HTTP hooks", () => {
 
       expect(prepared.options.http).toBeDefined()
       expect(prepared.options.webSocket).toBeDefined()
-      yield* prepared.options.webSocket!.execute({} as never)
+      if (!interceptor?.handshake || !interceptor.send || !interceptor.receive)
+        throw new Error("Expected a full WebSocket interceptor")
+      const bound = [
+        yield* interceptor.handshake({ url: "wss://example.test/v1/responses", headers: { "api-key": "k" } }),
+      ]
+      const frames = [yield* interceptor.send("create"), yield* interceptor.receive("created")]
       expect(bound).toEqual([{ url: "wss://example.test/v1/responses", headers: { authorization: "Bearer minted" } }])
       expect(frames).toEqual(["create+plugin", "CREATED"])
       expect(seen).toEqual([
@@ -406,5 +410,159 @@ describe("SessionModelRequest HTTP hooks", () => {
         "receive:primary:created",
       ])
     }),
+  )
+})
+
+describe("SessionModelRequest Code Mode parallel guidance", () => {
+  const makeTools = (names: ReadonlyArray<string>) => ({
+    definitions: names.map(
+      (name) =>
+        new ToolDefinition({
+          name,
+          description: name,
+          inputSchema: { type: "object", properties: {} },
+        }),
+    ),
+    execute: () => Effect.die("unused tool execution"),
+  })
+
+  it.effect("replaces only the parallel line when full_codemode is on and execute is offered", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const base = SessionSystemPrompt.make(["execute", "subagent"])
+      const instructions = SystemPart.make(`Instructions note: ${SessionSystemPrompt.PARALLEL_TOOLS_LINE}`)
+      const inputSystem = [SystemPart.make(base), instructions]
+
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: inputSystem,
+        messages: [],
+        tools: makeTools(["execute", "subagent"]),
+      })
+
+      const text = prepared.request.system[0]?.text ?? ""
+      expect(text).toContain(SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+      expect(text).not.toContain(SessionSystemPrompt.PARALLEL_TOOLS_LINE)
+      expect(text.replace(SessionSystemPrompt.CODEMODE_PARALLEL_LINE, SessionSystemPrompt.PARALLEL_TOOLS_LINE)).toBe(
+        base,
+      )
+      // Later system parts (e.g. instructions) and the caller's input array are untouched.
+      expect(prepared.request.system[1]?.text).toBe(instructions.text)
+      expect(inputSystem[0]?.text).toBe(base)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
+    ),
+  )
+
+  for (const [name, mode, template] of [
+    ["gpt", "override", PROMPT_GPT],
+    ["gpt-6.2", "override", PROMPT_GPT_6_2],
+    ["gpt-astra", "override", PROMPT_ASTRA],
+    ["anthropic", "append", PROMPT_ANTHROPIC],
+    ["meta", "append", PROMPT_META],
+    ["kimi", "append", PROMPT_KIMI],
+  ] as const) {
+    it.effect(`applies the replacement after ${name} (${mode}) prompt hook rewrites system[0]`, () =>
+      Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.register("session", "context", (event) =>
+          Effect.sync(() => {
+            const first = event.system[0]
+            if (!first) return
+            const rendered = SessionSystemPrompt.render(template, Object.keys(event.tools))
+            event.system[0] = {
+              ...first,
+              text: mode === "append" ? `${first.text}\n\n${rendered}` : rendered,
+            }
+          }),
+        )
+        const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+        const defaultBase = SessionSystemPrompt.make(["execute"])
+        const rendered = SessionSystemPrompt.render(template, ["execute"])
+        const familyBase = mode === "append" ? `${defaultBase}\n\n${rendered}` : rendered
+
+        const prepared = yield* requests.primary({
+          session,
+          agent: Agent.ID.make("build"),
+          model,
+          system: [SystemPart.make(defaultBase)],
+          messages: [],
+          tools: makeTools(["execute"]),
+        })
+
+        const text = prepared.request.system[0]?.text ?? ""
+        expect(text).toContain(SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+        expect(text).not.toContain(SessionSystemPrompt.PARALLEL_TOOLS_LINE)
+        expect(text.replace(SessionSystemPrompt.CODEMODE_PARALLEL_LINE, SessionSystemPrompt.PARALLEL_TOOLS_LINE)).toBe(
+          familyBase,
+        )
+      }).pipe(
+        Effect.provideService(SessionModelTransport.Service, transport),
+        Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
+      ),
+    )
+  }
+
+  it.effect("keeps the original line when full_codemode is off", () =>
+    Effect.gen(function* () {
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const base = SessionSystemPrompt.make(["execute", "subagent"])
+
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [SystemPart.make(base)],
+        messages: [],
+        tools: makeTools(["execute", "subagent"]),
+      })
+
+      expect(prepared.request.system[0]?.text).toBe(base)
+      expect(prepared.request.system[0]?.text).toContain(SessionSystemPrompt.PARALLEL_TOOLS_LINE)
+      expect(prepared.request.system[0]?.text).not.toContain(SessionSystemPrompt.CODEMODE_PARALLEL_LINE)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { overrides: "-full_codemode" })),
+    ),
+  )
+
+  it.effect("keeps the original line when execute is not offered or removed by a hook", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+
+      const directBase = SessionSystemPrompt.make(["read", "shell"])
+      const withoutExecute = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [SystemPart.make(directBase)],
+        messages: [],
+        tools: makeTools(["read", "shell"]),
+      })
+      expect(withoutExecute.request.system[0]?.text).toBe(directBase)
+
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          delete event.tools.execute
+        }),
+      )
+      const hookRemovedBase = SessionSystemPrompt.make(["execute", "subagent"])
+      const hookRemoved = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model,
+        system: [SystemPart.make(hookRemovedBase)],
+        messages: [],
+        tools: makeTools(["execute", "subagent"]),
+      })
+      expect(hookRemoved.request.system[0]?.text).toBe(hookRemovedBase)
+    }).pipe(
+      Effect.provideService(SessionModelTransport.Service, transport),
+      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
+    ),
   )
 })

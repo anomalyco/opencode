@@ -1,5 +1,6 @@
 import { Context, Effect, Layer } from "effect"
 import { Agent } from "./agent.js"
+import { BlobStore } from "./blob-store.js"
 import { App } from "./app.js"
 import { Artifact } from "./artifact.js"
 import { AISDK } from "./aisdk.js"
@@ -7,6 +8,7 @@ import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
 import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
+import { CodeModeWarmup } from "./codemode/warmup.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -105,6 +107,7 @@ const nodes = [
   Permission.node,
   Tool.node,
   CodeModeSnapshotSweep.node,
+  CodeModeWarmup.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
@@ -124,6 +127,8 @@ const nodes = [
   SessionRunnerLLM.node,
   ServerHandoff.node,
   CodeModeRepl.node,
+  // Session media are stored while admitting a prompt inside its Location.
+  BlobStore.node,
   Vcs.node,
   // Start repository watches only after boot-critical filesystem and Git work.
   LocationWatcher.node,

@@ -1,8 +1,9 @@
-import { Effect, Schema, SchemaGetter } from "effect"
+import { Effect, Schema, SchemaAST, SchemaGetter } from "effect"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
 import { Protocol } from "../route/protocol.js"
-import { StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { AIError, StreamEvent, Usage, type FinishDetails, type LLMRequest } from "../schema/index.js"
+import { reportedCode } from "../utils/provider-codes.js"
 import { ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { ToolStream } from "./utils/tool-stream.js"
@@ -46,29 +47,7 @@ const NativeUsage = Schema.Struct({
   billed_units: Schema.optional(TokenCounts),
   cached_tokens: Schema.optional(Schema.Number),
 })
-const KNOWN_EVENT_TYPES = new Set([
-  "message-start",
-  "content-start",
-  "content-delta",
-  "content-end",
-  "tool-plan-delta",
-  "tool-call-start",
-  "tool-call-delta",
-  "tool-call-end",
-  "message-end",
-  "citation-start",
-  "citation-end",
-])
-// Cohere may add stream event types. Unknown types are ignored, while a malformed known type still fails decoding.
-const UnknownEvent = Schema.Struct({
-  type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_EVENT_TYPES.has(type))),
-}).pipe(
-  Schema.decodeTo(Schema.Struct({ type: Schema.Literal("unknown") }), {
-    decode: SchemaGetter.transform(() => ({ type: "unknown" as const })),
-    encode: SchemaGetter.forbidden(() => "Unknown Cohere stream events are decode-only"),
-  }),
-)
-const Event = Schema.Union([
+const KnownEvents = [
   Schema.Struct({ type: Schema.Literal("message-start") }),
   Schema.Struct({
     type: Schema.Literals(["content-start", "content-delta"]),
@@ -103,8 +82,24 @@ const Event = Schema.Union([
   }),
   // Citation output is outside this basic chat surface.
   Schema.Struct({ type: Schema.Literals(["citation-start", "citation-end"]) }),
-  UnknownEvent,
-])
+] as const
+const literalStrings = (ast: SchemaAST.AST): ReadonlyArray<string> =>
+  ast._tag === "Literal" && typeof ast.literal === "string"
+    ? [ast.literal]
+    : ast._tag === "Union"
+      ? ast.types.flatMap(literalStrings)
+      : []
+const KNOWN_EVENT_TYPES = new Set(KnownEvents.flatMap((member) => literalStrings(member.fields.type.ast)))
+// Cohere may add stream event types. Unknown types are ignored, while a malformed known type still fails decoding.
+const UnknownEvent = Schema.Struct({
+  type: Schema.String.check(Schema.makeFilter((type) => !KNOWN_EVENT_TYPES.has(type))),
+}).pipe(
+  Schema.decodeTo(Schema.Struct({ type: Schema.Literal("unknown") }), {
+    decode: SchemaGetter.transform(() => ({ type: "unknown" as const })),
+    encode: SchemaGetter.forbidden(() => "Unknown Cohere stream events are decode-only"),
+  }),
+)
+const Event = Schema.Union([...KnownEvents, UnknownEvent])
 type Event = typeof Event.Type
 type State = {
   readonly lifecycle: Lifecycle.State
@@ -157,7 +152,7 @@ const fromRequest = Effect.fn("CohereChat.fromRequest")(function* (request: LLMR
         continue
       }
       if (message.role === "assistant" && part.type === "tool-call") {
-        const args = ProviderShared.encodeJson(part.input)
+        const args = ProviderShared.encodeJson(part.input === undefined ? {} : part.input)
         calls.push({ id: part.id, type: "function", function: { name: part.name, arguments: args } })
         continue
       }
@@ -290,10 +285,22 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
       return [{ ...state, tools: result.tools }, result.events ?? []] as const
     }
     case "message-end": {
+      const finish = finishDetails(event.delta.finish_reason)
+      if (finish.reason === "error") {
+        const body = ProviderShared.encodeJson(event)
+        return yield* new AIError({
+          reason: new AIError.Provider({
+            message: `Cohere Chat stopped with ${finish.raw}`,
+            body,
+            code: reportedCode(body, undefined),
+            problem: finish.raw === "TIMEOUT" ? "internal" : "unknown",
+          }),
+        })
+      }
       const pending = yield* ToolStream.finishAll(ADAPTER, state.tools)
       events.push(...pending.events)
       const lifecycle = Lifecycle.finish(state.lifecycle, events, {
-        ...finishDetails(event.delta.finish_reason),
+        ...finish,
         usage: event.delta.usage && mapUsage(event.delta.usage),
       })
       return [{ tools: pending.tools, lifecycle, finished: true }, events] as const
@@ -306,6 +313,7 @@ const step = Effect.fnUntraced(function* (state: State, event: Event) {
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: { from: fromRequest },
+  nativeKeys: Object.keys(Options.fields),
   stream: {
     event: Protocol.jsonEvent(Event),
     initial: (): State => ({ lifecycle: Lifecycle.initial(), tools: ToolStream.empty(), finished: false }),

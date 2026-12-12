@@ -1168,6 +1168,7 @@ declare module "opencode:plugin" {
     lastRunAt?: number
     lastOutcome?: AutomationOutcome
     lastOutput?: string
+    timeout?: AutomationDuration
     running?: boolean
     state?: unknown
     time: {
@@ -1481,19 +1482,20 @@ declare module "opencode:plugin" {
       model_speeds?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
+      codemode_shell_timeout?: boolean
       codemode_agents?: boolean
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
-      mcp_skills?: boolean
       compaction_jobs?: boolean
+      session_tools?: boolean
       sqlite_fts?: boolean
-      litellm?: boolean
+      portkey?: boolean
       browser_stream_tunnel?: boolean
-      identities?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      sidebar_multi_select?: boolean
       env_secrets?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -2135,6 +2137,7 @@ declare module "opencode:plugin" {
     cost?: MoneyUSD
     tokens?: GenerateUsage
     native?: GenerateNative
+    warnings?: string[]
   }
 
   /** Provider-specific data the shared fields do not cover */
@@ -2178,6 +2181,15 @@ declare module "opencode:plugin" {
       label: string
       description?: string
     }>
+  }
+
+  export type GenerateTranscriptionResult = {
+    text: string
+    language?: string
+    duration?: number
+    cost?: MoneyUSD
+    tokens?: GenerateUsage
+    native?: GenerateNative
   }
 
   /** Token counts, when the provider reports them */
@@ -2246,6 +2258,7 @@ declare module "opencode:plugin" {
     instructions: string
     mode: "auto" | "code"
     paste?: true
+    notice?: string
     time: {
       created: number | "Infinity" | "-Infinity" | "NaN"
       expires: number | "Infinity" | "-Infinity" | "NaN"
@@ -2745,7 +2758,7 @@ declare module "opencode:plugin" {
     faster: boolean
   }
 
-  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | string
+  export type ModelType = "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | string
 
   export type ModelUpdated = _Event1<"model.updated", unknown>
 
@@ -3226,6 +3239,7 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     text: string
     cost?: MoneyUSD
@@ -3624,6 +3638,7 @@ declare module "opencode:plugin" {
     type: "assistant"
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     content: Array<SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool>
     snapshot?: {
       start?: SnapshotID
@@ -3687,6 +3702,7 @@ declare module "opencode:plugin" {
     status: "completed"
     reason: "auto" | "manual"
     model?: ModelRef
+    credentialID?: CredentialID
     native?: SessionMessageNative
     summary: string
     cost?: MoneyUSD
@@ -4067,6 +4083,7 @@ declare module "opencode:plugin" {
     assistantMessageID: SessionMessageID
     agent: AgentID
     model: ModelRef
+    credentialID?: CredentialID
     snapshot?: SnapshotID
     started: number
   }>
@@ -4348,7 +4365,7 @@ declare module "opencode:plugin" {
   }>
 
   export type TuiSessionSelect = _Event1<"tui.session.select", {
-    sessionID: SessionID & unknown
+    sessionID: SessionID
   }>
 
   export type TuiToastShow = _Event1<"tui.toast.show", {
@@ -4927,6 +4944,8 @@ declare module "opencode:plugin" {
           trigger: AutomationTrigger
           action: AutomationActionInput
           expires?: string
+          timeout?: string
+          state?: unknown
         }) => Promise<AutomationInfo>
         delete: (input: {
           automationID: string
@@ -4946,6 +4965,15 @@ declare module "opencode:plugin" {
         }) => Promise<AutomationInfo>
         run: (input: {
           automationID: string
+        }) => Promise<AutomationInfo>
+        update: (input: {
+          automationID: string
+          name?: string
+          trigger?: AutomationTrigger
+          action?: AutomationActionInput
+          expires?: string | false
+          timeout?: string | false
+          state?: unknown
         }) => Promise<AutomationInfo>
       }
       blob: {
@@ -5030,12 +5058,27 @@ declare module "opencode:plugin" {
           aspect?: GenerateImageAspect
           resolution?: GenerateImageResolution
         }) => Promise<GenerateImageResult>
+        speech: (input: {
+          model: ModelRef
+          text: string
+          voice?: string
+          format?: string
+          speed?: number
+          language?: string
+          instructions?: string
+        }) => Promise<string>
         text: (input: {
           prompt: string
           model?: ModelRef | null
         }) => Promise<{
           text: string
         }>
+        transcription: (input: {
+          model: ModelRef
+          audio: GenerateFile
+          language?: string
+          prompt?: string
+        }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {
             model: ModelRef
@@ -5110,7 +5153,7 @@ declare module "opencode:plugin" {
           call: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             name: unknown
             arguments?: Record<string, unknown> | null
           }) => Promise<{
@@ -5120,7 +5163,7 @@ declare module "opencode:plugin" {
           resource: (input: {
             server: string
             location?: { directory?: string }
-            sessionID: SessionID & unknown
+            sessionID: SessionID
             uri: string
           }) => Promise<{
             location: LocationPublicRef
@@ -5558,7 +5601,7 @@ declare module "opencode:plugin" {
       }>
       list: (input?: {
         location?: { directory?: string }
-        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription") | string>
+        types?: Array<("chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech") | string>
       }) => Promise<{
         location: LocationPublicRef
         data: ModelInfo[]

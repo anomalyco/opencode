@@ -5,9 +5,23 @@ The Rust client shows less around the prompt than TypeScript does and lets the s
 read and written unchanged, and either value has no effect. In a session only: the home screen keeps TypeScript's
 footer, with the directory and branch.
 
-The P-APP comparisons of a session leave out the footer's row, which differs by design (`crates/tui/tests/all/app.rs`,
-`footer_masked`). What that row no longer compares in a session: the footer's hints, usage, live items, goal and its
-slot plugins. The model picker and slash list differ too: E16-model-picker and X03-automations-dialog.
+The P-APP comparisons keep TypeScript's row under the footers blank under the route (below), except on a plugin route,
+which fills the screen in TypeScript too, so a route lays out as TypeScript's does at the recorded height. In a session
+they leave out the footer's row, which differs by design, and the row under it (`crates/tui/tests/all/app.rs`,
+`footer_masked`). A few recordings that row does not fit run without it or allow the cells it moves (`fit`): the
+terminal, whose PTY gets the whole height and whose session leaves out its prompt's rows of the session column, a
+plugin's line under the home footer, and the fullscreen diff viewer. What those rows no longer compare in a session: the
+footer's hints, usage, live items, goal and its slot plugins. The model picker and slash list differ too:
+E16-model-picker and X03-automations-dialog.
+
+## No row under the footer
+
+- TypeScript: a blank row stays below the session's prompt footer (`packages/tui/src/routes/session/index.tsx:1674`),
+  the sidebar (`packages/tui/src/routes/session/sidebar.tsx:27`), the docked diff viewer's footer, and the home
+  footer (`packages/tui/src/feature-plugins/home/footer.tsx:86`).
+- Rust: each footer is the screen's last row (`crates/tui/src/routes/session/mod.rs`, `routes/session/sidebar.rs`,
+  `plugins/diffs/view.rs`, `plugins/home_footer.rs`); the transcript, the sidebar and the diff take the row.
+- Reason: the row held nothing.
 
 ## No directory and branch in a session
 
@@ -22,11 +36,12 @@ slot plugins. The model picker and slash list differ too: E16-model-picker and X
 
 - TypeScript: the footer parts its items by ` · `, and drops the palette hint before the usage when the row is short
   (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-58`).
-- Rust: two spaces part the items, as the row's own gap does: `↓ 6 subagents  ◕ 694k  ctrl+p commands`. The
-  live items keep their room, the palette hint takes what fits beside them, and the indicator gets the rest, so on
+- Rust: two spaces part the items, as the row's own gap does: `⠖ 6 working  ◕ 694k  ctrl+p commands`
+  (X04-subagents-view). The live work keeps its room, the palette hint takes what fits beside them, and the indicator gets the rest, so on
   a narrow screen the indicator's parts go before the hint (`crates/tui/src/plugins/prompt_footer.rs`, `view`).
   `shift+tab agents` shows while nothing else does and goes before the palette hint. With `prompt.hints` off, both
-  hints go.
+  hints go. A hint whose command has no key, such as `"agent.cycle": "none"`, goes too, where TypeScript shows its
+  bare label, `agents`, on the home screen and in a session before its first reply.
 - Reason: the palette key is the one a new user needs to find everything else.
 
 ## A context indicator: a ring and compact tokens, the percent only near full

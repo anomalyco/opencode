@@ -130,6 +130,25 @@ const layer = Layer.effect(
 
     const enabled = () => location.vcs?.type === "git" && state.get().enabled
 
+    // A home folder or the filesystem root, opened as a Git worktree (a dotfiles repository), would be copied into the
+    // store on every turn, the store's own files included. Such a folder isn't snapshotted.
+    const tooBroad = yield* Effect.cached(
+      Effect.gen(function* () {
+        const real = (value: string) => fs.realPath(value).pipe(Effect.orElseSucceed(() => path.resolve(value)))
+        const directory = yield* real(location.directory)
+        const reason =
+          directory === path.parse(directory).root
+            ? "the filesystem root"
+            : directory === (yield* real(global.home))
+              ? "the home folder"
+              : FSUtil.contains(directory, yield* real(global.data))
+                ? "a folder that holds OpenCode's own data"
+                : undefined
+        if (reason) yield* Effect.logWarning(`snapshots are off because ${directory} is ${reason}`)
+        return reason !== undefined
+      }),
+    )
+
     // `objects.pack` takes a cross-process lock, so a run that outlasts the interval never overlaps the next.
     let lastPackCheck = Number.NEGATIVE_INFINITY
     const packWhenDue = Effect.fnUntraced(function* (repository: Git.Repository) {
@@ -143,7 +162,7 @@ const layer = Layer.effect(
     })
 
     const capture = Effect.fn("Snapshot.capture")(function* () {
-      if (!enabled()) return undefined
+      if (!enabled() || (yield* tooBroad)) return undefined
       return yield* Effect.gen(function* () {
         const repo = yield* repository
         const tree = yield* git.tree.capture({

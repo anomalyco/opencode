@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
-import { AIError, InvalidRequestError, LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import path from "path"
@@ -12,6 +12,7 @@ import { Global } from "@opencode/util/global"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -42,6 +43,7 @@ import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const childText = "child final response"
 const childModel = Model.Ref.make({ id: Model.ID.make("child"), providerID: Provider.ID.make("test") })
@@ -126,6 +128,7 @@ const subagentPluginSupervisor = makeLocationNode({
   deps: [
     Agent.node,
     Config.node,
+    Flag.node,
     Model.node,
     Permission.node,
     Session.node,
@@ -154,7 +157,7 @@ const productionIt = testEffect(AppNodeBuilder.build(nodes, replacements))
 const it = testEffect(
   AppNodeBuilder.build(nodes, [...replacements, PluginSupervisor.node.replace(subagentPluginSupervisor)]),
 )
-const completionLLM = TestLLM.testLayer({ fallback: TestLLM.text(childText, "completion") })
+const completionLLM = TestLLM.layer({ fallback: TestLLM.text(childText, "completion") })
 const completionIt = testEffect(
   Layer.merge(
     completionLLM,
@@ -169,7 +172,7 @@ const completionIt = testEffect(
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({
+                languageModel({
                   id: "child",
                   provider: "test",
                   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -957,7 +960,7 @@ describe("SubagentTool reporting", () => {
       const llm = yield* TestLLM.Test
       yield* llm.push(
         TestLLM.failAfter(
-          new AIError({ reason: new InvalidRequestError({ message: "provider exploded" }) }),
+          new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) }),
           StreamEvent.textStart({ id: "failed" }),
         ),
       )

@@ -7,7 +7,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   CacheHint,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Media,
   Message,
@@ -31,6 +31,7 @@ import {
 } from "../recorded-scenarios.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const codec = new EventStreamCodec(toUtf8, fromUtf8)
 const utf8Encoder = new TextEncoder()
@@ -182,7 +183,7 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("omits empty system blocks while preserving order and cache hints", () =>
+  it.effect("omits empty and blank system blocks while preserving order and cache hints", () =>
     Effect.gen(function* () {
       const cache = new CacheHint({ type: "ephemeral" })
       const prepared = yield* compileRequest(
@@ -202,7 +203,6 @@ describe("Bedrock Converse route", () => {
 
       expect(prepared.body.system).toEqual([
         { text: "First." },
-        { text: " " },
         { text: "Second." },
         { cachePoint: { type: "default" } },
       ])
@@ -424,6 +424,41 @@ describe("Bedrock Converse route", () => {
                 toolResult: {
                   toolUseId: "tool_1",
                   content: [{ json: { forecast: "sunny" } }],
+                  status: "success",
+                },
+              },
+            ],
+          },
+        ],
+      })
+    }),
+  )
+
+  it.effect("lowers undefined json tool results without emitting an empty content block", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Run noop."),
+            Message.assistant([ToolCallPart.make({ id: "tool_1", name: "noop", input: {} })]),
+            Message.tool({ id: "tool_1", name: "noop", result: undefined }),
+          ],
+          cache: "none",
+        }),
+      )
+
+      expect(JSON.parse(JSON.stringify(prepared.body))).toMatchObject({
+        messages: [
+          { role: "user", content: [{ text: "Run noop." }] },
+          { role: "assistant", content: [{ toolUse: { toolUseId: "tool_1", name: "noop", input: {} } }] },
+          {
+            role: "user",
+            content: [
+              {
+                toolResult: {
+                  toolUseId: "tool_1",
+                  content: [{ text: "(no tool output)" }],
                   status: "success",
                 },
               },
@@ -881,7 +916,7 @@ describe("Bedrock Converse route", () => {
           )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput", classification: "incomplete-stream" },
+          reason: { _tag: "Provider", problem: "incomplete-stream" },
           message: `Incomplete Bedrock Converse event-stream frame: ${partial.length} buffered bytes remain at end of stream`,
         })
         expect(error.reason.body).toBe(Base64.encode(partial))
@@ -932,7 +967,7 @@ describe("Bedrock Converse route", () => {
         )
 
         expect(error).toMatchObject({
-          reason: { _tag: "InvalidProviderOutput" },
+          reason: { _tag: "InvalidOutput" },
           message: `Bedrock Converse stopped with ${reason}`,
         })
         expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1017,8 +1052,8 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error.reason).toMatchObject({
-        _tag: "InvalidProviderOutput",
-        classification: "incomplete-stream",
+        _tag: "Provider",
+        problem: "incomplete-stream",
         http: {
           status: 200,
           headers: { "content-type": "application/vnd.amazon.eventstream" },
@@ -1340,7 +1375,7 @@ describe("Bedrock Converse route", () => {
 
   it.effect("round-trips reassigned provider reasoning and usage metadata in its own namespace", () =>
     Effect.gen(function* () {
-      const compatible = LanguageModel.make({
+      const compatible = languageModel({
         id: model.id,
         provider: "custom-bedrock",
         api: model.api.with({ metadataKey: "custom-bedrock" }),
@@ -1602,7 +1637,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(eventStreamBody(["contentBlockDelta", payload]))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1635,7 +1670,7 @@ describe("Bedrock Converse route", () => {
       ])
       const error = yield* ai.generate(baseRequest).pipe(Effect.provide(fixedBytes(body)), Effect.flip)
 
-      expect(error).toMatchObject({ reason: { _tag: "UnknownProvider" }, message: "A future provider failure" })
+      expect(error).toMatchObject({ reason: { _tag: "Provider" }, message: "A future provider failure" })
     }),
   )
 
@@ -1676,7 +1711,7 @@ describe("Bedrock Converse route", () => {
         )
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidRequest", classification: "context-overflow" },
+        reason: { _tag: "ContextOverflow" },
         message: "Input is too long for requested model",
       })
     }),
@@ -1707,7 +1742,7 @@ describe("Bedrock Converse route", () => {
         Effect.flip,
       )
 
-      expect(serverError).toMatchObject({ reason: { _tag: "ProviderInternal" }, message: "Upstream model failed" })
+      expect(serverError).toMatchObject({ reason: { _tag: "Provider" }, message: "Upstream model failed" })
       expect(clientError).toMatchObject({ reason: { _tag: "InvalidRequest" }, message: "Upstream rejected request" })
     }),
   )
@@ -1719,7 +1754,7 @@ describe("Bedrock Converse route", () => {
         .pipe(Effect.provide(fixedBytes(errorFrame("BadStream", "Stream failed"))), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput" },
+        reason: { _tag: "InvalidOutput" },
         message: "BadStream: Stream failed",
       })
       expect(JSON.parse(error.reason.body ?? "")).toMatchObject({
@@ -1739,7 +1774,7 @@ describe("Bedrock Converse route", () => {
       const error = yield* ai
         .generate(baseRequest)
         .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)
@@ -1988,6 +2023,7 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model,
+          cache: "none",
           messages: [
             Message.user([{ type: "media", media: Media.bytes(new Uint8Array([1, 2, 3, 4, 5]), "image/png") }]),
           ],
@@ -2431,6 +2467,32 @@ describe("Bedrock Converse route", () => {
 
       const system = (prepared.body as { system: Array<{ cachePoint?: unknown }> }).system
       expect(system.filter((part) => "cachePoint" in part)).toHaveLength(4)
+    }),
+  )
+
+  it.effect("drops whitespace-only text blocks across system, user, and assistant messages", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
+          system: [{ type: "text", text: "   " }, { type: "text", text: "Follow instructions." }],
+          messages: [
+            Message.user([
+              { type: "text", text: "  " },
+              { type: "media", media: Media.base64("AAECAw==", "image/png") },
+            ]),
+            Message.assistant([
+              { type: "text", text: "\n\n" },
+              ToolCallPart.make({ id: "call_1", name: "lookup", input: {} }),
+            ]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+        }),
+      )
+      const blankTexts = JSON.stringify(prepared.body).match(/"text":"(?:\s|\\n)*"/g) ?? []
+      expect(blankTexts).toEqual([])
+      expect(prepared.body.system).toEqual([{ text: "Follow instructions." }, { cachePoint: { type: "default" } }])
     }),
   )
 })

@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
+import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
@@ -215,10 +216,11 @@ describe("MCP tools", () => {
 
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
-      const { tools, run, asked, place, permission } = yield* setup
+      const { tools, call, run, asked, place, permission } = yield* setup
       yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
         Effect.provideService(Tool.Service, tools),
         Effect.provideService(Mcp.Service, place.mcp),
+        Effect.provideService(Skill.Service, place.skills),
         Effect.provide(permission),
       )
       yield* registerToolPlugin(McpEventTools.Plugin).pipe(
@@ -240,6 +242,12 @@ describe("MCP tools", () => {
         { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
       ])
       expect(asked.at(-1)).toMatchObject({ action: "opencode_read_mcp_resource", resources: ["fixture:docs://readme"] })
+      // Called directly, the model reads only `content`, so the text parts come along with the image.
+      expect((yield* call("opencode_read_mcp_resource", { server: "fixture", uri: README.uri })).content).toEqual([
+        text("[Resource docs://readme]\nhello"),
+        text("[Resource docs://logo (image/png)]"),
+        { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
+      ])
       const missing = yield* run(
         'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
       )

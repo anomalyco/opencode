@@ -53,6 +53,8 @@ pub struct ScrollAnchor {
     pub message: String,
     pub row: RowKey,
     pub screen_y: f64,
+    /// The navigation slack below the rows then, the most a restore adds back.
+    pub slack: f64,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -484,11 +486,17 @@ impl Transcript {
         let pending = changes.has(session, Touched::PENDING);
         // A tool row waiting on a permission request takes the warning color.
         let permissions = changes.has(session, Touched::PERMISSIONS);
-        // A subagent row spins while its child session runs.
-        let children = changes.any(Touched::STATUS)
-            && tui
-                .data
-                .read(|state| state.family(session).iter().any(|id| id != session && changes.has(id, Touched::STATUS)));
+        // A subagent row spins while its child session runs, and the last reply's footer waits for the family's work:
+        // a member's status or jobs, or the family changing (a member that registers or goes touches the root's info).
+        let family = Touched::INFO | Touched::STATUS | Touched::JOBS;
+        let children = changes.any(family)
+            && tui.data.read(|state| {
+                changes.has(state.root(session), family)
+                    || state
+                        .family(session)
+                        .iter()
+                        .any(|id| id != session && changes.has(id, Touched::STATUS | Touched::JOBS))
+            });
         let force =
             changes.has(session, Touched::SHAPE | Touched::INFO) || catalogs || pending || permissions || children;
         if !force && !changes.has(session, Touched::SHAPE | Touched::CONTENT) {
@@ -897,12 +905,12 @@ impl Transcript {
     /// The row `saveScrollAnchor` keeps: the lowest one that starts at or above the view's top, or one
     /// row below it for a reply part or a group, else the first mounted row. Footers and token usage do not
     /// anchor.
-    pub fn anchor(&self, tui: &Tui) -> Option<ScrollAnchor> {
+    pub fn anchor(&self, tui: &Tui, slack: f64) -> Option<ScrollAnchor> {
         let (row, screen_y) = self.0.anchor()?;
         let session = self.session()?;
         let message =
             tui.data.read(|state| Some(state.transcript(&session)?.by_key(row.message()?)?.id().to_owned()))?;
-        Some(ScrollAnchor { message, row, screen_y })
+        Some(ScrollAnchor { message, row, screen_y, slack })
     }
 
     /// The row of `anchor` in the messages shown now.
@@ -2377,7 +2385,10 @@ fn shape(message: &SessionMessageInfo) -> u64 {
                             (1u8, reasonings, done).hash(&mut hasher);
                         }
                     }
-                    SessionMessageAssistantContentItem::Tool(tool) => (2u8, &tool.id, &tool.name).hash(&mut hasher),
+                    // A script that starts its first agent moves from Activity to its own line at Low verbosity.
+                    SessionMessageAssistantContentItem::Tool(tool) => {
+                        (2u8, &tool.id, &tool.name, grouping::delegation(tool)).hash(&mut hasher)
+                    }
                     SessionMessageAssistantContentItem::Unknown(_) => {}
                 }
             }

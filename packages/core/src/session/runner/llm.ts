@@ -47,7 +47,6 @@ import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
 import { PluginHooks } from "../../plugin/hooks.js"
-import { MAX_STEPS_PROMPT } from "./max-steps.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Instructions } from "../../instructions/index.js"
@@ -85,6 +84,9 @@ const renderAcpSkills = (skills: ReadonlyArray<Skill.Info>) => {
 }
 
 const MAX_MEDIA_RECOVERIES = 4
+
+const MAX_STEPS_PROMPT =
+  "This is your last step: tools won't run. Reply with what you did, what's left, and what to do next."
 
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
@@ -251,7 +253,7 @@ const layer = Layer.effect(
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolved.ref)
+                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, resolved)
                     const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
@@ -578,12 +580,18 @@ const layer = Layer.effect(
         }
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
+        const endsTurnTool =
+          (yield* flags.enabled("codemode_agents")) &&
+          CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
+            ? CodeModeAgents.OUTPUT_TOOL
+            : undefined
         const transcript = SessionModelRequest.baseTranscript({
           agent: loaded.agent.info,
           model: loaded.model,
           tools: loaded.tools,
           initial: loaded.initial,
           messages: loaded.messages,
+          attachmentPaths: loaded.attachmentPaths,
         })
         const prepared = yield* context.request
           .primary({
@@ -593,10 +601,15 @@ const layer = Layer.effect(
             tools: loaded.tools,
             system: transcript.system,
             messages: stepLimitReached
-              ? [...transcript.messages, Message.assistant(MAX_STEPS_PROMPT)]
+              ? [
+                  ...transcript.messages,
+                  Message.assistant(
+                    endsTurnTool === undefined
+                      ? MAX_STEPS_PROMPT
+                      : `This is your last step: only ${endsTurnTool} will run. Call ${endsTurnTool} now with your result.`,
+                  ),
+                ]
               : transcript.messages,
-            // Keep tool definitions on the final Step to preserve the provider's cached prefix.
-            toolChoice: stepLimitReached ? "none" : undefined,
             webSocket: "session",
             inputTokens: estimate,
           })
@@ -607,16 +620,12 @@ const layer = Layer.effect(
             Effect.map((prepared) => ({
               request: prepared.request,
               options: prepared.options,
+              context: prepared.context,
               retry: prepared.retry,
               executeTool: prepared.executeTool,
             })),
           )
         const activeCwd = yield* cwd.current(sessionID)
-        const endsTurnTool =
-          (yield* flags.enabled("codemode_agents")) &&
-          CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
-            ? CodeModeAgents.OUTPUT_TOOL
-            : undefined
         const outcome = yield* steps
           .attempt({
             isLocationClosed: lifecycle.isClosed,
@@ -634,6 +643,7 @@ const layer = Layer.effect(
               executeTool: (call) => plugins.awaitActivation.pipe(Effect.andThen(prepared.executeTool(call))),
             },
             ...(endsTurnTool === undefined ? {} : { endsTurnTool }),
+            ...(stepLimitReached ? { lastStep: true } : {}),
             retryAttempt,
             retry: (cause, error, proposed) =>
               retry.decide({
@@ -656,7 +666,7 @@ const layer = Layer.effect(
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
                 const media = SessionModelRequest.measureMedia(request.messages)
-                if (failure.details.kind === "media-limit") {
+                if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
                     .filter((v): v is string => Boolean(v))
                     .join("\n")

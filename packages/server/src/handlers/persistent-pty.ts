@@ -99,6 +99,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("artifacts.delete", (ctx) => artifact.remove(ctx.params.artifactID, ctx.query, ctx.request))
       .handleRaw("artifacts.view", (ctx) => artifact.view(ctx.params.artifactID, ctx.query, ctx.request))
       .handle("automation.create", (ctx) => automation.create(ctx.payload))
+      .handle("automation.update", (ctx) => automation.update(ctx.params.automationID, ctx.payload))
       .handle("automation.list", (ctx) => automation.list(ctx.query))
       .handle("automation.get", (ctx) => automation.get(ctx.params.automationID))
       .handle("automation.pause", (ctx) => automation.pause(ctx.params.automationID))
@@ -298,6 +299,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
               return pty.input(ctx.params.ptyID, attachmentID, cols, rows, data.subarray(5)).pipe(Effect.ignore)
             },
             detach: () => attachment?.detach(),
+            // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
+            keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
           })
           return HttpServerResponse.empty()
         }),

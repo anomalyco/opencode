@@ -1,3 +1,4 @@
+// Hand-written: settings add MiniMax's video options.
 import { Provider } from "../../provider.js"
 import { minimax, type MiniMaxVideoOptions } from "../minimax.js"
 

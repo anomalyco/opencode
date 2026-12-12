@@ -1,6 +1,6 @@
 ---
 title: "Providers"
-description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
+description: "Connect OpenCode to model providers such as OpenCode Go, ChatGPT, a Google AI Ultra plan, Amazon Bedrock, Google Vertex, GitHub Copilot, and Ollama, or add a custom one."
 ---
 
 OpenCode includes a provider and model catalog from [models.dev](https://models.dev). For most providers, connect an
@@ -76,6 +76,18 @@ as `claude-agent/opus#high`.
 ```
 
 See [Claude Agent](/claude-agent) for details.
+
+## Google
+
+OpenCode supports Gemini models from Google with a Google AI Ultra plan or a Gemini API key. Run `/connect`, pick
+Google AI Ultra plan and choose Sign in with Google (AI Ultra), or pick Gemini API key and paste a key from
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Signing in with your Google AI Ultra plan is a pilot. It includes a monthly allowance shared across all Gemini models,
+separate from your limits in other Google apps. These requests follow Google's
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services): Google logs prompts, code, tool calls
+and responses to improve its models, including through human review. Use a Gemini API key if you need Google's paid
+data terms. [Learn more](https://ai.dev/connect) about using your plan in other apps.
 
 ## Custom
 
@@ -546,6 +558,44 @@ The connected account needs Copilot Chat access. If GitHub reports no entitlemen
 organization to assign a Copilot seat, then connect again. OpenCode fetches the account's current model list after login
 and whenever the active Copilot account changes.
 
+## Kong AI Gateway
+
+Point OpenCode at a Kong route that runs the [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) or AI Proxy
+Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves it, without `/chat/completions`. Run
+`/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
+`KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
+that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
+`key_names` name another header, set that header in `headers` instead of saving a key.
+
+Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
+guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
+the model IDs under `models`. A route that pins one model in AI Proxy takes only that ID. Models that
+models.dev knows, such as `gpt-5.2` or `openai/gpt-5.2`, get its limits, tool and image support and reasoning efforts;
+configured values win.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Coding agents send large requests. Raise the AI Proxy plugin's `max_request_body_size` on the route, which defaults to
+8 KB in Kong 3.9; a request over it fails with "request body doesn't contain valid prompts".
+
+Discovery authenticates like chat requests. For a route behind Kong's OpenID Connect plugin, set the provider's
+`identity` to one of your [identities](/enterprise#company-sign-in): `/connect` then offers only its sign-in, and discovery and chat
+send its token. A token in `headers` works too, for example `"Authorization": "Bearer {env:KONG_TOKEN}"`. For Kong
+Konnect's AI Gateway with company sign-in, see [AI gateways](/enterprise#kong-ai-gateway).
+
 ## Ollama
 
 Start Ollama and pull a model. OpenCode probes `http://127.0.0.1:11434`, discovers completion models, and adds them to
@@ -599,6 +649,59 @@ LM Studio and vLLM also have built-in local discovery. Their default endpoints a
 LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health` before reading `/v1/models`; its
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled. For another OpenAI-compatible
 runtime, use the [custom provider](#custom) recipe and list its models explicitly.
+
+## Portkey
+
+<Callout type="warning">
+  Portkey support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "portkey": true }` or `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Run `/connect`, select Portkey, and enter a Portkey API key. OpenCode lists the models in that workspace's
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) by their full ID, such as `portkey/@openai-prod/gpt-4o`.
+Leave the gateway URL empty for Portkey Cloud, or enter your self-hosted or hybrid gateway's URL, with or without `/v1`.
+You can also provide `PORTKEY_API_KEY` and `PORTKEY_BASE_URL` to the OpenCode server, or set them in config:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode sends the key in `x-portkey-api-key` and as a bearer token. Discovery reads `/v1/models` with the same headers as
+chat requests, so a key or JWT set in `headers` works without `/connect`. With a config or `x-portkey-provider` header,
+Portkey [lists](https://portkey.ai/docs/api-reference/inference-api/models/models) that provider's own models instead;
+add `"x-portkey-fetch-integrated-models": "true"` to keep the catalog's. The key needs the `models.list` or
+`completions.write` scope. A rejected key shows as needing a new key in `/connect`.
+
+Portkey Enterprise also accepts a JWT from your identity provider as the key. Define the identity under `identities`
+(see [company sign-in](/enterprise#company-sign-in)), name it as the provider's `identity`, and put its token in Portkey's header, as below.
+Without the header, the token goes as the bearer token, which Portkey reads too. Discovery and chat send the same token,
+`/connect` offers only **Sign in with** that identity, and while it is signed out the discovered models are hidden.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey's list has no limits, capabilities or prices, so OpenCode takes them from the same model on models.dev, and leaves
+out the embedding, image and audio models it knows of. A model models.dev doesn't know keeps tool calling on, takes text
+only, and uses the default limits. Claude models get Anthropic prompt-cache breakpoints. The list refreshes every 10
+minutes and when the key or config changes, and the last list stays during an outage. Override a model under `models`;
+your values win and the rest comes from discovery.
 
 ## Gateways
 
@@ -655,18 +758,12 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 
 ## LiteLLM
 
-<Callout type="warning">
-  LiteLLM support is experimental and may change in any release. It's on in development builds; in releases, turn it on
-  with `"experimental": { "litellm": true }` or `OPENCODE_FLAGS=litellm`.
-</Callout>
-
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
 [policies](/policies#providers) if LiteLLM should be the only provider:
 
 ```jsonc title="/Library/Application Support/opencode/opencode.json"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
   },
@@ -681,6 +778,9 @@ Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with L
 sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
+[AI gateways](/enterprise#litellm).
 
 Browser sign-in needs LiteLLM v1.99.0 or later. See LiteLLM's
 [CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) docs for the proxy side, including
@@ -697,7 +797,6 @@ set on the provider.
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "litellm": true },
   "providers": {
     "litellm": {
       "settings": {
@@ -746,6 +845,7 @@ ID before changing packages.
 | Vertex does not appear | Set a resolvable project in provider settings or a supported project variable. ADC alone does not activate the provider. |
 | Bedrock does not appear | Provide a profile or another supported AWS credential-chain input. `AWS_REGION` by itself only selects a region. |
 | Ollama has no models | Confirm the server exposes `/api/tags` and `/api/show` at the path derived from `baseURL`, and that `/api/show` reports the `completion` capability. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Sign in with the Google Account that has the plan, or check it at [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot has no models | Confirm the active OAuth account has Copilot Chat access. A failed model sync is logged as `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Install Claude Code, or set `OPENCODE_CLAUDE_PATH` to its path. |
 | `Claude Code is not logged in` | Run `claude auth login`, then connect Claude Agent again. With `configDir`, run the command the error shows for that folder. |

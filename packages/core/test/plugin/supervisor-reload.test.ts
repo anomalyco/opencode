@@ -291,6 +291,61 @@ describe("PluginSupervisor reload", () => {
     }),
   )
 
+  it.live("reloads only the GUI when a configured local plugin's GUI bundle is rebuilt", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const plugin = path.join(directory.path, "gui-plugin")
+      const starts = path.join(directory.path, "starts")
+      const bundle = path.join(plugin, "dist/gui-experimental.cjs")
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(plugin, "package.json"),
+          JSON.stringify({
+            name: "gui-plugin",
+            type: "module",
+            exports: { "./server": "./server.js", "./gui-experimental": "./dist/gui-experimental.cjs" },
+          }),
+        )
+        await Bun.write(
+          path.join(plugin, "server.js"),
+          `import { appendFileSync } from "node:fs"\nexport default { id: "fixture.gui", setup() { appendFileSync(${JSON.stringify(starts)}, "x") } }\n`,
+        )
+        await Bun.write(bundle, "module.exports = {}\n")
+        const old = new Date(Date.now() - 60_000)
+        for (const file of ["package.json", "server.js", "dist/gui-experimental.cjs"])
+          await fs.utimes(path.join(plugin, file), old, old)
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["../gui-plugin"] }),
+        )
+      })
+      const bus = yield* Bus.Service
+      const locations = yield* LocationServiceMap.Service
+      yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const id = Plugin.ID.make("fixture.gui")
+        yield* plugins.awaitActivation
+        const before = yield* plugins.gui(id)
+        expect(before).toBeDefined()
+
+        // A rebuild rewrites the bundle with a newer mtime.
+        yield* Effect.promise(async () => {
+          await Bun.write(bundle, "module.exports = { rebuilt: true }\n")
+          await fs.utimes(bundle, new Date(), new Date())
+        })
+        yield* bus.publish(Event.Updated, {})
+        yield* plugins.awaitActivation
+
+        expect((yield* plugins.gui(id))?.revision).not.toBe(before?.revision)
+        // The server entry kept running: its setup ran once.
+        expect(yield* Effect.promise(() => Bun.file(starts).text())).toBe("x")
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+    }),
+  )
+
   it.effect("serializes the periodic refresh behind an in-flight reload", () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()

@@ -32,6 +32,13 @@ export type ToolCall = {
   readonly name: string
 }
 
+/** A tool resolved outside the visible tree (omitted from `catalog`, `search()`, and `Object.keys(tools)`). */
+export type Unlisted<R = never> = {
+  readonly tool: Tool<R>
+  /** When false, fails like an unknown path before decode, count, or hooks. */
+  readonly offered?: Effect.Effect<boolean, never, R>
+}
+
 /** A tool call the program is making, with its decoded input. */
 export type ToolInvocation = {
   readonly name: string
@@ -558,13 +565,9 @@ const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): Reado
   return Array.from(node.children.keys())
 }
 
-// The tool at `path`, or why there is none.
-const resolve = <R>(
-  root: ToolNode<R>,
-  path: ReadonlyArray<string>,
-  index: ReadonlyArray<SearchEntry>,
-): Tool<R> | HostFailure => {
-  const segments = canonicalSegments(path)
+// Diagnostic for a missing or non-callable path; reads `prepared.searchIndex` lazily only on a miss.
+const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepared: Prepared<R>): HostFailure => {
+  const index = prepared.searchIndex
   const node = lookup(root, segments)
   if (node === undefined) {
     const name = segments.join(".")
@@ -581,8 +584,7 @@ const resolve = <R>(
         : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )
-  }
-  if (node.tool === undefined) {
+  } else {
     const name = segments.join(".")
     const under = index.filter((entry) => entry.description.path.startsWith(`${name}.`))
     const ranked = rank(under, segments.at(-1) ?? "", index)
@@ -602,7 +604,6 @@ const resolve = <R>(
       ],
     )
   }
-  return node.tool
 }
 
 /** A tool-layer failure the program sees with its own diagnostic kind. */
@@ -634,6 +635,53 @@ const runOfKey = (key: string): string | undefined => {
 }
 
 /**
+ * Indexes over a run's `calls` and `before` arrays, built lazily so `run.metadata` keeps its saved shape. Entries are
+ * only appended through `recordCall` and `recordBefore`; any other change (`takeToolCalls`, `retainRuns`, a restored
+ * snapshot) only removes entries or replaces the array, so a length mismatch means the index must be rebuilt.
+ */
+type CallIndex = { length: number; readonly keys: Set<string>; readonly perRun: Map<string | undefined, number> }
+const callIndexes = new WeakMap<State["calls"], CallIndex>()
+const beforeIndexes = new WeakMap<Array<string>, { length: number; readonly keys: Set<string> }>()
+
+const indexCalls = (calls: State["calls"]): CallIndex => {
+  const cached = callIndexes.get(calls)
+  if (cached?.length === calls.length) return cached
+  const index: CallIndex = { length: calls.length, keys: new Set(), perRun: new Map() }
+  for (const call of calls) countCall(index, call.key)
+  callIndexes.set(calls, index)
+  return index
+}
+
+const countCall = (index: CallIndex, key: string) => {
+  index.keys.add(key)
+  const run = runOfKey(key)
+  index.perRun.set(run, (index.perRun.get(run) ?? 0) + 1)
+}
+
+const recordCall = (calls: State["calls"], name: string, key: string) => {
+  const index = indexCalls(calls)
+  calls.push({ name, key })
+  countCall(index, key)
+  index.length = calls.length
+}
+
+const indexBefore = (before: Array<string>) => {
+  const cached = beforeIndexes.get(before)
+  if (cached?.length === before.length) return cached
+  const index = { length: before.length, keys: new Set(before) }
+  beforeIndexes.set(before, index)
+  return index
+}
+
+const recordBefore = (state: State, key: string) => {
+  const before = (state.before ??= [])
+  const index = indexBefore(before)
+  before.push(key)
+  index.keys.add(key)
+  index.length = before.length
+}
+
+/**
  * Fires a call's `before` once per logical call: skipped when the call's key already finished its `before` in this
  * run, as an idempotent call run again on resume has. The key is recorded only once `before` succeeds, so a `before`
  * that didn't finish fires again.
@@ -647,12 +695,12 @@ export const beforeOnce = <Call, R>(
   return (call) =>
     Effect.suspend(() => {
       const state = run.metadata as unknown as State | null
-      if (state?.before?.includes(key)) return Effect.void
+      if (state?.before !== undefined && indexBefore(state.before).keys.has(key)) return Effect.void
       return Effect.tap(before(call), () =>
         Effect.sync(() => {
           const saved = run.metadata as unknown as State | null
           if (saved === null) return
-          ;(saved.before ??= []).push(key)
+          recordBefore(saved, key)
         }),
       )
     })
@@ -716,6 +764,7 @@ export const globals = <R>(
   hooks: Hooks<R>,
   run: Run,
   maxToolCalls: number | undefined,
+  unlisted?: (path: string) => Unlisted<R> | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
@@ -725,19 +774,18 @@ export const globals = <R>(
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
-    if (idempotent && state.calls.some((call) => call.key === key)) return
+    const index = indexCalls(state.calls)
+    if (idempotent && index.keys.has(key)) return
     const owner = runOfKey(key) ?? runState.id
     if (state.maxToolCalls !== null) {
-      let used = 0
-      for (const call of state.calls) if (runOfKey(call.key) === owner) used++
-      if (used >= state.maxToolCalls) {
+      if ((index.perRun.get(owner) ?? 0) >= state.maxToolCalls) {
         throw toolRuntimeError(
           "ToolCallLimitExceeded",
           `Execution exceeded its tool-call limit of ${state.maxToolCalls}.`,
         )
       }
     }
-    state.calls.push({ name, key })
+    recordCall(state.calls, name, key)
   }
 
   // A call's arguments as the tool's decoded input; throws the failure the call fails with.
@@ -786,6 +834,11 @@ export const globals = <R>(
       catch: (cause) => toolRuntimeError("InvalidToolOutput", `Invalid output from tool '${name}': ${cause}`),
     })
 
+  const gated =
+    (offered?: Effect.Effect<boolean, never, R>, unknown?: () => HostFailure) =>
+    <A>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, unknown, R> =>
+      offered === undefined ? effect : Effect.flatMap(offered, (ok) => (ok ? effect : Effect.fail(unknown!())))
+
   const executeTool = (
     name: string,
     tool: Tool<R>,
@@ -793,12 +846,14 @@ export const globals = <R>(
     args: ReadonlyArray<unknown>,
     call: Host.Call,
     idempotent: boolean,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
   ) =>
     diagnosed(
       Effect.suspend(() => {
         const key = call.key
         // An idempotent call the run admitted before a suspend is the same call running again.
-        const again = idempotent && state.calls.some((candidate) => candidate.key === key)
+        const again = idempotent && indexCalls(state.calls).keys.has(key)
         let input: unknown
         try {
           input = decode(name, tool, args)
@@ -816,10 +871,16 @@ export const globals = <R>(
           ),
           call.suspending,
         )
-      }),
+      }).pipe(gated(offered, unknown)),
     )
 
-  const durableFn = (name: string, tool: Tool<R>, durable: Durable<unknown, unknown, R>) =>
+  const durableFn = (
+    name: string,
+    tool: Tool<R>,
+    durable: Durable<unknown, unknown, R>,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
+  ) =>
     Host.durableFn<Json, R>({
       start: (args, call) => {
         // The data start returned, as soon as it exists: an interrupt before psychoscript saves it leaves the call
@@ -856,7 +917,7 @@ export const globals = <R>(
                     return after(invocation, causeResult(cause))
                   })
             return yield* before === undefined ? observed : Effect.andThen(before(invocation), observed)
-          }),
+          }).pipe(gated(offered, unknown)),
         ).pipe(
           Effect.onExit((exit) => {
             // A suspend detaches the call and its work is waited on at resume; only a real abort stops it here.
@@ -899,15 +960,20 @@ export const globals = <R>(
       cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
     })
 
-  // Each tool's host function, made once per run when it is first called.
-  const functions = new Map<Tool<R>, Host.Fn<R> | Host.DurableFn<R>>()
-  const toolFunction = (name: string, tool: Tool<R>): Host.Fn<R> | Host.DurableFn<R> => {
-    const known = functions.get(tool)
+  // Each canonical path's host function, made once per run when it is first called.
+  const functions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+  const toolFunction = (
+    name: string,
+    tool: Tool<R>,
+    offered?: Effect.Effect<boolean, never, R>,
+    unknown?: () => HostFailure,
+  ): Host.Fn<R> | Host.DurableFn<R> => {
+    const known = functions.get(name)
     if (known !== undefined) return known
     const execute = tool.execute
     const made =
       "_tag" in execute && execute._tag === "CodeModeDurable"
-        ? durableFn(name, tool, execute)
+        ? durableFn(name, tool, execute, offered, unknown)
         : Host.fn(
             (args, call) =>
               executeTool(
@@ -917,10 +983,12 @@ export const globals = <R>(
                 args,
                 call,
                 "_tag" in execute && execute._tag === "CodeModeIdempotent",
+                offered,
+                unknown,
               ),
             { type: "async", idempotent: "_tag" in execute && execute._tag === "CodeModeIdempotent" },
           )
-    functions.set(tool, made as Host.Fn<R> | Host.DurableFn<R>)
+    functions.set(name, made as Host.Fn<R> | Host.DurableFn<R>)
     return made as Host.Fn<R> | Host.DurableFn<R>
   }
 
@@ -946,14 +1014,16 @@ export const globals = <R>(
       keys: (path) => namespaceKeys(root, path),
       resolve: (path) => {
         const segments = canonicalSegments(path)
-        if (segments.length === 1 && segments[0] === "search" && lookup(root, segments) === undefined) {
-          return searchAlias as Host.Fn<R>
+        const canonical = segments.join(".")
+        const node = lookup(root, segments)
+        if (node?.tool !== undefined) return toolFunction(canonical, node.tool)
+        if (segments.length === 1 && segments[0] === "search" && node === undefined) return searchAlias as Host.Fn<R>
+        const extra = unlisted?.(canonical)
+        if (extra !== undefined) {
+          return toolFunction(canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
         }
-        const found = resolve(root, path, prepared.searchIndex)
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
-        return found instanceof HostFailure
-          ? Host.fn(() => Effect.fail(found), { type: "async" })
-          : toolFunction(segments.join("."), found)
+        return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })
       },
     }),
     search: search as Host.Fn<R>,

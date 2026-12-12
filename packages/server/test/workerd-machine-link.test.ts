@@ -255,7 +255,7 @@ it.live("delivers hello-refused before closing with 1008 when a paired worker sp
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* pair.closed).toBe(1008)

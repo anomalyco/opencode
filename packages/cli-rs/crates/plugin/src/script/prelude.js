@@ -1,19 +1,28 @@
-// opencode:plugin: host-marked plugin API module so errors locate at the plugin's call frame and opencode:host stays
-// unreachable from plugin code.
-import {
+// opencode:plugin: the plugin API module. The entry imports it before the plugin's modules, so it takes the host's
+// functions from the run's global and seals them (`seal`) before any of the plugin's code runs: the plugin reaches them
+// only through what this module exports.
+const host = __opencode_host
+host.seal()
+const {
+  clientKeys,
   done,
   fail,
   memoSame,
+  next,
   parkDone,
   parkTry,
   rawChanged,
   rawClient,
+  rawFetch,
+  rawForeground,
   rawHost,
   rawLocate,
   rawOwner,
   rawRead,
   rawSetOwner,
+  rawSetup,
   rawSleep,
+  ready,
   regCodeBlock,
   regCommand,
   regLayer,
@@ -26,10 +35,8 @@ import {
   regStorageKey,
   regSurface,
   setCanWait,
-  setupId,
-  setupOptions,
   taskEnded,
-} from "opencode:host"
+} = host
 
 export const contract = "2.0"
 export const IMAGE_BOUNDS = "image-bounds"
@@ -39,12 +46,39 @@ export const FENCE_NODE = "fence-node"
 export const KEEP = Object.freeze({ type: "keep" })
 export const HIDE = Object.freeze({ type: "hide" })
 
-export const client = rawClient
-export const sleep = rawSleep
-
 const SLOTS = 64
 const CHANGED_LISTS = ["sessions", "lists", "messages", "locations"]
 const handlers = []
+// The promises of waits the host started, by its id; `dispatch` settles them.
+const waits = new Map()
+
+// A wait's promise: `started` is its id, or why the host could not start it.
+function wait(started) {
+  if (typeof started === "string") return Promise.reject(hostError("HostError", started))
+  return new Promise((resolve, reject) => waits.set(started, { resolve, reject }))
+}
+
+function hostError(name, message) {
+  const err = new Error(message)
+  err.name = name
+  return err
+}
+
+// Each path of `client` calls its operation, and lists the paths under it.
+function clientNode(prefix, node) {
+  for (const key of clientKeys(prefix)) {
+    const path = prefix ? prefix + "." + key : key
+    let child = null
+    Object.defineProperty(node, key, {
+      enumerable: true,
+      get: () => child || (child = clientNode(path, (input) => wait(rawClient(path, input)))),
+    })
+  }
+  return Object.freeze(node)
+}
+
+export const client = clientNode("", {})
+export const sleep = (ms) => wait(rawSleep(ms))
 
 let activeHost = null
 
@@ -118,7 +152,13 @@ function reportTaskError(token, err) {
   reportError(token, err)
 }
 
-export function dispatch(call) {
+function dispatch(call) {
+  if (call[1] < 0) {
+    const asked = waits.get(call[2])
+    waits.delete(call[2])
+    if (asked) call[3] ? asked.resolve(call[4]) : asked.reject(hostError(call[5], call[4]))
+    return
+  }
   const token = call[0]
   const entry = handlers[call[1]]
   setCanWait(entry.syncKind === null)
@@ -223,13 +263,37 @@ export function every(ms, f) {
   })
 }
 
+let started = false
+
+// Runs the plugin's `setup`, then its calls for as long as the activation lives. The entry calls it once, with the
+// entry module and its file.
+export async function start(entry, file) {
+  if (started) throw new TypeError("start runs once, from the entry")
+  started = true
+  const run = entry && typeof entry.setup === "function" ? entry.setup : entry
+  const setupStack = entry && typeof entry.stack === "string" ? entry.stack : ""
+  if (typeof run !== "function") throw new TypeError("plugin entry must export default define((setup) => { ... })")
+  const result = run(tasked())
+  if (result && typeof result.then === "function") {
+    const loc = rawLocate(Function.prototype.toString.call(run))
+    const name = run.name || "<anonymous>"
+    const frame = loc ? "    at " + name + " (" + loc + ")" : ""
+    const fallback = setupStack || "    at " + name + " (" + file + ":1:1)"
+    fail(0, "TypeError", "plugin setup cannot wait", frame ? (setupStack ? frame + "\n" + setupStack : frame) : fallback)
+    throw new TypeError("plugin setup cannot wait")
+  }
+  ready()
+  for (;;) dispatch(await next())
+}
+
 export function define(setup) {
   if (typeof setup !== "function") throw new TypeError("define needs a setup function")
   return Object.freeze({ setup, stack: new Error().stack || "" })
 }
 
-export function tasked() {
+function tasked() {
   setCanWait(false)
+  const [setupId, setupOptions] = rawSetup()
   const readObj = Object.freeze({ ...rawRead })
   const dialogs = new Map()
   const slots = new Array(SLOTS).fill(null)
@@ -271,6 +335,8 @@ export function tasked() {
 
   const hostObj = Object.freeze({
     ...rawHost,
+    fetch: (spec) => wait(rawFetch(spec)),
+    foreground: (spec) => wait(rawForeground(spec)),
     select: (spec) => askDialog("host.select", "select", spec),
     prompt: (spec) => askDialog("host.prompt", "prompt", spec),
     confirm: (spec) => askDialog("host.confirm", "confirm", spec),

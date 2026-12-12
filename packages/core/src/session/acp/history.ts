@@ -216,7 +216,7 @@ function historyEntry(
     }
     return parts.length ? [{ role: "user", content: parts }] : []
   }
-  return toLLMMessages([message], model, model.providerID, backendID)
+  return toLLMMessages([message], model, model.providerID, undefined, undefined, backendID)
     .map((rendered) => ({
       role: rendered.role,
       content: rendered.content.flatMap((part): unknown[] => {

@@ -3,7 +3,7 @@ import { internal } from "../../src/api-internal.js"
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
+import { ai, Message, ReasoningPart, ToolDefinition } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -11,6 +11,8 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { session, unused } from "../lib/websocket.js"
+import { languageModel } from "../lib/model.js"
 
 const tool = ToolDefinition.make({
   name: "lookup",
@@ -119,7 +121,8 @@ it.effect("Alibaba resolves explicit auth, API keys, and regional environment cr
       const provider = Alibaba.alibaba({ region: "ap-southeast-1", ...item.config })
       for (const api of apis) {
         const base = provider.model("qwen3.8-max", { api })
-        const model = "auth" in item ? LanguageModel.update(base, { api: base.api.with({ auth: item.auth }) }) : base
+        const model =
+          "auth" in item ? languageModel({ ...base, auth: undefined, api: base.api.with({ auth: item.auth }) }) : base
         const request = ai.request({ model, prompt: "Hello" })
         const headers = yield* resolve(internal(request.model.api).auth, request.model.auth)
           .apply({ request, method: "POST", url: "https://fixture", body: "{}", headers: Headers.empty })
@@ -380,9 +383,9 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       mode: "required",
       tools: [{ type: "function", name: "lookup" }],
     })
-    const response = yield* generateResponse(request, {
-      webSocket: { execute: () => Effect.die("Unexpected WebSocket") },
-    })
+    const response = yield* generateResponse(request, { webSocket: session }).pipe(
+      Effect.provideContext(unused("Unexpected WebSocket")),
+    )
     expect(response.toolCalls).toMatchObject([
       {
         name: "web_extractor",
@@ -432,4 +435,46 @@ it.effect("Alibaba Responses lowers hosted tools and named selection using HTTP 
       ),
     ),
   ),
+)
+
+it.effect("Alibaba Chat stops at [DONE] and Alibaba Messages ignores unknown SSE event names", () =>
+  Effect.gen(function* () {
+    const provider = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: "fixture" })
+    const chat = provider.model("qwen3.5-plus", { api: "chat-completions" })
+    const chatBody = [
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "Hi" }, finish_reason: null }] })}`,
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}`,
+      "data: [DONE]",
+      "data: not-valid-json",
+      "",
+    ].join("\n\n")
+    const chatResponse = yield* generateResponse(ai.request({ model: chat, prompt: "Hello" })).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.succeed(input.respond(chatBody, { headers: { "content-type": "text/event-stream" } })),
+        ),
+      ),
+    )
+    expect(Message.text(chatResponse.message)).toBe("Hi")
+
+    const messages = provider.model("qwen3.5-plus", { api: "messages" })
+    const messagesBody = [
+      "event: keepalive\ndata: not-valid-json",
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 1, output_tokens: 0 } } })}`,
+      `event: content_block_start\ndata: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } })}`,
+      `event: content_block_stop\ndata: ${JSON.stringify({ type: "content_block_stop", index: 0 })}`,
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}`,
+      "",
+    ].join("\n\n")
+    const messagesResponse = yield* generateResponse(ai.request({ model: messages, prompt: "Hello" })).pipe(
+      Effect.provide(
+        dynamicResponse((input) =>
+          Effect.succeed(input.respond(messagesBody, { headers: { "content-type": "text/event-stream" } })),
+        ),
+      ),
+    )
+    expect(Message.text(messagesResponse.message)).toBe("Hello")
+  }),
 )

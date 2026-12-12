@@ -1,6 +1,6 @@
 ---
 title: "المزوّدون"
-description: "اربط OpenCode بمزوّدي النماذج مثل OpenCode Go وChatGPT وAmazon Bedrock وGoogle Vertex وGitHub Copilot وOllama، أو أضف مزوّدًا مخصّصًا."
+description: "اربط OpenCode بمزوّدي النماذج مثل OpenCode Go وChatGPT وخطة Google AI Ultra وAmazon Bedrock وGoogle Vertex وGitHub Copilot وOllama، أو أضف مزوّدًا مخصّصًا."
 ---
 
 يتضمن OpenCode كتالوج مزوّدين ونماذج من [models.dev](https://models.dev). ولمعظم المزوّدين، اربط
@@ -18,11 +18,11 @@ description: "اربط OpenCode بمزوّدي النماذج مثل OpenCode Go
 ## Go
 
 [OpenCode Go](/console/go) اشتراك اختياري لنماذج برمجة اختبرها فريق OpenCode. اشترك في
-[console](https://opencode.ai/console)، وانسخ مفتاح API، ثم اربطه كـ**OpenCode Go**.
+[console](https://opencode.ai/console)، ثم اربط حسابك في **OpenCode**.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -76,6 +76,18 @@ claude auth login
 ```
 
 راجع [Claude Agent](/claude-agent) للتفاصيل.
+
+## Google
+
+يدعم OpenCode نماذج Gemini من Google عبر خطة Google AI Ultra أو مفتاح Gemini API. شغّل `/connect`، واختر
+Google AI Ultra plan ثم Sign in with Google (AI Ultra)، أو اختر Gemini API key والصق مفتاحًا من
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+تسجيل الدخول باستخدام خطة Google AI Ultra ميزة تجريبية. وتتضمن حدًا شهريًا مشتركًا بين جميع نماذج Gemini،
+ومنفصلًا عن حدودك في تطبيقات Google الأخرى. تخضع هذه الطلبات
+[لشروط الخدمات غير المدفوعة](https://ai.google.dev/gemini-api/terms#unpaid-services) من Google: تسجّل Google المطالبات والكود واستدعاءات الأدوات
+والاستجابات لتحسين نماذجها، بما في ذلك عبر المراجعة البشرية. استخدم مفتاح Gemini API إذا كنت تحتاج إلى شروط Google
+للبيانات المدفوعة. [اعرف المزيد](https://ai.dev/connect) عن استخدام خطتك في تطبيقات أخرى.
 
 ## مخصّص
 
@@ -184,7 +196,8 @@ claude auth login
 
 ## المهل
 
-مهلة انتظار ترويسات استجابة HTTP خمس دقائق، والمهلة بين مقاطع الاستجابة أثناء البثّ خمس عشرة دقيقة.
+تنتظر طلبات HTTP ترويسات الاستجابة مدة تصل إلى خمس دقائق (وعشر دقائق لنماذج Gemini وDeepSeek)، وحتى
+خمس عشرة دقيقة بين مقاطع الاستجابة أثناء البثّ.
 لتغيير إحدى المهلتين، اضبط `settings.headerTimeout` أو `settings.chunkTimeout` للمزوّد بالمللي ثانية،
 أو اضبطه على `false` لتعطيل المهلة. ويحدّد `settings.timeout` مهلة الطلب بأكمله، من الإرسال حتى اكتمال
 الاستجابة، وليس له قيمة افتراضية. تسري هذه الإعدادات على المزوّد ككل، لا على نموذج أو صيغة بعينها.
@@ -545,6 +558,44 @@ company.ghe.com
 المؤسسة تخصيص مقعد Copilot، ثم أعد الربط. ويجلب OpenCode قائمة نماذج الحساب الحالية بعد تسجيل الدخول
 وكلما تغيّر حساب Copilot النشط.
 
+## Kong AI Gateway
+
+وجّه OpenCode إلى مسار Kong يشغّل [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) أو ملحق AI Proxy
+Advanced بصيغة OpenAI الافتراضية. استخدم عنوان URL للمسار كما يقدّمه Kong، من دون `/chat/completions`. شغّل
+`/connect`، واختر Kong AI Gateway، وأدخل عنوان URL للمسار ومفتاحك؛ ويُتخطى طلب عنوان URL عندما تضبطه الإعدادات أو
+`KONG_BASE_URL`. يمكنك أيضًا توفير `KONG_API_KEY` لخادم OpenCode. يُرسل المفتاح في ترويسة `apikey`
+التي يقرأها ملحق [key-auth](https://developer.konghq.com/plugins/key-auth/) في Kong افتراضيًا؛ وإذا كانت
+`key_names` للمسار تسمّي ترويسة أخرى، فاضبط تلك الترويسة في `headers` بدل حفظ مفتاح.
+
+لا يوفّر Kong نقطة نهاية تسرد النماذج. عندما يستجيب المسار لـ`GET <route>/models` بقائمة نماذج OpenAI، كما تضبط
+أدلة Kong للعملاء الذين يحتاجون إليها، يضيف OpenCode تلك النماذج ويحدّثها كل 10 دقائق. وإلا، فاسرد
+معرّفات النماذج ضمن `models`. والمسار الذي يثبّت نموذجًا واحدًا في AI Proxy لا يقبل إلا ذلك المعرّف. تحصل النماذج التي
+يعرفها models.dev، مثل `gpt-5.2` أو `openai/gpt-5.2`، على حدوده ودعم الأدوات والصور وجهود التفكير منه؛
+وتكون الأولوية للقيم المضبوطة.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+ترسل وكلاء البرمجة طلبات كبيرة. ارفع قيمة `max_request_body_size` لملحق AI Proxy على المسار، التي تبلغ افتراضيًا
+8 KB في Kong 3.9؛ فالطلب الذي يتجاوزها يفشل بالرسالة "request body doesn't contain valid prompts".
+
+تستخدم عملية الاكتشاف مصادقة مماثلة لطلبات المحادثة. لمسار خلف ملحق OpenID Connect في Kong، اضبط
+`identity` للمزوّد على إحدى [هوياتك](/enterprise#company-sign-in): عندئذ لا يقدّم `/connect` إلا تسجيل الدخول بها، وترسل عمليتا الاكتشاف والمحادثة
+رمزها. ويمكن أيضًا استخدام رمز في `headers`، مثل `"Authorization": "Bearer {env:KONG_TOKEN}"`. وبالنسبة إلى AI Gateway في Kong
+Konnect مع تسجيل دخول الشركة، راجع [بوابات AI](/enterprise#kong-ai-gateway).
+
 ## Ollama
 
 شغّل Ollama واسحب نموذجًا. فيستكشف OpenCode `http://127.0.0.1:11434`، ويكتشف نماذج الإكمال، ويضيفها إلى
@@ -599,6 +650,59 @@ ollama pull qwen3:8b
 اكتشاف ما إذا كانت النماذج تدعم الأدوات، فتكون الأدوات معطّلة مبدئيًا في النماذج التي يكتشفها في vLLM. وإذا كنت تستخدم بيئة تشغيل أخرى متوافقة مع
 OpenAI، فاتّبع خطوات [المزوّد المخصّص](#custom) وحدّد نماذجها صراحةً.
 
+## Portkey
+
+<Callout type="warning">
+  دعم Portkey تجريبي وقد يتغيّر في أي إصدار. وهو مفعّل في إصدارات التطوير؛ أما في الإصدارات المنشورة، ففعّله
+  باستخدام `"experimental": { "portkey": true }` أو `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+شغّل `/connect`، واختر Portkey، وأدخل مفتاح Portkey API. يسرد OpenCode النماذج في
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) الخاص بمساحة العمل تلك باستخدام معرّفاتها الكاملة، مثل `portkey/@openai-prod/gpt-4o`.
+اترك عنوان URL للبوابة فارغًا لاستخدام Portkey Cloud، أو أدخل عنوان URL لبوابتك ذاتية الاستضافة أو الهجينة، مع `/v1` أو من دونه.
+يمكنك أيضًا توفير `PORTKEY_API_KEY` و`PORTKEY_BASE_URL` لخادم OpenCode، أو ضبطهما في الإعدادات:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+يرسل OpenCode المفتاح في `x-portkey-api-key` وكرمز bearer. تقرأ عملية الاكتشاف `/v1/models` بالترويسات نفسها التي تستخدمها
+طلبات المحادثة، لذا يعمل مفتاح أو JWT مضبوط في `headers` من دون `/connect`. وعند وجود ترويسة config أو `x-portkey-provider`،
+[يسرد](https://portkey.ai/docs/api-reference/inference-api/models/models) Portkey نماذج ذلك المزوّد نفسه بدلًا من ذلك؛
+أضف `"x-portkey-fetch-integrated-models": "true"` للإبقاء على نماذج الكتالوج. يحتاج المفتاح إلى نطاق `models.list` أو
+`completions.write`. ويظهر المفتاح المرفوض في `/connect` على أنه يحتاج إلى مفتاح جديد.
+
+يقبل Portkey Enterprise أيضًا JWT من مزوّد الهوية لديك بوصفه المفتاح. عرّف الهوية ضمن `identities`
+(راجع [تسجيل دخول الشركة](/enterprise#company-sign-in))، وسمّها في `identity` الخاص بالمزوّد، وضع رمزها في ترويسة Portkey كما يلي.
+ومن دون الترويسة، يُرسل الرمز كرمز bearer، ويقرأه Portkey أيضًا. ترسل عمليتا الاكتشاف والمحادثة الرمز نفسه،
+ولا يقدّم `/connect` إلا **Sign in with** لتلك الهوية، وتُخفى النماذج المكتشفة ما دامت الهوية مسجّلة الخروج.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+لا تتضمن قائمة Portkey حدودًا أو قدرات أو أسعارًا، لذا يأخذها OpenCode من النموذج نفسه على models.dev، ويستبعد
+نماذج التضمين والصور والصوت التي يعرفها. ويبقى استدعاء الأدوات مفعّلًا للنموذج الذي لا يعرفه models.dev، ويقبل النص
+فقط، ويستخدم الحدود الافتراضية. وتحصل نماذج Claude على نقاط فصل لذاكرة Anthropic المؤقتة للمطالبات. تُحدّث القائمة كل 10
+دقائق وعند تغيّر المفتاح أو الإعدادات، وتبقى آخر قائمة متاحة أثناء الانقطاع. تجاوز نموذجًا ضمن `models`؛
+فتكون الأولوية لقيمك ويأتي الباقي من الاكتشاف.
+
 ## البوابات
 
 يستخدم OpenRouter بيئة التشغيل والكتالوج الخاصَّين به. وفّر `OPENROUTER_API_KEY` لخادم OpenCode أو اربط
@@ -652,6 +756,81 @@ OpenAI، فاتّبع خطوات [المزوّد المخصّص](#custom) وحد
 }
 ```
 
+## LiteLLM
+
+للفريق، ضع عنوان URL للوسيط في [إعدادات النظام](/config#locations) على كل جهاز. وأضف
+[سياسات](/policies#providers) إذا أردت أن يكون LiteLLM المزوّد الوحيد:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+بعد ذلك يشغّل كل مطوّر `/connect`، ويختار LiteLLM، ثم يختار **Sign in with LiteLLM**. يفتح المتصفح صفحة
+تسجيل الدخول إلى الوسيط: مزوّد الهوية لديك إذا كان SSO مضبوطًا في LiteLLM، أو اسم مستخدم LiteLLM وكلمة مروره خلاف ذلك. وبعد
+تسجيل الدخول، يختار المطوّر فريقًا ويوافق. يسرد OpenCode النماذج التي يمكن لذلك المستخدم والفريق استعمالها، ويجدّد
+تسجيل الدخول تلقائيًا، فلا يحتاج أحد إلى لصق مفتاح أو تسجيل الدخول يوميًا. وتؤدي إزالة الاتصال إلى تسجيل الخروج من الوسيط أيضًا.
+
+لجعل المستخدمين يسجّلون الدخول عبر مزوّد الهوية الخاص بشركتك بدلًا من ذلك، من خلال مصادقة JWT في LiteLLM، راجع
+[بوابات AI](/enterprise#litellm).
+
+يتطلب تسجيل الدخول بالمتصفح LiteLLM v1.99.0 أو أحدث. راجع وثائق
+[تسجيل الدخول عبر CLI](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) في LiteLLM لإعداد الوسيط، بما في ذلك
+مدة صلاحية مفتاح تسجيل الدخول. ويتوفر [SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) في LiteLLM مجانًا لما يصل إلى
+5 مستخدمين، ويتطلب ترخيص LiteLLM Enterprise لما يزيد على ذلك.
+
+من دون إعدادات النظام، يطلب `/connect` عنوان URL للوسيط أولًا. ولجهاز واحد أو CI أو وسيط أقدم، اختر
+**LiteLLM API key** بدلًا من ذلك وأدخل مفتاح LiteLLM؛ فالمفتاح الافتراضي لا يسرد إلا النماذج التي يمكنه استدعاؤها. ويمكنك أيضًا
+توفير `LITELLM_API_KEY` (أو `LITELLM_PROXY_API_KEY`) و`LITELLM_BASE_URL` (أو `LITELLM_PROXY_URL`) إلى
+خادم OpenCode، أو ضبطها في الإعدادات. يعمل عنوان URL مع `/v1` أو من دونه. وتستخدم عملية الاكتشاف مصادقة مماثلة
+لطلبات المحادثة: عبر تسجيل الدخول أو مفتاح محفوظ، أو متغيّرات `env` الخاصة بالمزوّد أو `settings.apiKey`، إضافة إلى أي `headers`
+مضبوطة على المزوّد.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+يقرأ OpenCode المسار `/v1/model/info` للوسيط ويضيف نماذج المحادثة مع حدود السياق والإخراج، واستدعاء الأدوات،
+وإدخال الصور وPDF، وجهود التفكير، والأسعار. ويستبعد نماذج التضمين والصور والصوت وغيرها من النماذج غير المخصّصة للمحادثة. وتبقى
+الأدوات والصور معطّلة لأي نموذج ما لم يذكر LiteLLM دعمها. وتحصل نماذج Claude على نقاط فصل لذاكرة Anthropic المؤقتة للمطالبات. وعندما
+يكون لاسم النموذج عدة عمليات نشر، يستخدم OpenCode أصغر الحدود بينها. وإذا كان المفتاح لا يستطيع قراءة معلومات النموذج،
+يلجأ إلى `/v1/models`، الذي يوفّر الحدود من دون القدرات. وعند غياب سعر للتخزين المؤقت، تُسعّر الرموز المخزنة مؤقتًا مثل
+رموز الإدخال. تُحدّث القائمة كل 10 دقائق وعند تغيّر المفتاح أو الإعدادات، وتبقى آخر قائمة متاحة أثناء الانقطاع.
+
+تجاوز نموذجًا مكتشفًا ضمن `models`؛ فتكون الأولوية لقيمك ويأتي الباقي من LiteLLM. ولا يذكر LiteLLM النوع
+لبعض نماذج الصور، لذا عطّل أي نموذج يظهر كنموذج محادثة:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## الأخطاء
 
 تحدّد أخطاء المزوّد والنموذج عادةً المرحلة الفاشلة. فتحقق من بيئة عملية الخادم ومن معرّف النموذج
@@ -666,6 +845,7 @@ OpenAI، فاتّبع خطوات [المزوّد المخصّص](#custom) وحد
 | لا يظهر Vertex | حدّد مشروعًا يستطيع OpenCode التعرّف عليه في إعدادات المزوّد أو عبر أحد متغيّرات المشروع المدعومة. لا تكفي ADC وحدها لتفعيل المزوّد. |
 | لا يظهر Bedrock | وفّر ملف تعريف أو مصدرًا آخر تدعمه سلسلة بيانات اعتماد AWS. لا يحدّد `AWS_REGION` إلا المنطقة. |
 | لا تظهر نماذج لـ Ollama | تأكّد من أن الخادم يتيح `/api/tags` و`/api/show` على المسار المستنتج من `baseURL`، وأن `/api/show` يُبلّغ عن دعم `completion`. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | سجّل الدخول باستخدام Google Account الذي يتضمن الخطة، أو تحقق منها على [ai.dev/ultra](https://ai.dev/ultra). |
 | لا تظهر نماذج لـ Copilot | تأكّد من أن حساب OAuth النشط يملك حق الوصول إلى Copilot Chat. عند فشل مزامنة النماذج، تظهر الرسالة `failed to sync GitHub Copilot models` في السجل. |
 | `Claude Code is not installed` | ثبّت Claude Code، أو اضبط `OPENCODE_CLAUDE_PATH` على مساره. |
 | `Claude Code is not logged in` | شغّل `claude auth login`، ثم اربط Claude Agent مجددًا. ومع `configDir`، شغّل الأمر الذي يعرضه الخطأ لذلك المجلد. |
