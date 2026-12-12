@@ -48,21 +48,6 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
   },
 ) {
   const sessionID = input.session.id
-  // Selecting only seq lets the (session_id, type, seq) index answer these without reading message rows,
-  // which can be megabytes each. Matching the requested IDs here with OR would scan the whole Session.
-  const boundaries = (type: "user" | "idle") =>
-    db
-      .select({ seq: SessionMessageTable.seq })
-      .from(SessionMessageTable)
-      .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, type)))
-      .orderBy(asc(SessionMessageTable.seq))
-      .all()
-      .pipe(
-        Effect.map((rows) => rows.map((row) => row.seq)),
-        Effect.orDie,
-      )
-  const users = yield* boundaries("user")
-  const markers = yield* boundaries("idle")
   const resolve = Effect.fnUntraced(function* (field: "from" | "to", id: SessionMessage.ID) {
     const row = yield* db
       .select({ id: SessionMessageTable.id, type: SessionMessageTable.type, seq: SessionMessageTable.seq })
@@ -89,12 +74,56 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
   const last = input.to ? yield* resolve("to", input.to) : anchor
   if (last.seq < anchor.seq)
     return yield* new TurnRangeError({ sessionID, field: "to", message: `Message ${last.id} precedes ${anchor.id}` })
+
+  // Each neighbor probe reads a single entry from the (session_id, type, seq) covering index.
+  const prevSeq = (type: "user" | "idle", seq: number) =>
+    db
+      .select({ seq: SessionMessageTable.seq })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          eq(SessionMessageTable.session_id, sessionID),
+          eq(SessionMessageTable.type, type),
+          lt(SessionMessageTable.seq, seq),
+        ),
+      )
+      .orderBy(desc(SessionMessageTable.seq))
+      .limit(1)
+      .get()
+      .pipe(
+        Effect.map((row) => row?.seq),
+        Effect.orDie,
+      )
+  const nextSeq = (type: "user" | "idle", seq: number) =>
+    db
+      .select({ seq: SessionMessageTable.seq })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          eq(SessionMessageTable.session_id, sessionID),
+          eq(SessionMessageTable.type, type),
+          gt(SessionMessageTable.seq, seq),
+        ),
+      )
+      .orderBy(asc(SessionMessageTable.seq))
+      .limit(1)
+      .get()
+      .pipe(
+        Effect.map((row) => row?.seq),
+        Effect.orDie,
+      )
+
   // Without any marker, history predates idle markers and a prompt's turn ends at the next prompt.
-  const legacy = markers.length === 0
+  const opened = yield* prevSeq("idle", anchor.seq)
+  const nextIdle = yield* nextSeq("idle", last.seq)
+  const hasBetweenIdle =
+    opened === undefined && nextIdle === undefined && anchor.seq < last.seq
+      ? (yield* nextSeq("idle", anchor.seq)) !== undefined
+      : false
+  const legacy = opened === undefined && nextIdle === undefined && !hasBetweenIdle
   // The turn opens with the first prompt after the previous idle marker; the anchor itself is the latest candidate.
-  const opened = markers.findLast((seq) => seq < anchor.seq) ?? -1
-  const start = legacy ? anchor.seq : (users.find((seq) => seq > opened) ?? anchor.seq)
-  const end = legacy ? users.find((seq) => seq > last.seq) : markers.find((seq) => seq > last.seq)
+  const start = legacy ? anchor.seq : ((yield* nextSeq("user", opened ?? -1)) ?? anchor.seq)
+  const end = legacy ? yield* nextSeq("user", last.seq) : nextIdle
   const steps = yield* db
     .select({
       seq: SessionMessageTable.seq,
@@ -118,21 +147,55 @@ export const turn = Effect.fn("SessionDiff.turn")(function* (
   const final = steps[steps.length - 1]
   const from = steps.find((step) => step.start)?.start
   if (!first || !final || !from) return []
-  const switches = yield* db
-    .select({
-      seq: SessionMessageTable.seq,
-      location: sql<string>`json_extract(${SessionMessageTable.data}, '$.location')`,
-      previous: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.previous.location')`,
-    })
+
+  if (first.seq < final.seq) {
+    const inside = yield* db
+      .select({ seq: SessionMessageTable.seq })
+      .from(SessionMessageTable)
+      .where(
+        and(
+          eq(SessionMessageTable.session_id, sessionID),
+          eq(SessionMessageTable.type, "location-switched"),
+          gt(SessionMessageTable.seq, first.seq),
+          lt(SessionMessageTable.seq, final.seq),
+        ),
+      )
+      .limit(1)
+      .get()
+      .pipe(Effect.orDie)
+    if (inside)
+      return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
+  }
+  const before = (yield* db
+    .select({ location: sql<string>`json_extract(${SessionMessageTable.data}, '$.location')` })
     .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "location-switched")))
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  if (switches.some((row) => row.seq > first.seq && row.seq < final.seq))
-    return yield* new TurnRangeError({ sessionID, field: "to", message: "Turn range spans a location change" })
-  const before = switches.findLast((row) => row.seq < first.seq)?.location
-  const after = switches.find((row) => row.seq > first.seq)?.previous
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "location-switched"),
+        lt(SessionMessageTable.seq, first.seq),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie))?.location
+  const after = before
+    ? undefined
+    : (yield* db
+        .select({ previous: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.previous.location')` })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "location-switched"),
+            gt(SessionMessageTable.seq, first.seq),
+          ),
+        )
+        .orderBy(asc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie))?.previous
   const location = before ? decodeLocation(before) : after ? decodeLocation(after) : input.session.location
   const recorded = steps.findLast((step) => step.end)?.end
   return yield* Effect.gen(function* () {
