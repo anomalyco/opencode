@@ -257,4 +257,16 @@ describe("Host.resolve", () => {
       gui: undefined,
     })
   })
+
+  it("leaves a named plugin whose install directory is missing unresolved", async () => {
+    // The install directory is missing, but a copy of the package sits in a node_modules above it: resolving the name
+    // from there would pick up that copy (or, with no node_modules above it, let Bun auto-install from the registry).
+    await using plugin = await fixture({ [`node_modules/${name}/index.js`]: source })
+    assert.deepEqual(Host.resolve({ name, directory: path.join(plugin.target.directory, "missing") }), {
+      server: undefined,
+      tui: undefined,
+      rpc: undefined,
+      gui: undefined,
+    })
+  })
 })

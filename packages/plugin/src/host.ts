@@ -23,6 +23,9 @@ export interface Entrypoints {
 }
 
 export function resolve(input: Target): Entrypoints {
+  // A missing install has no entrypoints. Resolving a package name from a directory without any `node_modules`
+  // above it would otherwise let Bun auto-install the package from the registry into its cache.
+  if (!existsSync(input.directory)) return { server: undefined, tui: undefined, rpc: undefined, gui: undefined }
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
   // published package; without them it uses the conventional file names at its root.
   const manifest = input.name ? undefined : packageManifest(input.directory)
