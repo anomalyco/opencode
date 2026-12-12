@@ -1107,6 +1107,13 @@ fn is_known_reasoning_detail(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
     };
+    // Legacy Go-backend entries (`format: "nested-reasoning-summary"`, emitted
+    // before 2026-12-09) are rejected by every current surface when replayed
+    // across protocols (anomalyco/opencode#69516); drop them at this boundary.
+    // Mirrors `knownReasoningDetails` in packages/ai.
+    if obj.get("format").and_then(Value::as_str) == Some("nested-reasoning-summary") {
+        return false;
+    }
     match obj.get("type").and_then(Value::as_str) {
         Some("reasoning.text") => obj.get("text").is_none_or(Value::is_string),
         Some("reasoning.summary") => obj.get("summary").is_none_or(Value::is_string),
@@ -2807,6 +2814,16 @@ mod tests {
             .try_model("gpt-4.1-mini")
             .unwrap();
         ParserState::from_request(&Request::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn legacy_nested_reasoning_summary_details_are_not_known() {
+        let legacy = json!({ "type": "reasoning.encrypted", "data": "blob", "format": "nested-reasoning-summary" });
+        assert!(!is_known_reasoning_detail(&legacy));
+        let current = json!({ "type": "reasoning.encrypted", "data": "blob", "format": "openai-responses-v1" });
+        assert!(is_known_reasoning_detail(&current));
+        let unformatted = json!({ "type": "reasoning.encrypted", "data": "blob" });
+        assert!(is_known_reasoning_detail(&unformatted));
     }
 
     #[test]

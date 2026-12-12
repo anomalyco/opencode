@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked **Breaking** under Changed and Removed.
 
+### Fixed
+
+- **Legacy reasoning replay:** OpenAI Chat replay now drops `reasoning_details` entries carrying the legacy `nested-reasoning-summary` format (pre-2026-12-09 Go backend dialect). Current surfaces reject those entries across protocols, which permanently bricked long-lived sessions (#69516); no current emitter produces the format.
+
 ### Added
 
 - **Promise and Effect entry points:** `@opencode/ai` returns Promises and `AsyncIterable`s with no Effect types in its public surface. `@opencode/ai/effect` exposes the same `ai` namespaces, method names, provider functions, model records, and error types using `Effect`, `Stream`, and `Duration.Input` time options. Extraction and realtime voice live in `@opencode/ai/experimental` (Effect-only).

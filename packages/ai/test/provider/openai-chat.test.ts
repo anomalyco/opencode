@@ -1408,6 +1408,30 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("drops legacy nested-reasoning-summary details on replay", () =>
+    Effect.gen(function* () {
+      const legacy = { type: "reasoning.encrypted", data: "legacy-blob", format: "nested-reasoning-summary" }
+      const current = { type: "reasoning.text", text: "thinking", signature: "signed", format: "anthropic-claude-v1", index: 0 }
+      const replay = yield* compileRequest(
+        ai.request({
+          model: languageModel({ ...model, compatibility: { reasoningField: "reasoning_details" } }),
+          messages: [
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "thinking",
+                native: { openai: { reasoningField: "reasoning", reasoningDetails: [legacy, current] } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
+        }),
+      )
+
+      expect(replay.body.messages).toEqual([{ role: "assistant", content: "Hello", reasoning_details: [current] }])
+    }),
+  )
+
   it.effect("keeps replayed reasoning details when the model declares no reasoning field", () =>
     Effect.gen(function* () {
       const details = [
