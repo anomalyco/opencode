@@ -356,6 +356,19 @@ impl SessionFiles {
         markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
 
+    /// Whether `viewer::code_area_on` renders `path` through `CodeViewer` rather than any built-in
+    /// preview or media stage (HTML, table, diagram, image, video, PDF, or rendered Markdown).
+    pub fn shows_source(&self, path: &str) -> bool {
+        self.shown_html(path).is_none()
+            && self.shown_table(path).is_none()
+            && self.shown_diagram(path).is_none()
+            && image::showing(self, path).is_none()
+            && image::evicted(self, path).is_none()
+            && !self.videos.contains_key(path)
+            && !self.pdfs.contains_key(path)
+            && !(markdown::is_markdown(path) && markdown::shows_rendered(self, path))
+    }
+
     pub(crate) fn previewable(&self, path: &str) -> bool {
         self.docs.get(path).is_some_and(|d| {
             d.content().is_text()

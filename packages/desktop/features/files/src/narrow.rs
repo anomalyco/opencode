@@ -96,7 +96,6 @@ pub fn view<H: FilesHost + PopupHost + 'static>(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(p.bg_base)
         .child(header::<H>(p, sid, &opened, selected.as_deref().filter(|_| !browsing)))
         .child(col().key("narrow-files-body").w_full().grow(1.0).min_h(0.0).child(body))
 }

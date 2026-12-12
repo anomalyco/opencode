@@ -555,6 +555,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         el().key("timeline-top-mask")
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
             .h(top)
+            .corners([10.0, 10.0, 0.0, 0.0])
             .fill(p.bg_base)
             .inert()
             .a11y_hidden()
@@ -590,18 +591,23 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
             .inert()
             .a11y_hidden()
     });
-    col()
+    let stage = col()
+        .key(format!("timeline-stage-{id}"))
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .child(scroll);
+    let fade = col()
         .key(format!("timeline-fade-{id}"))
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .w_full()
         .fill(p.bg_base)
-        .clip_soft(0.0)
-        .child(scroll)
-        .children(top_mask)
-        .children(top_fade)
-        .children(bottom_fade)
+        .clip_soft(0.0);
+    let fade = if top > 0.0 { fade.corners([10.0, 10.0, 0.0, 0.0]) } else { fade };
+    fade.child(stage).children(top_mask).children(top_fade).children(bottom_fade)
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)

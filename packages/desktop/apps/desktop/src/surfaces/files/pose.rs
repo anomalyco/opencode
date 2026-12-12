@@ -55,6 +55,19 @@ fn is_html_path(path: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
 }
 
+fn has_custom_file_viewer(app: &App, path: &str) -> bool {
+    let Some(ext) = std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str) else {
+        return false;
+    };
+    rune::Tracked::untracked(&app.plugins)
+        .listed()
+        .any(|(_, p)| {
+            p.half.contribs.borrow().file_viewers.iter().any(|c| {
+                c.spec.extensions.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(ext))
+            })
+        })
+}
+
 fn has_custom_html_viewer(app: &App) -> bool {
     rune::Tracked::untracked(&app.plugins)
         .listed()
@@ -273,7 +286,7 @@ fn certified_narrow_code(app: &App, sid: &str, path: &str) -> Option<u64> {
     }
     let files = app.kernel.slots.untracked(&FILES);
     let ws = files.sessions.get(sid)?;
-    if ws.shown_html(path).is_some() {
+    if !ws.shows_source(path) || has_custom_file_viewer(app, path) {
         return None;
     }
     let doc = ws.docs.get(path)?;
@@ -333,6 +346,28 @@ pub(super) fn code_pose_layer_id(
     Some(rune::present::RetainedLayerId(
         (u64::from(owner32) << 32) | u64::from(gen32),
     ))
+}
+
+/// Whether the narrow Files view currently owns this window's slot 7 `PoseOnly` scroll layer.
+/// Narrow Files renders inside the built-in `file` plugin (where `html_pose_layer_id` declines
+/// narrow plugin renders), so only the wrapped source-code pilot (`code_pose_layer_id`) can own
+/// slot 7.
+pub(crate) fn narrow_owns_pose(app: &App) -> bool {
+    if !app.narrow() || app.settings_open() || !app.narrow_view().starts_with("file") {
+        return false;
+    }
+    if !rune::Tracked::untracked(&app.plugins).is_builtin_plugin("file") {
+        return false;
+    }
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let Some(reg) = crate::panels::peek_resolved_side_region(side) else {
+        return false;
+    };
+    let sid = reg.view_session.as_str();
+    let Some(path) = narrow_files_selected(app, sid) else {
+        return false;
+    };
+    certified_narrow_code(app, sid, &path).is_some()
 }
 
 /// Narrow `Dep::Files` stamp (`0` unless the narrow Files view's selected source file in `sid` is

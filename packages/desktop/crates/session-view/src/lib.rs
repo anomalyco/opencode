@@ -730,7 +730,7 @@ pub fn timeline_area<S: TimelineHost>(s: &S, p: &palette::Pal, id: &str, t: Opti
     let body = jump::over(s, p, id, timeline::timeline_with_top(s, p, id, t, lane, top), pills, top);
     let Some(hdr) = header else { return body };
     col().key("timeline-stack").grow(1.0).shrink().min_h(0.0).w_full()
-        .child(col().key("session-header-overlay").pin(Some(0.0), Some(0.0), Some(0.0), None).paint_order(1).fill(p.bg_base).child(hdr))
+        .child(col().key("session-header-overlay").pin(Some(0.0), Some(0.0), Some(0.0), None).paint_order(1).corners([10.0, 10.0, 0.0, 0.0]).fill(p.bg_base).child(hdr))
         .child(body)
 }
 

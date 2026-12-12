@@ -63,6 +63,7 @@ pub(crate) fn pilot_root(root_key: String, bg: rune::Color, scroll: El) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .corners([0.0, 0.0, 10.0, 10.0])
         .fill(bg)
         .clip_soft(0.0)
         .child(
