@@ -566,7 +566,8 @@ Advanced plugin in its default OpenAI format. Use the route's URL as Kong serves
 `/connect`, select Kong AI Gateway, and enter the route URL and your key; the URL is skipped when config or
 `KONG_BASE_URL` sets it. You can also provide `KONG_API_KEY` to the OpenCode server. The key goes in the `apikey` header
 that Kong's [key-auth](https://developer.konghq.com/plugins/key-auth/) plugin reads by default; for a route whose
-`key_names` name another header, set that header in `headers` instead of saving a key.
+`key_names` name another header, set that header in `headers` instead of saving a key. A `kong` provider that sets its
+own `package`, as one written before Kong support had to, keeps sending its key as `Authorization: Bearer`.
 
 Kong has no endpoint that lists models. When a route answers `GET <route>/models` with an OpenAI model list, as Kong's
 guides set up for clients that need one, OpenCode adds those models and refreshes them every 10 minutes. Otherwise list
