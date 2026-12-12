@@ -159,6 +159,22 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
 const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
+// Declared audio types and models.dev lists can spell one format differently (e.g. audio/x-wav and audio/wav).
+const audioFormat = (mime: string) => {
+  switch (mime) {
+    case "audio/x-wav":
+    case "audio/wave":
+      return "audio/wav"
+    case "audio/mp3":
+      return "audio/mpeg"
+    case "audio/m4a":
+    case "audio/x-m4a":
+      return "audio/mp4"
+    default:
+      return mime
+  }
+}
+
 type MediaUpdate = string | { readonly mime: string } | undefined
 
 const unsupportedMedia = (
@@ -192,6 +208,12 @@ const unsupportedMedia = (
     if (detected !== undefined && !detected.startsWith("image/"))
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
+  }
+  // Responses rejects an audio format the model does not list (e.g. FLAC) with a provider error, so refuse it here.
+  if (modality === "audio" && api === "responses") {
+    const listed = capabilities.input.filter((item) => item.startsWith("audio/")).map(audioFormat)
+    if (listed.length > 0 && !listed.includes(audioFormat(declared)))
+      return `ERROR: Cannot read ${label} (this model does not accept ${declared} audio). Inform the user.`
   }
   const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
   const unsupported =
