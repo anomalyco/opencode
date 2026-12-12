@@ -414,6 +414,14 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
       })
     }
 
+    // An empty sidebar is a canvas for external plugins. Keep their claims, but
+    // leave no built-in widget to compete with them.
+    if (config.data.session?.sidebar_content === "empty") {
+      for (const item of desired.values()) {
+        if (item.source === "builtin" && matches("opencode.sidebar.*", item.plugin.id)) item.enabled = false
+      }
+    }
+
     // Compare: unchanged plugins are never touched, and a fully unchanged
     // generation is a no-op, so spurious watch events cost nothing.
     const currentIds = Object.keys(store.registrations)
@@ -543,7 +551,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
   const resolved = createMemo(() => resolveSlots({ paths: new Set(Object.keys(mounted)), claims: claims() }))
   createEffect(
     on(
-      () => JSON.stringify([serverTuiPlugins(), config.data.plugins ?? []]),
+      () =>
+        JSON.stringify([serverTuiPlugins(), config.data.plugins ?? [], config.data.session?.sidebar_content ?? "show"]),
       () => {
         npmFailures.clear()
         void enqueue(reconcile).then(
