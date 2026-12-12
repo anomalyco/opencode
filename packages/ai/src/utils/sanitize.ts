@@ -1,43 +1,53 @@
 import { Duration, Schema } from "effect"
 import { Media } from "../media.js"
 import { Secret } from "../secret.js"
-import { isRecord } from "./record.js"
 
-/**
- * Replace lone UTF-16 surrogates in every string, key and nested value. Unchanged
- * subtrees are returned by reference so requests with large histories are not copied.
- */
+// Each code unit must be non-NUL and either outside the surrogate range or part of a pair.
+const clean = /^[^\0\uD800-\uDFFF]*(?:[\uD800-\uDBFF][\uDC00-\uDFFF][^\0\uD800-\uDFFF]*)*$/
+
+function text(s: string) {
+  return clean.test(s) ? s : s.toWellFormed().replaceAll("\0", "")
+}
+
+/** Repair lone surrogates and remove NULs from request strings and keys. Reuse unchanged subtrees. */
 export const sanitizeSurrogates = <T>(value: T): T => {
-  // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
-  if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
+  if (typeof value === "string") return text(value) as T
+  if (typeof value !== "object" || value === null) return value
   if (Array.isArray(value)) {
-    const items = value.map(sanitizeSurrogates)
-    return (
-      Object.getPrototypeOf(value) === Array.prototype && items.every((item, index) => item === value[index])
-        ? value
-        : items
-    ) as T
+    if (Object.getPrototypeOf(value) !== Array.prototype) return value.map(sanitizeSurrogates) as T
+    let copy: unknown[] | undefined
+    for (let i = 0; i < value.length; i++) {
+      const original = value[i]
+      const item = sanitizeSurrogates(original)
+      if (item === original) continue
+      copy ??= value.slice()
+      copy[i] = item
+    }
+    return (copy ?? value) as T
   }
-  // Media assets carry binary or base64 payloads and a lazy byte cache, a secret hides its value, and a `Duration` (an
-  // `http.timeout`) is known by its prototype; flattening any of them into a record would drop that.
+  // Media and byte arrays carry binary data. Errors, secrets and durations rely on their prototypes.
+  const plain = Object.getPrototypeOf(value) === Object.prototype
   if (
-    value instanceof Uint8Array ||
-    value instanceof Error ||
-    value instanceof Media.Asset ||
-    value instanceof Secret ||
-    Duration.isDuration(value)
+    !plain &&
+    (value instanceof Uint8Array ||
+      value instanceof Error ||
+      value instanceof Media.Asset ||
+      value instanceof Secret ||
+      Duration.isDuration(value))
   )
     return value
-  if (!isRecord(value)) return value
-  const entries = Object.entries(value)
-  const sanitized = entries.map(([key, entry]) => [sanitizeSurrogates(key), sanitizeSurrogates(entry)] as const)
-  // Changed nodes and other objects (such as Date) are copied into plain records as before. Unchanged plain
-  // records and Schema class instances are kept: a copy would hold the same fields, and Schema constructors
-  // decode such a copy back into an equal instance.
-  if (
-    sanitized.every(([key, entry], index) => key === entries[index][0] && entry === entries[index][1]) &&
-    (Object.getPrototypeOf(value) === Object.prototype || Schema.isSchema(value.constructor))
-  )
-    return value
-  return Object.fromEntries(sanitized) as T
+  // Copy only changed records and non-schema objects. Keep entry order if sanitized keys collide.
+  const keys = Object.keys(value)
+  const record = value as Record<string, unknown>
+  let entries: [string, unknown][] | undefined = plain || Schema.isSchema(value.constructor) ? undefined : []
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]
+    const name = text(key)
+    const original = record[key]
+    const item = sanitizeSurrogates(original)
+    if (!entries && name === key && item === original) continue
+    entries ??= keys.slice(0, i).map((k) => [k, record[k]])
+    entries.push([name, item])
+  }
+  return entries ? (Object.fromEntries(entries) as T) : value
 }

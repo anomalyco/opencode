@@ -15,7 +15,7 @@ use crate::protocols::shared::flatten_tools;
 use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
-    ToolCallPart, ToolMessage, ToolResultPart, UserContentPart, UserMessage,
+    ToolMessage, ToolResultPart, UserContentPart, UserMessage,
 };
 use crate::schema::options::{
     CacheHint, CacheMessagesPolicy, CachePolicy, CachePolicyObject, CacheTarget,
@@ -31,30 +31,36 @@ const MISSING_TOOL_RESULT: &str = "Tool result missing";
 // Tool History Normalization (port of `packages/ai/src/tool-history.ts`)
 // =============================================================================
 
+// Keep only what is needed to match or synthesize a result, not the full JSON arguments.
+struct PendingToolCall {
+    id: String,
+    name: String,
+    namespace: Option<String>,
+}
+
 /// Ensure every local tool call has a matching tool result before the next user/assistant turn,
 /// defer system updates until pending tool calls finish, and replace empty tool outputs with a
 /// non-empty sentinel.
 pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
     let mut normalized = Vec::with_capacity(messages.len());
-    let mut pending: Vec<(String, ToolCallPart)> = Vec::new();
+    let mut pending: Vec<PendingToolCall> = Vec::new();
     let mut held: Vec<Message> = Vec::new();
 
-    let release_held = |pending: &[(String, ToolCallPart)],
-                        held: &mut Vec<Message>,
-                        normalized: &mut Vec<Message>| {
-        if !pending.is_empty() {
-            return;
-        }
-        normalized.append(held);
-    };
+    let release_held =
+        |pending: &[PendingToolCall], held: &mut Vec<Message>, normalized: &mut Vec<Message>| {
+            if !pending.is_empty() {
+                return;
+            }
+            normalized.append(held);
+        };
 
-    let append_missing = |pending: &mut Vec<(String, ToolCallPart)>,
+    let append_missing = |pending: &mut Vec<PendingToolCall>,
                           held: &mut Vec<Message>,
                           normalized: &mut Vec<Message>| {
         if !pending.is_empty() {
             let parts = pending
                 .drain(..)
-                .map(|(_, call)| ToolResultPart {
+                .map(|call| ToolResultPart {
                     id: call.id,
                     name: call.name,
                     namespace: call.namespace,
@@ -76,21 +82,20 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
         }
 
         match message {
-            Message::Tool(tool_msg) => {
-                let mut content = Vec::with_capacity(tool_msg.content.len());
-                for part in tool_msg.content {
+            Message::Tool(mut tool_msg) => {
+                for part in &mut tool_msg.content {
                     if part.provider_executed == Some(true) {
-                        content.push(part);
                         continue;
                     }
-                    let call = pending
-                        .iter()
-                        .position(|(id, _)| id == &part.id)
-                        .map(|idx| pending.remove(idx).1);
-                    content.push(normalize_tool_result(part, call.as_ref()));
+                    if let Some(idx) = pending.iter().position(|call| call.id == part.id) {
+                        let call = pending.remove(idx);
+                        part.name = call.name;
+                        part.namespace = call.namespace;
+                    }
+                    normalize_tool_result(part);
                 }
-                if !content.is_empty() {
-                    normalized.push(Message::Tool(ToolMessage { content }));
+                if !tool_msg.content.is_empty() {
+                    normalized.push(Message::Tool(tool_msg));
                 }
                 release_held(&pending, &mut held, &mut normalized);
             }
@@ -102,10 +107,15 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
                     if let AssistantContentPart::ToolCall(call) = part
                         && call.provider_executed != Some(true)
                     {
-                        if let Some(pos) = pending.iter().position(|(id, _)| id == &call.id) {
-                            pending[pos] = (call.id.clone(), call.clone());
+                        let next = PendingToolCall {
+                            id: call.id.clone(),
+                            name: call.name.clone(),
+                            namespace: call.namespace.clone(),
+                        };
+                        if let Some(prev) = pending.iter_mut().find(|p| p.id == call.id) {
+                            *prev = next;
                         } else {
-                            pending.push((call.id.clone(), call.clone()));
+                            pending.push(next);
                         }
                     }
                 }
@@ -121,11 +131,7 @@ pub fn normalize_tool_history(messages: Vec<Message>) -> Vec<Message> {
     normalized
 }
 
-fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) -> ToolResultPart {
-    if let Some(call) = call {
-        part.name = call.name.clone();
-        part.namespace = call.namespace.clone();
-    }
+fn normalize_tool_result(part: &mut ToolResultPart) {
     match &mut part.result {
         ToolResultValue::Text { value } if value.is_empty() => {
             *value = EMPTY_TOOL_OUTPUT.to_owned();
@@ -143,7 +149,6 @@ fn normalize_tool_result(mut part: ToolResultPart, call: Option<&ToolCallPart>) 
         }
         _ => {}
     }
-    part
 }
 
 // =============================================================================

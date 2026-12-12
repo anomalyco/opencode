@@ -1233,7 +1233,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
         .unwrap();
     let job = c1
         .image()
-        .start(ImageRequest::new(model.clone(), "A lighthouse"))
+        .start(ImageRequest::new(model.clone(), "A light\0house"))
         .await
         .unwrap();
     assert_eq!(job.id, "job_1");
@@ -1367,10 +1367,36 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     assert_eq!(polled_res.images.len(), 1);
     assert_eq!(t5.calls()[0].method, "POST");
 
-    // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
+    // 6. Inline image routes send cleaned size options and reject job operations.
     let inline = google::Google::from_env()
         .api_key("test")
         .image("gemini-3.1-flash-image");
+    let images = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({
+                "candidates": [{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}]
+            }),
+        )
+    });
+    Client::builder()
+        .transport(Arc::new(images.clone()))
+        .build()
+        .unwrap()
+        .image()
+        .generate(
+            ImageRequest::new(inline.clone(), "A lighthouse")
+                .aspect("1\0:1")
+                .resolution("2\0K"),
+        )
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_str(&images.calls()[0].body).unwrap();
+    assert_eq!(
+        body["generationConfig"]["imageConfig"],
+        json!({"aspectRatio":"1:1", "imageSize":"2K"})
+    );
+
     let e_start = c_no_net
         .image()
         .start(ImageRequest::new(inline.clone(), "A lighthouse"))

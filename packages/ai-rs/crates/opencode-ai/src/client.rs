@@ -249,14 +249,15 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                custom(request.clone())
+                let mut resolved = request.clone();
+                crate::sanitize::language(&mut resolved);
+                custom(resolved)
             }
             ApiImpl::Language(protocol) => {
                 let (resolved, mut compiled) =
                     compile_language_request(request, protocol.as_ref(), AuthResolution::Deferred)?;
-                let merged_http = resolved.model.http().merge(&resolved.http);
-                apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
-                let timeouts = merged_http.timeout.unwrap_or_default();
+                apply_request_auth(&resolved, &resolved.http, &mut compiled.http_request).await?;
+                let timeouts = resolved.http.timeout.unwrap_or_default();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -1289,6 +1290,7 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
         deep_merge_json(&mut effective_native, resolved.native);
     }
     resolved.native = effective_native;
+    resolved.http = resolved.model.http().merge(&resolved.http);
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1299,6 +1301,8 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
         resolved.top_k = None;
     }
     resolved.messages = normalize_tool_history(resolved.messages);
+    // As in TypeScript, only originally empty results get the empty-output placeholder.
+    crate::sanitize::language(&mut resolved);
     resolved = plan_tool_updates(resolved, protocol);
     project_tool_schemas(&mut resolved, protocol.sanitizer());
     resolved = apply_effort_updates(resolved, protocol);
@@ -1338,7 +1342,7 @@ fn compile_language_request(
     validate_request(&resolved)?;
 
     let mut query = resolved.model.query().clone();
-    let merged_http = resolved.model.http().merge(&resolved.http);
+    let merged_http = &resolved.http;
     query.extend(
         merged_http
             .query

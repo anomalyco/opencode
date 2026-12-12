@@ -23,9 +23,12 @@ use crate::media::protocol::{
     not_queued_error, resolve_exchange, submit_media_body,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{
+    AspectRatio, HttpOptions, NativeMetadata, NativeOptions, Resolution, deep_merge_json,
+};
 use crate::schema::provider_options::VideoProviderOptions;
 use crate::secret::Secret;
 
@@ -342,7 +345,7 @@ impl<'a> VideoClient<'a> {
 
     async fn run_generate(
         &self,
-        request: VideoRequest,
+        mut request: VideoRequest,
         await_options: AwaitOptions,
     ) -> Result<VideoResponse> {
         let run_options = await_options.run.clone();
@@ -357,7 +360,7 @@ impl<'a> VideoClient<'a> {
             return handler(request).await;
         }
         let protocol = video_protocol(&request.model)?;
-        validate_video_request(&request)?;
+        prepare_video_request(&mut request)?;
         let poll = await_options.resolved_poll();
         let started = self.start_inner(request, &protocol, &run_options).await?;
         wait(started, poll, self.client.clock()).await
@@ -374,7 +377,7 @@ impl<'a> VideoClient<'a> {
 
     async fn run_stream(
         &self,
-        request: VideoRequest,
+        mut request: VideoRequest,
         await_options: AwaitOptions,
     ) -> Result<VideoEventStream> {
         let run_options = await_options.run.clone();
@@ -387,7 +390,7 @@ impl<'a> VideoClient<'a> {
             return handler(request).await;
         }
         let protocol = video_protocol(&request.model)?;
-        validate_video_request(&request)?;
+        prepare_video_request(&mut request)?;
         let poll = await_options.resolved_poll();
         let started = self.start_inner(request, &protocol, &run_options).await?;
         let stream = result_events(
@@ -411,7 +414,7 @@ impl<'a> VideoClient<'a> {
 
     async fn run_start(
         &self,
-        request: VideoRequest,
+        mut request: VideoRequest,
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
@@ -423,7 +426,7 @@ impl<'a> VideoClient<'a> {
             return handler(request).await;
         }
         let protocol = video_protocol(&request.model)?;
-        validate_video_request(&request)?;
+        prepare_video_request(&mut request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
             return Err(not_queued_error("video", &request.model, "start"));
         }
@@ -539,6 +542,8 @@ impl<'a> VideoClient<'a> {
         }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
+        sanitize::text(&mut request.prompt);
+        sanitize::options(&mut request.native, &mut request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,
             protocol.base_url_for(&request.model),
@@ -696,7 +701,9 @@ fn video_protocol(model: &Model) -> Result<Arc<dyn VideoRouteProtocol>> {
     }
 }
 
-fn validate_video_request(request: &VideoRequest) -> Result<()> {
+fn prepare_video_request(request: &mut VideoRequest) -> Result<()> {
+    sanitize::wire(&mut request.aspect, AspectRatio::as_str);
+    sanitize::wire(&mut request.resolution, Resolution::as_str);
     if let Some(start) = &request.start
         && !start.is_valid_image()
     {

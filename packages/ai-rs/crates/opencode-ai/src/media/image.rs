@@ -24,9 +24,12 @@ use crate::media::protocol::{
     merge_native_defaults, not_queued_error, resolve_exchange, submit_media_body,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{
+    AspectRatio, HttpOptions, NativeMetadata, NativeOptions, Resolution, deep_merge_json,
+};
 use crate::schema::provider_options::ImageProviderOptions;
 use crate::secret::Secret;
 
@@ -342,7 +345,7 @@ impl<'a> ImageClient<'a> {
 
     async fn run_generate(
         &self,
-        request: ImageRequest,
+        mut request: ImageRequest,
         await_options: AwaitOptions,
     ) -> Result<ImageResponse> {
         let run_options = await_options.run.clone();
@@ -357,7 +360,7 @@ impl<'a> ImageClient<'a> {
             return handler(request).await;
         }
         let protocol = image_protocol(&request.model)?;
-        validate_image_request(&request)?;
+        prepare_image_request(&mut request)?;
         match protocol.kind() {
             MediaProtocolKind::Inline => {
                 let (resolved, body, response) = self
@@ -409,7 +412,7 @@ impl<'a> ImageClient<'a> {
 
     async fn run_stream(
         &self,
-        request: ImageRequest,
+        mut request: ImageRequest,
         await_options: AwaitOptions,
     ) -> Result<ImageEventStream> {
         let run_options = await_options.run.clone();
@@ -422,7 +425,7 @@ impl<'a> ImageClient<'a> {
             return handler(request).await;
         }
         let protocol = image_protocol(&request.model)?;
-        validate_image_request(&request)?;
+        prepare_image_request(&mut request)?;
         match protocol.kind() {
             MediaProtocolKind::Stream => {
                 let (resolved, body, response) = self
@@ -470,7 +473,7 @@ impl<'a> ImageClient<'a> {
 
     async fn run_start(
         &self,
-        request: ImageRequest,
+        mut request: ImageRequest,
         run_options: RunOptions,
     ) -> Result<GenerationJob> {
         self.client.ensure_not_disposed()?;
@@ -482,7 +485,7 @@ impl<'a> ImageClient<'a> {
             return handler(request).await;
         }
         let protocol = image_protocol(&request.model)?;
-        validate_image_request(&request)?;
+        prepare_image_request(&mut request)?;
         if protocol.kind() != MediaProtocolKind::Queued {
             return Err(not_queued_error("image", &request.model, "start"));
         }
@@ -604,6 +607,8 @@ impl<'a> ImageClient<'a> {
         request.native = merge_native_defaults(&request.model, &request.native);
         let merged_http = request.model.http().merge(&request.http);
         request.http = merged_http;
+        sanitize::text(&mut request.prompt);
+        sanitize::options(&mut request.native, &mut request.http);
         let exchange = resolve_exchange(
             &request.model,
             protocol.base_url_for(&request.model),
@@ -630,6 +635,8 @@ impl<'a> ImageClient<'a> {
         }
         request.native = merge_native_defaults(&request.model, &request.native);
         request.http = request.model.http().merge(&request.http);
+        sanitize::text(&mut request.prompt);
+        sanitize::options(&mut request.native, &mut request.http);
         let exchange = Arc::new(resolve_exchange(
             &request.model,
             protocol.base_url_for(&request.model),
@@ -787,7 +794,9 @@ fn image_protocol(model: &Model) -> Result<Arc<dyn ImageRouteProtocol>> {
     }
 }
 
-fn validate_image_request(request: &ImageRequest) -> Result<()> {
+fn prepare_image_request(request: &mut ImageRequest) -> Result<()> {
+    sanitize::wire(&mut request.aspect, AspectRatio::as_str);
+    sanitize::wire(&mut request.resolution, Resolution::as_str);
     if let Some(aspect) = &request.aspect
         && !is_valid_aspect_ratio(aspect.as_str())
     {
