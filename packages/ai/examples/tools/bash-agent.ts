@@ -1,5 +1,6 @@
 // #region hero
-import { execSync } from "node:child_process"
+import { exec } from "node:child_process"
+import { promisify } from "node:util"
 import { Schema } from "effect"
 import { ai, tool } from "@opencode/ai"
 import { anthropic } from "@opencode/ai/providers"
@@ -8,6 +9,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import * as path from "node:path"
 import { AI, Message } from "@opencode/ai"
+
+// #region hero
+const run = promisify(exec)
+// #endregion hero
 
 const FIXTURE_FILES = [
   "index.ts",
@@ -51,9 +56,10 @@ function normalizeOutput(raw: string, cwd: string) {
   return [...head, ...files].join("\n")
 }
 
-function runInFixture(command: string, cwd: string) {
+async function runInFixture(command: string, cwd: string) {
   assertSafeCommand(command)
-  return normalizeOutput(execSync(command, { cwd, encoding: "utf8" }), cwd)
+  const { stdout } = await run(command, { cwd, encoding: "utf8" })
+  return normalizeOutput(stdout, cwd)
 }
 
 export async function main(fetch?: typeof globalThis.fetch) {
@@ -70,7 +76,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
       name: "bash",
       description: "Run a shell command",
       input: Schema.Struct({ command: Schema.String }),
-      execute: async ({ command }) => runInFixture(command, dir),
+      execute: ({ command }) => runInFixture(command, dir),
     })
 
     const result = await ai.collect(
@@ -93,8 +99,7 @@ export async function heroExample() {
     name: "bash",
     description: "Run a shell command",
     input: Schema.Struct({ command: Schema.String }),
-    execute: async ({ command }) =>
-      execSync(command, { encoding: "utf8" }),
+    execute: async ({ command }) => (await run(command)).stdout,
   })
 
   const result = await ai.collect(
