@@ -99,6 +99,7 @@ fn seeded_remount() -> RemountFastPathsReport {
             boundary_style: 14,
             interior_hazard: 32,
             cross_boundary: 18,
+            cross_boundary_reasons: Default::default(),
             post_check: 3,
         },
     }
