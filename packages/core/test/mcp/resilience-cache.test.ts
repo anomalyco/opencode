@@ -52,9 +52,6 @@ describe("saved MCP tools", () => {
       })
       // The second process has not listed yet: this came from the first process's saved fallback for a new directory.
       const saved = yield* second.mcp.tools()
-      expect(saved).toEqual(listed)
-      // Byte-identical, key order included: providers' prompt prefix caches match on the serialized tools.
-      expect(JSON.stringify(saved)).toBe(JSON.stringify(listed))
       yield* until(
         "the second spawn",
         Effect.sync(() => fake.state.spawns),
@@ -63,6 +60,8 @@ describe("saved MCP tools", () => {
 
       fake.state.broken = "offline"
       yield* Deferred.succeed(gate, undefined)
+      // Compare after releasing the gate so a key-order mismatch fails without blocking teardown.
+      expect(JSON.stringify(saved)).toBe(JSON.stringify(listed))
       yield* until("the failed start", second.status("fixture"), (status) => status?.status === "failed")
       expect(yield* second.mcp.tools()).toEqual(listed)
       yield* echo(second).pipe(Effect.flip)
