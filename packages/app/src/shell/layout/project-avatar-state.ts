@@ -2,7 +2,7 @@ import { createMemo, type Accessor } from "solid-js"
 import type { SessionInfo } from "@opencode/client/promise"
 import type { Data } from "@opencode/client/solid"
 import { useGlobal, type ServerCtx } from "@/runtime/server/runtime"
-import { sessionPermissionRequest, sessionFormRequest } from "@/session/requests/session-request-tree"
+import { sessionFormRequest, sessionPermissionRequest, sessionTreeIDs } from "@/session/requests/session-request-tree"
 import { needsUser } from "@/session/requests/auto-approve-machine"
 import type { ServerConnection } from "@/runtime/server/registry"
 import { projectSettingsKey, useSettings } from "@/settings/model"
@@ -62,17 +62,20 @@ export function useSessionTabAvatarState(
   return { unread, loading, attention: needsAttention }
 }
 
-// The pending permission and form request that waits on the user anywhere in the session or its descendants.
-// A permission counts by the same rule as the dock, so one auto-approve gave up on still marks the session.
-export function sessionRequests(ctx: SessionRequestCtx, sessionId: string, autoApprove: boolean) {
-  const data = ctx.data
-
+function familySessions(data: ServerData, sessionId: string) {
   // Every descendant of sessionId lives in its family, so reading the family avoids scanning unrelated sessions.
-  const sessions = [...new Set([sessionId, ...data.session.family(sessionId)])].flatMap((id) => {
+  return [...new Set([sessionId, ...data.session.family(sessionId)])].flatMap((id) => {
     const info = data.session.get(id)
 
     return info ? [info] : []
   })
+}
+
+// The pending permission and form request that waits on the user anywhere in the session or its descendants.
+// A permission counts by the same rule as the dock, so one auto-approve gave up on still marks the session.
+export function sessionRequests(ctx: SessionRequestCtx, sessionId: string, autoApprove: boolean) {
+  const data = ctx.data
+  const sessions = familySessions(data, sessionId)
 
   return {
     permission: sessionPermissionRequest(sessions, data.session.permission.list, sessionId, (item) =>
@@ -107,13 +110,15 @@ function attention(ctx: SessionRequestCtx, sessionId: string, autoApprove: boole
   return !!requests.permission || !!requests.form
 }
 
-// A root runs while any session in its family is busy.
+// A session runs while it or any of its descendants is busy.
 function running(data: ServerData, sessionId: string, root: boolean) {
   if (!root) return sessionBusy(data, sessionId)
 
   if (sessionBusy(data, sessionId)) return true
 
-  return data.session.family(sessionId).some((id) => id !== sessionId && sessionBusy(data, id))
+  return sessionTreeIDs(familySessions(data, sessionId), sessionId).some(
+    (id) => id !== sessionId && sessionBusy(data, id),
+  )
 }
 
 export type SessionRequests = ReturnType<typeof sessionRequests>
