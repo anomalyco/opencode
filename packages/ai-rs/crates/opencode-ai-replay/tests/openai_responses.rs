@@ -756,6 +756,84 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
     transport.assert_exhausted();
 }
 // =============================================================================
+// openai-responses-persistent/* (1/1)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_openai_responses_persistent_reasoning_tool_call_and_follow_up() {
+    let (client, transport) = client_for(
+        "openai-responses-persistent/calls-a-function-tool-and-replays-the-timing-items-in-the-follow-up",
+    );
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let get_weather = ToolDefinition::new(
+        "get_weather",
+        "Get the weather for a city.",
+        serde_json::from_value::<Map<String, Value>>(json!({
+            "type": "object",
+            "properties": { "city": { "type": "string" } },
+            "required": ["city"],
+            "additionalProperties": false
+        }))
+        .unwrap(),
+    );
+    let persistent = || {
+        openai::OpenAiResponsesOptions::default()
+            .persistent_reasoning(openai::PersistentReasoning::new("24h"))
+    };
+    let question = Message::user(
+        "What's the weather in Paris? Call get_weather, then answer in one short sentence.",
+    );
+    let first = client
+        .generate(
+            Request::messages(model.clone(), [question.clone()])
+                .tools([get_weather.clone()])
+                .provider_options(persistent()),
+        )
+        .await
+        .unwrap();
+    let deadline = first.message.content.iter().find_map(|part| match part {
+        AssistantContentPart::ToolResult(ToolResultPart {
+            name,
+            result: ToolResultValue::Json { value },
+            provider_executed: Some(true),
+            ..
+        }) if name == "reasoning_deadline" => Some(value.clone()),
+        _ => None,
+    });
+    assert_eq!(deadline.unwrap()["reason"], "activated");
+    let call = first
+        .message
+        .tool_calls()
+        .into_iter()
+        .find(|call| call.name == "get_weather")
+        .cloned()
+        .unwrap();
+    assert_eq!(call.input, json!({ "city": "Paris" }));
+
+    let second = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    question,
+                    Message::assistant(first.message),
+                    Message::tool(ToolResultPart::new(
+                        &call.id,
+                        &call.name,
+                        ToolResultValue::text("Sunny, 21C"),
+                    )),
+                ],
+            )
+            .tools([get_weather])
+            .provider_options(persistent()),
+        )
+        .await
+        .unwrap();
+    assert!(second.message.text().contains("21"));
+    transport.assert_exhausted();
+} // =============================================================================
 // openai-responses-websocket/* (3/3)
 // =============================================================================
 
