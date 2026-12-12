@@ -722,6 +722,8 @@ export class App {
           wake: coordinator.wake,
           interrupt: (sessionID) => coordinator.interrupt(sessionID),
           awaitIdle: coordinator.awaitIdle,
+          wakeIfIdle: coordinator.wakeIfIdle,
+          serialized: (_sessionID, effect) => effect,
         })
       }),
     ).pipe(Layer.provide(runnerLayer), Layer.orDie)

@@ -67,11 +67,13 @@ const execution = Layer.succeed(
         interruptContinuations.push(options?.resume)
         return activeSessions.delete(sessionID)
       }),
+    wakeIfIdle: () => Effect.succeed(false),
     wake: (sessionID) =>
       Effect.sync(() => {
         wakeCalls.push(sessionID)
       }),
     awaitIdle: () => Effect.void,
+    serialized: (_sessionID, effect) => effect,
   }),
 )
 const mediaDirectory = "/media"

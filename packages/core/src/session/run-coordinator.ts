@@ -19,6 +19,8 @@ export interface Coordinator<Key, E, Reason = never> {
   readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
   /** Rings the doorbell: an idle key starts an execution; an active one drains again before settling. */
   readonly wake: (key: Key, scope?: Promotable) => Effect.Effect<void>
+  /** Starts only when the key has no execution; a busy key is left untouched, including its doorbell. */
+  readonly wakeIfIdle: (key: Key, scope?: Promotable) => Effect.Effect<boolean>
   /**
    * Stops the active execution and clears its doorbell. No-op when idle. Resolves once the
    * interruption is accepted, not when cleanup settles: the execution fiber finishes its
@@ -154,6 +156,13 @@ export const make = <Key, E, Reason = never>(options: {
         start(key, false, scope)
       })
 
+    const wakeIfIdle = (key: Key, scope: Promotable = "input") =>
+      Effect.sync(() => {
+        if (executions.has(key)) return false
+        start(key, false, scope)
+        return true
+      })
+
     const interrupt = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
       Effect.sync(() => {
         const execution = executions.get(key)
@@ -202,6 +211,7 @@ export const make = <Key, E, Reason = never>(options: {
       isActive,
       run,
       wake,
+      wakeIfIdle,
       interrupt,
       interruption,
       awaitIdle,

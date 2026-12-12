@@ -2,6 +2,7 @@ import { FileSystem } from "@opencode/core/filesystem"
 import { Instance } from "@opencode/core/instance/service"
 import { Session } from "@opencode/core/session"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
+import { Flag } from "@opencode/core/flag"
 import { SessionStats } from "@opencode/core/session/stats"
 import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
@@ -21,6 +22,7 @@ import {
   FormAlreadySettledError,
   FormInvalidAnswerError,
   FormNotFoundError,
+  ForbiddenError,
   InvalidRequestError,
   InvalidCursorError,
   MessageNotFoundError,
@@ -447,6 +449,35 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               ),
             )
           return { data }
+        }),
+      )
+      .handle(
+        "session.syntheticConditional",
+        Effect.fn(function* (ctx) {
+          const info = yield* requireSession(ctx.params.sessionID)
+          if (!(yield* Flag.enabled("conditional_wake").pipe(instances.provide(info), locationErrors)))
+            return yield* new ForbiddenError({ message: "Conditional wake is disabled; enable experimental.conditional_wake" })
+          return yield* session
+            .syntheticConditional({
+              id: ctx.payload.id,
+              sessionID: ctx.params.sessionID,
+              text: ctx.payload.text,
+              description: ctx.payload.description,
+              metadata: ctx.payload.metadata,
+              delivery: ctx.payload.delivery,
+              agent: ctx.payload.experimental.wakeIfIdle.agent,
+            })
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("Session.SyntheticConflictError", (error) =>
+                Effect.fail(
+                  new ConflictError({
+                    message: `Synthetic input ID conflicts with an existing durable record: ${error.inputID}`,
+                    resource: error.inputID,
+                  }),
+                ),
+              ),
+            )
         }),
       )
       .handle(

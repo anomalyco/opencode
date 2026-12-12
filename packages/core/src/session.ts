@@ -268,6 +268,9 @@ export interface Interface {
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
+  readonly syntheticConditional: (
+    input: Parameters<Session.Handle["syntheticConditional"]>[0] & { sessionID: SessionSchema.ID },
+  ) => ReturnType<Session.Handle["syntheticConditional"]>
   readonly revert: {
     readonly stage: (input: {
       sessionID: SessionSchema.ID
@@ -591,6 +594,7 @@ const layer = Layer.effect(
       }),
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
+      syntheticConditional: (input) => sessions.operations.syntheticConditional(input.sessionID, input),
       interrupt: sessions.operations.interrupt,
       revert: {
         stage: (input) =>

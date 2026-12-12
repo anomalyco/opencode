@@ -15,6 +15,7 @@ import { Bus } from "../src/bus.js"
 import { Database } from "../src/database/database.js"
 import { EventTable } from "../src/event/sql.js"
 import { Image } from "../src/image.js"
+import { KeyedMutex } from "../src/effect/keyed-mutex.js"
 import { Instance } from "../src/instance/service.js"
 import { Location } from "../src/location.js"
 import { Plugin } from "../src/plugin.js"
@@ -71,6 +72,7 @@ const skillInfo = Skill.Info.make({
 
 const setup = Effect.fnUntraced(function* (options?: {
   execution?: SessionExecution.Interface
+  wakeIfIdle?: (id: SessionSchema.ID) => Effect.Effect<boolean>
   shell?: Layer.Layer<Shell.Service>
   skills?: (ref: Location.Ref) => Layer.Layer<Skill.Service>
   snapshot?: (ref: Location.Ref) => Layer.Layer<Snapshot.Service>
@@ -106,6 +108,7 @@ const setup = Effect.fnUntraced(function* (options?: {
         resumes.push(id)
       }),
     awaitIdle: () => Effect.void,
+    serialized: (_sessionID, effect) => effect,
     interrupt: () => Effect.succeed(false),
     wake: (id) =>
       Effect.gen(function* () {
@@ -123,6 +126,7 @@ const setup = Effect.fnUntraced(function* (options?: {
           .pipe(Effect.orDie)
         wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
       }),
+    wakeIfIdle: options?.wakeIfIdle ?? (() => Effect.succeed(false)),
   })
   const services = Layer.mergeAll(
     Layer.succeed(PluginHooks.Service, hooks),
@@ -170,6 +174,221 @@ const setup = Effect.fnUntraced(function* (options?: {
 })
 
 describe("Session-owned handles", () => {
+  it.live("does not ring another doorbell when a prompt starts before the conditional wake", () =>
+    Effect.gen(function* () {
+      const running = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const entered = yield* Deferred.make<void>()
+      const proceed = yield* Deferred.make<void>()
+      let drains = 0
+      let pause = false
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_id: SessionSchema.ID) =>
+          Effect.sync(() => {
+            drains++
+          }).pipe(Effect.andThen(Deferred.succeed(running, undefined)), Effect.andThen(Deferred.await(release))),
+      })
+      const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+      const execution = SessionExecution.Service.of({
+        active: coordinator.active,
+        isActive: coordinator.isActive,
+        resume: coordinator.run,
+        wake: coordinator.wake,
+        wakeIfIdle: coordinator.wakeIfIdle,
+        interrupt: (id) => coordinator.interrupt(id),
+        awaitIdle: coordinator.awaitIdle,
+        serialized: (id, effect) =>
+          locks.withLock(id)(
+            Effect.gen(function* () {
+              if (pause) {
+                yield* Deferred.succeed(entered, undefined)
+                yield* Deferred.await(proceed)
+              }
+              return yield* effect
+            }),
+          ),
+      })
+      const fixture = yield* setup({ execution })
+      const handle = fixture.sessions.forSession(sessionID)
+      yield* handle.switchAgent({ agent: Agent.ID.make("build") })
+      pause = true
+      const conditional = yield* handle
+        .syntheticConditional({ text: "Notice", agent: Agent.ID.make("build") })
+        .pipe(Effect.forkChild)
+      yield* Deferred.await(entered)
+      yield* handle.prompt({ text: "User prompt" })
+      yield* Deferred.await(running)
+      yield* Deferred.succeed(proceed, undefined)
+      expect((yield* Fiber.join(conditional)).wake).toEqual({ started: false, reason: "busy" })
+      yield* Deferred.succeed(release, undefined)
+      yield* coordinator.awaitIdle(sessionID)
+      expect(drains).toBe(1)
+    }),
+  )
+
+  it.live("checks a racing agent selection before starting the real coordinator", () =>
+    Effect.gen(function* () {
+      const selecting = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      let drains = 0
+      let pause = false
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: (_id: SessionSchema.ID) =>
+          Effect.sync(() => {
+            drains++
+          }),
+      })
+      const locks = KeyedMutex.makeUnsafe<SessionSchema.ID>()
+      const execution = SessionExecution.Service.of({
+        active: coordinator.active,
+        isActive: coordinator.isActive,
+        resume: coordinator.run,
+        wake: coordinator.wake,
+        wakeIfIdle: coordinator.wakeIfIdle,
+        interrupt: (id) => coordinator.interrupt(id),
+        awaitIdle: coordinator.awaitIdle,
+        serialized: (id, effect) =>
+          locks.withLock(id)(
+            Effect.gen(function* () {
+              if (pause) {
+                yield* Deferred.succeed(selecting, undefined)
+                yield* Deferred.await(release)
+              }
+              return yield* effect
+            }),
+          ),
+      })
+      const fixture = yield* setup({ execution })
+      const handle = fixture.sessions.forSession(sessionID)
+      yield* handle.switchAgent({ agent: Agent.ID.make("build") })
+      pause = true
+      const switcher = yield* handle.switchAgent({ agent: Agent.ID.make("review") }).pipe(Effect.forkChild)
+      yield* Deferred.await(selecting)
+      const conditional = yield* handle
+        .syntheticConditional({ text: "Notice", agent: Agent.ID.make("build") })
+        .pipe(Effect.forkChild)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(switcher)
+      expect((yield* Fiber.join(conditional)).wake).toEqual({ started: false, reason: "agent_mismatch" })
+      expect(drains).toBe(0)
+      expect((yield* handle.inbox()).flatMap((item) => (item.type === "synthetic" ? [item.payload.text] : []))).toEqual(
+        ["Notice"],
+      )
+    }),
+  )
+
+  it.live("starts once for a matching explicit agent and reports busy without ringing a doorbell", () =>
+    Effect.gen(function* () {
+      const starts: SessionSchema.ID[] = []
+      const fixture = yield* setup({
+        wakeIfIdle: (id) =>
+          Effect.sync(() => {
+            starts.push(id)
+            return starts.length === 1
+          }),
+      })
+      const handle = fixture.sessions.forSession(sessionID)
+      yield* handle.switchAgent({ agent: Agent.ID.make("build") })
+      const first = yield* handle.syntheticConditional({
+        text: "First",
+        metadata: { source: "first" },
+        agent: Agent.ID.make("build"),
+      })
+      const second = yield* handle.syntheticConditional({ text: "Second", agent: Agent.ID.make("build") })
+      expect(first.wake).toEqual({ started: true })
+      expect(second.wake).toEqual({ started: false, reason: "busy" })
+      expect(starts).toEqual([sessionID, sessionID])
+      expect((yield* handle.inbox()).map((item) => item.id)).toEqual([first.admitted.id, second.admitted.id])
+      expect(fixture.wakes).toEqual([])
+
+      const retry = yield* handle.syntheticConditional({
+        id: first.admitted.id,
+        text: "A retried payload must not replace the first",
+        agent: Agent.ID.make("build"),
+      })
+      expect(retry.admitted).toEqual(first.admitted)
+      expect(retry.wake).toEqual({ started: false, reason: "already_admitted" })
+      expect(starts).toEqual([sessionID, sessionID])
+
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const deliveredRetry = yield* handle.syntheticConditional({
+        id: first.admitted.id,
+        text: "A delivered item still uses its first payload",
+        agent: Agent.ID.make("build"),
+      })
+      expect(deliveredRetry.admitted.payload.metadata).toEqual({ source: "first" })
+      expect(deliveredRetry.wake).toEqual({ started: false, reason: "already_admitted" })
+      expect(starts).toEqual([sessionID, sessionID])
+    }),
+  )
+
+  it.live("admission survives a staged revert without invoking conditional start", () =>
+    Effect.gen(function* () {
+      const starts: SessionSchema.ID[] = []
+      const fixture = yield* setup({
+        wakeIfIdle: (id) =>
+          Effect.sync(() => {
+            starts.push(id)
+            return true
+          }),
+        snapshot: () => Layer.mock(Snapshot.Service, { capture: () => Effect.undefined }),
+      })
+      const handle = fixture.sessions.forSession(sessionID)
+      yield* handle.switchAgent({ agent: Agent.ID.make("build") })
+      const boundary = yield* handle.synthetic({ text: "Boundary", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      const result = yield* handle.syntheticConditional({ text: "After revert", agent: Agent.ID.make("build") })
+      expect(result.wake).toEqual({ started: false, reason: "revert_staged" })
+      expect((yield* handle.inbox()).map((item) => item.id)).toContain(result.admitted.id)
+      expect(starts).toEqual([])
+    }),
+  )
+
+  it.live("admits conditional synthetic input and reports a mismatched agent without waking", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup()
+      const handle = fixture.sessions.forSession(sessionID)
+      yield* handle.switchAgent({ agent: Agent.ID.make("review") })
+      const result = yield* handle.syntheticConditional({
+        text: "Conditional notice",
+        agent: Agent.ID.make("build"),
+      })
+      expect(result.admitted.type).toBe("synthetic")
+      expect(result.wake).toEqual({ started: false, reason: "agent_mismatch" })
+      expect((yield* handle.inbox()).map((item) => item.id)).toContain(result.admitted.id)
+      expect(fixture.wakes).toEqual([])
+    }),
+  )
+
+  it.live("does not re-record the previous step's agent but still wakes for it", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup({ wakeIfIdle: () => Effect.succeed(true) })
+      const handle = fixture.sessions.forSession(sessionID)
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* fixture.bus.publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: Agent.ID.make("build"),
+        model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+        started: 0,
+      })
+      yield* fixture.bus.publish(SessionEvent.Step.Ended, {
+        sessionID,
+        assistantMessageID,
+        finish: "stop",
+        cost: Money.USD.zero,
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      })
+      yield* handle.switchAgent({ agent: Agent.ID.make("build") })
+      expect((yield* handle.get()).agent).toBeUndefined()
+      // The effective agent — the last step's when nothing is stored — still matches.
+      expect((yield* handle.syntheticConditional({ text: "Next", agent: Agent.ID.make("build") })).wake).toEqual({
+        started: true,
+      })
+    }),
+  )
+
   it.live("owns state changes and message reads without caller services or Location acquisition", () =>
     Effect.gen(function* () {
       const fixture = yield* setup()
@@ -642,8 +861,10 @@ describe("Session-owned handles", () => {
               if (resumes.length === 2) yield* Deferred.succeed(joining, undefined)
               yield* coordinator.run(id)
             }),
+          wakeIfIdle: coordinator.wakeIfIdle,
           wake: coordinator.wake,
           awaitIdle: coordinator.awaitIdle,
+          serialized: (_sessionID, effect) => effect,
           interrupt: (id, options) =>
             Effect.sync(() => void interrupts.push({ sessionID: id, options })).pipe(
               Effect.andThen(coordinator.interrupt(id)),
@@ -709,6 +930,45 @@ describe("Session-owned handles", () => {
       expect((yield* handle.get()).revert).toBeUndefined()
       expect(yield* fixture.store.context(sessionID)).toEqual([])
       expect(fixture.locations).toHaveLength(acquisitions)
+    }),
+  )
+
+  it.live("does not commit a revert staged after prompt preparation began", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup({
+        snapshot: () => Layer.mock(Snapshot.Service, { capture: () => Effect.undefined }),
+      })
+      const handle = fixture.sessions.forSession(sessionID)
+      const boundary = yield* handle.synthetic({ text: "Boundary", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const entered = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const hook = yield* fixture.hooks.register("session", "prompt", () =>
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      )
+      const submission = yield* handle.prompt({ text: "After boundary", resume: false }).pipe(Effect.forkScoped)
+      yield* Deferred.await(entered)
+      yield* handle.switchAgent({ agent: Agent.ID.make("review") })
+      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      const destination = Location.Ref.make({ directory: AbsolutePath.make("/project/moved-while-preparing") })
+      yield* fixture.bus.publish(SessionEvent.Moved, {
+        sessionID,
+        location: destination,
+        projectID: Project.ID.global,
+        subpath: RelativePath.make("moved-while-preparing"),
+      })
+      const conditional = yield* handle.syntheticConditional({ text: "Parked", agent: Agent.ID.make("review") })
+      expect(conditional.wake).toEqual({ started: false, reason: "revert_staged" })
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(submission)
+      expect((yield* handle.get()).revert).toBeDefined()
+      expect((yield* handle.get()).agent).toBe(Agent.ID.make("review"))
+      expect((yield* handle.get()).location).toEqual(destination)
+      expect(fixture.locations.at(-1)).toEqual(source)
+      expect((yield* handle.inbox()).filter((item) => item.type === "user").map((item) => item.payload.text)).toEqual([
+        "After boundary",
+      ])
+      yield* hook.dispose
     }),
   )
 

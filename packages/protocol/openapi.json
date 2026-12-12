@@ -2623,6 +2623,198 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/synthetic": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.syntheticConditional",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "admitted": {
+                      "$ref": "#/components/schemas/Session.Inbox.Synthetic"
+                    },
+                    "wake": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "started": {
+                              "type": "boolean",
+                              "enum": [true]
+                            }
+                          },
+                          "required": ["started"],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "started": {
+                              "type": "boolean",
+                              "enum": [false]
+                            },
+                            "reason": {
+                              "type": "string",
+                              "enum": ["busy", "agent_mismatch", "revert_staged", "already_admitted"]
+                            }
+                          },
+                          "required": ["started", "reason"],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["admitted", "wake"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Enable conditional_wake through OPENCODE_FLAGS or experimental.conditional_wake. Durably admits the input before atomically checking whether this process is idle, the explicitly selected agent matches experimental.wakeIfIdle.agent, and no revert is staged. The wake result is advisory; subsequent execution may still fail.",
+        "summary": "Admit synthetic message and conditionally wake",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ID"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "delivery": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Inbox.Delivery"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "experimental": {
+                    "type": "object",
+                    "properties": {
+                      "wakeIfIdle": {
+                        "type": "object",
+                        "properties": {
+                          "agent": {
+                            "$ref": "#/components/schemas/Agent.ID"
+                          }
+                        },
+                        "required": ["agent"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": ["wakeIfIdle"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["text", "experimental"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/session/{sessionID}/shell": {
       "post": {
         "tags": ["session"],
@@ -21607,6 +21799,9 @@
                 "type": "boolean"
               },
               "all_flags": {
+                "type": "boolean"
+              },
+              "conditional_wake": {
                 "type": "boolean"
               },
               "todo": {
