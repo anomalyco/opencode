@@ -545,14 +545,11 @@ impl session_view::TimelineHost for App {
                 .is_some_and(opencode_kit::model::Transcript::has_cold)
             || self.launch.cold_transcripts.get(session).copied().unwrap_or(false)
     }
-    fn watch_scroll_top(&self, session: &str) -> Option<Box<dyn Fn(rune::ScrollPos)>> {
-        // `watch()` only clones an internal `Rc<Cell<f32>>`; read untracked so layout updates to
-        // `MESSAGE_NAV.view` / `page` during window resizes don't invalidate `timeline-fade`.
-        let (pages, nav) = (self.pages.watch_top(session), self.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV).watch());
-        Some(Box::new(move |at| {
-            pages(at);
-            nav(at);
-        }))
+    fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
+        super::pose::on_near_top(self, session, near_top)
+    }
+    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
+        super::pose::layer_id(self, p, session)
     }
     fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
         quote::selection_changed(s, change, tx);

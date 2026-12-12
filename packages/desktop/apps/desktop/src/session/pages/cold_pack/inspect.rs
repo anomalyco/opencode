@@ -67,7 +67,7 @@ pub(crate) struct ColdPackInspector<'a> {
     active_id: Option<&'a str>,
     active_root: Option<&'a str>,
     other_shown: Vec<String>,
-    near_top: Option<std::cell::Ref<'a, String>>,
+    near_top: Option<std::cell::Ref<'a, super::NearTopState>>,
 }
 
 impl<'a> ColdPackInspector<'a> {
@@ -231,7 +231,7 @@ impl<'a> ColdPackInspector<'a> {
             .try_untracked(&crate::fork::FORK)
             .and_then(|f| f.forking_session());
 
-        self.near_top.as_ref().is_some_and(|n| n.as_str() == sid)
+        self.near_top.as_ref().is_some_and(|n| n.wants_poll(sid))
             || starts.has(sid)
             || pages.gap(sid)
             || pages.bridges.contains_key(sid)

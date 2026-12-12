@@ -518,23 +518,88 @@ pub fn pills_lift<S: TimelineHost>(s: &S, id: &str, has_pills: bool) -> f32 {
     tab_pills_lift_inner(s, id, has_pills, 148.0)
 }
 
-/// Wraps the timeline's `scroll` with its bottom fade, scroll-edge callbacks, and styled
-/// scrollbar (`timeline-fade`). Callers that keep `pills` in a sibling region can memoize this
-/// subtree independently of pill and job updates (`ours.md` §3.2) and pass it to [`over_scroll`].
+/// Wraps the timeline's `scroll` with stationary edge overlays, scroll-edge callbacks, optional
+/// retained `PoseOnly` layer, and styled scrollbar (`timeline-fade`), with no top header mask.
 pub fn timeline_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, has_pills: bool) -> El {
-    let edge = fade(s, lane(has_pills) + pills_lift(s, id, has_pills));
+    timeline_scroll_with_top(s, p, id, scroll, has_pills, 0.0)
+}
+
+/// Like [`timeline_scroll`], reserving `top` points at the top for the stationary session identity
+/// header mask, 16 pt top gradient (`packages/app/src/session/session-identity-header.tsx:61-64`),
+/// and scrollbar track offset so `timeline-fade-{id}` stays a `ProvenFixedRect` (`rune#6503`).
+pub fn timeline_scroll_with_top<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    id: &str,
+    scroll: El,
+    has_pills: bool,
+    top: f32,
+) -> El {
+    let clear = lane(has_pills) + pills_lift(s, id, has_pills);
+    let edge = fade(s, clear);
+    let mut scroll = scroll
+        .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
+        .on_at_bottom_if(at_end::<S>(id));
+    if !crate::timeline::EAGER_ROWS.get()
+        && let Some(layer_id) = s.timeline_pose_layer_id(p, id)
+    {
+        scroll = scroll.retained_layer(
+            rune::present::RetainedLayerSpec::new(layer_id).with_scroll(
+                rune::present::ScrollConfig::vertical(rune::present::PopulatedRange::default(), 0.0),
+            ),
+        );
+    }
+    scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
+    let top_mask = (top > 0.0).then(|| {
+        el().key("timeline-top-mask")
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .h(top)
+            .fill(p.bg_base)
+            .inert()
+            .a11y_hidden()
+    });
+    // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
+    // when this session has an active or default-open sticky disclosure header.
+    let top_fade = (top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id)).then(|| {
+        el().key("timeline-top-fade")
+            .pin(Some(10.0), Some(top), Some(10.0), None)
+            .h(16.0)
+            .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
+            .inert()
+            .a11y_hidden()
+    });
+    // `packages/app/src/index.css:99-106`: solid `bg_base` through `clear`, then 4-segment
+    // smoothstep fade (0.16 / 0.50 / 0.84 / 1.0) into transparent.
+    let bottom_fade = (edge > 0.0).then(|| {
+        let t0 = (clear / edge).clamp(0.0, 1.0);
+        let span = 1.0 - t0;
+        let bg = p.bg_base;
+        let stops = [
+            (0.0, bg),
+            (t0, bg),
+            (t0 + 0.25 * span, bg.alpha(0.84)),
+            (t0 + 0.50 * span, bg.alpha(0.50)),
+            (t0 + 0.75 * span, bg.alpha(0.16)),
+            (1.0, bg.alpha(0.0)),
+        ];
+        el().key("timeline-bottom-fade")
+            .pin(Some(10.0), None, Some(10.0), Some(0.0))
+            .h(edge)
+            .linear_gradient(0.0, stops)
+            .inert()
+            .a11y_hidden()
+    });
     col()
         .key(format!("timeline-fade-{id}"))
         .grow(1.0)
         .shrink()
         .w_full()
-        .clip_fade_linear(0.0, 0.0, 0.0, edge)
-        .child(
-            scroll
-                .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
-                .on_at_bottom_if(at_end::<S>(id))
-                .scroll_bar_styled(crate::palette::scroll_bar(p).hover_target()),
-        )
+        .fill(p.bg_base)
+        .clip_soft(0.0)
+        .child(scroll)
+        .children(top_mask)
+        .children(top_fade)
+        .children(bottom_fade)
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)
@@ -546,7 +611,7 @@ pub fn timeline_scroll<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, ha
 /// `top`: the height of the session header stuck over the timeline's top, which the
 /// older-history ring sits under.
 pub fn over<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll: El, pills: Vec<El>, top: f32) -> El {
-    let scroll_fade = timeline_scroll(s, p, id, scroll, !pills.is_empty());
+    let scroll_fade = timeline_scroll_with_top(s, p, id, scroll, !pills.is_empty(), top);
     over_scroll(s, p, id, scroll_fade, pills, top).scroll_bar_hover(&format!("scroll-{id}"))
 }
 

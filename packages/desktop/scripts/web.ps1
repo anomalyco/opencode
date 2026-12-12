@@ -302,6 +302,69 @@ if (-not $NoBuild) {
       Copy-Item -LiteralPath $mermaidBuilt -Destination $mermaidOut
     }
   }
+  $runeSpellPkg = $meta.packages | Where-Object { $_.name -eq 'rune-spell' } | Select-Object -First 1
+  if (-not $runeSpellPkg) { throw 'cargo metadata did not resolve rune-spell for spell.wasm staging.' }
+  $runeSpellDir = Split-Path $runeSpellPkg.manifest_path -Parent
+  $spellOut = Join-Path $next 'spell.wasm'
+  if (-not [string]::IsNullOrWhiteSpace($env:SPELL_WASM)) {
+    if (-not (Test-Path -LiteralPath $env:SPELL_WASM -PathType Leaf)) { throw "SPELL_WASM '$($env:SPELL_WASM)' not found." }
+    Copy-Item -LiteralPath $env:SPELL_WASM -Destination $spellOut
+  } elseif (Test-Path -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -PathType Leaf) {
+    Copy-Item -LiteralPath (Join-Path $runeSpellDir 'assets/spell.wasm') -Destination $spellOut
+  } else {
+    $runeRoot = Split-Path (Split-Path $runeSpellDir -Parent) -Parent
+    $spellManifest = Join-Path $runeRoot 'tools/spell-wasm/Cargo.toml'
+    if (-not (Test-Path -LiteralPath $spellManifest -PathType Leaf)) { throw "Missing rune-spell guest crate: $spellManifest (or set SPELL_WASM)" }
+    $runeRevShort = if ($runeSpellPkg.source -and $runeSpellPkg.source -match '#([0-9a-fA-F]{7,40})$') {
+      $Matches[1].Substring(0, [Math]::Min(12, $Matches[1].Length)).ToLowerInvariant()
+    } elseif ($runeSpellPkg.source -and $runeSpellPkg.source -match 'rev=([0-9a-fA-F]{7,40})') {
+      $Matches[1].Substring(0, [Math]::Min(12, $Matches[1].Length)).ToLowerInvariant()
+    } else {
+      ((Split-Path $runeRoot -Leaf) -replace '[^A-Za-z0-9._-]', '_')
+    }
+    if ([string]::IsNullOrWhiteSpace($runeRevShort)) { $runeRevShort = 'local' }
+    $spellTarget = Join-Path $meta.target_directory "spell-wasm/$runeRevShort"
+    $spellBuilt = Join-Path $spellTarget 'wasm32-unknown-unknown/release/spell_wasm.wasm'
+    if ($SkipCargo) {
+      if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) {
+        throw "Missing prebuilt rune-spell module for -SkipCargo: $spellBuilt (rebuild without -SkipCargo or set SPELL_WASM)"
+      }
+    } else {
+      $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
+      $prevRustflags = $env:RUSTFLAGS
+      $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+      try {
+        $env:RUSTFLAGS = $null
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
+        $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$runeRoot=/rune", '-C', 'link-arg=--max-memory=268435456') -join [char]0x1f
+        & $runCargo @wrap build --locked --release --target wasm32-unknown-unknown --manifest-path $spellManifest --target-dir $spellTarget
+        if ($LASTEXITCODE) { throw "cargo build (spell-wasm) failed ($LASTEXITCODE)" }
+      } finally {
+        $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
+        $env:RUSTFLAGS = $prevRustflags
+        $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+      }
+    }
+    if (-not (Test-Path -LiteralPath $spellBuilt -PathType Leaf)) { throw "Missing compiled rune-spell module: $spellBuilt" }
+    if (-not $Dev -and $wasmOpt) {
+      $spellOptArgs = @('-Oz', '--converge')
+      if ($Names) { $spellOptArgs += '-g' }
+      $spellOptArgs += @(
+        '--enable-bulk-memory',
+        '--enable-nontrapping-float-to-int',
+        '--enable-sign-ext',
+        '--enable-mutable-globals',
+        '--enable-reference-types',
+        '--enable-multivalue',
+        '-o', $spellOut,
+        $spellBuilt
+      )
+      & $wasmOpt @spellOptArgs
+      if ($LASTEXITCODE) { throw "wasm-opt (spell.wasm) failed ($LASTEXITCODE)" }
+    } else {
+      Copy-Item -LiteralPath $spellBuilt -Destination $spellOut
+    }
+  }
   # The sound effects the page plays when they're asked for (apps/desktop/src/workspace/system/sounds.rs).
   Copy-Item -Recurse (Join-Path $root 'apps/desktop/assets/sounds') (Join-Path $next 'sounds')
   # What a phone's Home Screen reads: the web app manifest and the app's icons (`apps/web/pwa`).
@@ -392,6 +455,8 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     $highlightsBrBytes = & $sizeOf (Join-Path $next 'highlights.wasm.br')
     $mermaidRawBytes = & $sizeOf (Join-Path $next 'mermaid.wasm')
     $mermaidBrBytes = & $sizeOf (Join-Path $next 'mermaid.wasm.br')
+    $spellRawBytes = & $sizeOf (Join-Path $next 'spell.wasm')
+    $spellBrBytes = & $sizeOf (Join-Path $next 'spell.wasm.br')
     $eagerFontFiles = @('InterVariable.woff2', 'OpenMono-Regular.woff2', 'OpenMono-Bold.woff2')
     [int64]$eagerWoff2Bytes = 0
     foreach ($f in $eagerFontFiles) { $eagerWoff2Bytes += & $sizeOf (Join-Path $next "fonts/$f") }
@@ -419,6 +484,8 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
       ('| `highlights.wasm.br` | {0} | - |' -f (& $fmtSize $highlightsBrBytes)),
       ('| `mermaid.wasm` (raw) | {0} | - |' -f (& $fmtSize $mermaidRawBytes)),
       ('| `mermaid.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $mermaidBrBytes)),
+      ('| `spell.wasm` (raw) | {0} | - |' -f (& $fmtSize $spellRawBytes)),
+      ('| `spell.wasm.br` (Brotli-11) | {0} | - |' -f (& $fmtSize $spellBrBytes)),
       ('| Eager fonts (`.woff2`, {0} faces) | {1} | - |' -f $eagerFontFiles.Count, (& $fmtSize $eagerWoff2Bytes)),
       ('| Lazy fonts (`.woff2`, {0} faces) | {1} | - |' -f $lazyFontFiles.Count, (& $fmtSize $lazyWoff2Bytes)),
       ('| Lazy icons (`icons/*.json.br`, {0} files) | {1} | - |' -f $iconBrItems.Count, (& $fmtSize $lazyIconsBrBytes)),

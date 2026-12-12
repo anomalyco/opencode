@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_kit::model::{Message, Transcript};
-use rune::{KeyEvent, LiveRegion, ScrollPos, Tx};
+use rune::{KeyEvent, LiveRegion, Tx};
 use session_view::timeline::{Projection, RowContent, turn_of, turn_words};
 
 pub use jump::{JUMP_OVERLAY_ID, JumpState};
@@ -51,6 +51,10 @@ pub trait MessageNavHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays
     /// Whether the timeline for `session` is currently scrolled to its end.
     fn timeline_at_end(&self, _session: &str) -> bool {
         false
+    }
+    /// Current vertical scroll offset of `session`'s timeline, read from quiet drawn rects.
+    fn timeline_scroll_offset(&self, _session: &str) -> f32 {
+        0.0
     }
     /// Whether older messages remain unloaded above the loaded slice of `session`.
     fn more_above(&self, _session: &str) -> bool {
@@ -100,8 +104,6 @@ pub struct MessageNav {
     /// the composer to the page's bottom, and Find centres a match in that (`find::seek_active`).
     pub page: Cell<Option<[f32; 4]>>,
     pub cursor: Cursor,
-    /// The open timeline's scroll offset, as its viewport last reported it.
-    offset: Rc<Cell<f32>>,
 }
 
 /// The prompt a step chose: Desktop's `TimelineCursorState` (`session/timeline/cursor-machine.ts:
@@ -199,11 +201,6 @@ impl MessageNav {
         }
     }
 
-    /// Records the open timeline's scroll offset (chained onto its viewport's watch).
-    pub fn watch(&self) -> impl Fn(ScrollPos) + 'static {
-        let offset = self.offset.clone();
-        move |at| offset.set(at.offset[1])
-    }
 }
 
 /// Steps `offset` prompts from the one in view.
@@ -346,7 +343,7 @@ pub fn poll(host: &mut dyn MessageNavHost, tx: &mut Tx) -> bool {
         drop(step(&mut host.message_nav_mut().cursor, Event::Cleared));
         return false;
     }
-    let offset = host.message_nav().offset.get();
+    let offset = host.timeline_scroll_offset(&session);
     // Under the sticky header and its 16 pt fade (`session-identity-header.tsx:56` `pb-4`: 48 + 16,
     // `cursor.ts:128-131`'s `sticky.offsetHeight`). Placing `u-{id}/bubble` there lands the first
     // prompt at `scrollTop = 0` and later prompts directly below the fade regardless of turn gap.

@@ -16,6 +16,7 @@ mod dividers;
 pub(crate) mod group_hash;
 pub(crate) mod lru;
 pub mod parts;
+pub mod pose;
 mod projection;
 pub mod rhythm;
 mod row_build;
@@ -31,6 +32,7 @@ mod wrap;
 
 pub use dividers::divider_runs;
 pub use parts::*;
+pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use tail::*;
 pub use projection::{
     Projection, TurnMeta, is_climbing as projection_climbing, poll as projection_poll, rows,
@@ -348,17 +350,26 @@ struct TimelineVirtualEnv {
 }
 
 /// The timeline, running down to the composer under the pills' `lane` (`jump::over`): at its end
-/// its last row stands over the lane, clear of the fade into the composer. A session `header`
-/// scrolls with it and sticks over its top, as Desktop's (`virtualizer.tsx:1157-1177`, the
-/// scroll view, then the header, then the rows): rows scroll under it and fade out over the
-/// 16 points below it (`session-identity-header.tsx:50-66`), and the rows' own headers stick
-/// under it.
+/// its last row stands over the lane, clear of the fade into the composer. When `header` is
+/// `Some(hdr)`, mounts `hdr` directly inside `scroll-{id}` to preserve the legacy caller contract
+/// (prefer [`timeline_with_top`] with a stationary sibling overlay for `PoseOnly`).
 pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, header: Option<El>) -> El {
+    let top = if header.is_some() { crate::style::HEADER_H } else { 0.0 };
+    timeline_inner(s, p, id, t, lane, top, header)
+}
+
+/// The timeline with an explicit top header clearance `top` (`HEADER_H` when a stationary
+/// identity header sits above the viewport, else `0.0`).
+pub fn timeline_with_top<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, top: f32) -> El {
+    timeline_inner(s, p, id, t, lane, top, None)
+}
+
+fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript>, lane: f32, top: f32, header: Option<El>) -> El {
     // A place coming back (`crate::returning`) lands in the commit whose transcript has its row,
     // the one that first draws the rows: until then the timeline keeps its loading look rather
     // than draw its end and then move to the place.
     let t = t.filter(|_| !s.ends().due(id));
-    let sticky = if header.is_some() { crate::style::HEADER_H } else { 0.0 };
+    let sticky = if top > 0.0 || header.is_some() { crate::style::HEADER_H } else { 0.0 };
     crate::style::set_sticky_top(sticky);
     crate::knobs::sync_tables(s.knobs());
     let suppress_decorative = s.software_decorative_reduced();
@@ -593,29 +604,34 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
             );
         }
     }
-    // Its edges fade only while rows are under them, and never over a stuck group header. Under
-    // a session header the top one is Desktop's `session-header-fade`: a 16 pt linear ramp of
-    // the page's colour under the header's bottom edge, whole as soon as rows go under it; the
-    // bottom one is Desktop's 20 px 4-stop piecewise-linear viewport mask (`packages/app/src/index.css:96-107`:
-    // 0 -> 0.16 @ 5px -> 0.50 @ 10px -> 0.84 @ 15px -> 1.0 @ 20px).
-    // Without a session header (narrow windows, `virtualizer.tsx:1182-1208`), official has only
-    // the bottom 20 px fade (`end_only`) and never fades rows under the narrow location bar.
-    let bottom_fade = rune::ScrollFade::strength(20.0).stops(&[(0.25, 0.16), (0.5, 0.5), (0.75, 0.84)]);
-    let fade = match header {
-        Some(_) => rune::ScrollFade::strength(16.0).linear().full_at(0.01).below_sticky().with_end(bottom_fade),
-        None => bottom_fade.end_only(),
-    };
-    let (more_above, top) = (s.more_above(id), s.watch_scroll_top(id));
+    let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
+    let has_inline_header = header.is_some();
     // What this scrollport has, for the opt-in fast-scroll veto probe (one store per build).
-    marks.set_scroll_facts(crate::recall::ScrollFacts::timeline(header.is_some(), t.map(|_| eager), nested, more_above, top.is_some()));
-    let mut scroll = marks.view(col())
+    marks.set_scroll_facts(crate::recall::ScrollFacts::timeline(
+        top > 0.0 || has_inline_header,
+        has_inline_header,
+        t.map(|_| eager),
+        nested,
+        more_above,
+    ));
+    let top_slot = header.or_else(|| {
+        (top > 0.0).then(|| {
+            el().key("header-spacer")
+                .w_full()
+                .h(crate::style::HEADER_H)
+                .shrink_by(0.0)
+                .inert()
+                .a11y_hidden()
+        })
+    });
+    let near_id = id.to_owned();
+    marks.view(col())
         .key(scroll_key)
         .grow(1.0)
         .shrink()
         .w_full()
         .scroll(ScrollSpec { stick_bottom: true })
-        .scroll_fade(fade)
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's
         // `ScrollView` (`tabIndex={-1}` and its own `onKeyDown`, `scroll-view.tsx`,
         // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
@@ -625,22 +641,19 @@ pub fn timeline<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcript
         .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
         .no_focus_ring()
         .on_key(S::on_timeline_key)
-        // `sticky top-0 z-30` (`session-identity-header.tsx:54`). Callers apply `.sticky_top(0.0)`
-        // inside the header's own `region_with` so its placeholder stays unmodified for Rune's
-        // `same_root_el` flattened-node reuse. Rows under it clip at its bottom edge (`below_sticky`).
-        .children(header)
+        // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
+        // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
+        .children(top_slot)
         // With older messages still to land above, the rows stand at the viewport's end even while
         // they are shorter than it (a restored session's saved last turns in a tall window, a
         // newest page of short messages): where they stay once the rest is above them. Without
         // this they started at the top and moved down by what the viewport had left (70 pt in a
         // 1200 px window) when the server's page landed. A whole short session starts at the top.
         .children(more_above.then(|| el().key("above").grow(1.0)))
-        .child(stack);
-    // Near its top, older messages load above what's on screen.
-    if let Some(top) = top {
-        scroll = scroll.on_scroll_offset(top);
-    }
-    scroll
+        .child(stack)
+        // Certificate-bounded near-top observer (`rune#6503`): fires only on threshold crossings
+        // and rebuilds only when the host reports a view change.
+        .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| s.on_timeline_near_top(&near_id, near))
 }
 
 /// Transcript `t`'s rows, top to bottom, projected afresh ([`rows`] keeps them while what they

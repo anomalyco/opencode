@@ -89,7 +89,7 @@ use std::ops::Range;
 
 use opencode_kit::client::Request;
 use opencode_kit::model::{Inbox, InboxItem, ModelRef, ToolStatus, Transcript};
-use rune::{Cx, El, ScrollPos, SelectionChange, TextHighlight, Tx, Waker};
+use rune::{Cx, El, SelectionChange, TextHighlight, Tx, Waker, col};
 use rune_knobs::Knobs;
 
 /// Bundled per-window state for a host that embeds a session timeline.
@@ -534,9 +534,9 @@ pub trait TimelineHost: Sized + 'static {
     fn assistive(&self) -> bool {
         true
     }
-    #[allow(clippy::type_complexity)]
-    fn watch_scroll_top(&self, _session: &str) -> Option<Box<dyn Fn(ScrollPos)>> {
-        None
+    fn on_timeline_near_top(&mut self, _session: &str, _near_top: bool) -> bool { false }
+    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
+        (!self.assistive()).then(|| timeline::pose_layer_id(1, session, p, scroller::device_scale()))
     }
     fn on_timeline_selection_change(_s: &mut Self, _change: &SelectionChange, _tx: &mut Tx) {}
     /// Key handler checked on the timeline viewport ahead of Rune's `caret_browsing` keys when
@@ -718,14 +718,18 @@ pub trait TimelineHost: Sized + 'static {
     fn record_cache_lookup(&self, _hit: bool) {}
 }
 
-/// Full timeline region: virtualized message stack, linear bottom fade, live overlay scroll bar,
-/// and floating `pills` + "Jump to latest" button. A session `header` sticks over the
-/// timeline's top as rows scroll under it (`timeline::timeline`).
+/// Full timeline region: virtualized message stack, stationary top/bottom edge overlays, live
+/// overlay scroll bar, and floating `pills` + "Jump to latest" button. A session `header` is
+/// hoisted as a stationary top-pinned overlay above `jump::over` so `scroll-{id}` stays sticky-free.
 pub fn timeline_area<S: TimelineHost>(s: &S, p: &palette::Pal, id: &str, t: Option<&Transcript>, pills: Vec<El>, header: Option<El>) -> El {
     style::set_content_w(s.content_width());
     let lane = jump::lane(!pills.is_empty());
     let top = if header.is_some() { style::HEADER_H } else { 0.0 };
-    jump::over(s, p, id, timeline::timeline(s, p, id, t, lane, header), pills, top)
+    let body = jump::over(s, p, id, timeline::timeline_with_top(s, p, id, t, lane, top), pills, top);
+    let Some(hdr) = header else { return body };
+    col().key("timeline-stack").grow(1.0).shrink().min_h(0.0).w_full()
+        .child(col().key("session-header-overlay").pin(Some(0.0), Some(0.0), Some(0.0), None).paint_order(1).fill(p.bg_base).child(hdr))
+        .child(body)
 }
 
 /// Read-only session timeline region (`timeline_area` with no composer activity pills).

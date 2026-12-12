@@ -1,4 +1,5 @@
 mod host;
+pub(crate) mod pose;
 mod stamps;
 
 use rune_kit::ScrollBar;
@@ -161,8 +162,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
         }
     });
     let web_gen = (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation());
+    let timeline_pose = pose::timeline_owns_pose(s).is_some();
     let timeline_area_inputs = (
-        (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim),
+        (id, displayed, loading, loading_older, with_header, opening_inert, opening_err, jump_knobs, composer_rim, timeline_pose),
         palette_key,
         locale_id,
         chrome_now,
@@ -233,7 +235,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                             device_scale,
                             shown_extras,
                             shells_follow_ver,
-                            (has_pills, pill_lift_bits),
+                            (has_pills, pill_lift_bits, timeline_pose),
                             (loading, opening_err),
                             session_chrome_id,
                             (sessions_lineage, children_stamp),
@@ -245,22 +247,11 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, m
                     let fade_key = stack_region_key(&mut fade_key_buf, &mut fade_key_owned, "timeline-fade-", shown);
                     let scroll_fade = rune::region_with(fade_key, (shown, fade_inputs), || {
                         let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
-                        // Keep an inert 48 pt `.sticky_top(0.0)` spacer inside `scroll` so
-                        // `below_sticky()` clipping/fade, top clearance, and `sticky_top` stay
-                        // identical while the live `session-header` sits as an overlay sibling.
-                        let sticky_spacer = with_header.then(|| {
-                            el().key("header-sticky-spacer")
-                                .w_full()
-                                .h(session_view::style::HEADER_H)
-                                .sticky_top(0.0)
-                                .inert()
-                                .a11y_hidden()
-                        });
-                        let scroll = session_view::timeline::timeline(s, p, shown, t, lane, sticky_spacer)
+                        let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
                             .on_focus_change(|s: &mut App, focused, _| {
                                 if focused { crate::panels::blur_side_focus(s); }
                             });
-                        session_view::jump::timeline_scroll(s, p, shown, scroll, has_pills)
+                        session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, has_pills, top)
                     });
                     // Previous and Next message read the prompt in view from where it lies (`message_nav`).
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching

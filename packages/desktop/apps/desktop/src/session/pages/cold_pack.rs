@@ -144,9 +144,9 @@ impl App {
         if added == 0 {
             return false;
         }
-        // Clear `near_top` just like `merge_joined` on `page.history`: the virtual list reports
-        // where anchoring left the reader on the next frame; only unpack further if still near top.
-        self.pages.clear_near_top(Some(id));
+        // Enter `Settling` just like `land_polled_page` on `page.history`: wait one frame for
+        // anchoring to commit, then reconcile proximity from raw state and drawn rects.
+        self.pages.note_page_landed(id, tx);
         if !self.land_place(id, tx) {
             self.timeline_fx.ends.progress(id);
         }
@@ -200,11 +200,25 @@ impl App {
     }
 
     /// Unpacks one local cold chunk FIRST before sending an older HTTP history request when the
-    /// open session's timeline nears the top (`watch_top`).
-    pub(super) fn load_older(&mut self, tx: &mut rune::Tx) -> bool {
+    /// open session's timeline nears the top (`NearTopState`).
+    pub(super) fn load_older(&mut self, tx: &mut rune::Tx, landed_this_poll: bool) -> bool {
         let Route::Session { id, .. } = &*self.route else { return false };
         let ends = Tracked::untracked(&self.timeline_fx.ends);
-        if *self.pages.near_top.borrow() != *id || ends.at_end(id) || ends.due(id) {
+        let at_end_or_due = ends.at_end(id) || ends.due(id);
+        let rect_near = ends
+            .recall
+            .scroll_offset(id)
+            .map(|y| y < session_view::timeline::NEAR_TOP_PT);
+        let (is_near, touched) = self.pages.near_top.borrow_mut().reconcile_poll(
+            id,
+            at_end_or_due,
+            landed_this_poll,
+            rect_near,
+        );
+        if touched {
+            rune::Tracked::touch(self.pages.near_top_track.as_ref());
+        }
+        if !is_near {
             return false;
         }
         let id = id.clone();
@@ -537,5 +551,140 @@ fn min_instant(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
         (Some(x), Some(y)) => Some(if x <= y { x } else { y }),
         (x, None) => x,
         (None, y) => y,
+    }
+}
+
+/// Explicit state machine tracking timeline top proximity across `El::on_near_top_if`,
+/// bottom-pinned short-overflow sessions (`max < 200 pt`), and post-page-load anchoring frames.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum NearTopState {
+    #[default]
+    Far,
+    /// Scrollport reported `offset < NEAR_TOP_PT` while pinned at the bottom (`at_end || due`).
+    AtBottomNear(String),
+    /// Actively near top and off bottom (`!at_end && !due`).
+    Near(String),
+    /// A history page / cold unpack just landed; wait one post-layout frame before reconciling.
+    Settling { session: String, raw_still_near: bool },
+}
+
+impl NearTopState {
+    #[inline]
+    pub(super) fn active_str(&self) -> &str {
+        match self {
+            Self::Near(s) => s.as_str(),
+            Self::Far | Self::AtBottomNear(_) | Self::Settling { .. } => "",
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_active_for(&self, id: &str) -> bool {
+        matches!(self, Self::Near(s) if s == id)
+    }
+
+    #[inline]
+    pub(super) fn wants_poll(&self, id: &str) -> bool {
+        matches!(self, Self::Near(s) | Self::Settling { session: s, .. } if s == id)
+    }
+
+    /// Updates from an `El::on_near_top_if` crossing; returns whether `active_str()` changed.
+    pub(super) fn on_raw(&mut self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
+        let was_active = self.is_active_for(id);
+        if raw_near {
+            *self = if at_end_or_due {
+                Self::AtBottomNear(id.to_owned())
+            } else {
+                Self::Near(id.to_owned())
+            };
+        } else if self.matches_session(id) {
+            *self = Self::Far;
+        }
+        self.is_active_for(id) != was_active
+    }
+
+    /// Enters `Settling` after a history page or cold chunk lands; returns whether active changed.
+    pub(super) fn on_page_landed(&mut self, id: &str) -> bool {
+        let was_active = self.is_active_for(id);
+        let raw_still_near = matches!(
+            self,
+            Self::Near(s) | Self::AtBottomNear(s) if s == id
+        ) || matches!(self, Self::Settling { session: s, raw_still_near: true } if s == id);
+        if raw_still_near || was_active {
+            *self = Self::Settling { session: id.to_owned(), raw_still_near };
+        }
+        was_active
+    }
+
+    /// Clears state for `id` (or all sessions when `None`); returns whether active changed.
+    pub(super) fn clear(&mut self, id: Option<&str>) -> bool {
+        let was_active = match id {
+            Some(id) => self.is_active_for(id),
+            None => matches!(self, Self::Near(_)),
+        };
+        let hit = match id {
+            Some(id) => self.matches_session(id),
+            None => !matches!(self, Self::Far),
+        };
+        if hit {
+            *self = Self::Far;
+        }
+        was_active
+    }
+
+    /// Reconciles effective near-top state during `load_older`, returning `(is_near, active_changed)`.
+    pub(super) fn reconcile_poll(
+        &mut self,
+        id: &str,
+        at_end_or_due: bool,
+        landed_this_poll: bool,
+        rect_near: Option<bool>,
+    ) -> (bool, bool) {
+        let was_active = self.is_active_for(id);
+        if at_end_or_due {
+            if matches!(self, Self::Near(s) if s == id) {
+                *self = Self::AtBottomNear(id.to_owned());
+            }
+            return (false, self.is_active_for(id) != was_active);
+        }
+        match self {
+            Self::Near(s) if s == id => (true, false),
+            Self::AtBottomNear(s) if s == id => {
+                if rect_near != Some(false) {
+                    *self = Self::Near(id.to_owned());
+                    (true, true)
+                } else {
+                    *self = Self::Far;
+                    (false, false)
+                }
+            }
+            Self::Settling { session, raw_still_near } if session == id => {
+                if landed_this_poll {
+                    return (false, false);
+                }
+                if rect_near.unwrap_or(*raw_still_near) {
+                    *self = Self::Near(id.to_owned());
+                    (true, true)
+                } else {
+                    *self = Self::Far;
+                    (false, false)
+                }
+            }
+            _ => {
+                if !landed_this_poll && rect_near == Some(true) {
+                    *self = Self::Near(id.to_owned());
+                    (true, true)
+                } else {
+                    (false, false)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn matches_session(&self, id: &str) -> bool {
+        matches!(
+            self,
+            Self::Near(s) | Self::AtBottomNear(s) | Self::Settling { session: s, .. } if s == id
+        )
     }
 }

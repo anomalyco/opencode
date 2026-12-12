@@ -16,6 +16,7 @@ use rune::Live;
 use rustc_hash::FxHashSet;
 
 use super::index::{HeadingEntry, VirtualDoc};
+use super::tables::TablePlanCache;
 use crate::frontmatter::Property;
 
 pub(super) use store::{evict_doc, evict_slot_id, prepare_doc, tls_estimated_bytes};
@@ -323,6 +324,7 @@ pub(super) struct VirtualSlot {
     pub heights: Rc<RefCell<HeightTable>>,
     pub recall: Rc<DocRecall>,
     pub found: Rc<FoundCache>,
+    pub tables: Rc<RefCell<TablePlanCache>>,
 }
 
 impl VirtualSlot {

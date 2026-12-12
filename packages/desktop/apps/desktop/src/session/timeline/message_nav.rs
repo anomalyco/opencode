@@ -59,6 +59,10 @@ impl MessageNavHost for App {
         self.timeline_fx.ends.at_end(session)
     }
 
+    fn timeline_scroll_offset(&self, session: &str) -> f32 {
+        self.timeline_fx.ends.recall.scroll_offset(session).unwrap_or(0.0)
+    }
+
     fn more_above(&self, session: &str) -> bool {
         session_view::TimelineHost::more_above(self, session)
     }

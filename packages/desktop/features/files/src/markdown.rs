@@ -6,6 +6,7 @@ mod actions;
 mod blocks;
 mod cache;
 mod index;
+mod tables;
 mod virtualize;
 
 use std::cell::Cell;
@@ -326,23 +327,29 @@ pub(super) struct MdSliceOpts<M> {
     pub join_outer_selection: bool,
 }
 
-/// Both eager documents and virtual rows use the same links, tooltips, selection and wrapping.
-pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
+/// Shared `Markdown` configuration used by both [`build_markdown_slice`] and
+/// [`tables::build_table_plan`] so selection, links, tooltips, and wrapping stay identical with a
+/// single `.selectable(true)` site.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
+    md: Markdown,
     p: &Pal,
+    read_w: f32,
     sid: &str,
     path: &str,
     base: &Rc<str>,
     found: &Rc<FxHashSet<String>>,
-    src: &str,
-    opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
-) -> El {
+    highlights: Vec<(Vec<Range<usize>>, rune_kit::Highlight)>,
+    block_keys: Vec<(usize, String)>,
+    inherited_dir: Option<Direction>,
+) -> Markdown {
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
-    let mut md = Markdown::borrowed()
+    let mut md = md
         .dialect(DIALECT)
         // Outside the timeline, so not its selection colour (`quote-highlight.css`).
-        .style(markdown_style(p, p.text, READ_W).selection(p.selection))
-        .highlights(opts.highlights)
-        .block_keys(opts.block_keys)
+        .style(markdown_style(p, p.text, read_w).selection(p.selection))
+        .highlights(highlights)
+        .block_keys(block_keys)
         .selectable(true)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`).
         .wrap_anywhere(true)
@@ -363,9 +370,36 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
             let found = Rc::clone(found);
             move |code| found.contains(code).then(|| code.to_owned())
         });
-    if let Some(dir) = opts.inherited_dir {
+    if let Some(dir) = inherited_dir {
         md = md.dir_tentative(dir);
     }
+    md
+}
+
+/// Both eager documents and virtual rows use the same links, tooltips, selection and wrapping.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
+    p: &Pal,
+    read_w: f32,
+    sid: &str,
+    path: &str,
+    base: &Rc<str>,
+    found: &Rc<FxHashSet<String>>,
+    src: &str,
+    opts: MdSliceOpts<(Vec<Range<usize>>, rune_kit::Highlight)>,
+) -> El {
+    let md = configure_markdown_slice::<H>(
+        Markdown::borrowed(),
+        p,
+        read_w,
+        sid,
+        path,
+        base,
+        found,
+        opts.highlights,
+        opts.block_keys,
+        opts.inherited_dir,
+    );
     let built = md.build_str(&kit(p), src);
     if opts.join_outer_selection {
         built.selection_group(false)
@@ -397,7 +431,7 @@ pub fn rendered<H: FilesHost + 'static>(
             if let Some(v) = view {
                 v.bind_slot(slot.slot_id);
             }
-            let body = virtualize::build_body::<H>(p, sid, path, shown, paths, &slot);
+            let body = virtualize::build_body::<H>(p, sid, path, shown, paths, &slot, page);
             (body, Some(slot))
         }
         PreparedDoc::Eager(eager) => {
@@ -447,6 +481,7 @@ pub fn rendered<H: FilesHost + 'static>(
                         .collect();
                     let text = build_markdown_slice::<H>(
                         p,
+                        if page { 768.0 } else { READ_W },
                         sid,
                         path,
                         &base,

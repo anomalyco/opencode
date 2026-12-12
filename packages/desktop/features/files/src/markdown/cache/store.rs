@@ -80,6 +80,7 @@ impl CachedDoc {
                 heights: Rc::new(RefCell::new(HeightTable::new(doc.rows.len()))),
                 recall: Rc::default(),
                 found: Rc::default(),
+                tables: Rc::default(),
                 doc,
             }),
         };
@@ -117,10 +118,12 @@ impl CachedDoc {
                 .saturating_add(headings_bytes(&slot.headings)),
             PreparedDoc::Virtual(slot) => {
                 let h_bytes = slot.heights.try_borrow().map_or(0, |h| h.estimated_bytes());
+                let t_bytes = slot.tables.try_borrow().map_or(0, |t| t.estimated_bytes());
                 let kind_b = slot
                     .doc
                     .estimated_bytes()
                     .saturating_add(h_bytes)
+                    .saturating_add(t_bytes)
                     .saturating_add(slot.recall.estimated_bytes())
                     .saturating_add(found_cache_bytes(&slot.found));
                 properties_bytes(slot.properties.as_ref()).saturating_add(kind_b)
@@ -185,7 +188,9 @@ impl MdVirtualCache {
             || self.map.values().any(|entry| match &entry.slot {
                 PreparedDoc::Eager(_) => true,
                 PreparedDoc::Virtual(slot) => {
-                    !slot.recall.is_mounted() || slot.recall.has_off_viewport_rows()
+                    !slot.recall.is_mounted()
+                        || slot.recall.has_off_viewport_rows()
+                        || slot.tables.try_borrow().is_ok_and(|t| !t.is_empty())
                 }
             })
     }
@@ -197,6 +202,9 @@ impl MdVirtualCache {
                 let mounted = slot.recall.is_mounted();
                 if mounted {
                     slot.recall.trim_on_rest();
+                    if let Ok(mut tables) = slot.tables.try_borrow_mut() {
+                        tables.clear();
+                    }
                 }
                 mounted
             }

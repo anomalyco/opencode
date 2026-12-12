@@ -147,7 +147,7 @@ impl TimelineVetoReport {
         }
         self.pose_wheel_frames += pose.wheel;
         self.pose_admitted += u64::from(pose.admitted > 0);
-        self.narrow_frames += u64::from(!facts.has(ScrollFacts::STICKY_HEADER));
+        self.narrow_frames += u64::from(!facts.has(ScrollFacts::IDENTITY_HEADER) && !facts.has(ScrollFacts::STICKY_HEADER));
         self.more_above_frames += u64::from(facts.has(ScrollFacts::MORE_ABOVE));
         for (i, n) in self.blockers.iter_mut().enumerate() {
             *n += u64::from(mask & (1 << i) != 0);
@@ -387,7 +387,11 @@ fn sample(probe: &mut Probe, app: &App, pose: Option<PoseTelemetry>) {
 fn blocker_mask(t: ScrollProbe, pose: PoseDelta) -> u16 {
     let mut mask = 0u16;
     for (fact, bit) in FACT_BLOCKERS {
-        if t.facts.0 & fact != 0 {
+        let certified = (fact == ScrollFacts::STICK_BOTTOM
+            && t.facts.has(ScrollFacts::CERTIFIED_STICK_BOTTOM))
+            || (fact == ScrollFacts::ROWS_OBSERVER
+                && t.facts.has(ScrollFacts::CERTIFIED_ROWS_OBSERVER));
+        if !certified && t.facts.0 & fact != 0 {
             mask |= 1 << bit;
         }
     }

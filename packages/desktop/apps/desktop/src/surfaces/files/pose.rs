@@ -185,6 +185,9 @@ fn designated_html_pose_slot(
     sid: &str,
     path: &str,
 ) -> Option<(u8, u64, Arc<crate::files::html::Page>)> {
+    if crate::view::pose::timeline_owns_pose(app).is_some() {
+        return None;
+    }
     let (doc_rev, page) = certified_html_page(app, sid, path)?;
     let side = app.kernel.slots.untracked(&crate::panels::SIDE);
     let reg = crate::panels::peek_resolved_side_region(side)?;

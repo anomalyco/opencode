@@ -85,6 +85,7 @@ for (const asset of [
   "check.js",
   "highlights.wasm",
   "mermaid.wasm",
+  "spell.wasm",
   "math/ratex-math.wasm.deflate",
   "math/katex-fonts.pack.deflate",
   "icons/provider-icons.json",

@@ -642,6 +642,7 @@ impl SharedCpuSlots {
             send_ack(&tx, tab_id, generation, slot_idx, seq, false, false);
             return false;
         };
+        let prev_applied_seq = tab.applied_seq;
         let pixels_mode = surface.is_cpu_pixels_mode();
         let downscale_pixels = pixels_mode && frame::needs_pixels_downscale(width, height);
         let accepted = if pixels_mode && !downscale_pixels {
@@ -681,7 +682,7 @@ impl SharedCpuSlots {
             if downscale_pixels {
                 frame::push_shm_premul_bgra_downscaled(&surface, width, height, bgra_arc.as_slice(), seq)
             } else {
-                frame::push_shm_bgra(&surface, width, height, bgra_arc, rects, seq, full)
+                frame::push_shm_bgra(&surface, width, height, bgra_arc, rects, generation, seq, prev_applied_seq, full)
             }
         };
         if accepted {

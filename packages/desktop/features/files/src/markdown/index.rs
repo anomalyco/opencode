@@ -21,6 +21,10 @@ use super::blocks::{
     count_sub_counters, fence_open, is_atx_heading, is_fence_close, scan_atx_or_setext_offsets,
     scan_lines, unpad_inline,
 };
+use super::tables::{
+    MIN_SPLIT_TABLE_BODY_ROWS, SplitTableMeta, TABLE_BODY_MIN_H, TABLE_HEADER_MIN_H,
+    split_table_row_ranges,
+};
 use crate::links::slug;
 
 /// Default threshold for ordinary prose. Large bodies and tall tables/fences can
@@ -30,9 +34,12 @@ const LARGE_BODY_BYTES: usize = 12 * 1024;
 const LARGE_BODY_BLOCKS: usize = 8;
 const TALL_ROWS: usize = 64;
 
-/// Use the same floor for parsed blocks, candidate spans and verified rows. Count
-/// work inside tables and fences without splitting them or re-parsing their source.
+/// Use the same floor for parsed blocks, candidate spans and verified rows. Tall splittable
+/// tables (`>= MIN_SPLIT_TABLE_BODY_ROWS` body rows) virtualize even as a single top-level block.
 fn virtual_row_floor(bytes: usize, blocks: &[Block]) -> usize {
+    if blocks.iter().any(|b| matches!(b, Block::Table(t) if t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS)) {
+        return 1;
+    }
     let floor = if bytes >= LARGE_BODY_BYTES { LARGE_BODY_BLOCKS } else { MIN_VIRTUAL_BLOCKS };
     if blocks.len() >= floor || blocks.len() < 2 {
         return floor;
@@ -63,7 +70,21 @@ const DIR_NONE: u8 = 0 << 1;
 const DIR_LTR: u8 = 1 << 1;
 const DIR_RTL: u8 = 2 << 1;
 
-/// Compact per-row metadata (`36 B`) for one independently-renderable virtual Markdown row.
+#[inline]
+pub(super) fn uses_ref_defs_flag(flags: u8) -> bool {
+    (flags & FLAG_USES_REF_DEFS) != 0
+}
+
+#[inline]
+pub(super) fn decode_dir_flag(flags: u8) -> Option<Direction> {
+    match flags & DIR_MASK {
+        DIR_LTR => Some(Direction::Ltr),
+        DIR_RTL => Some(Direction::Rtl),
+        _ => None,
+    }
+}
+
+/// Compact per-row metadata (`40 B`) for one independently-renderable virtual Markdown row.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RowEntry {
     /// Start UTF-8 byte offset in `split.body`.
@@ -82,6 +103,10 @@ pub(super) struct RowEntry {
     pub task_idx: u32,
     /// First index in `VirtualDoc::headings` belonging to this row, or `u32::MAX` when none.
     pub heading_idx: u32,
+    /// Ordinal inside a split table (`0` = header, `1..=N` = body row); `0` for prose rows.
+    pub table_ordinal: u32,
+    /// Index in `VirtualDoc::split_tables`, or `u16::MAX` for non-split prose rows.
+    pub table_idx: u16,
     /// Bitflags: `FLAG_USES_REF_DEFS` and inherited `Direction` (`DIR_*`).
     pub flags: u8,
 }
@@ -90,6 +115,8 @@ pub(super) struct RowEntry {
 const _: () = assert!(size_of::<RowEntry>() <= 40);
 
 impl RowEntry {
+    pub(super) const NO_TABLE: u16 = u16::MAX;
+
     #[inline]
     pub(super) fn src_range(&self) -> Range<usize> {
         self.src_start as usize..self.src_end as usize
@@ -97,16 +124,17 @@ impl RowEntry {
 
     #[inline]
     pub(super) fn uses_ref_defs(&self) -> bool {
-        (self.flags & FLAG_USES_REF_DEFS) != 0
+        uses_ref_defs_flag(self.flags)
     }
 
     #[inline]
     pub(super) fn inherited_dir(&self) -> Option<Direction> {
-        match self.flags & DIR_MASK {
-            DIR_LTR => Some(Direction::Ltr),
-            DIR_RTL => Some(Direction::Rtl),
-            _ => None,
-        }
+        decode_dir_flag(self.flags)
+    }
+
+    #[inline]
+    pub(super) fn table_piece(&self) -> Option<(u16, u32)> {
+        (self.table_idx != Self::NO_TABLE).then_some((self.table_idx, self.table_ordinal))
     }
 }
 
@@ -178,13 +206,19 @@ pub(super) struct VirtualDoc {
     pub root_dir: Option<Direction>,
     /// Independently renderable top-level block rows in document order.
     pub rows: Box<[RowEntry]>,
+    /// Split tall-table metadata referenced by `RowEntry::table_idx`.
+    pub split_tables: Box<[SplitTableMeta]>,
     /// Disambiguated top-level headings in document order.
     pub headings: Box<[HeadingEntry]>,
 }
 
 impl VirtualDoc {
     pub(super) fn estimated_bytes(&self) -> usize {
-        let rows_b = self.rows.len().saturating_mul(size_of::<RowEntry>());
+        let rows_b = self
+            .rows
+            .len()
+            .saturating_mul(size_of::<RowEntry>())
+            .saturating_add(self.split_tables.len().saturating_mul(size_of::<SplitTableMeta>()));
         let head_b = self
             .headings
             .len()
@@ -437,8 +471,21 @@ fn try_build_virtual(
         return None;
     }
     if raw_rows.len() < GIANT_BLOCK_GUARD_ROWS {
-        let max_row_len = raw_rows.iter().map(|(r, _, _)| r.len()).max().unwrap_or(0);
-        if max_row_len.saturating_mul(GIANT_BLOCK_DEN) > src.len().saturating_mul(GIANT_BLOCK_NUM) {
+        let max_indivisible_len = raw_rows
+            .iter()
+            .filter(|(_, br, _)| {
+                !(br.len() == 1
+                    && matches!(
+                        full_blocks.get(br.start),
+                        Some(Block::Table(t)) if t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS
+                    ))
+            })
+            .map(|(r, _, _)| r.len())
+            .max()
+            .unwrap_or(0);
+        if max_indivisible_len.saturating_mul(GIANT_BLOCK_DEN)
+            > src.len().saturating_mul(GIANT_BLOCK_NUM)
+        {
             return None;
         }
     }
@@ -473,6 +520,7 @@ fn assemble_virtual_doc(
     let root_dir = block_dirs.iter().copied().flatten().next();
 
     let mut rows = Vec::with_capacity(raw_rows.len());
+    let mut split_tables = Vec::new();
     let mut headings = Vec::new();
     let mut slugger = Slugger::default();
 
@@ -483,9 +531,9 @@ fn assemble_virtual_doc(
     let mut cum_diffs = 0u32;
     let mut cum_tasks = 0u32;
 
-    for (row_idx, (src_range, blk_range, used_refs)) in raw_rows.into_iter().enumerate() {
+    for (src_range, blk_range, used_refs) in raw_rows {
         let first_b = &full_blocks[blk_range.start];
-        let top_margin = if row_idx == 0 {
+        let top_margin = if rows.is_empty() {
             0.0
         } else {
             let mt = collapsed_top(first_b);
@@ -497,6 +545,54 @@ fn assemble_virtual_doc(
         };
 
         let inherited_dir = last_dir;
+        let mut flags = encode_dir_flag(inherited_dir);
+        if used_refs {
+            flags |= FLAG_USES_REF_DEFS;
+        }
+
+        if blk_range.len() == 1
+            && let Block::Table(t) = first_b
+            && t.rows.len() >= MIN_SPLIT_TABLE_BODY_ROWS
+            && split_tables.len() < u16::MAX as usize
+            && let Some(piece_ranges) = split_table_row_ranges(src, src_range.clone(), t.rows.len())
+        {
+            if let Some(d) = block_dirs[blk_range.start] {
+                last_dir = Some(d);
+            }
+            let table_idx = split_tables.len() as u16;
+            split_tables.push(SplitTableMeta {
+                src_start: src_range.start as u32,
+                src_end: src_range.end as u32,
+                body_rows: t.rows.len() as u32,
+                flags,
+            });
+            for (ordinal, piece) in piece_ranges.into_iter().enumerate() {
+                let piece_top = if ordinal == 0 { top_margin } else { 0.0 };
+                let piece_min = if ordinal == 0 {
+                    (piece_top + TABLE_HEADER_MIN_H).max(1.0)
+                } else {
+                    TABLE_BODY_MIN_H
+                };
+                rows.push(RowEntry {
+                    src_start: piece.start as u32,
+                    src_end: piece.end as u32,
+                    top_margin: piece_top,
+                    min_height: piece_min,
+                    source_idx: cum_sources,
+                    diff_idx: cum_diffs,
+                    task_idx: cum_tasks,
+                    heading_idx: u32::MAX,
+                    table_ordinal: ordinal as u32,
+                    table_idx,
+                    flags,
+                });
+            }
+            prev_mb = collapsed_bottom(first_b);
+            after_heading = false;
+            continue;
+        }
+
+        let current_row_idx = rows.len() as u32;
         let mut row_min_h = top_margin;
         let mut row_prev_mb = 0.0f32;
         let mut row_after_h = false;
@@ -531,7 +627,7 @@ fn assemble_virtual_doc(
                 }
                 headings.push(HeadingEntry {
                     body_offset: at as u32,
-                    row_idx: row_idx as u32,
+                    row_idx: current_row_idx,
                     slug: h_slug.into_boxed_str(),
                 });
             }
@@ -542,11 +638,6 @@ fn assemble_virtual_doc(
         after_heading = matches!(last_b, Block::Heading(..));
 
         let (s_n, d_n, t_n) = count_sub_counters(&full_blocks[blk_range]);
-        let mut flags = encode_dir_flag(inherited_dir);
-        if used_refs {
-            flags |= FLAG_USES_REF_DEFS;
-        }
-
         rows.push(RowEntry {
             src_start: src_range.start as u32,
             src_end: src_range.end as u32,
@@ -556,6 +647,8 @@ fn assemble_virtual_doc(
             diff_idx: cum_diffs,
             task_idx: cum_tasks,
             heading_idx: first_heading_idx,
+            table_ordinal: 0,
+            table_idx: RowEntry::NO_TABLE,
             flags,
         });
 
@@ -580,6 +673,7 @@ fn assemble_virtual_doc(
         ref_defs,
         root_dir,
         rows: rows.into_boxed_slice(),
+        split_tables: split_tables.into_boxed_slice(),
         headings: headings.into_boxed_slice(),
     })
 }

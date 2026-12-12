@@ -27,8 +27,48 @@ enum CpuBacking {
 #[derive(Clone, Copy, Debug, Default)]
 struct CpuFrameState {
     frame_id: u64,
+    next_native_id: u64,
+    shm_generation: u64,
+    shm_seq: u64,
+    width: u32,
+    height: u32,
     bytes: usize,
     backing: CpuBacking,
+}
+
+impl CpuFrameState {
+    #[inline]
+    fn alloc_native_id(&mut self) -> u64 {
+        self.next_native_id = self.next_native_id.wrapping_add(1).max(1);
+        self.next_native_id
+    }
+
+    #[inline]
+    fn clear_active(&mut self) {
+        let next_native_id = self.next_native_id;
+        *self = Self { next_native_id, ..Self::default() };
+    }
+
+    #[inline]
+    fn set_pixels(&mut self, frame_id: u64, bytes: usize) {
+        let next_native_id = self.next_native_id;
+        *self = Self {
+            frame_id,
+            next_native_id,
+            bytes,
+            backing: CpuBacking::Pixels,
+            ..Self::default()
+        };
+    }
+}
+
+#[cfg_attr(not(feature = "engine"), allow(dead_code))]
+struct ShmDelta<'a> {
+    generation: u64,
+    seq: u64,
+    prev_applied_seq: u64,
+    full: bool,
+    rects: &'a [[u32; 4]],
 }
 
 /// Per-tab surface handle wrapping [`rune::NativeSurface`] and a lazy [`rune::Pixels`] handle
@@ -103,7 +143,7 @@ impl TabSurface {
             if self.cpu_pixels.size() != (0, 0) {
                 self.cpu_pixels.set(0, 0, Vec::new());
             }
-            *state = CpuFrameState::default();
+            state.clear_active();
             self.downscaled.swap(false, Ordering::AcqRel)
         };
         if wake_needed {
@@ -120,7 +160,7 @@ impl TabSurface {
             if cpu_pixels_active {
                 self.surface.clear();
                 if state.backing == CpuBacking::Native {
-                    *state = CpuFrameState::default();
+                    state.clear_active();
                     self.downscaled.swap(false, Ordering::AcqRel)
                 } else {
                     false
@@ -130,7 +170,7 @@ impl TabSurface {
                     self.cpu_pixels.set(0, 0, Vec::new());
                 }
                 if state.backing == CpuBacking::Pixels {
-                    *state = CpuFrameState::default();
+                    state.clear_active();
                     self.downscaled.swap(false, Ordering::AcqRel)
                 } else {
                     false
@@ -175,7 +215,7 @@ impl TabSurface {
             if self.cpu_pixels.size() != (0, 0) {
                 self.cpu_pixels.set(0, 0, Vec::new());
             }
-            *state = CpuFrameState::default();
+            state.clear_active();
             self.downscaled.swap(false, Ordering::AcqRel)
         };
         if wake_needed {
@@ -348,6 +388,7 @@ fn publish_cpu_frame(
     bgra: Vec<u8>,
     frame_id: u64,
     wire_downscaled: bool,
+    shm_delta: Option<ShmDelta<'_>>,
 ) -> bool {
     let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
     if width == 0 || height == 0 || bgra.len() != expected {
@@ -366,7 +407,7 @@ fn publish_cpu_frame(
                 surface.surface.clear();
             }
             surface.cpu_pixels.set(out_w, out_h, rgba);
-            *state = CpuFrameState { frame_id, bytes: cap, backing: CpuBacking::Pixels };
+            state.set_pixels(frame_id, cap);
             surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled
         };
         if wake_needed {
@@ -374,7 +415,7 @@ fn publish_cpu_frame(
         }
         return true;
     }
-    use rune::native_surface::{ByteFrame, ColorInfo, Format};
+    use rune::native_surface::{ByteFrame, ByteFrameDelta, ColorInfo, Format};
     let cap = bgra.capacity();
     let frame = ByteFrame { width, height, format: Format::Bgra, color: ColorInfo::default(), planes: [bgra, Vec::new()] };
     let (wake_needed, accepted) = {
@@ -388,16 +429,45 @@ fn publish_cpu_frame(
                 surface.surface.clear();
             }
             surface.cpu_pixels.set(out_w, out_h, rgba);
-            *state = CpuFrameState { frame_id, bytes: rgba_cap, backing: CpuBacking::Pixels };
+            state.set_pixels(frame_id, rgba_cap);
             (surface.downscaled.swap(next_downscaled, Ordering::AcqRel) != next_downscaled, true)
-        } else if surface.surface.push_bytes(frame, frame_id).is_ok() {
-            if surface.cpu_pixels.size() != (0, 0) {
-                surface.cpu_pixels.set(0, 0, Vec::new());
-            }
-            *state = CpuFrameState { frame_id, bytes: cap, backing: CpuBacking::Native };
-            (surface.downscaled.swap(wire_downscaled, Ordering::AcqRel) != wire_downscaled, true)
         } else {
-            (false, false)
+            let native_id = state.alloc_native_id();
+            let push_res = if let Some(ref d) = shm_delta
+                && !d.full
+                && !wire_downscaled
+                && !d.rects.is_empty()
+                && state.backing == CpuBacking::Native
+                && state.frame_id != 0
+                && state.shm_generation == d.generation
+                && state.shm_seq == d.prev_applied_seq
+                && state.width == width
+                && state.height == height
+            {
+                let delta = ByteFrameDelta::new(state.frame_id, d.rects);
+                surface.surface.push_bytes_with_delta(frame, delta, native_id)
+            } else {
+                surface.surface.push_bytes(frame, native_id)
+            };
+            if push_res.is_ok() {
+                if surface.cpu_pixels.size() != (0, 0) {
+                    surface.cpu_pixels.set(0, 0, Vec::new());
+                }
+                let (shm_generation, shm_seq) = shm_delta.map_or((0, 0), |d| (d.generation, d.seq));
+                *state = CpuFrameState {
+                    frame_id: native_id,
+                    next_native_id: state.next_native_id,
+                    shm_generation,
+                    shm_seq,
+                    width,
+                    height,
+                    bytes: cap,
+                    backing: CpuBacking::Native,
+                };
+                (surface.downscaled.swap(wire_downscaled, Ordering::AcqRel) != wire_downscaled, true)
+            } else {
+                (false, false)
+            }
         }
     };
     if wake_needed {
@@ -422,13 +492,23 @@ pub(crate) fn preview_with_mode(cpu_pixels_mode: Arc<AtomicBool>) -> TabSurface 
                 px[3] = 255;
             }
         }
-        publish_cpu_frame(&surface, W, H, bgra, 1, false);
+        publish_cpu_frame(&surface, W, H, bgra, 1, false, None);
     } else {
         let frame = rune::native_surface::synthetic(640, 360, 0);
         let cap = frame.planes[0].capacity().saturating_add(frame.planes[1].capacity());
         let mut state = surface.backing.lock().unwrap_or_else(PoisonError::into_inner);
-        if surface.surface.push_bytes(frame, 1).is_ok() {
-            *state = CpuFrameState { frame_id: 1, bytes: cap, backing: CpuBacking::Native };
+        let native_id = state.alloc_native_id();
+        if surface.surface.push_bytes(frame, native_id).is_ok() {
+            *state = CpuFrameState {
+                frame_id: native_id,
+                next_native_id: state.next_native_id,
+                shm_generation: 0,
+                shm_seq: 0,
+                width: 640,
+                height: 360,
+                bytes: cap,
+                backing: CpuBacking::Native,
+            };
         }
     }
     surface
@@ -451,24 +531,35 @@ pub(crate) fn push_bgra(
     frame_id: u64,
     downscaled: bool,
 ) -> bool {
-    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled)
+    publish_cpu_frame(surface, width, height, bgra, frame_id, downscaled, None)
 }
 
 /// Publishes a software-fallback BGRA8 SHM frame (`Arc<Vec<u8>>`) without cloning when uniquely
-/// owned (`Arc::unwrap_or_clone`), preserving `(rects, full)` ready to wire into `ByteFrame`
-/// dirty-rect uploads once `W7-R1` lands in `rune`.
+/// owned (`Arc::unwrap_or_clone`), attaching [`rune::native_surface::ByteFrameDelta`] sub-rectangle
+/// upload metadata (`rune#6533`) whenever the frame continues the active SHM generation and
+/// `prev_applied_seq` at matching dimensions.
 #[cfg(feature = "engine")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_shm_bgra(
     surface: &TabSurface,
     width: u32,
     height: u32,
     bgra: Arc<Vec<u8>>,
     rects: &[[u32; 4]],
-    frame_id: u64,
+    generation: u64,
+    seq: u64,
+    prev_applied_seq: u64,
     full: bool,
 ) -> bool {
-    let _ = (rects, full);
-    publish_cpu_frame(surface, width, height, Arc::unwrap_or_clone(bgra), frame_id, false)
+    publish_cpu_frame(
+        surface,
+        width,
+        height,
+        Arc::unwrap_or_clone(bgra),
+        seq,
+        false,
+        Some(ShmDelta { generation, seq, prev_applied_seq, full, rects }),
+    )
 }
 
 /// True when `(width, height)` exceeds `rune::image::pixels::max_side()` and must be
@@ -563,7 +654,7 @@ pub(crate) fn push_shm_premul_bgra_downscaled(
             surface.surface.clear();
         }
         surface.cpu_pixels.set(out_w, out_h, rgba);
-        *state = CpuFrameState { frame_id, bytes: cap, backing: CpuBacking::Pixels };
+        state.set_pixels(frame_id, cap);
         surface.downscaled.swap(downscaled, Ordering::AcqRel) != downscaled
     };
     if wake_needed {
@@ -618,7 +709,7 @@ pub(crate) fn push_shm_rgba(
             surface.cpu_pixels.update_rects(out_w, out_h, rgba, rects);
             expected
         };
-        *state = CpuFrameState { frame_id, bytes: retained_bytes, backing: CpuBacking::Pixels };
+        state.set_pixels(frame_id, retained_bytes);
         surface.downscaled.swap(downscaled, Ordering::AcqRel) != downscaled
     };
     if wake_needed {
