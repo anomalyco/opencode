@@ -8,10 +8,12 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Identifier } from "@opencode/schema/identifier"
 import { FileRetention } from "./file-retention.js"
+import { Mime } from "./mime.js"
 import { State } from "./state.js"
 
 export const MAX_LINES = 2_000
 export const MAX_BYTES = 50 * 1024 // 50 KiB
+export const MAX_INLINE_FILE_BYTES = 512 * 1024 // 512 KiB
 export const RETENTION = Duration.days(7)
 export const DIRECTORY = "tool-output"
 
@@ -22,6 +24,7 @@ type Result = Tool.NormalizedResult
 type Limits = {
   maxLines: number
   maxBytes: number
+  maxInlineFileBytes: number
 }
 
 export type Editor = {
@@ -71,13 +74,23 @@ const layer = Layer.effect(
     const directory = path.join(global.data, DIRECTORY)
     const state = State.create<Limits, Editor>({
       name: "tool-output",
-      initial: () => ({ maxLines: MAX_LINES, maxBytes: MAX_BYTES }),
+      initial: () => ({ maxLines: MAX_LINES, maxBytes: MAX_BYTES, maxInlineFileBytes: MAX_INLINE_FILE_BYTES }),
       editor: (editor) => ({
         configure: (limits) => {
           if (limits.maxLines !== undefined) editor.maxLines = limits.maxLines
           if (limits.maxBytes !== undefined) editor.maxBytes = limits.maxBytes
+          if (limits.maxInlineFileBytes !== undefined) editor.maxInlineFileBytes = limits.maxInlineFileBytes
         },
       }),
+    })
+
+    const persist = Effect.fnUntraced(function* (file: string, data: string | Uint8Array, warning: string) {
+      return yield* fs.ensureDir(directory).pipe(
+        Effect.andThen(typeof data === "string" ? fs.writeFileString(file, data) : fs.writeFile(file, data)),
+        Effect.tap(() => Effect.sync(sweeper.wake)),
+        Effect.as(undefined),
+        Effect.catch((error) => Effect.logWarning(warning, { file, cause: error }).pipe(Effect.as(describe(error)))),
+      )
     })
 
     const truncate = Effect.fnUntraced(function* (result: Result) {
@@ -95,22 +108,45 @@ const layer = Layer.effect(
       )
       const limits = state.get()
       const totalLines = countLines(text)
-      if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes)
-        return { ...result, metadata: { ...result.metadata, truncated: false } }
+      const textFits = totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes
+
+      // Model-inline media (images, PDF, audio/video) is already governed by media/image limits; only non-media
+      // inline `data:` blobs are capped and externalized here.
+      let inlineFileBytes = 0
+      let filesTruncated = false
+      const items = yield* Effect.forEach(content, (item): Effect.Effect<Tool.Content> => {
+        if (item.type !== "file" || Mime.isInlineMedia(item.mime)) return Effect.succeed(item)
+        const base64 = Mime.dataUriBase64(item.uri)
+        if (base64 === undefined) return Effect.succeed(item)
+        const uriBytes = Buffer.byteLength(item.uri, "utf-8")
+        if (inlineFileBytes + uriBytes <= limits.maxInlineFileBytes) {
+          inlineFileBytes += uriBytes
+          return Effect.succeed(item)
+        }
+        filesTruncated = true
+        return Effect.gen(function* () {
+          const bytes = Buffer.from(base64, "base64")
+          const file = path.join(directory, fileName() + Mime.fileExtension(item.mime, item.name))
+          const failure = yield* persist(file, bytes, "failed to save oversized tool file")
+          const label = item.name
+            ? `${item.name} (${item.mime}, ${bytes.byteLength} bytes)`
+            : `${item.mime}, ${bytes.byteLength} bytes`
+          return {
+            type: "text" as const,
+            text: `[file ${label}; ${failure === undefined ? `saved to ${file}` : `could not be saved: ${failure}`}]`,
+          }
+        })
+      })
+
+      if (textFits && !filesTruncated) return { ...result, metadata: { ...result.metadata, truncated: false } }
+      if (textFits) return { ...result, content: items, metadata: { ...result.metadata, truncated: true } }
 
       // Cut once, at the line or byte limit, whichever comes first, so a line too long for the space left shows its
       // start. The preview never ends on a line break.
       const end = Math.min(afterLines(text, limits.maxLines), byteBoundary(text, limits.maxBytes))
       const shown = text.slice(0, text.endsWith("\r\n", end) ? end - 2 : text.endsWith("\n", end) ? end - 1 : end)
       const file = path.join(directory, fileName())
-      const failure = yield* fs.ensureDir(directory).pipe(
-        Effect.andThen(fs.writeFileString(file, text)),
-        Effect.tap(() => Effect.sync(sweeper.wake)),
-        Effect.as(undefined),
-        Effect.catch((error) =>
-          Effect.logWarning("failed to save full tool output", { file, cause: error }).pipe(Effect.as(describe(error))),
-        ),
-      )
+      const failure = yield* persist(file, text, "failed to save full tool output")
       // Counted before the final line break is stripped, so a blank last line still counts.
       const shownLines = countLines(text.slice(0, end))
       const lastLineCut =
@@ -126,9 +162,9 @@ const layer = Layer.effect(
       let remaining = shown.length
       let separator = false
       let marked = false
-      for (const item of content) {
+      for (const [index, item] of content.entries()) {
         if (item.type === "file") {
-          bounded.push(item)
+          bounded.push(items[index]!)
           continue
         }
         if (separator && remaining > 0) remaining--

@@ -13,8 +13,7 @@ import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
-import { extension } from "mime-types"
-import path from "path"
+
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
@@ -23,8 +22,6 @@ import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
-
-const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
 const media = (file: FileAttachment): MediaPart => ({
   type: "media",
@@ -70,8 +67,7 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
 /** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
-const isMediaAttachment = (file: FileAttachment) =>
-  imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
+const isMediaAttachment = (file: FileAttachment) => Mime.isInlineMedia(file.mime)
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   if (file.source.type !== "inline") return undefined
@@ -91,19 +87,12 @@ const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   return undefined
 }
 
-const fileExtension = (file: FileAttachment) => {
-  const fromName = file.name ? path.extname(file.name) : ""
-  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
-  const fromMime = extension(file.mime)
-  return fromMime ? `.${fromMime}` : undefined
-}
-
 /**
  * Names the stored file, which is read-only and has no extension. Says nothing about the media being visible: a model
  * without image or PDF input gets an error in its place. A copy of a read-only file is read-only too, hence the last step.
  */
 const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) => {
-  const ext = fileExtension(file)
+  const ext = Mime.fileExtension(file.mime, file.name) || undefined
   const label = [
     viewable ? "The attached file" : "File",
     file.name ? `"${file.name}"` : undefined,

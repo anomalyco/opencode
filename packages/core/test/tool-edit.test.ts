@@ -1,6 +1,8 @@
 import fs from "fs/promises"
 import path from "path"
 import { describe, expect } from "bun:test"
+import { parsePatch } from "diff"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -966,6 +968,80 @@ describe("EditTool", () => {
             const files = result.metadata?.files as Array<{ patch: string }>
             expect(files[0]?.patch).not.toBe("mutated-by-hook")
             expect(files[0]?.patch).toContain("+after")
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("bounds huge edit diffs in returned metadata while leaving the permission preview full", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "huge.txt")
+      const beforeLines = Array.from(
+        { length: 2_000 },
+        (_, i) => `line ${i}: ${i % 10 === 0 ? "before" : "unchanged"} ${"a".repeat(30)}`,
+      )
+      const afterLines = beforeLines.map((line, i) => (i % 10 === 0 ? line.replace("before", "after") : line))
+      const before = beforeLines.join("\n") + "\n"
+      const after = afterLines.join("\n") + "\n"
+      return Effect.promise(() => fs.writeFile(target, before)).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "huge.txt", oldString: before, newString: after })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result.status).toBe("completed")
+            if (result.status !== "completed") return
+            const files = result.metadata?.files as Array<{
+              file: string
+              status: string
+              additions: number
+              deletions: number
+              patch: string
+            }>
+            expect(files).toHaveLength(1)
+            expect(files[0]).toMatchObject({
+              file: "huge.txt",
+              status: "modified",
+              additions: 200,
+              deletions: 200,
+            })
+            expect(Buffer.byteLength(files[0]!.patch, "utf-8")).toBeLessThanOrEqual(ToolOutput.MAX_BYTES)
+            expect(files[0]!.patch.length).toBeGreaterThan(0)
+            const hunks = parsePatch(files[0]!.patch)[0]?.hunks ?? []
+            expect(hunks.length).toBeGreaterThan(0)
+            expect(hunks.every((hunk) => hunk.lines.some((line) => line.startsWith("+")))).toBe(true)
+
+            const preview = edit.assertions[0]?.metadata?.files as Array<{ patch: string }> | undefined
+            expect(Buffer.byteLength(preview?.[0]?.patch ?? "", "utf-8")).toBeGreaterThan(ToolOutput.MAX_BYTES)
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("returns an empty patch with accurate counts when a replacement line exceeds the diff cap", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "minified.json")
+      const before = "x"
+      const after = `{"data":"${"y".repeat(ToolOutput.MAX_BYTES + 1_024)}"}`
+      return Effect.promise(() => fs.writeFile(target, before)).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(registry, call({ path: "minified.json", oldString: before, newString: after })),
+          ),
+        ),
+        Effect.andThen((result) =>
+          Effect.sync(() => {
+            expect(result.status).toBe("completed")
+            if (result.status !== "completed") return
+            expect(result.metadata?.files).toEqual([
+              { file: "minified.json", status: "modified", additions: 1, deletions: 1, patch: "" },
+            ])
           }),
         ),
       )

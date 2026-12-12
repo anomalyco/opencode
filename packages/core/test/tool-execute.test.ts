@@ -90,7 +90,7 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
   )
 })
 
-test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 1M chars", async () => {
+test("execute rows cap long input strings, and cut them to a preview once a script's rows hold 32k chars", async () => {
   const input = Schema.Struct({ text: Schema.String })
   const received: Array<number> = []
   const echo = {
@@ -103,18 +103,95 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
   const result = await Effect.runPromise(
     createCodeMode(new Map([["echo", echo]])).execute(
       {
-        code: 'for (let i = 0; i < 64; i++) await tools.echo({ text: "x".repeat(20000) })\nawait tools.echo({ text: "short" })',
+        code: 'for (let i = 0; i < 33; i++) await tools.echo({ text: "x".repeat(4000) })\nawait tools.echo({ text: "short" })',
       },
       context,
     ),
   )
   const texts = result.output.toolCalls.map((call) => call.input?.text)
-  expect(received).toEqual([...Array(64).fill(20000), 5])
-  expect(texts[0]).toBe(`${"x".repeat(16000)}… [4000 more chars]`)
-  expect(texts[62]).toBe(texts[0])
-  expect(texts[63]).toBe(`${"x".repeat(200)}… [19800 more chars]`)
-  expect(texts[64]).toBe("short")
+  expect(received).toEqual([...Array(33).fill(4000), 5])
+  expect(texts[0]).toBe(`${"x".repeat(1024)}… [2976 more chars]`)
+  expect(texts[31]).toBe(texts[0])
+  expect(texts[32]).toBe(`${"x".repeat(200)}… [3800 more chars]`)
+  expect(texts[33]).toBe("short")
   expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
+})
+
+test("execute rows keep small tool metadata and drop row metadata that exceeds the row budget", async () => {
+  const input = Schema.Struct({ size: Schema.Number })
+  const tool = {
+    name: "report",
+    description: "Return metadata",
+    input,
+    output: Schema.String,
+    execute: ({ size }) => Effect.succeed({ output: "ok", metadata: { payload: "m".repeat(size) } }),
+  } satisfies Info<typeof input, typeof Schema.String>
+  const result = await Effect.runPromise(
+    createCodeMode(new Map([["report", tool]])).execute(
+      { code: "await tools.report({ size: 128 }); await tools.report({ size: 40000 })" },
+      context,
+    ),
+  )
+  const rows = result.metadata?.toolCalls as Array<{ metadata?: Record<string, unknown> }>
+  expect(rows).toHaveLength(2)
+  expect(rows[0]?.metadata).toEqual({ payload: "m".repeat(128) })
+  expect(rows[1]?.metadata).toBeUndefined()
+})
+
+test("execute rows preserve mcpApp metadata and full input even after earlier calls exhaust the row budget", async () => {
+  const echoInput = Schema.Struct({ text: Schema.String })
+  const echo = {
+    name: "echo",
+    description: "Echo text",
+    input: echoInput,
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok" }),
+  } satisfies Info<typeof echoInput, typeof Schema.String>
+  const viewInput = Schema.Struct({ query: Schema.String })
+  const mcpApp = { server: "weather", resourceUri: "ui://weather/card", result: { temp: 18 } }
+  const view = {
+    name: "forecast",
+    description: "Render view",
+    input: viewInput,
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok", metadata: { mcpApp } }),
+  } satisfies Info<typeof viewInput, typeof Schema.String>
+  const report = {
+    name: "report",
+    description: "Return ordinary metadata",
+    input: Schema.Struct({}),
+    output: Schema.String,
+    execute: () => Effect.succeed({ output: "ok", metadata: { payload: "m".repeat(256) } }),
+  } satisfies Info
+  const longQuery = "q".repeat(1_500)
+  const result = await Effect.runPromise(
+    createCodeMode(
+      new Map<string, Info>([
+        ["echo", echo],
+        ["forecast", view],
+        ["report", report],
+      ]),
+    ).execute(
+      {
+        code: `for (let i = 0; i < 33; i++) await tools.echo({ text: "x".repeat(2000) })
+await tools.forecast({ query: "${longQuery}" })
+await tools.report({})`,
+      },
+      context,
+    ),
+  )
+  const rows = result.metadata?.toolCalls as Array<{
+    tool: string
+    input?: Record<string, unknown>
+    metadata?: Record<string, unknown>
+  }>
+  expect(rows[33]).toMatchObject({
+    tool: "forecast",
+    input: { query: longQuery },
+    metadata: { mcpApp },
+  })
+  expect(rows[34]?.tool).toBe("report")
+  expect(rows[34]?.metadata).toBeUndefined()
 })
 
 test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
@@ -573,7 +650,7 @@ describe("Bun", () => {
       description: "Pause",
       input: Schema.Struct({}),
       output: Schema.String,
-      execute: () => Effect.sleep("150 millis").pipe(Effect.as({ output: "ok" })),
+      execute: () => Effect.sleep("300 millis").pipe(Effect.as({ output: "ok" })),
     }
     const progress: Array<Tool.Metadata> = []
     const result = await Effect.runPromise(
@@ -1147,11 +1224,11 @@ const progressCodeMode = (started: Deferred.Deferred<void>, wait: Effect.Effect<
 
 const row = (tool: string, status: string) => ({ tool, status })
 
-it.effect("execute sends at most one progress update per 100 ms with the latest rows", () =>
+it.effect("execute sends at most one progress update per 250 ms with the latest rows", () =>
   Effect.gen(function* () {
     const started = yield* Deferred.make<void>()
     const progress: Array<Tool.Metadata> = []
-    const fiber = yield* progressCodeMode(started, Effect.sleep("250 millis"))
+    const fiber = yield* progressCodeMode(started, Effect.sleep("600 millis"))
       .execute(
         {
           code: "for (const i of [1, 2, 3]) await tools.step({}); await tools.wait({}); return await tools.step({})",
@@ -1164,11 +1241,14 @@ it.effect("execute sends at most one progress update per 100 ms with the latest 
     expect(progress).toEqual([{ toolCalls: [row("step", "running")] }])
 
     yield* TestClock.adjust("100 millis")
+    expect(progress).toHaveLength(1)
+
+    yield* TestClock.adjust("150 millis")
     const steps = [row("step", "completed"), row("step", "completed"), row("step", "completed")]
     expect(progress.slice(1)).toEqual([{ toolCalls: [...steps, row("wait", "running")] }])
 
-    // The wait ends 150 ms after the trailing update, so its row goes out at once; the last step's never does.
-    yield* TestClock.adjust("150 millis")
+    // The wait ends 350 ms after the trailing update, so its row goes out at once; the last step's never does.
+    yield* TestClock.adjust("350 millis")
     const result = yield* Fiber.join(fiber)
     yield* TestClock.adjust("1 second")
     expect(progress.slice(2)).toEqual([{ toolCalls: [...steps, row("wait", "completed")] }])

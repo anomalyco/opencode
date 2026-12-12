@@ -1,5 +1,7 @@
 export * as Mime from "./mime.js"
 
+import path from "path"
+import { extension } from "mime-types"
 import { Media } from "@opencode/ai/effect"
 
 export function detect(bytes: Uint8Array) {
@@ -32,6 +34,12 @@ export function detectMedia(bytes: Uint8Array) {
 
 /** The bare type, lowercased and without parameters: `Application/PDF; name=a.pdf` is `application/pdf`. */
 export const essence = (mime: string) => mime.split(";", 1)[0].trim().toLowerCase()
+
+// Only lowercase `;base64` data URIs are emitted internally and accepted as inline tool files.
+const DATA_BASE64_URI = /^data:[^,]*;base64,(.*)$/s
+
+/** Returns the base64 payload of a `data:...;base64,...` URI, or undefined for any other URI. */
+export const dataUriBase64 = (uri: string) => DATA_BASE64_URI.exec(uri)?.[1]
 
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 const validBase64 = (value: string) =>
@@ -74,6 +82,23 @@ export const audioVideo = new Set([
   "video/x-ms-wmv",
   "video/3gpp",
 ])
+
+/** Image and document formats accepted inline by read, MCP tools, and model requests. */
+export const media = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
+
+/** Media types models accept inline and that are governed by media/image size limits. */
+export const isInlineMedia = (mime: string) => {
+  const bare = essence(mime)
+  return media.has(bare) || audioVideo.has(bare)
+}
+
+/** Leading-dot extension from a safe filename suffix, falling back to `mime-types` for `mime`. */
+export function fileExtension(mime: string, name?: string) {
+  const fromName = name ? path.extname(name) : ""
+  if (/^\.[A-Za-z0-9]{1,8}$/.test(fromName)) return fromName
+  const fromMime = extension(essence(mime))
+  return fromMime ? `.${fromMime}` : ""
+}
 
 export const isTextual = (mime: string) =>
   !mime ||
