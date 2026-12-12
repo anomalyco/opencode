@@ -1,0 +1,470 @@
+---
+title: "画像 API"
+description: "OpenAI、Google、xAI、OpenRouter のモデルを使い、Console の推論で画像を生成・編集します。"
+---
+
+Console は、各プロバイダーのネイティブな画像 API で画像モデルを提供します。画像生成はジョブではありません。既定では、画像リクエストは base64 の画像バイトを含む 1 つの JSON レスポンスを返します。OpenAI は `stream: true` で、Google は `:streamGenerateContent` でストリーミングでき、どちらも同じレスポンス内で完了します。動画生成は代わりにジョブになるため、出力が動画の場合は [動画 API](/console/api/videos) から始めてください。
+
+```bash
+curl https://opencode.ai/inference/openai/v1/images/generations \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A red lighthouse on a rock at sunrise",
+    "size": "1024x1024"
+  }'
+```
+
+## 認証
+
+[パーソナル API キー](/console/api#personal-api-keys)または[サービスアカウントキー](/console/api#service-accounts)をベアラートークンとして送信します。画像モデルは有料の OpenCode Models であり、ワークスペースの残高に請求されます。Go のサブスクリプションや無料枠では利用できません。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google は代替として独自の `x-goog-api-key` ヘッダーも受け付けます。このページの例では、すべてのプロバイダーでベアラーヘッダーを使用します。
+
+## モデルとエンドポイント
+
+[モデルカタログ](/console/models#image-models)に、現在の画像モデルと料金が一覧されています。各モデルは 1 つのネイティブ API ファミリーに対応します。
+
+| ファミリー    | モデル                                           | エンドポイント                                                 |
+| ------------- | ------------------------------------------------ | -------------------------------------------------------------- |
+| OpenAI 画像   | `gpt-image-2.5-sunburst`                         | `POST /inference/openai/v1/images/generations` と `/edits`     |
+| Google Gemini | `gemini-nano-banana-2.1`、`gemini-nano-banana-3` | `POST /inference/google/v1beta/models/<model>:generateContent` |
+| xAI 画像      | `grok-imagine-image-2.0`                         | `POST /inference/xai/v1/images/generations` と `/edits`        |
+| OpenRouter    | `seedream-5.5`                                   | `POST /inference/openrouter/api/v1/images`                     |
+
+すべてのパスは `https://opencode.ai` で始まります。[最新のモデル一覧](/console/api/models#inference-model-lists)を取得してください。
+
+## レスポンスのストリーミング
+
+OpenAI と Google は、画像レスポンスを Server-Sent Events としてストリーミングできます。最終的な画像は 1 回だけ請求され、OpenAI の部分プレビューは請求されません。
+
+OpenAI では `stream: true` を設定し、必要に応じて `partial_images` を 0〜3 の範囲で指定します。各イベントには base64 バイトが含まれ、完了イベントには使用量が含まれます。
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A paper plane over a blue field",
+    "stream": true,
+    "partial_images": 1
+  }'
+```
+
+```text
+event: image_generation.partial_image
+data: {"type":"image_generation.partial_image","partial_image_index":0,"b64_json":"..."}
+
+event: image_generation.completed
+data: {"type":"image_generation.completed","b64_json":"...","output_format":"png","usage":{"input_tokens":20,"output_tokens":10,"total_tokens":30,"cost":1.00046,"opencode":{"billing_source":"balance","list_cost":1.00046,"tokens":{"input":20,"output":10,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+編集の場合は代わりに `image_edit.partial_image` と `image_edit.completed` がストリーミングされます。
+
+Google では、モデルのパスに `:streamGenerateContent` を付けて呼び出します。Console は SSE の `data:` 行にネイティブな候補チャンクで応答します。インラインデータと最後の `usageMetadata` を読み取ります。
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:streamGenerateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": { "responseModalities": ["IMAGE"] }
+  }'
+```
+
+```text
+data: {"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"..."}}]}}]}
+data: {"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":1667,"totalTokenCount":1674,"candidatesTokensDetails":[{"modality":"IMAGE","tokenCount":1667}],"cost":0.0500205,"opencode":{"billing_source":"balance","list_cost":0.0500205,"tokens":{"input":7,"output":1667,"reasoning":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0}}}}
+```
+
+完了イベントまたは Google の最後のチャンクには、[請求](#billing)で説明する課金フィールドも含まれます。画像チャンクの `inlineData.mimeType` が出力形式です。
+
+## OpenAI 画像
+
+OpenAI の画像モデルは `b64_json` のバイトを返します。Console が画像 URL を返すことはないため、`data[].b64_json` を読み取り、画像が報告する形式でデコードします。
+
+### OpenAI 画像の生成
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-image-2.5-sunburst",
+    "prompt": "A flat illustration of a paper plane over a blue field",
+    "size": "1024x1024",
+    "quality": "medium",
+    "output_format": "png"
+  }'
+```
+
+| フィールド           | 必須   | 値                                                                       |
+| -------------------- | ------ | ------------------------------------------------------------------------ |
+| `model`              | はい   | カタログにある OpenAI の画像モデル（`gpt-image-2.5-sunburst` など）。    |
+| `prompt`             | はい   | 空でない画像の説明。                                                     |
+| `n`                  | いいえ | 正の整数。OpenAI のモデルは通常、リクエストごとに 1 枚の画像を返します。 |
+| `size`               | いいえ | `auto`、または `1024x1024` のような正確な `WIDTHxHEIGHT`。               |
+| `quality`            | いいえ | `auto`、`low`、`medium`、`high` のいずれか。                             |
+| `background`         | いいえ | `auto`、`opaque`、`transparent` のいずれか。                             |
+| `output_format`      | いいえ | `png`、`jpeg`、`webp` のいずれか。                                       |
+| `output_compression` | いいえ | 選択した出力形式の圧縮レベル。                                           |
+| `moderation`         | いいえ | `auto` または `low`。                                                    |
+
+`response_format` は任意で、`"b64_json"` のみを受け付けます。`"url"` のリクエストは拒否されます。
+
+```json
+{
+  "created": 1796921949,
+  "size": "1024x1024",
+  "output_format": "png",
+  "data": [{ "b64_json": "iVBORw0KGgo..." }],
+  "usage": {
+    "input_tokens": 12,
+    "output_tokens": 4160,
+    "total_tokens": 4172,
+    "cost": 1.124896,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 1.124896,
+      "tokens": {
+        "input": 12,
+        "output": 4160,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+レスポンスは実際にレンダリングされたサイズと形式を報告します。`auto` が既定値を提供した場合は、リクエストと異なることがあります。
+
+### OpenAI 画像の編集
+
+編集では、元の画像を multipart フォームデータとしてアップロードします。`image[]` に 1〜16 個の参照画像を、`mask` には任意の PNG マスクを最大 1 つ送信します。
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-image-2.5-sunburst \
+  -F "image[]=@living-room.png" \
+  -F "mask=@window-mask.png" \
+  -F prompt="Replace the window with a view of the sea" \
+  -F size=1024x1024
+```
+
+各参照画像は PNG、JPEG、WebP のいずれかである必要があります。オーバーヘッドを含む multipart リクエスト全体は 20 MiB 以下にしてください。マスクは 4 MiB 未満の PNG で、参照画像が少なくとも 1 つ必要です。レスポンスは生成時と同じ JSON ボディです。
+
+## Google Gemini
+
+Google の画像モデルは、Gemini ネイティブの `generateContent` リクエストとレスポンスを使用します。Console はネイティブのボディを Google に送信し、インラインの base64 画像パートを含むネイティブの候補を返します。
+
+### Gemini 画像の生成
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "contents": [{ "role": "user", "parts": [{ "text": "A paper-plane icon on a blue background" }] }],
+    "generationConfig": {
+      "responseModalities": ["IMAGE"],
+      "imageConfig": { "aspectRatio": "16:9", "imageSize": "2K" }
+    }
+  }'
+```
+
+| フィールド                                      | 必須   | 値                                                          |
+| ----------------------------------------------- | ------ | ----------------------------------------------------------- |
+| `contents`                                      | はい   | 空でない Gemini コンテンツオブジェクトの配列。              |
+| `contents[].parts[].text`                       | はい   | プロンプトのテキスト。                                      |
+| `generationConfig.responseModalities`           | いいえ | モデルが画像を返すように `"IMAGE"` を含めます。             |
+| `generationConfig.imageConfig.aspectRatio`      | いいえ | `"1:1"`、`"16:9"`、`"9:16"` などの比率。                    |
+| `generationConfig.imageConfig.imageSize`        | いいえ | `"1K"`、`"2K"` などのサイズ階層。                           |
+| `generationConfig.seed`                         | いいえ | 結果を再現するためのシード。                                |
+| `generationConfig.thinkingConfig.thinkingLevel` | いいえ | モデルが対応していれば `MINIMAL`、`LOW`、`MEDIUM`、`HIGH`。 |
+
+Gemini の画像モデルは通常、リクエストごとに 1 枚の画像を返しますが、Console は返されたすべての画像を請求するため、すべての候補と thought 以外のインラインパートを読み取ります。`n` は Gemini のフィールドではないため、別の画像が必要な場合はもう一度リクエストを送信します。
+
+```json
+{
+  "candidates": [
+    {
+      "finishReason": "STOP",
+      "content": {
+        "role": "model",
+        "parts": [
+          {
+            "inlineData": {
+              "mimeType": "image/png",
+              "data": "iVBORw0KGgo..."
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 7,
+    "candidatesTokenCount": 1667,
+    "totalTokenCount": 1674,
+    "candidatesTokensDetails": [{ "modality": "IMAGE", "tokenCount": 1667 }],
+    "cost": 0.0500205,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.0500205,
+      "tokens": {
+        "input": 7,
+        "output": 1667,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+最終的な画像パートはすべて `candidates[].content.parts[].inlineData` から読み取ります。`thought: true` が付いたパートはプレビューの下書きであり、最終的な画像ではありません。`STOP` 以外の終了理由では、画像が含まれずテキストの説明だけが返ることがあります。
+
+### Gemini 画像の編集
+
+元の画像を、プロンプトの隣に `inlineData` パートとして追加します。データは data URL ではなく base64 です。この JSON を `https://opencode.ai/inference/google/v1beta/models/gemini-nano-banana-3:generateContent` に POST し、同じベアラーヘッダーを送信します。
+
+```json
+{
+  "contents": [
+    {
+      "role": "user",
+      "parts": [
+        { "text": "Replace the sky with a sunset" },
+        { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo..." } }
+      ]
+    }
+  ],
+  "generationConfig": { "responseModalities": ["IMAGE"] }
+}
+```
+
+レスポンスの形は生成時と同じネイティブ候補です。
+
+## xAI 画像
+
+xAI のモデルは、要求した出力形式にかかわらず、base64 の行を含む JSON で応答します。Console は `response_format` を `b64_json` に固定するため、URL のレスポンスは利用できません。
+
+### xAI 画像の生成
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "A red paper lantern above a snowy street",
+    "aspect_ratio": "16:9",
+    "resolution": "2k",
+    "quality": "medium"
+  }'
+```
+
+| フィールド     | 必須   | 値                                                                 |
+| -------------- | ------ | ------------------------------------------------------------------ |
+| `model`        | はい   | カタログにある xAI の画像モデル。                                  |
+| `prompt`       | はい   | 空でない画像の説明。                                               |
+| `n`            | いいえ | 1〜10 枚の画像。                                                   |
+| `aspect_ratio` | いいえ | `"1:1"`、`"16:9"`、`"9:16"`、`"3:2"`、`"auto"` などの xAI の比率。 |
+| `resolution`   | いいえ | `1k`、`1.5k`、`2k` のいずれか。                                    |
+| `quality`      | いいえ | `low`、`medium`、`auto` のいずれか。                               |
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "mime_type": "image/png",
+      "respect_moderation": true
+    }
+  ],
+  "usage": {
+    "cost_in_usd_ticks": 800000000,
+    "cost": 0.08,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.08,
+      "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0 }
+    }
+  }
+}
+```
+
+xAI はモデレーションのために画像を保留することがあります。保留された行は `respect_moderation: false` で、バイトが含まれません。請求されるのは実際に配信された行だけです。`cost_in_usd_ticks` は xAI が報告する独自の課金メタデータであり、Console が請求する金額ではありません。`cost` と `opencode` フィールドが Console の課金フィールドです。
+
+### xAI 画像の編集
+
+xAI の編集では JSON ボディを使用します。参照画像が 1 つの場合は `image` に、複数の場合は `images` に送信します。参照は公開 HTTPS URL または base64 の data URL です。
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/images/edits" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-image-2.0",
+    "prompt": "Make the room brighter and remove the chair",
+    "image": { "url": "https://cdn.example.com/room.png" },
+    "resolution": "2k"
+  }'
+```
+
+編集では 1〜5 個の参照画像を使用します。`file_id` の参照は拒否されるため、URL または data URL を送信してください。レスポンスは生成時と同じです。
+
+## OpenRouter 画像
+
+OpenRouter の画像 API は Seedream の画像を生成し、base64 の行をインラインで返します。ネイティブのパスは OpenRouter のベース URL にある `/images` です。Console は同じボディで OpenAI 互換の `/images/generations` パスも提供します。
+
+### Seedream 画像の生成
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/images" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "seedream-5.5",
+    "prompt": "A paper-cut mountain range at dusk",
+    "resolution": "2K",
+    "aspect_ratio": "16:9",
+    "output_format": "png"
+  }'
+```
+
+| フィールド         | 必須   | 値                                                                           |
+| ------------------ | ------ | ---------------------------------------------------------------------------- |
+| `model`            | はい   | `seedream-5.5`。                                                             |
+| `prompt`           | いいえ | プロンプト、または少なくとも 1 つの `input_references` 項目。                |
+| `input_references` | いいえ | 最大 10 個の `{ "type": "image_url", "image_url": { "url": "..." } }` 項目。 |
+| `resolution`       | いいえ | `1K`、`1.5K`、`2K` のいずれか。                                              |
+| `aspect_ratio`     | いいえ | `"1:1"`、`"16:9"`、`"9:16"`、`"auto"` などの OpenRouter または Seed の比率。 |
+| `output_format`    | いいえ | `png` または `jpeg`。                                                        |
+| `background`       | いいえ | `auto`、`transparent`、`opaque` のいずれか。                                 |
+| `n`                | いいえ | `1` である必要があります。                                                   |
+
+```json
+{
+  "created": 1796921949,
+  "data": [{ "b64_json": "iVBORw0KGgo...", "media_type": "image/png" }],
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 4096,
+    "total_tokens": 4108,
+    "cost": 0.02,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.02,
+      "tokens": {
+        "input": 12,
+        "output": 4096,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+参照画像を送ると編集になるため、同じエンドポイントに `input_references` として送信します。この JSON を `https://opencode.ai/inference/openrouter/api/v1/images` に POST し、同じベアラーヘッダーを送信します。
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Put the same chair in a brighter room",
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/chair.png" } }]
+}
+```
+
+### Seedream 画像をレイヤーに分解する
+
+Seedream はレイヤー分解の結果を返すことができます。レイヤー分解には入力参照がちょうど 1 つ必要で、`n` は 1 を指定するか省略し、`max_images` は 2〜16 の範囲で必須です。`background` は省略してください。レイヤー分解では受け付けられません。この JSON を `https://opencode.ai/inference/openrouter/api/v1/images` に POST し、同じベアラーヘッダーを送信します。
+
+```json
+{
+  "model": "seedream-5.5",
+  "prompt": "Split the character into reusable layers",
+  "n": 1,
+  "input_references": [{ "type": "image_url", "image_url": { "url": "https://cdn.example.com/character.png" } }],
+  "provider": {
+    "options": {
+      "seed": {
+        "layer_decomposition": true,
+        "layer_decomposition_options": { "max_images": 4 }
+      }
+    }
+  }
+}
+```
+
+返される各行には `b64_json`、`media_type`、および `z_index`、`name`、`background` を持つ `layer` オブジェクトが含まれます。`z_index` 0 はベース画像で、それ以降のインデックスは前景レイヤーです。プロバイダーが返す場合、レイヤーには `bounding_box`、`description`、`text_recognition` も含まれることがあります。
+
+```json
+{
+  "data": [
+    {
+      "b64_json": "iVBORw0KGgo...",
+      "media_type": "image/png",
+      "layer": { "z_index": 0, "name": "background", "background": "opaque" }
+    }
+  ]
+}
+```
+
+返される各レイヤーは 1 枚の画像として請求されます。
+
+## 請求
+
+画像モデルは、完了した画像または画像トークン単位で請求されます。課金フィールドは、OpenAI、xAI、OpenRouter では `usage` に、Gemini では `usageMetadata` にあります。`opencode.tokens` は同じレスポンスのトークン数をそのまま反映します。OpenAI は画像ごとの料金を入力トークンと出力トークンの料金に加算します。xAI の例はトークン数を報告しないため、カウンターは 0 です。トークン数と金額は例示です。[コスト](/console/api/inference#cost)を参照してください。
+
+## エラー
+
+認証情報がない場合は `401` を返します。OpenAI、xAI、OpenRouter は OpenAI 形式のエラーエンベロープを使用します。
+
+```json
+{ "error": { "type": "authentication_error", "message": "A credential is required" } }
+```
+
+Google は独自のエンベロープを使用します。
+
+```json
+{ "error": { "code": 401, "status": "UNAUTHENTICATED", "message": "A credential is required" } }
+```
+
+| ステータス | 意味                                                                                             |
+| ---------- | ------------------------------------------------------------------------------------------------ |
+| `400`      | ボディまたはオプションが無効、またはモデルがリクエストに対応していない。                         |
+| `401`      | API キーがない、無効、または期限切れ。                                                           |
+| `402`      | ワークスペースの残高でリクエストを賄えない。                                                     |
+| `403`      | キーまたはワークスペースがモデルを使用できない、またはコンテンツポリシーによってブロックされた。 |
+| `410`      | モデルが非推奨。                                                                                 |
+| `413`      | リクエストボディまたは編集のアップロードが大きすぎる。                                           |
+| `429`      | レート制限または使用量の上限を超えた。                                                           |
+| `502`      | プロバイダーが失敗した、または使用可能な画像を返さなかった。                                     |
+| `503`      | 画像生成が一時的に利用できない。                                                                 |
+| `504`      | 上流の画像リクエストがタイムアウトした。                                                         |
+
+失敗した画像は請求されません。Console は生成した画像を保存しないため、レスポンスの base64 バイトを保持してください。
+
+## 関連情報
+
+- [Batch API](/console/api/batches#generate-images) は、バッチ対応の画像モデルでプロンプトから画像をバッチ料金で生成します。
+- [`generate_image`](/tools#image-generate) は、OpenCode のセッションから画像モデルを使用します。
+- [動画 API](/console/api/videos) は非同期の動画ジョブを作成します。

@@ -3,8 +3,11 @@ title: "API інференсу"
 description: "Викликайте моделі, сумісні з OpenAI, Anthropic і Gemini, через інференс Console з одним заголовком автентифікації."
 ---
 
-Інференс Console надає API, сумісні з OpenAI, Anthropic і Gemini, за адресою `https://opencode.ai/inference`. Надсилайте
-запит `POST` із тілом у форматі JSON на ендпоінт потрібного для моделі сімейства API.
+Інференс Console надає API, сумісні з OpenAI, Anthropic і Gemini, за адресою `https://opencode.ai/inference`. Для текстових
+моделей надсилайте запит `POST` із тілом JSON на ендпоінт, що відповідає сімейству API моделі, або скористайтеся
+провайдером [AI SDK](/console/api/ai-sdk). Для постійного з'єднання використовуйте
+[Responses WebSocket](/console/api/responses-websocket), а для медіа — API [зображень](/console/api/images) і
+[відео](/console/api/videos).
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -29,18 +32,21 @@ Authorization: Bearer <token>
 
 ## Ендпоінти
 
-| API                     | Шлях                                                      |
+| API                     | Ендпоінти                                                 |
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Зображення](/console/api/images) | Рідні API відповідного провайдера                |
+| [Відео](/console/api/videos)      | Рідні API відповідного провайдера                |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisions)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
 
-Кожну модель обслуговує одне сімейство API. Дивіться таблицю [ендпоінтів моделей](/console/models#endpoints) або
-отримайте актуальний список:
+Кожну текстову модель обслуговує одне сімейство API. Зображення й відео використовують рідні API свого провайдера.
+Дивіться таблицю [ендпоінтів моделей](/console/models#endpoints) або отримайте актуальний список:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -76,6 +82,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Щоб тримати одне з'єднання відкритим між ходами, використовуйте [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -143,6 +151,9 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 [Go](/console/go#endpoints) надає доступні за підпискою моделі рішень і ембедингів за тими самими шляхами з префіксом
 `/inference/go`.
 
+Щоб надіслати багато запитів Messages, Chat Completions, Responses, Embeddings або запитів генерації зображень зі
+знижкою й прочитати результати пізніше, скористайтеся [Batch API](/console/api/batches).
+
 ## Вартість
 
 Кожна відповідь повідомляє, скільки коштував запит, поруч із використанням, яке вже повертає її API: у `usage` для
@@ -172,6 +183,6 @@ OpenAI і Anthropic та в `usageMetadata` для Gemini. Потоки пові
 | `opencode.allowance`      | Лише Go: скільки запит зарахував до ваших [лімітів використання](/console/go#usage-limits) у доларах місячного ліміту тарифу. |
 | `opencode.tokens`         | Токени, за які нараховано плату. `input` не враховує токенів, прочитаних із кешу або записаних до нього; `output` включає `reasoning`. |
 
-Генерація зображень повідомляє ті самі поля у відповіді, а в потоці — на кожному завершеному зображенні з поточною
+[API зображень](/console/api/images) повідомляє ті самі поля у відповіді, а в потоці — на кожному завершеному зображенні з поточною
 вартістю. Вартість стає відома, коли відповідь завершується, ще до оновлення вашого балансу чи використання Go. Якщо
 ваш баланс або ліміти Go вичерпуються під час запиту, з вас можуть стягнути менше, ніж повідомлено, але ніколи більше.

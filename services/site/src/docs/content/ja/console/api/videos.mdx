@@ -1,0 +1,487 @@
+---
+title: "動画 API"
+description: "xAI、OpenRouter、Google のモデルを使い、Console の推論で非同期の動画ジョブを作成し、ポーリングし、ダウンロードします。"
+---
+
+動画生成はジョブです。作成リクエストはジョブ ID をすぐに返し、動画はプロバイダーが処理を終えた後のポーリングで取得します。作成リクエストが動画のバイトを返すことはありません。[画像 API](/console/api/images) は代わりに 1 回のリクエストで応答します。
+
+例では OpenCode Models の有料モデルを使用します。動画ジョブはワークスペースの残高に請求されます。例に示すモデル JSON の値は例示です。[モデルカタログ](/console/models#video-models)には xAI の動画モデルと料金が一覧されています。[最新のモデル一覧](/console/api/models#inference-model-lists)は、すべての動画モデルとその `api` エントリを返します。
+
+## 認証
+
+[パーソナル API キー](/console/api#personal-api-keys)または[サービスアカウントキー](/console/api#service-accounts)をベアラートークンとして送信します。
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google は `x-goog-api-key` も受け付けます。例では、すべてのプロバイダーでベアラーヘッダーを使用します。
+
+## エンドポイント
+
+すべてのパスは `https://opencode.ai/inference` で始まります。以下のプロバイダーのセクションでは、モデルと各リクエストを示します。
+
+| ファミリー | 作成                               | ポーリング                             |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google は `POST /google/v1beta/interactions/{id}/cancel` で実行中のインタラクションをキャンセルします。Console には、xAI と OpenRouter のジョブをキャンセルまたは削除するエンドポイントがありません。
+
+モデルは、xAI の `grok-imagine-video-1.5` と `grok-imagine-video-1.5-lite`、OpenRouter の `seedance-2.5`、`seedance-2.5-flash`、`veo-3.1`、`veo-3.1-fast`、Google の `gemini-omni-1.2-flash` です。[最新のモデル一覧](/console/api/models#inference-model-lists)は、各モデルの `api` エントリとともに現在のセットを返します。
+
+## ジョブのライフサイクル
+
+1. モデル、プロンプト、必要なフレームや参照を含めて作成リクエストを送信します。
+2. 返されたジョブ ID を保持し、ステータスが終了状態になるまでポーリングします。
+3. 終了状態のレスポンスから動画を読み取ります。xAI と OpenRouter はダウンロード URL を返し、Google はインラインの base64 を返します。
+
+数秒ごとにポーリングします。ゲートウェイは、24 時間を過ぎても実行中のジョブの追跡を停止して失敗として報告し、課金しません。ポーリングはその後、失敗ステータスと `task_stale` の理由を含む `200` を返します。xAI と OpenRouter のジョブはキャンセルエンドポイントがないため、上流で実行が続くことがあります。失敗、キャンセル、期限切れのジョブも課金されません。
+
+ゲートウェイは作成後 7 日間ジョブレコードを保持し、Google Omni のインタラクションは 55 日間保持します。それ以降のポーリングは `404` を返します。
+
+| ファミリー | アクティブなステータス   | 終了ステータス                                                      |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` は非推奨で、ゲートウェイは完了として扱います。ゲートウェイの 24 時間での停止は `expired` ステータスではありません。xAI は `error.code: "task_stale"` を保持し、OpenRouter は `error` にメッセージを返し、Google はコードが `api_error` として投影され、メッセージが `Upstream request failed: [task_stale] Video task did not finish within 24 hours` である `errors[]` エントリを返します。
+
+## xAI
+
+xAI の Grok Imagine API はジョブを実行し、ジョブが `done` に達するまで進捗を報告します。Console には xAI のジョブをキャンセルまたは削除するエンドポイントがないため、実行中のジョブは自然に終了します。ゲートウェイは 24 時間の期限で追跡を停止します。
+
+### xAI ジョブの作成
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| フィールド         | 必須   | 備考                                                                              |
+| ------------------ | ------ | --------------------------------------------------------------------------------- |
+| `model`            | はい   | `grok-imagine-video-1.5` または `grok-imagine-video-1.5-lite`。                   |
+| `prompt`           | はい   | 空でない動画の説明。                                                              |
+| `image`            | いいえ | `url` を持つオブジェクト。以下の形式例を参照してください。                        |
+| `last_frame`       | いいえ | `url` を持つオブジェクト。以下の形式例を参照してください。                        |
+| `reference_images` | いいえ | `{ "url": "..." }` オブジェクトの配列。                                           |
+| `reference_audios` | いいえ | `{ "voice_id": "..." }` オブジェクトの配列。Grok Imagine Video 1.5 のみ。         |
+| `duration`         | いいえ | 最大 15 までの整数秒。モデルが対応していない値は拒否されます。                    |
+| `aspect_ratio`     | いいえ | `"16:9"`、`"9:16"`、`"1:1"` などの比率。                                          |
+| `resolution`       | いいえ | `480p`、`720p`、`1080p` のいずれか。モデルが対応していない値は xAI が拒否します。 |
+| `generate_audio`   | いいえ | `true` または `false`。                                                           |
+
+作成リクエストで受け付けるのはこれらのフィールドだけです。`image`、`last_frame`、および各 `reference_images` のエントリは、裸の文字列ではなく `url` を持つオブジェクトです。`reference_audios` はプリセットの `voice_id` オブジェクトを受け取り、`file_id` の参照は拒否されます。未知のトップレベルフィールドは拒否され、モデルが対応していない duration や resolution の値は、ジョブが始まる前にエラーを返します。
+
+画像やフレームは `url` を持つオブジェクトです。`reference_images` はそのオブジェクトの配列で、`reference_audios` はプリセット音声オブジェクトの配列です。
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 のドキュメントには reference-to-video と音声参照が記載されています。Lite のカタログエントリにはテキストと画像の入力だけが記載され、音声はありません。
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### xAI ジョブのポーリング
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+ポーリングのレスポンスは、エンベロープのないフラットなジョブそのものです。ジョブの実行中はステータスと進捗を報告します。
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+完了したジョブは動画の URL と、配信された秒数を返します。URL には有効期限があるため、すぐにダウンロードするか、新しい URL を取得するために再度ポーリングしてください。
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage` には、xAI が報告する場合はプロバイダー独自のカウントとコストのフィールドも含まれます。`VIDEO_URL` を `video.url` の値に設定してダウンロードします。
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+失敗したジョブは `status: "failed"` と、プロバイダーのコードとメッセージを持つエラーオブジェクトを保持します。
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+キャンセルや削除のエンドポイントはありません。ジョブは自身の終了状態に達するか、ゲートウェイが 24 時間の期限で追跡を停止するまで実行されます。
+
+## OpenRouter
+
+OpenRouter は Seedance と Veo のジョブを実行します。作成は ID とステータスを返し、ポーリングはジョブが完了するまでジョブのステータスを返します。ゲートウェイは独自のコンテンツパスで出力を提供するため、同じ Console キーでダウンロードできます。Console には OpenRouter のジョブをキャンセルまたは削除するエンドポイントがないため、ジョブが上流で `cancelled` になることがあります。
+
+### OpenRouter ジョブの作成
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| フィールド         | 必須   | 備考                                                                                                                       |
+| ------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | はい   | 上記の OpenRouter のモデルのいずれか。                                                                                     |
+| `prompt`           | はい   | 空でない動画の説明。                                                                                                       |
+| `frame_images`     | いいえ | フレームオブジェクトの配列。以下の形式例を参照してください。                                                               |
+| `input_references` | いいえ | 画像、動画、音声の参照オブジェクトの配列。以下を参照してください。                                                         |
+| `duration`         | いいえ | モデルが対応する整数秒。Veo 3.1 モデルは 4、6、8 を受け付け、プロバイダーは対応していない値を拒否します。既定値は 8 です。 |
+| `aspect_ratio`     | いいえ | `"16:9"`、`"9:16"` などの比率。                                                                                            |
+| `resolution`       | いいえ | `480p`、`720p`、`1080p`、`4K` のいずれか。既定値は 720p で、モデルが対応していない値はプロバイダーが拒否します。           |
+| `generate_audio`   | いいえ | 受け付けますが無視されます。ゲートウェイは常に `true` を送信します。                                                       |
+| `seed`             | いいえ | モデルが受け付けるシード。                                                                                                 |
+| `provider`         | いいえ | `provider.options` の下にあるモデル独自のオプション。                                                                      |
+
+`frame_images` は配列です。各フレームは `frame_type` が `first_frame` または `last_frame` である画像オブジェクトです。`input_references` は画像、動画、音声オブジェクトの配列です。
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+フレームと画像の参照は、インラインデータまたは公開 HTTPS URL を使用できます。動画と音声の参照は公開 HTTPS URL である必要があります。Veo のカタログエントリにはテキストと画像の入力が記載され、Seedance には動画と音声の入力も記載されています。`callback_url`、`previous_job_id`、`size` のフィールドは拒否されます。
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### OpenRouter ジョブのポーリング
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+実行中のジョブはステータスを報告し、進捗とステータスの詳細を報告する場合もあります。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+完了したジョブは `unsigned_urls` にゲートウェイのコンテンツ URL を、Unix 秒の有効期限を報告します。URL の数は出力の数で、各 URL は自身の `index` を持ちます。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` は請求されたコストと、xAI の例と同じ `opencode` ブロックを報告します。同じキーで出力をダウンロードします。コンテンツパスはジョブの課金が確定するまで `404` を返すため、ポーリングが `usage` を報告してから再試行してください。
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+`CONTENT_URL` には `unsigned_urls` の値の 1 つを設定します。
+
+失敗したジョブはステータスと `error` 文字列を保持します。セーフティフィルターのメッセージは `content policy` で始まります。
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+キャンセルや削除のエンドポイントはありません。ジョブは自身の終了状態に達するか、ゲートウェイが 24 時間の期限で追跡を停止するまで実行されます。Console にキャンセルエンドポイントがなくても、OpenRouter から `cancelled` ステータスが返ることがあります。
+
+## Google Omni
+
+Gemini Omni は Interactions task API を使用します。作成はバックグラウンドのインタラクションを開始し、ポーリングはそれを読み取り、完了したインタラクションは動画をインラインの base64 で含みます。Omni は動画とともに音声を生成し、その音声は別のフィールドではなく動画出力の一部です。ゲートウェイは動画をインラインの base64 でのみ配信し、`response_format.delivery` が `"uri"` の場合は拒否します。プロバイダーの URI だけを含む完了は、返されずに失敗します。
+
+### Google インタラクションの作成
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| フィールド                   | 必須   | 備考                                                                                 |
+| ---------------------------- | ------ | ------------------------------------------------------------------------------------ |
+| `model`                      | はい   | `gemini-omni-1.2-flash`。                                                            |
+| `input`                      | はい   | テキスト、画像、動画の項目の配列。                                                   |
+| `response_format`            | いいえ | `duration`、`resolution`、`aspect_ratio` を任意で指定できる動画形式。                |
+| `response_format.duration`   | いいえ | `"6s"` などの duration 文字列。                                                      |
+| `response_format.resolution` | いいえ | `"720p"` などの解像度。                                                              |
+| `generation_config`          | いいえ | フレーム、参照、編集、拡張に使用する `{ "video_config": { "task": "..." } }`。       |
+| `previous_interaction_id`    | いいえ | 同じワークスペースで完了した Omni インタラクション。これを続行する場合に指定します。 |
+
+画像項目は `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }`、または `data` の代わりに公開 `uri` を持つ同じ項目です。動画項目は `"type": "video"` と動画の MIME タイプを使用します。`data` または `uri` のどちらか一方だけを送信します。
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+base64 文字列を画像データに置き換えます。task の値は `text_to_video`、`image_to_video`、`reference_to_video`、`edit`、`extend` の 5 つです。テキストのみの作成では task を省略できます。入力にフレームや参照が含まれる場合、または動画を続行する場合に指定します。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+ゲートウェイは `background: true` と `store: true` を強制し、動画ジョブをストリーミングしません。これらのフィールドは自分で送信しないでください。
+
+### Google インタラクションのポーリング
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+ポーリングはネイティブのインタラクションを返します。完了したインタラクションは `model_output` ステップに動画を含みます。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+課金が確定したポーリングでは、`usage` に `cost` と `opencode` が追加されます。動画ジョブでは `opencode.tokens` は 0 で、モデル自身のトークン数は上に示したとおりです。`steps[].content[].data` を base64 からデコードし、`mime_type` を保持します。
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+失敗または未完了のインタラクションは、プロバイダーが理由を提供する場合に `errors` で報告します。`incomplete` のインタラクションは動画も `errors` もなしに終了することがあるため、成功として扱う前にステップを確認してください。
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Google インタラクションのキャンセル
+
+実行中のインタラクションは POST でキャンセルします。応答は空のオブジェクトです。インタラクションが先に完了していない限り、後のポーリングは `cancelled` を報告します。キャンセルと競合した完了が優先され、課金されます。
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+インタラクションが完了した後のキャンセルは何も変更しません。インタラクションは終了時の形を保ちます。
+
+## エラー
+
+キーのない作成リクエストは、動画 API のエラーエンベロープとともに `401` を返します。キーのないポーリング、キャンセル、コンテンツのリクエストは、ジョブが作成されたワークスペースに属するため、未知のジョブとして扱われ `404` を返します。
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+未知のジョブ、別のワークスペースに属するジョブ、保持期間を過ぎたレコード、または確定前のコンテンツリクエストは `404` を返します。
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+API のメッセージ本文では `task` を使用します。
+
+| ステータス | 意味                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------- |
+| `400`      | ボディ、オプション、または要求した duration や resolution が無効。                                         |
+| `401`      | 作成リクエストにキーがない、または API キーが無効か期限切れ。                                              |
+| `402`      | ワークスペースの残高で作成を賄えない。                                                                     |
+| `403`      | コンテンツルール、コンプライアンス要件、またはアクセスポリシーがリクエストを拒否した。                     |
+| `404`      | ジョブが未知である、別のワークスペースに属する、レコードが期限切れ、またはコンテンツがまだ確定していない。 |
+| `410`      | モデルが非推奨。                                                                                           |
+| `413`      | リクエストボディが大きすぎる。                                                                             |
+| `426`      | リクエストにはプランのアップグレードが必要。                                                               |
+| `429`      | レート制限または使用量の上限を超えた。                                                                     |
+| `502`      | プロバイダーが失敗した、または使用できないジョブを返した。                                                 |
+| `503`      | 動画生成またはジョブ追跡が一時的に利用できない。                                                           |
+| `504`      | プロバイダーがタイムアウトした。                                                                           |
+
+作成後に失敗したジョブは HTTP エラーではありません。その後のポーリングは終了ステータスとファミリーのエラー形式を含む `200` を返し、ジョブは課金されません。作成、検証、認証、検索の失敗は上記の HTTP ステータスを使用します。
+
+## 関連情報
+
+- [モデルカタログ](/console/models#video-models)には xAI の動画モデルと料金が一覧されています。
+- [最新のモデル一覧](/console/api/models#inference-model-lists)は、すべての動画モデルとその `api` エントリを返します。
+- [推論 API](/console/api/inference)では、認証と共通の `cost`、`opencode` フィールドについて説明しています。
+- [画像 API](/console/api/images)では、同期的な画像リクエストについて説明しています。
