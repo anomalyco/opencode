@@ -454,6 +454,39 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
     }),
   )
 
+  it.live("removes a file-based agent disabled by the config file in its directory", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
+            await fs.writeFile(
+              path.join(tmp.path, "agents", "apm-expert.md"),
+              "---\nname: apm-expert\ndescription: Example agent\n---\nExample prompt.",
+            )
+            await fs.writeFile(path.join(tmp.path, "agents", "kept.md"), "Kept.")
+          })
+          const agents = yield* Agent.Service
+          const entries = [
+            new Document({
+              type: "document",
+              path: AbsolutePath.make(path.join(tmp.path, "opencode.json")),
+              info: decode({ agents: { "apm-expert": { disabled: true } } }),
+            }),
+            directoryEntry(tmp.path),
+          ]
+
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+            Effect.provide(Config.testLayer(entries)),
+          )
+
+          expect(yield* agents.get(Agent.ID.make("apm-expert"))).toBeUndefined()
+          expect(yield* agents.get(Agent.ID.make("kept"))).toMatchObject({ system: "Kept." })
+        }),
+      ),
+    ),
+  )
+
   it.live("loads legacy file-based agents from config directories", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
