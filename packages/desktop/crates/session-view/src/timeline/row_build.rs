@@ -83,12 +83,45 @@ pub(super) fn stack_turn_key<'a>(buf: &'a mut [u8; 160], owned: &'a mut String, 
     }
 }
 
-fn steps_through_last<'a>(
-    t: &'a Transcript,
-    start: usize,
-    group: &[turns::Loc],
-    script_diffs: bool,
-) -> Option<(usize, Vec<Step<'a>>)> {
+const TAG_NOTICE: u8 = 16;
+
+fn notice_at(t: &Transcript, j: u32) -> Option<&model::Notice> {
+    match t.messages.get(j as usize) {
+        Some(Message::Notice(x)) => Some(x),
+        _ => None,
+    }
+}
+
+fn notice_memo_ver<S: TimelineHost>(s: &S, t: &Transcript, ctx: &TimelineRowCtx, base: super::group_hash::BaseStamp<'_>, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> Option<u64> {
+    use model::NoticeKind;
+    if s.expanded().get_prefixed("ev-", &n.id).is_some() { return None; }
+    let (alongside, from, run, pt) = meta;
+    let mut h = DefaultHasher::new();
+    (ctx.turn(base), ctx.fold_bounce_bits, n.id.as_str()).hash(&mut h);
+    match &n.kind {
+        NoticeKind::Idle => 0u8.hash(&mut h),
+        NoticeKind::Moved { directory, .. } => (1u8, directory.as_str(), run).hash(&mut h),
+        NoticeKind::Agent { .. } | NoticeKind::Model { .. } => {
+            let pair = [Some(n), alongside.and_then(|j| notice_at(t, j))];
+            let agent = pair.iter().flatten().find_map(|x| match &x.kind { NoticeKind::Agent { agent, .. } => Some(agent.as_str()), _ => None });
+            let model = pair.iter().flatten().find_map(|x| match &x.kind { NoticeKind::Model { model, previous } => Some((model.as_ref(), previous.as_deref())), _ => None });
+            let model_key = model.map(|(m, own_prev)| {
+                let prev = from.and_then(|j| notice_at(t, j)).and_then(|f| match &f.kind { NoticeKind::Model { previous, .. } => previous.as_deref(), _ => None }).or(own_prev);
+                let speed = if agent.is_none() && !prev.is_some_and(|x| x.provider == m.provider && x.id == m.id) { prev.and_then(|pr| s.model_speed_switch(m, pr)) } else { None };
+                (m, prev, s.model_name(m), speed)
+            });
+            (2u8, agent, model_key, run).hash(&mut h);
+        }
+        NoticeKind::Instructions { sources } => (3u8, sources.as_slice(), pt.to_bits()).hash(&mut h),
+        NoticeKind::Restart => (4u8, pt.to_bits()).hash(&mut h),
+        NoticeKind::Job { id, description, script: None, required, .. } => (5u8, id.as_str(), description.as_str(), *required, pt.to_bits()).hash(&mut h),
+        NoticeKind::Text(body) => (6u8, body.as_str(), pt.to_bits()).hash(&mut h),
+        NoticeKind::Finished(_) | NoticeKind::Job { script: Some(_), .. } => return None,
+    }
+    Some(stamp_cache::hash_content_ver(TAG_NOTICE, h.finish()))
+}
+
+fn steps_through_last<'a>(t: &'a Transcript, start: usize, group: &[turns::Loc], script_diffs: bool) -> Option<(usize, Vec<Step<'a>>)> {
     let end = start + group.last()?.entry as usize + 1;
     steps_from_locs(group, &t.messages[start..end], script_diffs).map(|steps| (end, steps))
 }
@@ -117,7 +150,13 @@ impl RowSpec {
     pub(super) fn apply_shell(&self, p: &Pal, shell: Option<RowShell<'_>>, el: El) -> El {
         let Some(sh) = shell else { return el };
         let el = if sh.highlighted { el.fill(p.accent.alpha(0.12)).radius(8.0) } else { el };
-        sh.marks.attach_row(&self.key, el, sh.shaped).focus_return(sh.focus_key.to_owned())
+        sh.marks.attach_row(&self.key, el, sh.shaped).focus_return(sh.focus_key)
+    }
+
+    fn notice_el<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, n: &model::Notice, meta: (Option<u32>, Option<u32>, crate::compaction::Run, f32)) -> El {
+        let (alongside, from, run, pt) = meta;
+        let top = if crate::turn_errors::is_divider(n) { 0.0 } else { pt };
+        col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(|j| notice_at(t, j)), from.and_then(|j| notice_at(t, j)), run))
     }
 
     /// Memoizes a row at its own root key (`self.key`) with highlight, `marks.attach_row`, and
@@ -181,16 +220,7 @@ impl RowSpec {
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
-    pub(super) fn build_with<S: TimelineHost>(
-        &self,
-        s: &S,
-        p: &Pal,
-        t: &Transcript,
-        proj: &Projection,
-        ctx: &TimelineRowCtx,
-        shell: Option<RowShell<'_>>,
-        cache: Option<CacheWrite>,
-    ) -> El {
+    pub(super) fn build_with<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, ctx: &TimelineRowCtx, shell: Option<RowShell<'_>>, cache: Option<CacheWrite>) -> El {
         let eager = EAGER_ROWS.get();
         if let RowContent::Gap { height, divider } = &self.content {
             let h_bits = Self::gap_height(s, *height, *divider).to_bits();
@@ -303,12 +333,7 @@ impl RowSpec {
                             let open = crate::disclosure::is_open(s, &disclosure, disclosure.starts_with("r-") && detail.expanded(Category::Thinking));
                             let shutting = !open && crate::disclosure::is_shutting(s, &disclosure);
                             let after = flat_exec && *after_changes;
-                            let range = group
-                                .first()
-                                .zip(group.last())
-                                .map_or(*start..end, |(first, last)| {
-                                    *start + first.entry as usize..*start + last.entry as usize + 1
-                                });
+                            let range = group.first().zip(group.last()).map_or(*start..end, |(f, l)| *start + f.entry as usize..*start + l.entry as usize + 1);
                             let mounted = open || shutting;
                             let resolve = || group_hash::plan::resolve(s, t, &self.key, *start, group, live, after, mounted).map(|p| p.plan);
                             let plan = if mounted && fold.is_none() { resolve() } else { None };
@@ -374,13 +399,7 @@ impl RowSpec {
                                 let open = s.expanded().contains(&self.key);
                                 let shutting = !open && crate::disclosure::is_shutting(s, &self.key);
                                 let tile_ver = group_hash::events_tile_stamp(s, group, &t.messages[*start..range.end], script_diffs);
-                                let ver = (
-                                    turn_cx,
-                                    group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm),
-                                    group.as_ref(),
-                                    pt.to_bits(),
-                                    ([open, shutting], tile_ver),
-                                );
+                                let ver = (turn_cx, group_hash::of(s, t, range.clone(), true, &detail, script_diffs, flatten_cm), group.as_ref(), pt.to_bits(), ([open, shutting], tile_ver));
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_EVENTS, ver);
                                 if let Some(w) = cache && !live && !ctx.tiles() {
                                     stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, range.end, false, false, None, Box::new([]));
@@ -404,14 +423,7 @@ impl RowSpec {
                             if let (mi, Some(Step::Tool { id, status, payload, .. })) = step_at(t, *start, *at, script_diffs) {
                                 let expanded = s.expanded();
                                 let (open, shutting) = expanded.open_and_shutting_prefixed("question-", id, true);
-                                let ver = (
-                                    turn_cx,
-                                    group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm),
-                                    *at,
-                                    ([open, shutting], expanded.stamp_parts("tool:", id, "")),
-                                    pt.to_bits(),
-                                    (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)),
-                                );
+                                let ver = (turn_cx, group_hash::detail_of(s, t, mi..mi + 1, &detail, script_diffs, flatten_cm), *at, ([open, shutting], expanded.stamp_parts("tool:", id, "")), pt.to_bits(), (s.tool_row_action_version(id), s.session_directory(&t.session), crate::copied::stamp(s)));
                                 let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_QUESTION, ver);
                                 if let Some(w) = cache && !live {
                                     stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, mi + 1, false, false, None, Box::from([Box::<str>::from(id)]));
@@ -505,15 +517,7 @@ impl RowSpec {
                                     let aux = cx.tools_aux(s, &steps);
                                     let tool_media_ver = s.transcript_media().then(|| crate::media::turn::tool_media_stamp(t, *start, ctx.media_cfg));
                                     let script_file_ver = (*ckind == turns::Calls::Files && crate::tools::script::has_open_fallback(s, &t.session, &steps)).then(|| s.script_file_version(&t.session));
-                                    let ver = (
-                                        turn_cx,
-                                        group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm),
-                                        (group.as_ref(), *ckind, after, eff_script),
-                                        live,
-                                        pt.to_bits(),
-                                        aux,
-                                        (tool_media_ver, script_file_ver),
-                                    );
+                                    let ver = (turn_cx, group_hash::detail_of(s, t, range.clone(), &detail, script_diffs, flatten_cm), (group.as_ref(), *ckind, after, eff_script), live, pt.to_bits(), aux, (tool_media_ver, script_file_ver));
                                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_CALLS, ver);
                                     if let Some(w) = cache && !live {
                                         let dep_end = if s.transcript_media() { stamp_cache::turn_dep_end(t, *start) } else { range.end };
@@ -612,6 +616,14 @@ impl RowSpec {
                         return self.memo_row(p, shell, stamp_cache::TAG_COMPACTION, (cx.base, stamp), || self.wrap(s, crate::compaction::view(s, p, c, *piece, *run)));
                     }
                 }
+                RowContent::Notice { message, alongside, from, run, pt } => {
+                    let meta = (*alongside, *from, *run, *pt);
+                    if let Message::Notice(n) = &t.messages[*message as usize]
+                        && let Some(ver_hash) = notice_memo_ver(s, t, ctx, cx.base, n, meta)
+                    {
+                        return self.memo_row_hashed(p, shell, ver_hash, || self.wrap(s, self.notice_el(s, p, t, n, meta)));
+                    }
+                }
                 _ => {}
             }
         }
@@ -631,14 +643,7 @@ impl RowSpec {
                 return self.build_pending_unmemoized(s, p, t, id, pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message as usize] {
-                Message::Notice(n) => {
-                    let notice_at = |j: u32| match &t.messages[j as usize] {
-                        Message::Notice(x) => Some(x),
-                        _ => None,
-                    };
-                    let top = if crate::turn_errors::is_divider(n) { 0.0 } else { *pt };
-                    col().w_full().pt(top).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, alongside.and_then(notice_at), from.and_then(notice_at), *run))
-                }
+                Message::Notice(n) => self.notice_el(s, p, t, n, (*alongside, *from, *run, *pt)),
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, _, pt) => {

@@ -38,64 +38,93 @@ pub(super) struct SessionRow<'a> {
 /// current and faint otherwise, a ring while it works or a status dot while unread or failed;
 /// its menu on a right-click. A press opens it.
 pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
-    let id = r.session.id.clone();
-    let sel_key = r.selection_key.unwrap_or_else(|| format!("project:{}\0{}", r.server.as_str(), id));
+    let SessionRow { server, session, active, open_tab, label, depth, project, selection_key } = r;
+    let id = session.id.as_str();
+    let sel_key = selection_key.unwrap_or_else(|| format!("project:{}\0{id}", server.as_str()));
     let multi_selected = super::selection::is_selected(s, &sel_key);
-    let highlighted = r.active || multi_selected;
-    let mark = match s.session_row_status(r.session) {
-        Some(crate::TabStatus::Busy) => Some(activity_ring(p).key("ring")),
-        _ if crate::session_menu::preferences::muted(r.server, &id) => Some(super::pins::muted_mark(p)),
-        Some(crate::TabStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
-        Some(crate::TabStatus::Unread) if !r.active => Some(status_dot(p, Dot::Unread, DOT)),
-        Some(crate::TabStatus::Failed) if !r.active => Some(status_dot(p, Dot::Failed, DOT)),
-        _ => None,
+    let status = s.session_row_status(session);
+    let muted = crate::session_menu::preferences::muted(server, id);
+    let show_avatar = !open_tab && project.is_some();
+    let icons_ver = show_avatar.then(|| {
+        let _ = &*s.appearance_state.icons;
+        (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
+    });
+    let project_key = show_avatar
+        .then_some(project)
+        .flatten()
+        .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
+    let row_ver = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            session_view::style::hover_none(),
+            icons_ver,
+            (server.as_str(), id, &*session.title, sel_key.as_str(), label.as_deref(), project_key),
+            (active, multi_selected, open_tab, depth, status, muted),
+        )
+            .hash(&mut h);
+        h.finish()
     };
-    let start = 32.0 + 14.0 * r.depth as f32;
-    let title = crate::tabs::tab_title(&r.session.title);
-    let open = id.clone();
-    let sel_press = sel_key.clone();
-    let sel_ctx = sel_key;
-    let mut row = row()
-        .key(key)
-        .role("button")
-        .label(title.clone())
-        .w_full()
-        .h(28.0)
-        .pl(start)
-        .pr(if mark.is_some() { 4.0 } else { 8.0 })
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover(if highlighted { Color::TRANSPARENT } else { p.hover })
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if super::selection::handle_press(s, &sel_press, tx) {
+    rune::memo(key.as_str(), row_ver, || {
+        let highlighted = active || multi_selected;
+        let mark = match status {
+            Some(crate::TabStatus::Busy) => Some(activity_ring(p).key("ring")),
+            _ if muted => Some(super::pins::muted_mark(p)),
+            Some(crate::TabStatus::Attention) => Some(status_dot(p, Dot::Attention, DOT)),
+            Some(crate::TabStatus::Unread) if !active => Some(status_dot(p, Dot::Unread, DOT)),
+            Some(crate::TabStatus::Failed) if !active => Some(status_dot(p, Dot::Failed, DOT)),
+            _ => None,
+        };
+        let start = 32.0 + 14.0 * depth as f32;
+        let title = crate::tabs::tab_title(&session.title);
+        let open = id.to_owned();
+        let sel_press = sel_key.clone();
+        let sel_ctx = sel_key;
+        let mut row = row()
+            .key(key.clone())
+            .role("button")
+            .label(title.clone())
+            .w_full()
+            .h(28.0)
+            .pl(start)
+            .pr(if mark.is_some() { 4.0 } else { 8.0 })
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
+            .hover(if highlighted { Color::TRANSPARENT } else { p.hover })
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if super::selection::handle_press(s, &sel_press, tx) {
+                    return;
+                }
+                s.open(&open, tx);
+            });
+        // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
+        let target = Target::on(server, id, Spot::Row);
+        row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
+        if let Some(label) = label {
+            row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
+        }
+        if let Some(m) = mark {
+            row = row.child(el().key("status").size(20.0, 20.0).center().child(m));
+        }
+        if open_tab {
+            row = row.child(el().key("open-tab").label(t!("sidebar.organize.openTab")).pin(Some(8.0), None, None, None).size(16.0, 16.0).center().child(el().size(4.0, 4.0).radius(2.0).fill(p.icon_faint)));
+        } else if let Some(proj) = project {
+            row = row.child(el().key("avatar").pin(Some(8.0), None, None, None).size(16.0, 16.0).center().child(crate::icons::badge(s, p, Some(proj), &proj.name)));
+        }
+        if highlighted {
+            row = row.fill(p.pressed);
+        }
+        row.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+            if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
                 return;
             }
-            s.open(&open, tx);
-        });
-    // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
-    let target = Target::on(r.server, &id, Spot::Row);
-    row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
-    if let Some(label) = r.label {
-        row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
-    }
-    if let Some(m) = mark {
-        row = row.child(el().key("status").size(20.0, 20.0).center().child(m));
-    }
-    if r.open_tab {
-        row = row.child(el().key("open-tab").label(t!("sidebar.organize.openTab")).pin(Some(8.0), None, None, None).size(16.0, 16.0).center().child(el().size(4.0, 4.0).radius(2.0).fill(p.icon_faint)));
-    } else if let Some(proj) = r.project {
-        row = row.child(el().key("avatar").pin(Some(8.0), None, None, None).size(16.0, 16.0).center().child(crate::icons::badge(s, p, Some(proj), &proj.name)));
-    }
-    if highlighted {
-        row = row.fill(p.pressed);
-    }
-    row.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-        if super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
-            return;
-        }
-        crate::session_menu::open_dialog(s, target.clone(), press, tx);
+            crate::session_menu::open_dialog(s, target.clone(), press, tx);
+        })
     })
 }
 

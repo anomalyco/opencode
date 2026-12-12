@@ -45,12 +45,22 @@ fn sidebar_toggle_shell(p: &Pal, key: &'static str, open: bool, disabled: bool, 
     // `session-review-v2-sidebar-toggle`: 8 from the inline start, or from the inline end with
     // the sidebar on the end edge (`data-sidebar-side="end"`).
     let b = if end { el().pin(None, Some(9.5), Some(8.0), None) } else { el().absolute(8.0, 9.5) };
-    // Unselected disabled toggles (`fill.a == 0.0`) multiply 0.5 directly into the icon ink so
-    // they stay in the main pass with zero `Kind::Layer`. Locked-open disabled toggles (`fill.a > 0.0`)
-    // keep container `.opacity(0.5)` so overlapping icon + fill composite with exact parity.
-    let fill = if open { p.layer2 } else { Color::TRANSPARENT };
-    let direct_alpha = disabled && fill.a == 0.0;
-    let ink = if direct_alpha { p.icon.alpha(p.icon.a * 0.5) } else { p.icon };
+    // Flatten disabled 50% opacity directly into fill + ink so neither unselected nor locked-open
+    // toggles allocate an isolated GPU `Disposition::Render` layer: transparent fills scale ink
+    // alpha directly, and filled toggles dim the fill and pre-blend `flat(icon, flat(fill, bg))`
+    // over `p.bg_base` at 50% (matching container `.opacity(0.5)`, including translucent theme fills).
+    let base_fill = if open { p.layer2 } else { Color::TRANSPARENT };
+    let (fill, ink) = if !disabled {
+        (base_fill, p.icon)
+    } else if base_fill.a == 0.0 {
+        (Color::TRANSPARENT, p.icon.alpha(p.icon.a * 0.5))
+    } else {
+        let flat_fill = crate::palette::flat(base_fill, p.bg_base);
+        (
+            base_fill.alpha(base_fill.a * 0.5),
+            crate::palette::over(p.bg_base, crate::palette::flat(p.icon, flat_fill), 0.5),
+        )
+    };
     let b = b
         .key(key)
         .size(36.0, 28.0)
@@ -63,7 +73,7 @@ fn sidebar_toggle_shell(p: &Pal, key: &'static str, open: bool, disabled: bool, 
         .help_keys(crate::keymap::Bind::TreeToggle.keycaps())
         .child(icon(&FILETREE, 16.0).color(ink));
     if disabled {
-        return if direct_alpha { b.inert() } else { b.opacity(0.5).inert() };
+        return b.inert();
     }
     b
         .hover(if open { p.layer2 } else { p.hover })

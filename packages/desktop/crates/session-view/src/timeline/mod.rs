@@ -363,7 +363,7 @@ pub(crate) const BOTTOM_OVERSCAN: f32 = 0.5;
 /// `Rc<Projection>` / `Rc<Marks>` / `String` clones.
 struct TimelineVirtualEnv {
     id: Box<str>,
-    focus_key: Box<str>,
+    focus_key: std::rc::Rc<str>,
     specs: std::rc::Rc<Projection>,
     marks: std::rc::Rc<crate::recall::Marks>,
     row_ctx: stamp_cache::TimelineRowCtx,
@@ -414,7 +414,8 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     // the full fade clear even then, without moving the tail when pills appear.
     let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
     let scroll_key = format!("scroll-{id}");
-    let select_key = scroll_key.clone();
+    let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
+    let select_key = std::rc::Rc::clone(&shared_focus_key);
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
     let mut stack = col()
@@ -484,7 +485,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
             id: Box::from(id),
-            focus_key: Box::from(scroll_key.as_str()),
+            focus_key: shared_focus_key,
             specs,
             marks: std::rc::Rc::clone(&marks),
             row_ctx,
@@ -506,10 +507,10 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                 );
                 false
             })
-            .virtual_rows(
+            .virtual_rows_key_with(
                 n,
                 80.0,
-                move |_: &S, i| env_key.specs.get(i).map_or_else(|| "".into(), |r| r.key.clone().into()),
+                move |_: &S, i, emit| emit(env_key.specs.get(i).map_or("", |r| r.key.as_str())),
                 move |s: &S, i| {
                     // Rows build after this returns, maybe beside another timeline's.
                     crate::style::set_sticky_top(env_row.sticky);
@@ -558,7 +559,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                         r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, Some(make_shell(shape)), None)
                     }).unwrap_or_else(|| {
                         let row_el = if highlighted { col().fill(env_row.pal.accent.alpha(0.12)).radius(8.0) } else { col() };
-                        env_row.marks.row_shaped(&r.key, row_el, None).focus_return(String::from(&*env_row.focus_key))
+                        env_row.marks.row_shaped(&r.key, row_el, None).focus_return(&*env_row.focus_key)
                     })
                 },
             )

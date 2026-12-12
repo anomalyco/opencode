@@ -33,7 +33,7 @@ use super::{PanelMode, WindowPerf};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::App;
 
-const BLOCKER_COUNT: usize = 12;
+const BLOCKER_COUNT: usize = 13;
 
 /// Candidate blockers, one bit each in a combination mask (bit `i` is `BLOCKERS[i]`).
 const BLOCKERS: [&str; BLOCKER_COUNT] = [
@@ -47,6 +47,7 @@ const BLOCKERS: [&str; BLOCKER_COUNT] = [
     "following",
     "poseScrollChainHandoff",
     "poseWheelHandler",
+    "poseNoArmedLayer",
     "poseOtherReject",
     "poseDeclined",
 ];
@@ -57,9 +58,11 @@ const POSE_HANDOFF: usize = 8;
 #[cfg(not(target_arch = "wasm32"))]
 const POSE_WHEEL_HANDLER: usize = 9;
 #[cfg(not(target_arch = "wasm32"))]
-const POSE_OTHER: usize = 10;
+const POSE_NO_ARMED_LAYER: usize = 10;
 #[cfg(not(target_arch = "wasm32"))]
-const POSE_DECLINED: usize = 11;
+const POSE_OTHER: usize = 11;
+#[cfg(not(target_arch = "wasm32"))]
+const POSE_DECLINED: usize = 12;
 
 /// Root facts mapped onto blocker bits `0..=6`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -191,6 +194,7 @@ struct PoseDelta {
     admitted: u64,
     handoff: u64,
     wheel_handler: u64,
+    no_armed_layer: u64,
     other: u64,
 }
 
@@ -201,14 +205,18 @@ impl PoseDelta {
         let count = |t: &PoseTelemetry, r: PoseRejectReason| t.rejection_count(r);
         let handoff = PoseRejectReason::ScrollChainHandoff;
         let handler = PoseRejectReason::WheelHandlerOrModifier;
+        let no_armed = PoseRejectReason::NoArmedLayer;
         let h = d(count(prev, handoff), count(now, handoff));
         let w = d(count(prev, handler), count(now, handler));
+        let n = d(count(prev, no_armed), count(now, no_armed));
         Self {
             wheel: d(prev.wheel_frames_total, now.wheel_frames_total),
             admitted: d(prev.pose_only_frames, now.pose_only_frames),
             handoff: h,
             wheel_handler: w,
-            other: d(prev.rejected_total, now.rejected_total).saturating_sub(h + w),
+            no_armed_layer: n,
+            other: d(prev.rejected_total, now.rejected_total)
+                .saturating_sub(h.saturating_add(w).saturating_add(n)),
         }
     }
 }
@@ -411,6 +419,7 @@ fn blocker_mask(t: ScrollProbe, pose: PoseDelta, pose_declined: bool) -> u16 {
         (t.at_bottom, FOLLOWING),
         (pose.handoff > 0, POSE_HANDOFF),
         (pose.wheel_handler > 0, POSE_WHEEL_HANDLER),
+        (pose.no_armed_layer > 0, POSE_NO_ARMED_LAYER),
         (pose.other > 0, POSE_OTHER),
         (pose_declined, POSE_DECLINED),
     ];

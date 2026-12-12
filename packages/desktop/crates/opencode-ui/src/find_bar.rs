@@ -36,7 +36,10 @@ pub fn step_button_shell(p: &Pal, prefix: &str, up: bool, enabled: bool) -> El {
     } else {
         ("next", opencode_i18n::t!("ui.fileSearch.nextMatch"), Bind::FindNext)
     };
-    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted);
+    // Disabled step buttons have a transparent fill, so multiplying 0.4 directly into icon ink
+    // matches container `.opacity(0.4)` with zero isolated `Disposition::Render` layer.
+    let ink = if enabled { p.icon_muted } else { p.icon_muted.alpha(p.icon_muted.a * 0.4) };
+    let glyph = icon(&ic::CHEVRON_DOWN, 16.0).color(ink);
     let glyph = if up { glyph.icon_rotation(std::f32::consts::PI) } else { glyph };
     let b = row()
         .key(format!("{prefix}-{suffix}"))
@@ -52,7 +55,7 @@ pub fn step_button_shell(p: &Pal, prefix: &str, up: bool, enabled: bool) -> El {
     if enabled {
         b.focus_inset(p).hover(p.hover).press(p.pressed).hover_motion(INSTANT, INSTANT)
     } else {
-        b.opacity(0.4).disabled(true).focusable(false)
+        b.disabled(true).focusable(false)
     }
 }
 
