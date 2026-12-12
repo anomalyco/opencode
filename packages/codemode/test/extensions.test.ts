@@ -448,8 +448,9 @@ describe("values are converted at the boundary, never shared", () => {
     expect((held[0] as Headers).get("x-a")).toBe("2")
   })
 
-  test("bytes cross as copies in both directions; ArrayBuffer comes in as Uint8Array", async () => {
+  test("typed arrays cross as copies in both directions; ArrayBuffer comes in as Uint8Array", async () => {
     const stored = new Uint8Array([1, 2, 3])
+    const wide = new Uint16Array([7, 8])
     const target = CodeMode.make({
       extensions: [
         Extension.make({
@@ -457,8 +458,8 @@ describe("values are converted at the boundary, never shared", () => {
           globals: {
             stored: () => stored,
             buffer: () => stored.buffer,
-            wide: () => new Uint16Array(1),
-            first: (bytes: Uint8Array) => {
+            wide: () => wide,
+            first: (bytes: Uint8Array | Uint16Array) => {
               bytes[0] = 99
               return bytes.constructor.name
             },
@@ -468,12 +469,13 @@ describe("values are converted at the boundary, never shared", () => {
     })
     expect(
       await value(
-        `const b = stored(); b[0] = 42; const mine = new Uint8Array([5]); const name = first(mine); return [[...b], [...stored()], [...buffer()], b instanceof Uint8Array, name, mine[0]]`,
+        `const b = stored(); b[0] = 42; const w = wide(); w[0] = 12; const mine = new Uint8Array([5]); const name = first(mine); const wname = first(w); return [[...b], [...stored()], [...buffer()], b instanceof Uint8Array, name, mine[0], [...w], [...wide()], w instanceof Uint16Array, wname]`,
         target,
       ),
-    ).toEqual([[42, 2, 3], [1, 2, 3], [1, 2, 3], true, "Uint8Array", 5])
+    ).toEqual([[42, 2, 3], [1, 2, 3], [1, 2, 3], true, "Uint8Array", 5, [12, 8], [7, 8], true, "Uint16Array"])
     expect([...stored]).toEqual([1, 2, 3])
-    expect((await failure(`wide()`, target)).message).toContain("produced a Uint16Array, which the program cannot hold")
+    expect([...wide]).toEqual([7, 8])
+    expect((await failure(`wide()`, target)).message).toContain("A Uint16Array cannot cross to the host as data")
   })
 
   test("a __proto__ key never reaches the host object", async () => {
