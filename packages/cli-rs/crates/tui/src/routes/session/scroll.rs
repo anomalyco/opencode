@@ -631,7 +631,7 @@ impl Inner {
         self.slack_height.set(height);
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
-        self.transcript.navigating(navigating);
+        self.transcript.navigating(navigating, height);
         self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
     }
 

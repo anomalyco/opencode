@@ -204,6 +204,8 @@ struct Model {
     detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
     navigating: bool,
+    /// The height of that slack, below the rows.
+    slack: f32,
     /// Message count at the last group-boundary page request.
     boundary: Option<usize>,
     /// Group-boundary pages read since the oldest row last was not a group.
@@ -752,10 +754,11 @@ impl Transcript {
         self.0.each_row(tui, Row::restyle, false);
     }
 
-    /// Whether message navigation holds the view: the window then stays where it is, also at the bottom.
-    pub fn navigating(&self, navigating: bool) {
+    /// Whether message navigation holds the view, with `slack` below the rows: the window then stays where it is, also
+    /// at the bottom.
+    pub fn navigating(&self, navigating: bool, slack: f64) {
         let mut model = self.0.model.borrow_mut();
-        model.navigating = navigating;
+        (model.navigating, model.slack) = (navigating, slack as f32);
         if navigating {
             model.start = model.held();
         }
@@ -1194,16 +1197,21 @@ impl Inner {
         let model = self.model.borrow();
         let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
         let ending = last.is_some_and(|spec| spec.key() == row);
-        let (_, top) = self.scroll.scroll_position();
-        let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
-        // Navigation that needs no slack, as Find's, can end there too. Nothing then shows below the folded line.
-        let lowest = self.row_y(&row).is_some_and(|y| y + 1.0 >= top + f64::from(self.scroll.rect().height));
-        let followed = ending && top >= bottom.floor() && model.at_end() && (lowest || !model.navigating);
+        let followed = ending && self.at_bottom();
         if followed && matches!(row, RowKey::Group(_)) {
             return;
         }
         drop(model);
         self.stop_following(tui, followed.then_some(row));
+    }
+
+    /// Whether the view is at the bottom of the rows, and not past it in a jump's slack. Navigation, such as Find's, can
+    /// leave it there too.
+    fn at_bottom(&self) -> bool {
+        let model = self.model.borrow();
+        let rows = self.scroll.content_view().rect().height - model.slack;
+        let bottom = (rows - self.scroll.rect().height).max(0.0).floor();
+        model.at_end() && self.scroll.scroll_position().1 == f64::from(bottom)
     }
 
     /// Stops following the bottom and the tail until the next layout. After it, the row `top` goes to the top of the
@@ -1461,7 +1469,8 @@ impl Inner {
                 inner.register(tui);
             }
             if groups || before != view {
-                let anchor = inner.anchor();
+                // A view at the bottom stays there, whatever its first line shows.
+                let anchor = inner.anchor().filter(|_| !inner.at_bottom());
                 inner.render(tui, |_| true);
                 if let Some((row, _)) = anchor.filter(|(row, y)| inner.folded_over(row, *y)) {
                     inner.stop_following(tui, Some(row));
