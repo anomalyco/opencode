@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- **Bodiless POST requests:** sent `Content-Length: 0` in `ReqwestTransport` when a `POST` request has no body (such as Google Interactions job cancellations), preventing HTTP 411 responses.
+
 ## [0.1.1] - 2026-12-11
 
 ### Fixed
