@@ -955,6 +955,31 @@ test("keeps inline code geometry when a completed stream turns it into a file li
   expect(await geometry()).toEqual(before)
 })
 
+test("isolates in-flight and cached Markdown for the same key across dialects", async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => {
+    const { getCachedMarkdown, renderCachedMarkdown } = await import(fixture)
+    const raw = "**这是重点。**后面接文字"
+    const block = { raw, src: raw }
+
+    const [standard, reply] = await Promise.all([
+      renderCachedMarkdown(block, "same-key"),
+      renderCachedMarkdown(block, "same-key", undefined, "cjk-strong"),
+    ])
+
+    return {
+      standard: standard.html.trim(),
+      reply: reply.html.trim(),
+      cached: getCachedMarkdown("same-key") === standard && getCachedMarkdown("same-key", "cjk-strong") === reply,
+    }
+  }, fixture)
+
+  expect(result).toEqual({
+    standard: "<p>**这是重点。**后面接文字</p>",
+    reply: "<p><strong>这是重点。</strong>后面接文字</p>",
+    cached: true,
+  })
+})
+
 test("shares in-flight Markdown rendering without overwriting a reclaimed cache entry", async ({ page }) => {
   const result = await page.evaluate(async (fixture) => {
     const { getCachedMarkdown, renderCachedMarkdown } = await import(fixture)
