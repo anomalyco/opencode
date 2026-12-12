@@ -15,8 +15,7 @@ pub(super) use dock::composer_dock;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use dock::composer_in;
 pub(super) use dock::{
-    composer, composer_dock_hash, composer_dock_with, composer_launch_token,
-    model_badge_stamp_for, selected_model_badge,
+    composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
 };
 
 // ---------------------------------------------------------------------------------------------

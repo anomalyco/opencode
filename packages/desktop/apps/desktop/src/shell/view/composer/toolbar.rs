@@ -5,29 +5,192 @@
 //! cursor moves, multiline auto-grow) hits cache and reuses the flattened toolbar slices without
 //! re-cloning model selections, re-measuring labels via `narrow::text_w`, or rebuilding pickers.
 
+use std::borrow::Cow;
+use std::cell::{OnceCell, RefCell};
+use std::rc::Rc;
+
 use opencode_i18n::t;
 
 use super::super::narrow::{self, Agent};
 use super::super::*;
 use super::picker_trigger;
 
+/// Pre-resolved toolbar model/agent metadata shared across `trailing()`, `items()`,
+/// `fold_for_mic()`, and `items_inner()` within one composer build so `s.selection()`,
+/// `SharedModels::find_key`, and `narrow::text_w` shaping run once instead of twice.
+struct ToolbarModelMeta {
+    selected: crate::pickers::Selection,
+    presets: bool,
+    show_agent: bool,
+    has_effort: bool,
+    badge_stamp: Option<(bool, Option<u64>)>,
+    measured: OnceCell<ToolbarMeasured>,
+}
+
+struct ToolbarMeasured {
+    default_effort: bool,
+    agent: Option<String>,
+    model_name: String,
+    provider: Option<String>,
+    model_w: [f32; 2],
+    badge: Option<(String, bool)>,
+    agent_w: Option<f32>,
+    badge_w: f32,
+    effort_w: Option<f32>,
+}
+
+struct PendingToolbarMeta {
+    app: usize,
+    scope: Cow<'static, str>,
+    meta: Rc<ToolbarModelMeta>,
+}
+
+thread_local! {
+    /// One-shot handoff from `trailing()` to `items()` inside the same synchronous
+    /// `session_view::composer::view` build (same `&App`, same `scope`, same `ReadScope`).
+    static PENDING_META: RefCell<Option<PendingToolbarMeta>> = const { RefCell::new(None) };
+}
+
+/// Caches whether `catalog.models` contains any duplicate `provider:id` keys (including colon
+/// collisions like `("a:b", "c")` vs `("a", "b:c")`) per `(Tracked::id, Tracked::version)` so
+/// `has_effort` uses O(log N) exact-pair lookup when keys are unique and preserves exact
+/// first-match linear scan semantics whenever duplicate keys exist.
+fn catalog_has_duplicate_keys(s: &App, models: &[opencode_kit::model::Model]) -> bool {
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
+            const { RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let cid = rune::Tracked::id(&s.composer_ext.pickers.catalog);
+    let ver = rune::Tracked::version(&s.composer_ext.pickers.catalog);
+    CACHE.with_borrow_mut(|entries| {
+        if let Some((_, _, has_dups)) = entries.iter().find(|(id, v, _)| *id == cid && *v == ver) {
+            return *has_dups;
+        }
+        let mut seen = rustc_hash::FxHashSet::with_capacity_and_hasher(models.len(), Default::default());
+        let has_dups = models.iter().any(|m| !seen.insert(m.key.as_ref()));
+        if let Some(pos) = entries.iter().position(|(id, _, _)| *id == cid) {
+            entries[pos] = (cid, ver, has_dups);
+        } else {
+            if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back((cid, ver, has_dups));
+        }
+        has_dups
+    })
+}
+
+impl ToolbarModelMeta {
+    fn resolve(s: &App) -> Self {
+        let selected = s.selection();
+        let presets = s.picker_model_presets();
+        let show_agent = s.picker_show_agent();
+        let (has_effort, badge_stamp) = if presets {
+            (false, None)
+        } else {
+            let catalog = &*s.composer_ext.pickers.catalog;
+            let provider = selected.model.provider.as_str();
+            let model_id = selected.model.id.as_str();
+            let has_dups = catalog_has_duplicate_keys(s, &catalog.models);
+            super::super::header::plugins::with_colon_key(provider, model_id, |key| {
+                let by_key = catalog.models.find_key(key);
+                let exact_model = if has_dups {
+                    catalog.models.iter().find(|m| m.id() == model_id && m.provider() == provider)
+                } else {
+                    by_key.filter(|m| m.id() == model_id && m.provider() == provider)
+                };
+                let has_effort = exact_model.is_some_and(|m| !m.variants.is_empty());
+                let badge_stamp = (!model_id.is_empty())
+                    .then(|| {
+                        let model = by_key?;
+                        let left = (!model.free())
+                            .then(|| s.model_budget_left(key).map(f64::to_bits))
+                            .flatten();
+                        Some((model.free(), left))
+                    })
+                    .flatten();
+                (has_effort, badge_stamp)
+            })
+        };
+        Self {
+            selected,
+            presets,
+            show_agent,
+            has_effort,
+            badge_stamp,
+            measured: OnceCell::new(),
+        }
+    }
+
+    /// Lazily resolves label strings and pre-measured widths once per toolbar build while keeping
+    /// both `"composer-toolbar-trailing"` and `"composer-toolbar-items"` subscribed to `catalog`
+    /// and `diag.knobs`.
+    fn measured(&self, s: &App) -> &ToolbarMeasured {
+        let _ = (&*s.composer_ext.pickers.catalog, &*s.diag.knobs);
+        self.measured.get_or_init(|| {
+            let model = &self.selected.model;
+            let default_effort = model.variant.is_empty() || model.variant == "default";
+            let effort_w = self.has_effort.then(|| {
+                let effort: Cow<'static, str> = if model::is_default_effort(&model.variant) {
+                    Cow::Borrowed(t!("common.default"))
+                } else {
+                    Cow::Owned(model::effort_label(&model.variant))
+                };
+                narrow::text_w(effort.as_ref(), UI)
+            });
+            let agent = self.show_agent.then(|| model::capitalize(&self.selected.agent));
+            let model_name = s.composer_ext.pickers.model_name(model);
+            let provider = s.composer_ext.pickers.provider_label(model);
+            let model_w = if self.presets {
+                session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+            } else {
+                session_view::pickers::view::model_label_w(
+                    &s.diag.knobs,
+                    model,
+                    provider.as_deref(),
+                    &model_name,
+                    |w| narrow::text_w(w, UI),
+                )
+            };
+            let badge = resolve_badge(s, model, self.badge_stamp);
+            let agent_w = agent.as_deref().map(|name| narrow::text_w(name, UI));
+            let badge_w = badge.as_ref().map_or(0.0, |(b, _)| {
+                4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE)
+            });
+            ToolbarMeasured {
+                default_effort,
+                agent,
+                model_name,
+                provider,
+                model_w,
+                badge,
+                agent_w,
+                badge_w,
+                effort_w,
+            }
+        })
+    }
+}
+
 /// The leading items and spacer (`room`) before the trailing cluster in the bar under the editor,
 /// cached inside its own `region_with`.
 pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
     let editing_ready = s.queue_editing().is_some() && session_view::composer::ready(s);
-    let selected = s.selection();
-    let presets = s.picker_model_presets();
-    let show_agent = s.picker_show_agent();
-    let has_effort = !presets && s.has_effort();
+    let app_ptr = std::ptr::from_ref(s) as usize;
+    let meta = PENDING_META
+        .with_borrow_mut(|slot| {
+            slot.take()
+                .filter(|p| p.app == app_ptr && p.scope.as_ref() == scope)
+                .map(|p| p.meta)
+        })
+        .unwrap_or_else(|| Rc::new(ToolbarModelMeta::resolve(s)));
     let has_queue = queues
         && !editing_ready
         && matches!(
             rune::Tracked::untracked(&s.route),
             Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
         );
-    let badge_stamp = (!presets)
-        .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
-        .flatten();
     let key = super::super::header::scoped(scope, "composer-toolbar-items");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -38,8 +201,14 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready, has_queue, has_effort),
-        (&selected.model, &selected.agent, show_agent, presets, badge_stamp),
+        (queues, editing_ready, has_queue, meta.has_effort),
+        (
+            &meta.selected.model,
+            &meta.selected.agent,
+            meta.show_agent,
+            meta.presets,
+            meta.badge_stamp,
+        ),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -50,19 +219,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             .h(28.0)
             .gap(2.0)
             .center_y()
-            .children(items_inner(
-                s,
-                p,
-                scope,
-                queues,
-                editing_ready,
-                has_queue,
-                show_agent,
-                has_effort,
-                &selected,
-                presets,
-                badge_stamp,
-            ))
+            .children(items_inner(s, p, scope, queues, editing_ready, has_queue, &meta))
     })]
 }
 
@@ -70,13 +227,15 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
 /// dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
 /// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
-    let selected = s.selection();
-    let presets = s.picker_model_presets();
-    let show_agent = s.picker_show_agent();
-    let has_effort = !presets && s.has_effort();
-    let badge_stamp = (!presets)
-        .then(|| super::model_badge_stamp_for(s, &selected.model.provider, &selected.model.id))
-        .flatten();
+    let meta = Rc::new(ToolbarModelMeta::resolve(s));
+    let scope_key = if scope.is_empty() { Cow::Borrowed("") } else { Cow::Owned(scope.to_owned()) };
+    PENDING_META.with_borrow_mut(|slot| {
+        *slot = Some(PendingToolbarMeta {
+            app: std::ptr::from_ref(s) as usize,
+            scope: scope_key,
+            meta: Rc::clone(&meta),
+        });
+    });
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -87,7 +246,14 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (&selected.model, &selected.agent, show_agent, has_effort, presets, badge_stamp),
+        (
+            &meta.selected.model,
+            &meta.selected.agent,
+            meta.show_agent,
+            meta.has_effort,
+            meta.presets,
+            meta.badge_stamp,
+        ),
     );
     vec![rune::region_with(key.clone(), inputs, || {
         row()
@@ -95,7 +261,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
-            .children(trailing_inner(s, p, scope, &selected, show_agent, has_effort, presets, badge_stamp))
+            .children(trailing_inner(s, p, scope, &meta))
     })]
 }
 
@@ -115,7 +281,6 @@ fn resolve_badge(
 
 /// Builds the leading toolbar items and `room` spacer. In a narrow window its pickers fold, a step
 /// at a time (`narrow::Toolbar`), so Send never clips (p263).
-#[allow(clippy::too_many_arguments)]
 fn items_inner(
     s: &App,
     p: &Pal,
@@ -123,43 +288,28 @@ fn items_inner(
     queues: bool,
     editing_ready: bool,
     has_queue: bool,
-    show_agent: bool,
-    has_effort: bool,
-    selected: &crate::pickers::Selection,
-    presets: bool,
-    badge_stamp: Option<(bool, Option<u64>)>,
+    meta: &ToolbarModelMeta,
 ) -> Vec<El> {
-    let model = &selected.model;
-    let effort = if model::is_default_effort(&model.variant) {
-        t!("common.default").into()
-    } else {
-        model::effort_label(&model.variant)
-    };
-    let agent = show_agent.then(|| model::capitalize(&selected.agent));
-    let model_name = s.composer_ext.pickers.model_name(model);
-    let provider = s.composer_ext.pickers.provider_label(model);
-    let model_w = if presets {
-        session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
-    } else {
-        session_view::pickers::view::model_label_w(&s.diag.knobs, model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
-    };
+    let m = meta.measured(s);
+    let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
     let dictating = crate::dictation::is_active(s);
-    let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = resolve_badge(s, model, badge_stamp);
-    let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let fold_with = |effort: Option<&str>| folds(s, scope, agent.as_deref(), model_w, badge_text, effort, has_mic, dictating);
-    let fold = fold_with(has_effort.then_some(effort.as_str()).filter(|_| !default_effort));
-    let effort_shows = has_effort && fold.effort && (!default_effort || fold_with(Some(effort.as_str())) == fold);
-    let agent = agent.and_then(|name| match fold.agent {
-        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, &name, p.muted, fold.chevrons)),
-        Agent::Icon => Some(agent_icon(s, p, &name)),
+    let shell_w = shell_exit_w(s);
+    let fold_with = |effort_w: Option<f32>| {
+        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+    };
+    let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
+    let effort_shows =
+        meta.has_effort && fold.effort && (!m.default_effort || fold_with(m.effort_w) == fold);
+    let agent = m.agent.as_deref().and_then(|name| match fold.agent {
+        Agent::Name => Some(picker_trigger(s, p, Kind::Agent, name, p.muted, fold.chevrons)),
+        Agent::Icon => Some(agent_icon(s, p, name)),
         Agent::Gone => None,
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
-    if presets {
+    if meta.presets {
         out.push(hidden(session_view::pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
         out.push(hidden(
@@ -167,9 +317,9 @@ fn items_inner(
                 s,
                 p,
                 model,
-                provider.as_deref(),
-                &model_name,
-                badge.as_ref().map(|(l, d)| (l.as_str(), *d)),
+                m.provider.as_deref(),
+                &m.model_name,
+                m.badge.as_ref().map(|(l, d)| (l.as_str(), *d)),
                 fold.chevrons,
             )
             .shrink()
@@ -197,17 +347,7 @@ fn items_inner(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn trailing_inner(
-    s: &App,
-    p: &Pal,
-    scope: &str,
-    selected: &crate::pickers::Selection,
-    show_agent: bool,
-    has_effort: bool,
-    presets: bool,
-    badge_stamp: Option<(bool, Option<u64>)>,
-) -> Vec<El> {
+fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s);
@@ -218,7 +358,7 @@ fn trailing_inner(
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
     if let Some(m) = mic {
-        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, selected, show_agent, has_effort, presets, badge_stamp).mic);
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta).mic);
         if show_mic {
             out.push(m.mr(2.0).transition(rune::Transition::none()));
         }
@@ -226,61 +366,35 @@ fn trailing_inner(
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn fold_for_mic(
-    s: &App,
-    scope: &str,
-    dictating: bool,
-    selected: &crate::pickers::Selection,
-    show_agent: bool,
-    has_effort: bool,
-    presets: bool,
-    badge_stamp: Option<(bool, Option<u64>)>,
-) -> narrow::Toolbar {
-    let model = &selected.model;
-    let effort = if model::is_default_effort(&model.variant) {
-        t!("common.default").into()
-    } else {
-        model::effort_label(&model.variant)
-    };
-    let agent = show_agent.then(|| model::capitalize(&selected.agent));
-    let model_name = s.composer_ext.pickers.model_name(model);
-    let provider = s.composer_ext.pickers.provider_label(model);
-    let model_w = if presets {
-        session_view::pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
-    } else {
-        session_view::pickers::view::model_label_w(&s.diag.knobs, model, provider.as_deref(), &model_name, |w| narrow::text_w(w, UI))
-    };
-    let default_effort = model.variant.is_empty() || model.variant == "default";
-    let badge = resolve_badge(s, model, badge_stamp);
-    let badge_text = badge.as_ref().map(|(l, _)| l.as_str());
-    let eff = has_effort.then_some(effort.as_str()).filter(|_| !default_effort);
-    folds(s, scope, agent.as_deref(), model_w, badge_text, eff, true, dictating)
+fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
+    let m = meta.measured(s);
+    let shell_w = shell_exit_w(s);
+    let eff = m.effort_w.filter(|_| !m.default_effort);
+    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+}
+
+fn shell_exit_w(s: &App) -> Option<f32> {
+    s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell().then(|| {
+        // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
+        let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
+        narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0
+    })
 }
 
 /// How far the toolbar folds to fit the width the composer had at the last layout.
 #[allow(clippy::too_many_arguments)]
 fn folds(
-    s: &App,
     scope: &str,
-    agent: Option<&str>,
+    shell_w: Option<f32>,
+    agent_w: Option<f32>,
     // The model's label's `[no_chevron, chevron]` widths (`model_label_w`).
     model_w: [f32; 2],
-    badge: Option<&str>,
-    effort: Option<&str>,
+    badge_w: f32,
+    effort_w: Option<f32>,
     mic: bool,
     dictating: bool,
 ) -> narrow::Toolbar {
-    // Pre-measure every toolbar label once so building the 7-entry fold table is pure arithmetic.
-    let shell_w = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell().then(|| {
-        // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
-        let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
-        narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0
-    });
-    let agent_w = agent.map(|name| narrow::text_w(name, UI));
-    let badge_w = badge.map_or(0.0, |b| 4.0 + 8.0 + narrow::text_w(b, session_view::pickers::view::TRIGGER_BADGE));
     let model_w = model_w.map(|w| w + badge_w);
-    let effort_w = effort.map(|e| narrow::text_w(e, UI));
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
     let chip = |text_w: f32, chevron: bool| 11.0 + text_w + if chevron { 27.0 } else { 11.0 };
     let need = |k: usize| {

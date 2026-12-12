@@ -30,6 +30,10 @@ const FIT_KEPT: usize = 4;
 struct FitEntry {
     key: u64,
     actions_ctx: u64,
+    widths_key: u64,
+    title_w: f32,
+    project_w: f32,
+    worktree_w: Option<f32>,
     fit: HeaderFit,
 }
 
@@ -37,6 +41,10 @@ impl FitEntry {
     const EMPTY: Self = Self {
         key: 0,
         actions_ctx: 0,
+        widths_key: 0,
+        title_w: 0.0,
+        project_w: 0.0,
+        worktree_w: None,
         fit: HeaderFit::Full,
     };
 }
@@ -188,6 +196,7 @@ pub(super) fn header_with_context(
     let inputs = (
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
+        rune::text::font_epoch(),
         (c.sidebar_header(), c.lights_end.to_bits(), s.narrow()),
         session_view::style::touch_controls(),
         opencode_kit::model::project_sandboxes_version(),
@@ -357,6 +366,7 @@ fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: b
     (
         opencode_i18n::locale().id(),
         session_view::scroller::device_scale().to_bits(),
+        rune::text::font_epoch(),
         c.sidebar_header(),
         c.lights_end.to_bits(),
         s.narrow(),
@@ -389,20 +399,39 @@ fn fit(
     scope: &str,
 ) -> HeaderFit {
     let Some(info) = info else { return HeaderFit::Full };
-    let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
-    let gap = 8.0;
-    let title_w = title_width(s, info);
-    let project_w = text_w(proj, label) + gap;
-    let worktree_w = worktree.map(|w| text_w(w, label) + gap);
+    let is_subagent = info.parent.is_some();
+    // Preserve the tracked `subtree_running` read even when cached widths hit.
+    let subagent_running = is_subagent && s.subtree_running(&info.id);
     let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
     let session_key = FitLru::key_of(crate::servers::runtime::active(s).as_str(), &info.id);
-    let prev = slot.and_then(|cell| cell.get().find(session_key))
-        .filter(|e| e.actions_ctx == actions_ctx)
-        .map_or(HeaderFit::Full, |e| e.fit);
+    let widths_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        (
+            &*info.title,
+            is_subagent,
+            subagent_running,
+            proj,
+            worktree,
+            opencode_ui::readability::stamp(),
+            rune::text::font_epoch(),
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    let cached = slot.and_then(|cell| cell.get().find(session_key)).filter(|e| e.actions_ctx == actions_ctx);
+    let prev = cached.map_or(HeaderFit::Full, |e| e.fit);
+    let (title_w, project_w, worktree_w) = match cached.filter(|e| e.widths_key == widths_key) {
+        Some(e) => (e.title_w, e.project_w, e.worktree_w),
+        None => {
+            let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+            let gap = 8.0;
+            (title_width(info, subagent_running), text_w(proj, label) + gap, worktree.map(|w| text_w(w, label) + gap))
+        }
+    };
     let actions_key = session_scoped(scope, Some(info), "header-actions");
     let title_key = session_scoped(scope, Some(info), "header-title");
     let settling = matches!(prev, HeaderFit::Compact { expanded: Some(_), .. });
-    let is_subagent = info.parent.is_some();
     let actions = if settling || is_subagent {
         rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0)
     } else {
@@ -443,7 +472,7 @@ fn fit(
     }
     if let Some(cell) = slot {
         let mut lru = cell.get();
-        lru.upsert(FitEntry { key: session_key, actions_ctx, fit: next });
+        lru.upsert(FitEntry { key: session_key, actions_ctx, widths_key, title_w, project_w, worktree_w, fit: next });
         cell.set(lru);
     }
     next
@@ -452,12 +481,13 @@ fn fit(
 /// What the title section's content needs with the title whole (`measureTitleWidth`): the title
 /// and its 4 padding each side, the ⋯ button, a subagent's working ring, and the section's gaps
 /// (the header gap after them counts as one).
-fn title_width(s: &App, info: &SessionInfo) -> f32 {
-    let title = text_w(&title_of(info), CRUMB) + 8.0;
+fn title_width(info: &SessionInfo, subagent_running: bool) -> f32 {
+    let title_cow = opencode_ui::style::single_line_title(&info.title, t!("rune.session.untitled"));
+    let title = text_w(title_cow.as_ref(), CRUMB) + 8.0;
     let root = info.parent.is_none();
     // A root session's `•••` button, 28 wide.
     let more = if root { 28.0 } else { 0.0 };
-    let working = if !root && s.subtree_running(&info.id) { 16.0 + 4.0 + 2.0 } else { 0.0 };
+    let working = if !root && subagent_running { 16.0 + 4.0 + 2.0 } else { 0.0 };
     let count = 2 + usize::from(root) + usize::from(working > 0.0);
     title + more + working + (count - 1) as f32 * TITLE_GAP
 }

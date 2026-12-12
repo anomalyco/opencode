@@ -10,7 +10,7 @@ use std::rc::Rc;
 use rune::{El, TextStyle, Tx, el, icon, row, text};
 use rune_kit::shell::{TabDensity, TabItem, TabItemStatus};
 
-use super::{DRAFT_PENCIL, StripCtx, active_flight, face, status, target};
+use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
 use crate::App;
 use crate::palette::Pal;
 use crate::session_menu::Target;
@@ -200,6 +200,7 @@ pub(super) fn item<'a>(
     p: &Pal,
     strip_key: &str,
     t: &'a crate::tabs::Tab,
+    meta: &TabMeta<'a>,
     uid: String,
     index: usize,
     tab_index: usize,
@@ -211,20 +212,16 @@ pub(super) fn item<'a>(
 ) -> TabItem<'a, App> {
     let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
     let draft = t.is_draft();
-    let face = face(s, t);
-    let target = target(s, t);
-    let sel_key = format!("tab:{uid}");
-    let multi_selected = sel_on && sidebar::selection::is_selected(s, &sel_key);
-    let marked = ctx.menu_on == Some(&target) || multi_selected;
+    let face = &meta.face;
+    let target = meta.target.clone();
+    let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
+    let marked = meta.marked;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
-    let id = uid.clone();
-    let mark = status(s, t);
+    let mark = meta.mark;
     let unread = mark == Some(TabItemStatus::Unread);
-    let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
+    let muted = meta.muted;
     let display_mark = if muted { None } else { mark };
-    let title_str = face.title.clone();
-    let mut item = TabItem::new(uid, face.title).status(display_mark).marked(marked);
     let is_active = ctx.active_index == Some(index);
     let prev_is_active = !ctx.vertical && index > 0 && ctx.active_index == Some(index - 1);
     let is_adjacent_to_active = !ctx.vertical
@@ -235,9 +232,46 @@ pub(super) fn item<'a>(
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
     });
     let fallback_name = (show_badge && face.project.is_none()).then(|| opencode_kit::path::basename(face.dir));
-    item = if draft && shortcut.is_none() {
-        item.icon(&DRAFT_PENCIL)
-    } else {
+    let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
+    let editing = editing_field.is_some();
+    let dragging = ctx.dragging_idx == Some(index);
+    let drag_active = ctx.drag_active;
+    let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
+        let active_pill = is_active || dragging;
+        let sidebar_w = match *s.gestures.sidebar_drag {
+            sidebar::Resize::Dragging(from) => from,
+            _ => *s.sidebar_w,
+        };
+        let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
+        (lbl, *p, strip_key.to_owned(), uid.clone(), active_pill, max_w)
+    });
+    // The routed session's, Settings open over it or not: Interface layout switches there.
+    let active = meta.routed;
+    let flight = active.then(|| active_flight(&uid, meta.on_shelf));
+    let bell = muted.then(|| sidebar::pins::muted_mark(p));
+    // Bypass per-tab slot caching while inline-editing, actively dragging, or when group-break
+    // partitions are present (whose private `TabBreak` boundaries alter per-tab drag `Lane` bounds).
+    // Include both the full `order_ver` and this tab's underlying `App::tabs` `tab_index` so
+    // removing a hidden tab always refreshes handlers capturing `order`.
+    let can_memo_slot = !editing && !drag_active && ctx.breaks_len == 0;
+    let slot_ver = can_memo_slot.then(|| {
+        let mut h = DefaultHasher::new();
+        (
+            (uid.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
+            (face.title.as_ref(), drag_active, marked, active, flight.as_deref()),
+            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id),
+            (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
+            (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
+            (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
+            (sel_on, sel_mod, ctx.sel_active, ctx.can_tear, ctx.touch_controls, ctx.hover_none),
+            label_overlay.as_ref().map(|(lbl, _, _, _, active_pill, max_w)| (lbl.as_str(), *active_pill, max_w.to_bits())),
+        )
+            .hash(&mut h);
+        h.finish()
+    });
+    let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
+    let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    item = if let Some(av_key) = av_key_opt {
         let av_ver = (
             ctx.pal_key,
             ctx.icons_ver,
@@ -246,7 +280,6 @@ pub(super) fn item<'a>(
             project_key,
             fallback_name,
         );
-        let av_key = format!("tab-av-{strip_key}-{id}");
         let av = rune::memo(av_key.as_str(), av_ver, || {
             let built = match (draft, hide_avatar) {
                 (true, _) if show_hints => crate::icons::shortcut_badge(p, shortcut.unwrap_or(1)),
@@ -262,52 +295,16 @@ pub(super) fn item<'a>(
             built.key(av_key.clone())
         });
         item.avatar(av)
-    };
-    let editing = if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
-        item = item.editor(field);
-        true
     } else {
-        false
+        item.icon(&DRAFT_PENCIL)
     };
-    let dragging = ctx.dragging_idx == Some(index);
-    let drag_active = ctx.drag_active;
-    let label_overlay = (!editing).then_some(label).flatten().map(|lbl| {
-        let active_pill = is_active || dragging;
-        let sidebar_w = match *s.gestures.sidebar_drag {
-            sidebar::Resize::Dragging(from) => from,
-            _ => *s.sidebar_w,
-        };
-        let max_w = ((sidebar_w - 16.0).max(0.0) * 0.4).max(32.0);
-        (lbl, *p, strip_key.to_owned(), id.clone(), active_pill, max_w)
-    });
-    // The routed session's, Settings open over it or not: Interface layout switches there.
-    let active = !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-    let flight = active.then(|| active_flight(&id, s.inbox_on_shelf(&t.server, &t.id)));
-    let bell = muted.then(|| sidebar::pins::muted_mark(p));
-    // Bypass per-tab slot caching while inline-editing, actively dragging, or when group-break
-    // partitions are present (whose private `TabBreak` boundaries alter per-tab drag `Lane` bounds).
-    // Include both the full `order_ver` and this tab's underlying `App::tabs` `tab_index` so
-    // removing a hidden tab always refreshes handlers capturing `order`.
-    let can_memo_slot = !editing && !drag_active && ctx.breaks_len == 0;
-    let slot_ver = can_memo_slot.then(|| {
-        let mut h = DefaultHasher::new();
-        (
-            (id.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
-            (title_str.as_str(), drag_active, marked, active, flight.as_deref()),
-            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id),
-            (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
-            (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
-            (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
-            (sel_on, sel_mod, ctx.sel_active, ctx.can_tear, ctx.touch_controls, ctx.hover_none),
-            label_overlay.as_ref().map(|(lbl, _, _, _, active_pill, max_w)| (lbl.as_str(), *active_pill, max_w.to_bits())),
-        )
-            .hash(&mut h);
-        h.finish()
-    });
+    if let Some(field) = editing_field {
+        item = item.editor(field);
+    }
     let count = ctx.count;
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
-            let slot_key = format!("t-{id}");
+            let slot_key = format!("t-{}", nav_ids[index]);
             // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the
             // trailing `rune_headless::tab_strip::aria_tab` pass in `tab::build` and preserves
             // Rune's `same_root_el` flattened-node reuse across unchanged tabs.

@@ -5,9 +5,11 @@
 
 mod slot;
 
+use std::borrow::Cow;
+
 use rune_kit::shell::{
-    TabBreak, TabDragPhase, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot, TabStrip,
-    TearOutSpec,
+    TabBreak, TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation,
+    TabSlot, TabStrip, TearOutSpec,
 };
 
 use super::*;
@@ -198,6 +200,74 @@ pub(crate) fn grouped_strip(s: &App, p: &Pal, key: &str, indices: &[usize], sect
     strip(s, p, key, TabOrientation::Vertical, None, None, indices, false, sections, false)
 }
 
+/// Precomputed per-tab display face, status, menu target, and routing flags shared between
+/// `strip_memo_ver` and `slot::item` so a memo miss never double-computes `face` or `status`.
+pub(super) struct TabMeta<'a> {
+    pub face: TabFace<'a>,
+    pub target: Target,
+    pub mark: Option<TabItemStatus>,
+    pub muted: bool,
+    pub marked: bool,
+    pub routed: bool,
+    pub on_shelf: bool,
+}
+
+fn compute_tab_meta<'a>(
+    s: &'a App,
+    t: &'a crate::tabs::Tab,
+    uid: &str,
+    ctx: StripCtx<'a>,
+) -> TabMeta<'a> {
+    let draft = t.is_draft();
+    let face = tab_face(s, t);
+    let tgt = target(s, t);
+    let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
+    let marked = ctx.menu_on == Some(&tgt) || multi;
+    let mark = status(s, t);
+    let muted = !draft
+        && crate::session_menu::preferences::muted(&t.server, &t.id)
+        && mark != Some(TabItemStatus::Busy);
+    let routed =
+        !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
+    let on_shelf = routed && s.inbox_on_shelf(&t.server, &t.id);
+    TabMeta { face, target: tgt, mark, muted, marked, routed, on_shelf }
+}
+
+/// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
+/// `TabDragState`, caching the non-default fallback by `(Tracked::id, Tracked::version)`.
+fn tab_drag_incoming_active(s: &App, tab_drag: &TabDragState) -> bool {
+    if tab_drag.incoming_slot().is_some() {
+        return true;
+    }
+    if *tab_drag == TabDragState::default() {
+        return false;
+    }
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let id = rune::Tracked::id(&s.gestures.tab_drag);
+    let ver = rune::Tracked::version(&s.gestures.tab_drag);
+    CACHE.with_borrow_mut(|entries| {
+        if let Some((_, _, active)) = entries.iter().find(|(cid, v, _)| *cid == id && *v == ver) {
+            return *active;
+        }
+        let mut clean = tab_drag.clone();
+        clean.set_incoming(None);
+        let active = *tab_drag != clean;
+        if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
+            entries[pos] = (id, ver, active);
+        } else {
+            if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back((id, ver, active));
+        }
+        active
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn strip_memo_ver(
     s: &App,
@@ -209,7 +279,8 @@ fn strip_memo_ver(
     indices: &[usize],
     tabs: &[&crate::tabs::Tab],
     nav_ids: &[String],
-    shortcuts: &[Option<usize>],
+    metas: &[TabMeta<'_>],
+    shortcuts: Option<&[Option<usize>]>,
     bare: &[bool],
     labels: &[Option<String>],
     hide_avatars: bool,
@@ -237,7 +308,7 @@ fn strip_memo_ver(
             has_trailing.then(crate::keymap::overrides::version),
             tabs.len(),
         ),
-        (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, opencode_i18n::locale().id()),
+        (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
         (
             ctx.active_index,
             ctx.switching,
@@ -245,42 +316,35 @@ fn strip_memo_ver(
         ),
         (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
         (
-            s.can_tear(),
-            session_view::style::touch_controls(),
-            session_view::style::hover_none(),
-            s.gestures.tab_drag.width_lock.map(f32::to_bits),
+            ctx.can_tear,
+            ctx.touch_controls,
+            ctx.hover_none,
+            ctx.width_lock_bits,
             previewed,
             sidebar_w_bits,
         ),
     )
         .hash(&mut h);
-    for (idx, (&tab_i, t)) in indices.iter().zip(tabs.iter()).enumerate() {
+    for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
         let uid = nav_ids[idx].as_str();
         let draft = t.is_draft();
-        let f = face(s, t);
-        let tgt = target(s, t);
-        let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
-        let marked = ctx.menu_on == Some(&tgt) || multi;
-        let mark = status(s, t);
-        let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
         let hide_av = hide_avatars || bare.get(idx).copied().unwrap_or(false);
         let lbl = vertical.then(|| labels.get(idx).and_then(Option::as_deref).filter(|l| !l.is_empty())).flatten();
-        let project_key = f.project.map(|pr| {
+        let project_key = m.face.project.map(|pr| {
             (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
         });
-        let routed = !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
-        let on_shelf = routed.then(|| s.inbox_on_shelf(&t.server, &t.id));
+        let shortcut = shortcuts.and_then(|v| v[idx]);
         (
             tab_i,
             uid,
             draft,
-            shortcuts[idx],
+            shortcut,
             hide_av,
             lbl,
-            f.title.as_str(),
-            f.dir,
+            m.face.title.as_ref(),
+            m.face.dir,
             project_key,
-            (mark, muted, marked, routed, on_shelf),
+            (m.mark, m.muted, m.marked, m.routed, m.routed.then_some(m.on_shelf)),
         )
             .hash(&mut h);
     }
@@ -315,11 +379,15 @@ fn strip(
     let previewed = banded.then(|| s.previewed_tab()).flatten();
     let active_index = current.as_deref().and_then(|cur| nav_ids.iter().position(|u| u == cur));
     let show_hints = crate::tab_hints::shown(s);
-    let nav_order = s.nav_order();
-    let shortcuts: Vec<Option<usize>> = nav_ids
-        .iter()
-        .map(|uid| nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1))
-        .collect();
+    // Shortcut numbers (1..=9) are only visible while Mod hints are active; skip `s.nav_order()`
+    // and its `Vec` allocations whenever `!show_hints`.
+    let shortcuts: Option<Vec<Option<usize>>> = show_hints.then(|| {
+        let nav_order = s.nav_order();
+        nav_ids
+            .iter()
+            .map(|uid| nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1))
+            .collect()
+    });
     let sel_on = vertical && super::sidebar::selection::enabled(s);
     let sel_mod = vertical && super::sidebar::selection::mod_held(s);
     let sel_active = vertical && super::sidebar::selection::is_active(s);
@@ -327,23 +395,17 @@ fn strip(
         Route::Session { id: r, server } => Some((server, s.root_of(r))),
         _ => None,
     };
-    // Short-circuit on `incoming_slot().is_some()` before calling `set_incoming(None)` on a clone:
-    // `Incoming::Landing` shares `slot: Rc<Cell<Option<usize>>>` across clones, so clearing when
-    // already `None` is a no-op that still detects a first-frame cross-window hover before gap open.
-    let incoming_active = s.gestures.tab_drag.incoming_slot().is_some() || {
-        let mut clean = (*s.gestures.tab_drag).clone();
-        clean.set_incoming(None);
-        *s.gestures.tab_drag != clean
-    };
+    let tab_drag = &*s.gestures.tab_drag;
+    let incoming_active = tab_drag_incoming_active(s, tab_drag);
     let drag_moving = matches!(
-        s.gestures.tab_drag.phase(),
+        tab_drag.phase(),
         TabDragPhase::Dragging(_) | TabDragPhase::Dropping { .. }
     ) || matches!(
-        s.gestures.tab_drag.group_phase(),
+        tab_drag.group_phase(),
         TabGroupDragPhase::Dragging(_) | TabGroupDragPhase::Dropping { .. }
     ) || incoming_active;
-    let drag_pressed = matches!(s.gestures.tab_drag.phase(), TabDragPhase::Pressed { .. })
-        || matches!(s.gestures.tab_drag.group_phase(), TabGroupDragPhase::Pressed { .. });
+    let drag_pressed = matches!(tab_drag.phase(), TabDragPhase::Pressed { .. })
+        || matches!(tab_drag.group_phase(), TabGroupDragPhase::Pressed { .. });
     let dragging_any = drag_moving || drag_pressed;
     let (nav_ids_ver, order_ver) = {
         use std::hash::{Hash, Hasher};
@@ -365,12 +427,12 @@ fn strip(
         count: tabs.len(),
         breaks_len: sections.breaks.len(),
         viewport_bits: viewport.map(f32::to_bits),
-        width_lock_bits: s.gestures.tab_drag.width_lock.map(f32::to_bits),
+        width_lock_bits: tab_drag.width_lock.map(f32::to_bits),
         nav_ids_ver,
         order_ver,
         active_index,
         menu_on: menus.on.as_ref(),
-        dragging_idx: s.gestures.tab_drag.dragging(),
+        dragging_idx: tab_drag.dragging(),
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
         // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
         drag_active: drag_moving,
@@ -385,9 +447,19 @@ fn strip(
         touch_controls: session_view::style::touch_controls(),
         hover_none: session_view::style::hover_none(),
     };
-    let any_editing = tabs.iter().any(|t| menus.renames(&target(s, t)));
-    let can_memo_strip = !dragging_any && !any_editing && sections.breaks.is_empty();
-    let strip_ver = can_memo_strip.then(|| {
+    let can_memo_strip = !dragging_any
+        && sections.breaks.is_empty()
+        && !tabs.iter().any(|t| menus.renames(&target(s, t)));
+    // Only precompute `TabMeta` across all tabs when strip memoization runs (where `strip_memo_ver`
+    // already visits every tab); when dragging, renaming, or grouped, keep offscreen metadata lazy
+    // per visible tab inside `lazy_tabs`.
+    let metas: Option<Vec<TabMeta<'_>>> = can_memo_strip.then(|| {
+        tabs.iter()
+            .zip(nav_ids.iter())
+            .map(|(t, uid)| compute_tab_meta(s, t, uid, ctx))
+            .collect()
+    });
+    let strip_ver = metas.as_deref().map(|all| {
         strip_memo_ver(
             s,
             key,
@@ -398,7 +470,8 @@ fn strip(
             indices,
             &tabs,
             &nav_ids,
-            &shortcuts,
+            all,
+            shortcuts.as_deref(),
             &sections.bare,
             &sections.labels,
             hide_avatars,
@@ -411,10 +484,14 @@ fn strip(
         let slots = tabs
             .iter()
             .zip(nav_ids.iter())
-            .map(|(t, uid)| {
-                let keep = banded && {
-                    let target = target(s, t);
-                    menus.on.as_ref() == Some(&target) || menus.renames(&target) || previewed == Some(uid.as_str())
+            .enumerate()
+            .map(|(idx, (t, uid))| {
+                let keep = banded && match metas.as_deref() {
+                    Some(all) => menus.on.as_ref() == Some(&all[idx].target) || previewed == Some(uid.as_str()),
+                    None => {
+                        let tgt = target(s, t);
+                        menus.on.as_ref() == Some(&tgt) || menus.renames(&tgt) || previewed == Some(uid.as_str())
+                    }
                 };
                 TabSlot { id: uid.as_str().into(), pinned: false, two_line: false, keep }
             })
@@ -430,18 +507,27 @@ fn strip(
                 let label = vertical
                     .then(|| labels.get(index).and_then(Option::as_deref).filter(|l| !l.is_empty()).map(str::to_owned))
                     .flatten();
+                let computed;
+                let meta = match metas.as_deref() {
+                    Some(all) => &all[index],
+                    None => {
+                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx);
+                        &computed
+                    }
+                };
                 slot::item(
                     s,
                     p,
                     key,
                     tabs[index],
+                    meta,
                     nav_ids_for_tabs[index].clone(),
                     index,
                     order_for_tabs[index],
                     std::rc::Rc::clone(&nav_ids_for_tabs),
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
-                    shortcuts[index],
+                    shortcuts.as_deref().and_then(|v| v[index]),
                     ctx,
                 )
             })
@@ -538,6 +624,65 @@ pub(crate) fn target(_: &App, t: &crate::tabs::Tab) -> Target {
     Target::on(&t.server, &t.id, Spot::Tab)
 }
 
+/// Zero-allocation counterpart to [`crate::tabs::tab_title`] returning `Cow::Borrowed` when no
+/// whitespace collapsing is needed.
+fn tab_title_cow<'a>(title: &'a str) -> Cow<'a, str> {
+    let trimmed = title.trim();
+    let is_iso_stamp = |s: &str| {
+        let b = s.as_bytes();
+        b.len() == 24
+            && b.iter().enumerate().all(|(i, c)| match i {
+                4 | 7 => *c == b'-',
+                10 => *c == b'T',
+                13 | 16 => *c == b':',
+                19 => *c == b'.',
+                23 => *c == b'Z',
+                _ => c.is_ascii_digit(),
+            })
+    };
+    let fallback = ["New session - ", "Child session - "]
+        .iter()
+        .any(|p| trimmed.strip_prefix(p).is_some_and(is_iso_stamp));
+    if trimmed.is_empty() || fallback {
+        Cow::Borrowed(opencode_i18n::t!("session.tab.session"))
+    } else {
+        opencode_ui::style::single_line_title(trimmed, opencode_i18n::t!("session.tab.session"))
+    }
+}
+
+/// Borrowed tab display face used internally by `strip` and `slot::item` to avoid per-tab
+/// `String` allocations for clean single-line titles.
+pub(super) struct TabFace<'a> {
+    pub title: Cow<'a, str>,
+    pub session_title: Option<&'a str>,
+    pub dir: &'a str,
+    pub project: Option<&'a model::Project>,
+}
+
+fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
+    if t.is_draft() {
+        return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
+    }
+    if t.server != *crate::servers::runtime::active(s) {
+        let known = s.checkout.known(&t.server, &t.id);
+        return TabFace {
+            title: tab_title_cow(&t.title),
+            session_title: known.then_some(t.title.as_str()),
+            dir: &t.directory,
+            project: s.checkout.project(&t.server, &t.id),
+        };
+    }
+    let info = s.session_untracked(&t.id);
+    let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
+    let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
+    TabFace {
+        title: tab_title_cow(info.map_or(t.title.as_str(), |i| &*i.title)),
+        session_title: info.map(|i| &*i.title),
+        dir,
+        project,
+    }
+}
+
 /// What a tab shows of its session, read on the tab's own server: live on the server the window
 /// works against, as of its last checkout on another (`servers::runtime::Checkout`).
 pub(crate) struct Face<'a> {
@@ -550,17 +695,8 @@ pub(crate) struct Face<'a> {
 }
 
 pub(crate) fn face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> Face<'a> {
-    if t.is_draft() {
-        return Face { title: crate::tabs::tab_title(""), session_title: None, dir: &t.directory, project: None };
-    }
-    if t.server != *crate::servers::runtime::active(s) {
-        let known = s.checkout.known(&t.server, &t.id);
-        return Face { title: crate::tabs::tab_title(&t.title), session_title: known.then_some(t.title.as_str()), dir: &t.directory, project: s.checkout.project(&t.server, &t.id) };
-    }
-    let info = s.session_untracked(&t.id);
-    let dir = info.map_or(t.directory.as_str(), |i| i.directory.as_str());
-    let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir));
-    Face { title: crate::tabs::tab_title(info.map_or(t.title.as_str(), |i| &*i.title)), session_title: info.map(|i| &*i.title), dir, project }
+    let f = tab_face(s, t);
+    Face { title: f.title.into_owned(), session_title: f.session_title, dir: f.dir, project: f.project }
 }
 
 /// What a reader hears of a tab beyond its title, in the app's language: its close button and

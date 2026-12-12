@@ -113,7 +113,7 @@ fn pending_requests_stamp(s: &App) -> u64 {
 /// Compact untracked badge stamp `(free, budget_left_bits)` for `(provider, model_id)` via
 /// binary-search `SharedModels::find_key` and stack-buffered `with_colon_key`, avoiding per-frame
 /// linear catalog scans and translated badge `String` formatting.
-pub(in crate::shell::view) fn model_badge_stamp_for(
+fn model_badge_stamp_for(
     s: &App,
     provider: &str,
     model_id: &str,
@@ -258,9 +258,21 @@ fn dictation_stamp(s: &App) -> u64 {
     }
 }
 
+/// Precomputed dock inputs threaded from [`composer_dock_hash`] into [`composer_dock_with`] so
+/// `"composer-body"` inputs and route-gated dock predicates are evaluated once per keystroke
+/// instead of twice.
+#[derive(Clone, Copy, Hash)]
+pub(in crate::shell::view) struct ComposerDockStamp {
+    dock_hash: u64,
+    is_child: bool,
+    missing: bool,
+    free_limited: bool,
+    body_hash: Option<u64>,
+}
+
 /// Complete visual input hash for `"composer-body"` (`composer(s, p)`), covering every visible
 /// per-session and global dependency without reading `&*s.route` directly inside the region.
-fn composer_body_hash(s: &App, p: &Pal) -> u64 {
+fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64) -> u64 {
     let route = rune::Tracked::untracked(&s.route);
     let (is_session_route, session_id) = match route {
         Route::Session { id, .. } => (true, Some(id.as_str())),
@@ -325,7 +337,7 @@ fn composer_body_hash(s: &App, p: &Pal) -> u64 {
             s.kernel.slots.version(&crate::question::QUESTION),
             s.kernel.slots.cell_id(&crate::permission::PERMISSION_SENT),
             s.kernel.slots.version(&crate::permission::PERMISSION_SENT),
-            pending_requests_stamp(s),
+            pending_stamp,
             s.settings.question_composer(),
             s.settings.question_submit,
             std::mem::discriminant(&s.settings.follow_up),
@@ -355,7 +367,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
     composer_surfaces_ver: u64,
     pill_tip_ver: u64,
     known_session_chrome: Option<(&str, u64)>,
-) -> u64 {
+) -> ComposerDockStamp {
     let (session_id, is_child) = match rune::Tracked::untracked(&s.route) {
         Route::Session { id, .. } => (
             Some(id.as_str()),
@@ -385,7 +397,12 @@ pub(in crate::shell::view) fn composer_dock_hash(
             })
         })
         .flatten();
-    let body_hash = (!is_child && !missing && !free_limited).then(|| composer_body_hash(s, p));
+    let pending_stamp = pending_requests_stamp(s);
+    let body_hash = (!is_child && !missing && !free_limited)
+        .then(|| composer_body_hash(s, p, pending_stamp));
+    // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
+    // `model_badge_stamp_for`, so skip the duplicate `selected_model_badge` lookup when present.
+    let selected_badge = (!is_child && body_hash.is_none()).then(|| selected_model_badge(s));
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
@@ -393,44 +410,32 @@ pub(in crate::shell::view) fn composer_dock_hash(
         composer_surfaces_ver,
         pill_tip_ver,
         (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
-        (
-            crate::go_limit::dock_stamp(s),
-            pending_requests_stamp(s),
-            (!is_child).then(|| selected_model_badge(s)),
-        ),
+        (crate::go_limit::dock_stamp(s), pending_stamp, selected_badge),
     );
     let mut h = DefaultHasher::new();
     inputs.hash(&mut h);
-    h.finish()
+    ComposerDockStamp { dock_hash: h.finish(), is_child, missing, free_limited, body_hash }
 }
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
-    let hash = composer_dock_hash(
+    let stamp = composer_dock_hash(
         s,
         p,
         crate::plugin_host::composer_surfaces_version(s),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
         None,
     );
-    composer_dock_with(s, p, hash)
+    composer_dock_with(s, p, stamp)
 }
 
 pub(in crate::shell::view) fn composer_dock_with(
     s: &App,
     p: &Pal,
-    inputs: impl Hash,
+    stamp: ComposerDockStamp,
 ) -> El {
-    // Evaluate route-gated predicates and `composer-body` inputs outside `region_with` so
-    // `"composer-dock"` never records `&*s.route` directly in its own `ReadScope`.
-    let is_child = match rune::Tracked::untracked(&s.route) {
-        Route::Session { id, .. } => s.session_untracked(id).is_some_and(|i| i.parent.is_some()),
-        _ => false,
-    };
-    let missing = !is_child && crate::location_missing::replaces_composer(s);
-    let free_limited = !is_child && !missing && crate::free_limit::replaces_composer(s);
-    let editor_inputs = (!is_child && !missing && !free_limited).then(|| composer_body_hash(s, p));
-    rune::region_with("composer-dock", (inputs, is_child, missing, free_limited, editor_inputs), || {
+    let ComposerDockStamp { dock_hash, is_child, missing, free_limited, body_hash } = stamp;
+    rune::region_with("composer-dock", (dock_hash, is_child, missing, free_limited, body_hash), || {
         // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
         // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
         // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).
@@ -470,7 +475,7 @@ pub(in crate::shell::view) fn composer_dock_with(
         } else if free_limited {
             crate::free_limit::panel(s, p)
         } else {
-            let body_ver = editor_inputs.unwrap_or(0);
+            let body_ver = body_hash.unwrap_or(0);
             rune::memo("composer-body", body_ver, || {
                 col().w_full().center().child(composer(s, p))
             })

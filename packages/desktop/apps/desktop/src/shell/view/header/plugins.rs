@@ -33,12 +33,18 @@ const DETAILS_ORDER: i64 = 20;
 /// Default shortcut bound by bundled `plugins/details/init.js` (`AddCommand("toggle")`).
 const DETAILS_DEFAULT_BIND: &str = "mod+shift+y";
 
-/// Whether the native header trigger should render for bundled (or `--plugin-dir` dev) plugin `id`:
-/// returns `false` when the plugin is disabled, unavailable (`--no-plugins` or unbooted storybook
-/// stage), overridden by a non-dev user/override plugin (`Tier::Override | Tier::User`), errored
-/// or untrusted, or when the plugin itself registered a live/recorded `session.header` JS slot.
-fn native_enabled(s: &App, id: &str) -> bool {
-    let plugins = rune::Tracked::untracked(&s.plugins);
+struct HeaderPluginsEntry {
+    plugins_id: u64,
+    plugins_ver: u64,
+    contrib_epoch: u64,
+    context_on: bool,
+    details_on: bool,
+    details_bind_found: bool,
+    details_bind_hash: u64,
+    details_bind: Option<String>,
+}
+
+fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
     if plugins.is_disabled(id) {
         return false;
     }
@@ -51,6 +57,80 @@ fn native_enabled(s: &App, id: &str) -> bool {
         return eligible_tier && active_life && !has_header_slot();
     }
     plugins.plugin_available(id)
+}
+
+/// Caches `context` / `details` eligibility and the `"details.toggle"` command bind lookup by
+/// `(Tracked::id(&s.plugins), Tracked::version(&s.plugins), plugin_host::contrib::epoch())` so
+/// `session.usage.updated` ticks never linearly scan `plugins.list` or each plugin's `commands`.
+fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> R {
+    const CAP: usize = 4;
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::VecDeque<HeaderPluginsEntry>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+    }
+    let plugins_id = rune::Tracked::id(&s.plugins);
+    let plugins_ver = rune::Tracked::version(&s.plugins);
+    let contrib_epoch = crate::plugin_host::contrib::epoch();
+    CACHE.with_borrow_mut(|entries| {
+        if let Some(pos) = entries
+            .iter()
+            .position(|e| e.plugins_id == plugins_id && e.plugins_ver == plugins_ver && e.contrib_epoch == contrib_epoch)
+        {
+            return f(&entries[pos]);
+        }
+        let plugins = rune::Tracked::untracked(&s.plugins);
+        let context_on = compute_native_enabled(plugins, "context");
+        let details_on = compute_native_enabled(plugins, "details");
+        let mut details_bind_found = false;
+        let mut details_bind: Option<String> = None;
+        let mut details_bind_hash = 0u64;
+        if details_on {
+            for (_, p) in plugins.listed() {
+                let c = p.half.contribs.borrow();
+                if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
+                    details_bind_found = true;
+                    details_bind = cmd.spec.bind.clone();
+                    let mut bh = std::hash::DefaultHasher::new();
+                    cmd.spec.bind.as_deref().hash(&mut bh);
+                    details_bind_hash = bh.finish();
+                    break;
+                }
+            }
+        }
+        let next = HeaderPluginsEntry {
+            plugins_id,
+            plugins_ver,
+            contrib_epoch,
+            context_on,
+            details_on,
+            details_bind_found,
+            details_bind_hash,
+            details_bind,
+        };
+        let idx = if let Some(pos) = entries.iter().position(|e| e.plugins_id == plugins_id) {
+            entries[pos] = next;
+            pos
+        } else {
+            if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back(next);
+            entries.len() - 1
+        };
+        f(&entries[idx])
+    })
+}
+
+/// Whether the native header trigger should render for bundled (or `--plugin-dir` dev) plugin `id`:
+/// returns `false` when the plugin is disabled, unavailable (`--no-plugins` or unbooted storybook
+/// stage), overridden by a non-dev user/override plugin (`Tier::Override | Tier::User`), errored
+/// or untrusted, or when the plugin itself registered a live/recorded `session.header` JS slot.
+fn native_enabled(s: &App, id: &str) -> bool {
+    match id {
+        "context" => with_header_plugins(s, |e| e.context_on),
+        "details" => with_header_plugins(s, |e| e.details_on),
+        _ => compute_native_enabled(rune::Tracked::untracked(&s.plugins).as_ref(), id),
+    }
 }
 
 /// Reads localized message `key` for plugin `plugin_id` in `lang` (falling back to English, then
@@ -81,8 +161,9 @@ fn plugin_message(
 /// invalidating `timeline-area`, `timeline-fade`, or `composer-dock`.
 pub(crate) fn version(s: &App) -> u64 {
     let plugins = rune::Tracked::untracked(&s.plugins);
-    let context_on = native_enabled(s, "context");
-    let details_on = native_enabled(s, "details");
+    let (context_on, details_on, details_bind_found, details_bind_hash) = with_header_plugins(s, |e| {
+        (e.context_on, e.details_on, e.details_bind_found, e.details_bind_hash)
+    });
     let cat_stamp = (
         rune::Tracked::id(&s.composer_ext.pickers.catalog),
         rune::Tracked::version(&s.composer_ext.pickers.catalog),
@@ -98,12 +179,7 @@ pub(crate) fn version(s: &App) -> u64 {
     )
         .hash(&mut h);
     if details_on {
-        let found_bind = plugins.listed().any(|(_, p)| {
-            let c = p.half.contribs.borrow();
-            let cmd = c.commands.iter().find(|c| c.key == "details.toggle");
-            cmd.inspect(|cmd| cmd.spec.bind.as_deref().hash(&mut h)).is_some()
-        });
-        found_bind.hash(&mut h);
+        (details_bind_found, details_bind_hash).hash(&mut h);
     }
     h.finish()
 }
@@ -208,15 +284,9 @@ fn details_keybind(s: &App) -> Option<String> {
     if let Some(override_kb) = crate::keymap::overrides::command(ID) {
         return override_kb.chords().first().copied().map(crate::keymap::label);
     }
-    let plugins = rune::Tracked::untracked(&s.plugins);
-    let recorded = plugins.listed().find_map(|(_, p)| {
-        p.half
-            .contribs
-            .borrow()
-            .commands
-            .iter()
-            .find(|c| c.key == ID)
-            .and_then(|c| c.spec.bind.as_deref())
+    let recorded = with_header_plugins(s, |e| {
+        e.details_bind
+            .as_deref()
             .and_then(|b| b.parse::<rune::Keybind>().ok())
             .and_then(|k| k.chords().first().copied())
     });
