@@ -43,6 +43,7 @@ panel.tabs = function (env, sid, open) {
             });
         } else if (path) {
             const name = basename(path);
+            // Lazy handle: reads cached missing state in O(1) without eager background loading.
             const missing = env.Workspace.OpenDocument(path).Missing();
             out.push({
                 instance: id,

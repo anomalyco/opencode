@@ -201,8 +201,10 @@ impl PoolState {
     fn compact_scratch_only(&mut self, dropped: &mut Vec<SyntaxSession>) {
         let mut evicted = Vec::new();
         for (_, session) in self.pool.iter_mut() {
-            session.shrink_scratch();
-            let _ = session.compact_if_bloated();
+            if !session.freeze_if_ready() {
+                session.shrink_scratch();
+                let _ = session.compact_if_bloated();
+            }
         }
         self.pool.evict_over_budget_into(&mut evicted);
         self.sync_evicted(evicted, dropped);
@@ -212,8 +214,10 @@ impl PoolState {
     fn sweep_active(&mut self, dropped: &mut Vec<SyntaxSession>) {
         let mut evicted = Vec::new();
         for (_, session) in self.pool.iter_mut() {
-            session.shrink_scratch();
-            let _ = session.compact_if_bloated();
+            if !session.freeze_if_ready() {
+                session.shrink_scratch();
+                let _ = session.compact_if_bloated();
+            }
         }
         self.pool.evict_over_budget_into(&mut evicted);
         while self.pool.total_bytes() > SYNTAX_POOL_ACTIVE_SWEEP_BYTES {

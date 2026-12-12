@@ -445,7 +445,12 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
         let ws = host.files().sessions.get(sid);
         let doc = ws.and_then(|w| w.docs.get(path));
         let find = doc.and_then(|d| d.find_query());
-        let prior = doc.map_or_else(|| Prior::initial(path), |d| d.prior());
+        let mut prior = doc.map_or_else(|| Prior::initial(path), |d| d.prior());
+        if let Some(&(start, end)) = ws.and_then(|w| w.pending_jump.get(path)) {
+            let lo = start.saturating_sub(opencode_code_view::CHUNK_LINES / 2).max(1);
+            let hi = end.max(start).saturating_add(opencode_code_view::CHUNK_LINES);
+            prior.mounted = (lo, hi);
+        }
         let forced_source = ws.is_some_and(|w| w.is_forced_source(path));
         let need_cache = crate::image::is_image(path) || (crate::image::is_svg(path) && !forced_source);
         (find, prior, need_cache)
@@ -591,6 +596,13 @@ fn open_workspace_file_in_viewer(
             ws.close_preview(path);
             ws.md.entry(path.to_owned()).or_default().mode.step(crate::markdown::PreviewModeEvent::ShowSource);
         }
+        // Record `pending_jump` *before* `ensure_file_loaded` so `start_read` seeds
+        // `Prior::mounted` around the jump target and prewarms its highlight chunks on Frame 1.
+        if let Some((start, end)) = lines
+            && ws.docs.get(path).is_none_or(|d| d.content().is_loading())
+        {
+            ws.pending_jump.insert(path.to_owned(), (start, end));
+        }
     }
     if host.files().sessions.get(sid).is_some_and(|w| w.tree_load.is_failed()) {
         retry_workspace_files(host, sid);
@@ -614,6 +626,7 @@ fn open_workspace_file_in_viewer(
         if let Some(doc) = ws.docs.get_mut(path)
             && !doc.content().is_loading()
         {
+            ws.pending_jump.remove(path);
             let scroll_key = format!("file-code-{sid}-{path}-scroll");
             doc.scroll_to_lines(&scroll_key, start, end, tx);
         } else {

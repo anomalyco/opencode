@@ -448,6 +448,91 @@ impl SideState {
         self.resize_only.record(None);
         self.edge_flight.step(event)
     }
+
+    /// Whether `self` retains transient per-session allocations for closed session `sid`
+    /// (excess `st.closed` vector slack, `shared_mounted`, `adding`, or `closing` hold), without
+    /// clearing persisted `self.sessions` layout or reopen-tab history (`persist.rs`).
+    pub fn has_prunable_transient_session(&self, sid: &str) -> bool {
+        self.sessions
+            .get(sid)
+            .is_some_and(|st| st.closed.capacity() > st.closed.len())
+            || self.shared_mounted.contains(sid)
+            || self.adding.iter().any(|n| n.session_id == sid)
+            || self.closing.session() == Some(sid)
+    }
+
+    /// Whether `self` retains transient per-session allocations for any session rejected by `keep`
+    /// (excluding a session currently sliding shut in `self.closing`).
+    pub fn has_prunable_transient_sessions(&self, keep: impl Fn(&str) -> bool) -> bool {
+        let sliding = self.closing.session();
+        let prunable = |sid: &str| sliding != Some(sid) && !keep(sid);
+        self.sessions
+            .iter()
+            .any(|(id, st)| prunable(id) && st.closed.capacity() > st.closed.len())
+            || self.shared_mounted.iter().any(|id| prunable(id))
+            || self.adding.iter().any(|n| prunable(&n.session_id))
+    }
+
+    /// Releases transient per-session allocations for closed session `sid` (shrinking excess
+    /// `st.closed` capacity while preserving persisted reopen-tab history and `self.sessions`
+    /// layout entries for `side.rest`).
+    pub fn forget_transient_session(&mut self, sid: &str) -> bool {
+        let mut changed = false;
+        if let Some(st) = self.sessions.get_mut(sid)
+            && st.closed.capacity() > st.closed.len()
+        {
+            st.closed.shrink_to_fit();
+            changed = true;
+        }
+        changed |= self.shared_mounted.remove(sid);
+        let prev_adding = self.adding.len();
+        self.adding.retain(|n| n.session_id != sid);
+        changed |= self.adding.len() != prev_adding;
+        if self.closing.session() == Some(sid) {
+            self.closing = closing::State::Idle;
+            changed = true;
+        }
+        if changed {
+            self.shrink_transient_maps();
+        }
+        changed
+    }
+
+    /// Releases transient per-session allocations for sessions rejected by `keep` (plus skips any
+    /// session currently sliding shut in `self.closing`), shrinking excess `st.closed` capacity
+    /// while preserving persisted reopen-tab history and `self.sessions` layout entries.
+    pub fn retain_transient_sessions(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        let sliding = self.closing.session().map(str::to_owned);
+        let kept = |sid: &str| sliding.as_deref() == Some(sid) || keep(sid);
+        let mut changed = false;
+        for (id, st) in &mut self.sessions {
+            if !kept(id) && st.closed.capacity() > st.closed.len() {
+                st.closed.shrink_to_fit();
+                changed = true;
+            }
+        }
+        let prev_m = self.shared_mounted.len();
+        self.shared_mounted.retain(|id| kept(id));
+        let prev_a = self.adding.len();
+        self.adding.retain(|n| kept(&n.session_id));
+        changed |= self.shared_mounted.len() != prev_m || self.adding.len() != prev_a;
+        if changed {
+            self.shrink_transient_maps();
+        }
+        changed
+    }
+
+    fn shrink_transient_maps(&mut self) {
+        if self.shared_mounted.is_empty() {
+            self.shared_mounted.shrink_to_fit();
+        } else if self.shared_mounted.capacity() > self.shared_mounted.len().max(8).saturating_mul(2) {
+            let len = self.shared_mounted.len();
+            self.shared_mounted.shrink_to(len);
+        }
+        if self.adding.is_empty() && self.adding.capacity() > 4 {
+            self.adding.shrink_to_fit();
+        }
+    }
 }
 
 impl Default for SideState {

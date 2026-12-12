@@ -3,6 +3,8 @@
 //! quotes and newlines; neither drawing nor copying interprets formulas or markup.
 
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use rune::{El, GrowthSpec, ScrollSpec, TextHighlight, Tx, col, el, icon, row, text};
@@ -27,12 +29,36 @@ pub(crate) fn view<H: 'static>(
     path: &str,
     p: &Pal,
     doc: Arc<Table>,
+    doc_rev: u64,
+    find_stamp: u64,
     marks: impl Fn(&Arc<Table>, (usize, usize)) -> Vec<TextHighlight> + 'static,
 ) -> El {
     let key = scroll_key(sid, path);
     let width: f32 = doc.widths().iter().map(|c| column_width(*c)).sum();
     let pal = *p;
     let truncated = doc.total_rows > doc.shown();
+    let scope = {
+        let mut h = DefaultHasher::new();
+        (sid, path).hash(&mut h);
+        h.finish()
+    };
+    let row_ver_base = {
+        let mut h = DefaultHasher::new();
+        (
+            Arc::as_ptr(&doc).addr(),
+            doc_rev,
+            doc.shown(),
+            doc.total_rows,
+            doc.columns,
+            (pal.theme, pal.generation, pal.dark, pal.readable),
+            opencode_ui::readability::stamp(),
+            rune::text::font_epoch(),
+            opencode_i18n::locale().id(),
+            find_stamp,
+        )
+            .hash(&mut h);
+        h.finish()
+    };
     let rows = col()
         .key("rows")
         .role("table")
@@ -45,74 +71,77 @@ pub(crate) fn view<H: 'static>(
             ROW_H,
             |_: &H, n| Cow::Owned(row_key(n)),
             move |_: &H, n| {
-                if n == doc.shown() {
-                    return row().role("note").h(ROW_H).px(16.0).center_y().child(
-                        text(opencode_i18n::t!(
-                            "plugin.file.view.table.truncated",
-                            shown = doc.shown().saturating_sub(1),
-                            total = doc.total_rows.saturating_sub(1)
-                        ))
-                        .font(UI_SMALL)
-                        .color(pal.muted),
-                    );
-                }
-                doc.widths()
-                    .iter()
-                    .enumerate()
-                    .fold(row().role("row").h(ROW_H).w_full(), |line, (i, chars)| {
-                        let value = doc.cell(n, i).unwrap_or("");
-                        let src = Arc::clone(&doc);
-                        let copy = el()
-                            .key("copy")
-                            .role("button")
-                            .label_static(opencode_i18n::t!("plugin.file.view.table.copyCell"))
-                            .help(opencode_i18n::t!("plugin.file.view.table.copyCell"))
-                            .size(24.0, 24.0)
-                            .radius(4.0)
-                            .center()
-                            .hover(pal.hover)
-                            .group_opacity(0.0, 1.0)
-                            .on_press(move |_: &mut H, tx: &mut Tx| {
-                                tx.copy(src.cell(n, i).unwrap_or("").to_owned())
-                            })
-                            .child(icon(&ic::OUTLINE_COPY, 14.0).color(pal.icon_muted));
-                        let words = text(value.to_owned())
-                            .key("value")
-                            .font(if n == 0 { UI_MED } else { UI })
-                            .color(pal.text)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .shrink()
-                            .selectable(true)
-                            .truncate()
-                            .text_highlights(marks(&doc, (n, i)));
-                        let cell = row()
-                            .key(cell_key(n, i))
-                            .role(if n == 0 { "columnheader" } else { "cell" })
-                            .w(column_width(*chars))
-                            .grow(1.0)
-                            .h(ROW_H)
-                            .pl(12.0)
-                            .pr(6.0)
-                            .gap(6.0)
-                            .center_y()
-                            .hover_group_focus()
-                            .child(words)
-                            .child(copy)
-                            .child(
-                                el().pin(None, None, Some(0.0), Some(0.0))
-                                    .w(0.5)
-                                    .h_full()
-                                    .fill(pal.border_muted),
-                            )
-                            .child(
-                                el().pin(Some(0.0), None, None, Some(0.0))
-                                    .h(0.5)
-                                    .w_full()
-                                    .fill(pal.border_muted),
-                            );
-                        line.child(cell)
-                    })
+                let memo_key = format!("tv-{scope:x}-{n}");
+                rune::memo(memo_key, (row_ver_base, n), || {
+                    if n == doc.shown() {
+                        return row().role("note").h(ROW_H).px(16.0).center_y().child(
+                            text(opencode_i18n::t!(
+                                "plugin.file.view.table.truncated",
+                                shown = doc.shown().saturating_sub(1),
+                                total = doc.total_rows.saturating_sub(1)
+                            ))
+                            .font(UI_SMALL)
+                            .color(pal.muted),
+                        );
+                    }
+                    doc.widths()
+                        .iter()
+                        .enumerate()
+                        .fold(row().role("row").h(ROW_H).w_full(), |line, (i, chars)| {
+                            let value = doc.cell(n, i).unwrap_or("");
+                            let src = Arc::clone(&doc);
+                            let copy = el()
+                                .key("copy")
+                                .role("button")
+                                .label_static(opencode_i18n::t!("plugin.file.view.table.copyCell"))
+                                .help(opencode_i18n::t!("plugin.file.view.table.copyCell"))
+                                .size(24.0, 24.0)
+                                .radius(4.0)
+                                .center()
+                                .hover(pal.hover)
+                                .group_opacity(0.0, 1.0)
+                                .on_press(move |_: &mut H, tx: &mut Tx| {
+                                    tx.copy(src.cell(n, i).unwrap_or("").to_owned())
+                                })
+                                .child(icon(&ic::OUTLINE_COPY, 14.0).color(pal.icon_muted));
+                            let words = text(value.to_owned())
+                                .key("value")
+                                .font(if n == 0 { UI_MED } else { UI })
+                                .color(pal.text)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .shrink()
+                                .selectable(true)
+                                .truncate()
+                                .text_highlights(marks(&doc, (n, i)));
+                            let cell = row()
+                                .key(cell_key(n, i))
+                                .role(if n == 0 { "columnheader" } else { "cell" })
+                                .w(column_width(*chars))
+                                .grow(1.0)
+                                .h(ROW_H)
+                                .pl(12.0)
+                                .pr(6.0)
+                                .gap(6.0)
+                                .center_y()
+                                .hover_group_focus()
+                                .child(words)
+                                .child(copy)
+                                .child(
+                                    el().pin(None, None, Some(0.0), Some(0.0))
+                                        .w(0.5)
+                                        .h_full()
+                                        .fill(pal.border_muted),
+                                )
+                                .child(
+                                    el().pin(Some(0.0), None, None, Some(0.0))
+                                        .h(0.5)
+                                        .w_full()
+                                        .fill(pal.border_muted),
+                                );
+                            line.child(cell)
+                        })
+                })
             },
         )
         .virtual_overscan(0.5, 0.25)

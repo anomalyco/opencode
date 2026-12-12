@@ -317,6 +317,8 @@ pub(super) fn run_tail_hooks(
         SweepMode::FullRest => {
             storage_cold_trim::mark_trimmed();
             trim_session_view_tls(s, true);
+            rune_kit::markdown::trim_unused();
+            rune_kit::syntax::trim_unused();
             let _ = crate::plugin_host::runtime::precompile::evict_unused_ready(s, true);
             #[cfg(not(target_arch = "wasm32"))]
             {

@@ -12,6 +12,8 @@
 //! or row count alone — while palette colours, font metrics, wrap width, selection, and virtual
 //! rows remain resolved fresh per view.
 
+mod key;
+
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
@@ -21,12 +23,11 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use rune_kit::diff::{FileDiff, Hunk, LineKind, Side};
+use rune_kit::diff::{FileDiff, Hunk, LineKind};
 use rune_kit::syntax::{Highlight, Highlighter, LEXER_DIGEST, web_ready_generation};
-use rustc_hash::FxHasher;
 
-/// Built-in highlighter identity (`Highlighter::builtin()`).
-const BUILTIN_HIGHLIGHTER_ID: u64 = 0;
+pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
 const DIFF_PREP_CAP: usize = 32;
@@ -39,177 +40,6 @@ const DIFF_PREP_MAINT_BYTES: usize = 256 << 10;
 /// Monotonic unique identifier assigned to each [`PreparedDiff`] so virtualized row `rune::memo`
 /// versions invalidate cleanly if a diff is evicted and rebuilt.
 static NEXT_PREPARED_ID: AtomicU64 = AtomicU64::new(1);
-
-/// One collapsible unchanged-line gap before a hunk (or after the last hunk) of a
-/// source-backed [`FileDiff`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct GapSpan {
-    pub(super) index: usize,
-    pub(super) old_start: u32,
-    pub(super) new_start: u32,
-    pub(super) len: u32,
-}
-
-/// Computes the unchanged-line gaps before each hunk and after the last hunk for a source-backed
-/// [`FileDiff`], matching `rune-kit`'s `gaps_with_len`. Returns an empty `Vec` for patch-only
-/// or zero-hunk diffs.
-pub(super) fn file_gaps(fd: &FileDiff) -> Vec<GapSpan> {
-    if !fd.expandable() || fd.hunks.is_empty() {
-        return Vec::new();
-    }
-    let Some(old_len) = fd.old_len() else {
-        return Vec::new();
-    };
-    let max_end = u64::from(old_len) + 1;
-    let clamp = |v: u64| v.min(u64::from(u32::MAX)) as u32;
-    let mut out = Vec::with_capacity(fd.hunks.len() + 1);
-    let (mut old, mut new) = (1u64, 1u64);
-    for (gi, h) in fd.hunks.iter().enumerate() {
-        let target = h.first_u64(Side::Old).min(max_end);
-        let len = clamp(target.saturating_sub(old));
-        out.push(GapSpan {
-            index: gi,
-            old_start: clamp(old),
-            new_start: clamp(new),
-            len,
-        });
-        old = h.end_u64(Side::Old);
-        new = h.end_u64(Side::New);
-    }
-    let tail = clamp(max_end.saturating_sub(old));
-    out.push(GapSpan {
-        index: fd.hunks.len(),
-        old_start: clamp(old),
-        new_start: clamp(new),
-        len: tail,
-    });
-    out
-}
-
-/// One row of a diff: a hunk's line, an expanded unchanged line from a folded gap, a clickable
-/// gap expand/collapse row, or the quiet separator row between two patch-only hunks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Item {
-    Line(usize, usize),
-    Separator(usize),
-    Gap(usize),
-    GapCollapse(usize),
-    GapLine(usize, usize),
-}
-
-/// Content-addressed key for width- and palette-independent diff preparation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct DiffKey {
-    content_fx: u64,
-    content_sip: u64,
-    hunk_count: usize,
-    row_count: usize,
-    line_count: usize,
-    text_bytes: usize,
-    old_side_bytes: usize,
-    new_side_bytes: usize,
-    expandable: bool,
-    old_len: Option<u32>,
-    new_len: Option<u32>,
-    lang: Option<&'static str>,
-    highlighter_id: u64,
-    lexer_digest: &'static str,
-    web_syntax_gen: u64,
-}
-
-impl DiffKey {
-    fn compute(fd: &FileDiff, gaps: &[GapSpan], lang: Option<&'static str>) -> Self {
-        let mut fx = FxHasher::default();
-        let mut sip = DefaultHasher::new();
-        let hunk_count = fd.hunks.len();
-        let expandable = fd.expandable();
-        let old_len = fd.old_len();
-        let new_len = fd.new_len();
-        (hunk_count, expandable, old_len, new_len).hash(&mut fx);
-        (hunk_count, expandable, old_len, new_len).hash(&mut sip);
-        let mut line_count: usize = 0;
-        let mut text_bytes: usize = 0;
-        let mut old_side_bytes: usize = 0;
-        let mut new_side_bytes: usize = 0;
-        for h in &fd.hunks {
-            let n = h.lines.len();
-            line_count = line_count.saturating_add(n);
-            n.hash(&mut fx);
-            n.hash(&mut sip);
-            for l in &h.lines {
-                let tag: u8 = match l.kind {
-                    LineKind::Context => 0,
-                    LineKind::Added => 1,
-                    LineKind::Removed => 2,
-                };
-                let len = l.text.len();
-                text_bytes = text_bytes.saturating_add(len);
-                let line_with_nl = len.saturating_add(1);
-                match l.kind {
-                    LineKind::Context => {
-                        old_side_bytes = old_side_bytes.saturating_add(line_with_nl);
-                        new_side_bytes = new_side_bytes.saturating_add(line_with_nl);
-                    }
-                    LineKind::Added => {
-                        new_side_bytes = new_side_bytes.saturating_add(line_with_nl);
-                    }
-                    LineKind::Removed => {
-                        old_side_bytes = old_side_bytes.saturating_add(line_with_nl);
-                    }
-                }
-                tag.hash(&mut fx);
-                tag.hash(&mut sip);
-                len.hash(&mut fx);
-                len.hash(&mut sip);
-                fx.write(l.text.as_bytes());
-                sip.write(l.text.as_bytes());
-            }
-        }
-        let mut non_empty_gaps: usize = 0;
-        for g in gaps {
-            if g.len == 0 {
-                continue;
-            }
-            non_empty_gaps = non_empty_gaps.saturating_add(1);
-            g.hash(&mut fx);
-            g.hash(&mut sip);
-            for off in 0..g.len {
-                let line = fd
-                    .context_line(
-                        g.old_start.saturating_add(off),
-                        g.new_start.saturating_add(off),
-                    )
-                    .unwrap_or("");
-                line.len().hash(&mut fx);
-                line.len().hash(&mut sip);
-                fx.write(line.as_bytes());
-                sip.write(line.as_bytes());
-            }
-        }
-        let row_count = if gaps.is_empty() {
-            line_count.saturating_add(hunk_count.saturating_sub(1))
-        } else {
-            line_count.saturating_add(non_empty_gaps)
-        };
-        Self {
-            content_fx: fx.finish(),
-            content_sip: sip.finish(),
-            hunk_count,
-            row_count,
-            line_count,
-            text_bytes,
-            old_side_bytes,
-            new_side_bytes,
-            expandable,
-            old_len,
-            new_len,
-            lang,
-            highlighter_id: BUILTIN_HIGHLIGHTER_ID,
-            lexer_digest: LEXER_DIGEST,
-            web_syntax_gen: web_ready_generation(),
-        }
-    }
-}
 
 /// Flat per-line syntax highlight slices for one hunk, stored in original line UTF-8 byte offsets
 /// (before tab expansion) and resolved to theme colours fresh per view.
@@ -467,8 +297,10 @@ pub(super) struct PreparedDiff {
     rows_version: u64,
     items: Box<[Item]>,
     hunks: Box<[OnceLock<PreparedHunk>]>,
+    hunk_line_bases: Box<[usize]>,
     gaps: Box<[GapSpan]>,
     gap_hunks: Box<[OnceLock<PreparedHunk>]>,
+    gap_line_bases: Box<[usize]>,
     base_bytes: usize,
     hunk_bytes: AtomicUsize,
 }
@@ -480,9 +312,13 @@ impl PreparedDiff {
         key.hash(&mut vh);
         let rows_version = vh.finish();
 
+        let mut hunk_line_bases = Vec::with_capacity(fd.hunks.len());
+        let mut line_base = 0usize;
         let mut items = Vec::with_capacity(key.row_count);
         if gaps.is_empty() {
             for (hi, h) in fd.hunks.iter().enumerate() {
+                hunk_line_bases.push(line_base);
+                line_base = line_base.saturating_add(h.lines.len());
                 if hi > 0 {
                     items.push(Item::Separator(hi));
                 }
@@ -490,6 +326,8 @@ impl PreparedDiff {
             }
         } else {
             for (hi, h) in fd.hunks.iter().enumerate() {
+                hunk_line_bases.push(line_base);
+                line_base = line_base.saturating_add(h.lines.len());
                 if gaps.get(hi).is_some_and(|g| g.len > 0) {
                     items.push(Item::Gap(hi));
                 }
@@ -500,12 +338,20 @@ impl PreparedDiff {
                 items.push(Item::Gap(tail_idx));
             }
         }
+        let mut gap_line_bases = Vec::with_capacity(gaps.len());
+        let mut gap_base = 0usize;
+        for g in &gaps {
+            gap_line_bases.push(gap_base);
+            gap_base = gap_base.saturating_add(g.len as usize);
+        }
         let items = items.into_boxed_slice();
         let hunks: Box<[OnceLock<PreparedHunk>]> =
             (0..fd.hunks.len()).map(|_| OnceLock::new()).collect();
+        let hunk_line_bases = hunk_line_bases.into_boxed_slice();
         let gaps = gaps.into_boxed_slice();
         let gap_hunks: Box<[OnceLock<PreparedHunk>]> =
             (0..gaps.len()).map(|_| OnceLock::new()).collect();
+        let gap_line_bases = gap_line_bases.into_boxed_slice();
 
         let base_bytes = std::mem::size_of::<Self>()
             .saturating_add(items.len().saturating_mul(std::mem::size_of::<Item>()))
@@ -514,11 +360,21 @@ impl PreparedDiff {
                     .len()
                     .saturating_mul(std::mem::size_of::<OnceLock<PreparedHunk>>()),
             )
+            .saturating_add(
+                hunk_line_bases
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>()),
+            )
             .saturating_add(gaps.len().saturating_mul(std::mem::size_of::<GapSpan>()))
             .saturating_add(
                 gap_hunks
                     .len()
                     .saturating_mul(std::mem::size_of::<OnceLock<PreparedHunk>>()),
+            )
+            .saturating_add(
+                gap_line_bases
+                    .len()
+                    .saturating_mul(std::mem::size_of::<usize>()),
             );
         let cached = base_bytes <= DIFF_PREP_MAX_BYTES;
 
@@ -529,11 +385,23 @@ impl PreparedDiff {
             rows_version,
             items,
             hunks,
+            hunk_line_bases,
             gaps,
             gap_hunks,
+            gap_line_bases,
             base_bytes,
             hunk_bytes: AtomicUsize::new(0),
         }
+    }
+
+    #[inline]
+    pub(super) fn hunk_line_base(&self, hi: usize) -> usize {
+        self.hunk_line_bases.get(hi).copied().unwrap_or(usize::MAX)
+    }
+
+    #[inline]
+    pub(super) fn gap_line_base(&self, gi: usize) -> usize {
+        self.gap_line_bases.get(gi).copied().unwrap_or(usize::MAX)
     }
 
     pub(super) fn id(&self) -> u64 {

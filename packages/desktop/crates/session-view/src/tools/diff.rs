@@ -562,7 +562,8 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
 }
 
 /// [`view`]'s rows built by index, reused across view rebuilds via [`PreparedDiff`]. Virtual row
-/// keys and `rune::memo` IDs share the exact same per-card scoped key string.
+/// keys borrow static ASCII keys without per-row heap allocation, while `rune::memo` IDs stay
+/// per-card scoped via `StackRowKey::scoped`.
 fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItems, gap_prefix: Rc<str>, scope: u64, bottom_r: f32, out: El) -> El {
     let count = rows.slice().len();
     let last_idx = count.saturating_sub(1);
@@ -577,8 +578,9 @@ fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItem
             count,
             ROW,
             move |_: &S, i| {
-                let items = keys_expanded.as_deref().unwrap_or_else(|| keys_prepared.items());
-                Cow::Owned(StackRowKey::scoped(scope, items[i]).as_str().to_owned())
+                let item = keys_expanded.as_deref().unwrap_or_else(|| keys_prepared.items())[i];
+                super::diff_cache::static_virtual_row_key(&keys_prepared, item)
+                    .unwrap_or_else(|| Cow::Owned(StackRowKey::unscoped(item).as_str().to_owned()))
             },
             move |_: &S, i| {
                 let item = rows.slice()[i];

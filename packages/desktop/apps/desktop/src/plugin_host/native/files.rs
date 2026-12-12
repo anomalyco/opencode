@@ -227,54 +227,104 @@ pub(crate) fn open_tree_spec(ctx: &mut HostCtx<'_>, directory: String) -> JsResu
     Ok(super::tree::make_model(ctx, super::tree::TreeKind::Workspace { sid }, Some(&directory)))
 }
 
-/// Contract-bound body of `Workspace.OpenDocument(path)`.
+/// Resolves the canonical `FilesPane.sessions` owner for `Workspace.OpenDocument`: matches the
+/// routed view session used by `features/files/src/ops.rs`, `visible_file_tabs`, and
+/// `shell/panels.rs::on_side_tab_closing` (falling back to `panel_session_id()`), while
+/// `is_closing_file_tab` maps through `panel_root(sid)` when reading `SIDE.sessions`.
+fn resolve_document_session(app: &App) -> Option<&str> {
+    app.active_session_id().or_else(|| app.panel_session_id())
+}
+
+/// Whether `(sid, path)` belongs to a closing file tab (already removed from `tab_state.tabs.all`
+/// during `SIDE.closing`'s slide-shut animation or closed before a deferred load fired).
+fn is_closing_file_tab(app: &App, sid: &str, path: &str, tab_scoped: bool) -> bool {
+    let side = app.kernel.slots.untracked(&crate::panels::SIDE);
+    let root = app.panel_root(sid);
+    let tab_key = crate::files::data::file_tab_key(path);
+    let in_strip = side
+        .sessions
+        .get(root)
+        .is_some_and(|st| st.tab_state.tabs.all.iter().any(|k| k == &tab_key));
+    if in_strip {
+        return false;
+    }
+    if tab_scoped {
+        return true;
+    }
+    matches!(
+        &side.closing,
+        crate::panels::closing::State::Sliding { session_id, entry, .. }
+            if session_id == root
+                && (entry.key == tab_key || entry.tab.file.as_deref() == Some(path))
+    )
+}
+
+/// Queues `ensure_file_loaded` (and clears `script_loaded`) only when `ui.codeView` mounts an
+/// open, non-closing document, re-verifying inside `app.later` before loading.
+fn queue_doc_load_if_needed(
+    app: &App,
+    files: &crate::files::FilesPane,
+    ws: Option<&crate::files::SessionFiles>,
+    sid: &str,
+    path: &str,
+    tab_scoped: bool,
+) {
+    if path.is_empty() {
+        return;
+    }
+    // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
+    // when revealed; skip queueing here so evicted reads don't loop.
+    let evicted = ws.is_some_and(|w| w.doc_evicted(path));
+    let script_loaded = ws.is_some_and(|w| w.is_script_loaded(path));
+    let doc = ws.and_then(|w| w.docs.get(path));
+    let known = crate::files::data::read_directory(app, sid, path).is_some();
+    let waiting = known
+        && doc.is_some_and(|d| d.content().is_loading())
+        && !files.reads.running(sid, path)
+        && !files.video_loading(sid, path);
+    let need_load = !evicted && (doc.is_none() || waiting || (known && files.reads.stale(sid, path)));
+    if !(script_loaded || need_load) {
+        return;
+    }
+    let (id, at) = (sid.to_owned(), path.to_owned());
+    app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+        if is_closing_file_tab(s, &id, &at, tab_scoped) {
+            return;
+        }
+        tx.instant();
+        if s.kernel
+            .slots
+            .untracked(&crate::files::FILES)
+            .sessions
+            .get(&id)
+            .is_some_and(|ws| ws.is_script_loaded(&at))
+            && let Some(ws) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&id)
+        {
+            ws.clear_script_loaded(&at);
+        }
+        if need_load {
+            s.ensure_file_loaded(&id, &at);
+        }
+    }));
+}
+
+/// Contract-bound body of `Workspace.OpenDocument(path)`: constructs a lazy `CodeDocument`
+/// handle without eagerly queueing `ensure_file_loaded`, so `panel.tabs`'s `.Missing()` stays a
+/// pure O(1) read and hidden background tabs never eager-load on startup.
 pub(crate) fn open_document_spec(ctx: &mut HostCtx<'_>, path: String) -> JsResult<Val> {
-    let (sid, path) = with_app("Workspace.OpenDocument", |app| {
-        let sid = app
-            .active_session_id()
+    let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
+    let (sid, path, tab_scoped) = with_app("Workspace.OpenDocument", |app| {
+        let sid = resolve_document_session(app)
             .ok_or_else(|| JsError::runtime("Workspace.OpenDocument: no session is open"))?
             .to_owned();
         // The path the file's tab carries (`plugins/file/panel.js` `panel.path`): a file
         // outside the folder keeps the `/` its absolute path starts at, and a skill's virtual
         // file its `skill://<id>/<file>` whole.
         let path = crate::files::data::document_path(&path);
-        // A file not read yet, one still loading with no read running (its session's folder
-        // wasn't known), or one a failed refresh left stale, reads as it shows.
-        let files = app.kernel.slots.get(&crate::files::FILES);
-        let ws = files.sessions.get(&sid);
-        // Hidden tabs evicted under `HIDDEN_DOC_BUDGET` reload via `touch_or_restore_doc`
-        // when revealed; skip queueing here so `panel.tabs` / close-slide reads don't loop.
-        let evicted = ws.is_some_and(|w| w.doc_evicted(&path));
-        let script_loaded = ws.is_some_and(|w| w.is_script_loaded(&path));
-        let doc = ws.and_then(|w| w.docs.get(&path));
-        let known = crate::files::data::read_directory(app, &sid, &path).is_some();
-        let waiting = known
-            && doc.is_some_and(|d| d.content().is_loading())
-            && !files.reads.running(&sid, &path)
-            && !files.video_loading(&sid, &path);
-        let need_load = !evicted && (doc.is_none() || waiting || (known && files.reads.stale(&sid, &path)));
-        if script_loaded || need_load {
-            let (id, at) = (sid.clone(), path.clone());
-            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                if s.kernel
-                    .slots
-                    .untracked(&crate::files::FILES)
-                    .sessions
-                    .get(&id)
-                    .is_some_and(|ws| ws.is_script_loaded(&at))
-                    && let Some(ws) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&id)
-                {
-                    ws.clear_script_loaded(&at);
-                }
-                if need_load {
-                    s.ensure_file_loaded(&id, &at);
-                }
-            }));
-        }
-        Ok((sid, path))
+        let tab_scoped = caller.as_deref() == Some(PLUGIN) && app.plugins.is_builtin_plugin(PLUGIN);
+        Ok((sid, path, tab_scoped))
     })?;
-    Ok(document(ctx, &sid, &path))
+    Ok(document(ctx, &sid, &path, tab_scoped))
 }
 
 /// Attaches the internal `Workspace.OpenFileSource` helper (`OpenTree`, `OpenDocument`, and
@@ -317,10 +367,13 @@ fn read_doc<R>(
 }
 
 /// Builds a `CodeDocument` handle object for `(sid, path)`.
-fn document(ctx: &mut HostCtx<'_>, sid: &str, path: &str) -> Val {
-    let obj = ctx.new_object(7);
+fn document(ctx: &mut HostCtx<'_>, sid: &str, path: &str, tab_scoped: bool) -> Val {
+    let obj = ctx.new_object(if tab_scoped { 8 } else { 7 });
     set_str_field(ctx, obj, "Path", path);
     set_str_field(ctx, obj, "sessionId", sid);
+    if tab_scoped {
+        set_str_field(ctx, obj, "tabScoped", "1");
+    }
 
     let (s_ver, p_ver) = (sid.to_owned(), path.to_owned());
     method(ctx, obj, "Version", move |_, _| {
@@ -603,9 +656,30 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let sid = handle_field(a, "doc", "sessionId")
             .ok_or("ui.codeView needs a document from Workspace.OpenDocument")?;
         let path = handle_field(a, "doc", "Path").unwrap_or_default();
+        let tab_scoped = handle_field(a, "doc", "tabScoped").is_some();
         cx::read(Dep::FilesDoc(sid.clone(), path.clone()));
+        let closing = is_closing_file_tab(app, &sid, &path, tab_scoped);
+        let files = app.kernel.slots.get(&crate::files::FILES);
+        let ws_opt = files.sessions.get(&sid);
+        if !closing {
+            queue_doc_load_if_needed(app, files, ws_opt, &sid, &path, tab_scoped);
+        } else if ws_opt.is_none_or(|w| {
+            !w.docs.contains_key(&path)
+                && !w.images.contains_key(&path)
+                && !w.videos.contains_key(&path)
+                && !w.pdfs.contains_key(&path)
+        }) {
+            // Sliding shut after `close_file_tab` already dropped buffers: paint clean background
+            // instead of falling back to `empty_doc`'s "Loading…" state.
+            return Ok(col()
+                .key(format!("file-doc-{sid}-{path}"))
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .fill(pal.bg_base));
+        }
         let empty = crate::files::SessionFiles::default();
-        let ws = app.kernel.slots.get(&crate::files::FILES).sessions.get(&sid).unwrap_or(&empty);
+        let ws = ws_opt.unwrap_or(&empty);
         let notes: std::rc::Rc<dyn crate::code_view::notes::LineNotes<App>> =
             crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Files);
         Ok(col().key(format!("file-doc-{sid}-{path}")).w_full().grow(1.0).min_h(0.0).child(

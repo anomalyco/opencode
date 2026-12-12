@@ -487,10 +487,12 @@ impl SessionReview {
         }
         self.payloads.step(DiffPayloadsEvent::LandFull);
         let next = prev.filter(|p| self.tree.get(p).is_some_and(|n| !n.dir)).or_else(|| self.listed.first().cloned());
-        self.diffs.show_only(None);
         match next {
             Some(path) => self.show(&path),
-            None => self.stamp += 1,
+            None => {
+                self.diffs.show_only(None);
+                self.stamp += 1;
+            }
         }
         self.stamp += 1;
     }

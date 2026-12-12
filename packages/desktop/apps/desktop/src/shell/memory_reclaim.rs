@@ -232,9 +232,11 @@ pub(crate) fn resume_visible(s: &mut App, tx: &mut rune::Tx) {
 }
 
 /// Immediate cleanup when switching to another tab: closes any open lightbox, drains parked peer
-/// pixels, and dehydrates departing-tab pixels while pinning the incoming tab's warm images.
+/// pixels, dehydrates departing-tab pixels while pinning the incoming tab's warm images, and trims
+/// tool inline diff TLS caches (`OPEN_DIFFS`, `CHAINED_DIFFS`, `DIFF_PREP_CACHE`).
 pub(crate) fn on_tab_switched(s: &mut App, incoming_session: Option<&str>) {
     maintenance::on_tab_switched(s, incoming_session);
+    session_view::trim_diff_caches();
 }
 
 pub(crate) fn drop_transcripts_off_ui(transcripts: Vec<opencode_kit::model::Transcript>) {
@@ -459,12 +461,29 @@ pub(crate) fn on_tab_closed(
             s.timeline_fx.expanded.forget_session(sid);
         }
         crate::panels::width::forget_session_compact(s, sid);
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_sessions(|id| id != sid.as_str()))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(sid);
+        }
+        if s.panel_session_id() != Some(sid.as_str())
+            && s.kernel
+                .slots
+                .try_untracked(&crate::panels::SIDE)
+                .is_some_and(|side| side.has_prunable_transient_session(sid))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::panels::SIDE).forget_transient_session(sid);
+        }
         if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
             forget_tls.push(sid.clone());
         }
     }
     if !forget_tls.is_empty() {
         session_view::forget_sessions(&forget_tls);
+    } else if was_shown {
+        session_view::trim_diff_caches();
     }
     if !other_unreported && !dropped_ids.is_empty() {
         retain_global_user_messages(s);
@@ -542,6 +561,20 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
         }
         if Tracked::untracked(&s.timeline_fx.expanded).has_prunable_sessions(&|id| acc.kept_ids.contains(id)) {
             s.timeline_fx.expanded.retain_sessions(&|id| acc.kept_ids.contains(id));
+        }
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_sessions(|id| acc.kept_ids.contains(id)))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).retain_sessions(|id| acc.kept_ids.contains(id));
+        }
+        if s.kernel
+            .slots
+            .try_untracked(&crate::panels::SIDE)
+            .is_some_and(|side| side.has_prunable_transient_sessions(|id| acc.kept_ids.contains(id)))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::panels::SIDE).retain_transient_sessions(|id| acc.kept_ids.contains(id));
         }
     }
     trim::trim_turn_diffs(s, mode);

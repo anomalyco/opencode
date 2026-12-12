@@ -46,6 +46,39 @@ pub struct CustomDiffStore {
 /// Kernel-registered slot owning all plugin-created custom diff documents.
 pub(crate) static CUSTOM_DIFFS: Slot<CustomDiffStore> = Slot::new();
 
+impl CustomDiffEntry {
+    fn into_send_drop(self) -> Box<dyn Send + 'static> {
+        Box::new((self.plugin, self.active_path, self.diffs.into_send_drop()))
+    }
+}
+
+fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
+    if entries.is_empty() {
+        return;
+    }
+    let payloads: Vec<Box<dyn Send + 'static>> =
+        entries.into_iter().map(CustomDiffEntry::into_send_drop).collect();
+    opencode_code_view::prepared::drop_off_ui(payloads);
+}
+
+fn shrink_entries_map(entries: &mut FxHashMap<u64, CustomDiffEntry>) {
+    if entries.is_empty() {
+        entries.shrink_to_fit();
+    } else if entries.capacity() > entries.len().max(4).saturating_mul(2) {
+        let len = entries.len();
+        entries.shrink_to(len);
+    }
+}
+
+fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
+    if pending.is_empty() {
+        pending.shrink_to_fit();
+    } else if pending.capacity() > pending.len().max(4).saturating_mul(2) {
+        let len = pending.len();
+        pending.shrink_to(len);
+    }
+}
+
 fn remove_signal(app: &App, plugin: &str, id: u64) {
     let Some(half) = app.plugins.half(plugin) else { return };
     let name = format!("Diff.custom.{id}.Changed");
@@ -69,6 +102,7 @@ pub fn flush_pending(app: &mut App) {
         std::mem::take(&mut *p)
     };
     let mut evicted: Vec<(String, u64)> = Vec::new();
+    let mut dropped: Vec<CustomDiffEntry> = Vec::new();
     {
         let store = app.kernel.slots.get_mut(&CUSTOM_DIFFS);
         for entry in drained {
@@ -90,12 +124,18 @@ pub fn flush_pending(app: &mut App) {
                 else {
                     break;
                 };
-                store.entries.remove(&oldest);
+                if let Some(old) = store.entries.remove(&oldest) {
+                    dropped.push(old);
+                }
                 evicted.push((owner.clone(), oldest));
             }
             store.entries.insert(entry.id, entry);
         }
+        if !dropped.is_empty() {
+            shrink_entries_map(&mut store.entries);
+        }
     }
+    drop_entries_off_ui(dropped);
     for (owner, id) in evicted {
         remove_signal(app, &owner, id);
     }
@@ -104,32 +144,42 @@ pub fn flush_pending(app: &mut App) {
 /// Reaps custom diff documents owned by `plugin` whose VM id differs from `keep_vm`.
 pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
     let mut removed_ids = Vec::new();
+    let mut dropped: Vec<CustomDiffEntry> = Vec::new();
     {
         let mut pending = app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut();
-        pending.retain(|e| {
-            let keep = e.plugin != plugin || Some(e.vm) == keep_vm;
-            if !keep {
-                removed_ids.push(e.id);
+        let mut idx = 0;
+        while idx < pending.len() {
+            let keep = pending[idx].plugin != plugin || Some(pending[idx].vm) == keep_vm;
+            if keep {
+                idx += 1;
+            } else {
+                let old = pending.swap_remove(idx);
+                removed_ids.push(old.id);
+                dropped.push(old);
             }
-            keep
-        });
+        }
+        shrink_pending_vec(&mut pending);
     }
-    let has_any = app
+    let matching_ids: Vec<u64> = app
         .kernel
         .slots
         .untracked(&CUSTOM_DIFFS)
         .entries
         .values()
-        .any(|e| e.plugin == plugin && Some(e.vm) != keep_vm);
-    if has_any {
-        app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.retain(|_, e| {
-            let keep = e.plugin != plugin || Some(e.vm) == keep_vm;
-            if !keep {
-                removed_ids.push(e.id);
+        .filter(|e| e.plugin == plugin && Some(e.vm) != keep_vm)
+        .map(|e| e.id)
+        .collect();
+    if !matching_ids.is_empty() {
+        let entries = &mut app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries;
+        for id in matching_ids {
+            if let Some(old) = entries.remove(&id) {
+                removed_ids.push(id);
+                dropped.push(old);
             }
-            keep
-        });
+        }
+        shrink_entries_map(entries);
     }
+    drop_entries_off_ui(dropped);
     for id in removed_ids {
         remove_signal(app, plugin, id);
     }
@@ -148,12 +198,18 @@ pub fn focus_path(app: &mut App, plugin: &str, id: u64, path: &str) {
 }
 
 pub fn close_doc(app: &mut App, plugin: &str, id: u64) {
-    let mut removed = false;
+    let mut dropped: Vec<CustomDiffEntry> = Vec::new();
     {
         let mut pending = app.kernel.slots.untracked(&CUSTOM_DIFFS).pending.borrow_mut();
-        let before = pending.len();
-        pending.retain(|e| !(e.id == id && e.plugin == plugin));
-        removed |= pending.len() != before;
+        let mut idx = 0;
+        while idx < pending.len() {
+            if pending[idx].id == id && pending[idx].plugin == plugin {
+                dropped.push(pending.swap_remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        shrink_pending_vec(&mut pending);
     }
     if app
         .kernel
@@ -163,9 +219,14 @@ pub fn close_doc(app: &mut App, plugin: &str, id: u64) {
         .get(&id)
         .is_some_and(|e| e.plugin == plugin)
     {
-        app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries.remove(&id);
-        removed = true;
+        let entries = &mut app.kernel.slots.get_mut(&CUSTOM_DIFFS).entries;
+        if let Some(old) = entries.remove(&id) {
+            dropped.push(old);
+        }
+        shrink_entries_map(entries);
     }
+    let removed = !dropped.is_empty();
+    drop_entries_off_ui(dropped);
     if removed {
         remove_signal(app, plugin, id);
     }

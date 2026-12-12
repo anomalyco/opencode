@@ -175,6 +175,9 @@ fn step_one_job(mut job: StepRequest, guard: ActiveGuard, budget: StepBudget) ->
     }
     let target = job.target_end.min(session.line_count());
     let res = session.step(0..target, budget);
+    if !res.pending {
+        let _ = session.freeze_if_ready();
+    }
 
     if guard.is_cancelled() {
         return false;
@@ -284,6 +287,9 @@ pub(crate) fn ui_chunk<S: SourceText>(query: ChunkQuery<'_>, build_source: impl 
     }
     let mut session = SyntaxSession::new(Some(query.lang), &sanitize_bare_cr(&src));
     let chunk = query.extract(&mut session);
+    if !chunk.is_pending() {
+        let _ = session.freeze_if_ready();
+    }
     try_commit_off_ui(query.key, query.lang, query.content_id, query.base_line, session);
     if chunk.is_pending() {
         enqueue_step(query.step(Some(src)));
@@ -404,6 +410,7 @@ pub(crate) fn prewarm_file_chunks(req: FilePrewarm<'_>) -> (Vec<(u32, Arc<Highli
 
     step_viewport(&mut session, vp_start, vp_end, PREWARM_STEP_BUDGET);
     let chunks = extract_chunks(&mut session, 1, req.chunk_indices, req.total_lines);
+    let _ = session.freeze_if_ready();
 
     if existing_newer || guard.is_cancelled() {
         return (chunks, None);
@@ -470,6 +477,7 @@ pub(crate) fn prewarm_diff_chunk<S: SourceText>(
     });
     step_viewport(&mut session, first.saturating_sub(base_line) as usize, target_end, PREWARM_STEP_BUDGET);
     let chunk = HighlightChunk::from_session_offset(&mut session, base_line, first, last);
+    let _ = session.freeze_if_ready();
 
     if !existing_newer && !guard.is_cancelled() {
         with_pool_lock(|state, dropped| {

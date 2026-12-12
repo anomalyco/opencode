@@ -351,6 +351,88 @@ impl LineComments {
             .and_then(Mode::draft_mut)
             .map_or(&mut self.spare, |d| &mut d.text)
     }
+
+    /// Whether `self` retains prunable per-session line-comment state for any session rejected by
+    /// `keep` (either an empty session entry or transient open/editing UI modes).
+    pub fn has_prunable_sessions(&self, keep: impl Fn(&str) -> bool) -> bool {
+        self.sessions
+            .iter()
+            .any(|(id, sc)| !keep(id) && (sc.list.is_empty() || !sc.modes.is_empty()))
+            || self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.session))
+            || self.mention_for.as_ref().is_some_and(|m| !keep(&m.session))
+    }
+
+    /// Releases transient UI modes (and removes empty entries) for closed session `sid`, keeping
+    /// persisted `list` rows intact so reopening the session restores its saved comments.
+    pub fn forget_session(&mut self, sid: &str) -> bool {
+        let mut changed = false;
+        if let Some(sc) = self.sessions.get_mut(sid) {
+            if sc.list.is_empty() {
+                self.sessions.remove(sid);
+                changed = true;
+            } else if !sc.modes.is_empty() {
+                sc.modes.clear();
+                sc.modes.shrink_to_fit();
+                sc.focus = focus::Focus::default();
+                changed = true;
+            }
+        }
+        if self.plus_quiet.as_ref().is_some_and(|q| q.session == sid) {
+            self.plus_quiet = None;
+            changed = true;
+        }
+        if self.mention_for.as_ref().is_some_and(|m| m.session == sid) {
+            self.mention_for = None;
+            changed = true;
+        }
+        if changed {
+            self.shrink_sessions();
+        }
+        changed
+    }
+
+    /// Prunes closed sessions' transient modes and empty entries across `self.sessions`.
+    pub fn retain_sessions(&mut self, keep: impl Fn(&str) -> bool) -> bool {
+        let mut changed = false;
+        let prev = self.sessions.len();
+        self.sessions.retain(|id, sc| {
+            if keep(id) {
+                return true;
+            }
+            if sc.list.is_empty() {
+                return false;
+            }
+            if !sc.modes.is_empty() {
+                sc.modes.clear();
+                sc.modes.shrink_to_fit();
+                sc.focus = focus::Focus::default();
+                changed = true;
+            }
+            true
+        });
+        changed |= self.sessions.len() != prev;
+        if self.plus_quiet.as_ref().is_some_and(|q| !keep(&q.session)) {
+            self.plus_quiet = None;
+            changed = true;
+        }
+        if self.mention_for.as_ref().is_some_and(|m| !keep(&m.session)) {
+            self.mention_for = None;
+            changed = true;
+        }
+        if changed {
+            self.shrink_sessions();
+        }
+        changed
+    }
+
+    fn shrink_sessions(&mut self) {
+        if self.sessions.is_empty() {
+            self.sessions.shrink_to_fit();
+        } else if self.sessions.capacity() > self.sessions.len().max(8).saturating_mul(2) {
+            let len = self.sessions.len();
+            self.sessions.shrink_to(len);
+        }
+    }
 }
 
 /// A comment box closed with words in it (Cancel, Escape), kept for as long as its undo toast.

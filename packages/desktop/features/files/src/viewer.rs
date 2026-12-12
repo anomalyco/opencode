@@ -85,7 +85,7 @@ pub fn files_main<H: FilesHost + PopupHost + 'static>(
     };
 
     let doc = ws.docs.get(path);
-    if let Some(d) = doc {
+    if let Some(d) = doc && !ws.is_forced_source(path) {
         ws.diagram.prepare(session_id, path, d, p);
     }
     let rendered = markdown::shows_rendered(ws, path);
@@ -280,7 +280,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
     route: Route,
 ) -> El {
     let doc = ws.docs.get(path);
-    if let Some(d) = doc {
+    if let Some(d) = doc && !ws.is_forced_source(path) {
         ws.diagram.prepare(session_id, path, d, p);
     }
     let rendered = markdown::shows_rendered(ws, path);
@@ -373,13 +373,23 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
         ));
     }
     if let Some(table) = ws.shown_table(path) {
-        let painter = if doc.is_some_and(|d| d.find_open()) {
+        let find_open = doc.is_some_and(|d| d.find_open());
+        let painter = if find_open {
             &ws.table_find
         } else {
             &label_find::TableFind::Closed
         };
+        let doc_rev = doc.map_or(0, |d| d.rev);
+        let find_stamp = if find_open {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::hash::DefaultHasher::new();
+            (true, doc.map(|d| d.find_input.text.as_str()), ws.table_find.count(table)).hash(&mut h);
+            h.finish()
+        } else {
+            0
+        };
         return out.child(over(
-            table_view::view::<H>(session_id, path, p, table.clone(), painter.painter(p)),
+            table_view::view::<H>(session_id, path, p, table.clone(), doc_rev, find_stamp, painter.painter(p)),
             bar,
         ));
     }

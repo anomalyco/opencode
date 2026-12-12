@@ -72,6 +72,17 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     console::rest_trim(full_rest);
     crate::turns::codemode::rest_trim(full_rest);
 }
+
+pub(crate) fn trim_diff_caches() {
+    files::rest_trim(false);
+    diff_cache::rest_trim(false);
+}
+
+pub(crate) fn forget_sessions(session_ids: &[String]) {
+    plain::forget_viewable_sessions(session_ids);
+    files::forget_sessions(session_ids);
+    diff_cache::rest_trim(false);
+}
 pub(crate) use lists::{column_below, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
