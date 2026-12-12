@@ -1052,6 +1052,14 @@ function projectSession(
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
+        // V1-upgraded databases keep the legacy `session` table alongside `session_v2`; deleting its row cascades
+        // into legacy `message`, `part`, `todo`, and `session_share` rows so removed sessions do not stay orphaned.
+        const legacy = yield* db
+          .get(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'`)
+          .pipe(Effect.orDie)
+        if (legacy !== undefined) {
+          yield* db.run(sql`DELETE FROM session WHERE id = ${event.data.sessionID}`).pipe(Effect.orDie)
+        }
       })
     case SessionEvent.AgentSelected.type:
       return Effect.gen(function* () {
