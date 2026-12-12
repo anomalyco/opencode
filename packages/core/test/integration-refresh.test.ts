@@ -104,6 +104,11 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
     yield* Deferred.await(entered)
     yield* TestClock.adjust("30 seconds")
     expect(yield* Fiber.join(first)).toBeInstanceOf(Integration.AuthorizationError)
+    // A retry during the grace period joins the stuck worker until it releases the lock.
+    yield* TestClock.adjust("15 seconds")
+    const retry = yield* services.a.connection.resolve(connection).pipe(Effect.flip, Effect.forkScoped)
+    yield* TestClock.adjust("15 seconds")
+    expect(yield* Fiber.join(retry)).toBeInstanceOf(Integration.AuthorizationError)
     yield* services.a.transform((editor) =>
       editor.method.update({
         integrationID,

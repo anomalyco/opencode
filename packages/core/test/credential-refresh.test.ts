@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber } from "effect"
+import { TestClock } from "effect/testing"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/schema/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -68,6 +69,40 @@ describe("Credential.refresh", () => {
       expect(result).toBeUndefined()
     }),
   )
+
+  for (const replace of [false, true]) {
+    it.effect(replace ? "discards a late rotation after sign-in" : "stores a late rotation after caller timeout", () =>
+      Effect.gen(function* () {
+        const credentials = yield* Credential.Service
+        const id = yield* create
+        const entered = yield* Deferred.make<void>()
+        const value = oauth("new-access", "new-refresh", Number.MAX_SAFE_INTEGER)
+        let calls = 0
+        const input = {
+          allowLateResult: true,
+          stale: always,
+          refresh: () =>
+            Effect.gen(function* () {
+              if (++calls > 1) return yield* Effect.fail(new Error("refresh token already rotated"))
+              yield* Deferred.succeed(entered, undefined)
+              yield* Effect.sleep("35 seconds")
+              return value
+            }),
+        }
+        const first = yield* credentials.refresh(id, input).pipe(Effect.flip, Effect.forkScoped)
+        yield* Deferred.await(entered)
+        yield* TestClock.adjust("30 seconds")
+        expect(yield* Fiber.join(first)).toMatchObject({ _tag: "TimeoutError" })
+        const expected = replace ? oauth("other-access", "other-refresh", Number.MAX_SAFE_INTEGER) : value
+        if (replace) yield* credentials.update(id, { value: expected })
+        const retry = yield* credentials.refresh(id, input).pipe(Effect.forkScoped)
+        yield* TestClock.adjust("5 seconds")
+        expect(calls).toBe(1)
+        expect(yield* Fiber.join(retry)).toEqual(expected)
+        expect((yield* credentials.get(id))?.value).toEqual(expected)
+      }),
+    )
+  }
 
   it.effect("shares failures but allows a later refresh", () =>
     Effect.gen(function* () {
