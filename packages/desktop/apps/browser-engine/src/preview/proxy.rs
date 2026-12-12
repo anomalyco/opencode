@@ -54,7 +54,13 @@ struct RangeSlicer {
 
 impl RangeSlicer {
     fn range_done(&self) -> bool { self.remaining_to_deliver == Some(0) && self.skip_remaining == 0 }
-    fn clean_eof(&self) -> bool { self.skip_remaining == 0 && self.remaining_to_deliver.is_none_or(|r| r == 0) }
+    fn clean_eof(&self) -> bool {
+        self.skip_remaining == 0
+            && match self.remaining_to_deliver {
+                Some(rem) => rem == 0,
+                None => self.upstream_length.is_none_or(|cl| self.total_received == cl),
+            }
+    }
 
     fn slice_chunk<'a>(&mut self, mut slice: &'a [u8]) -> (&'a [u8], usize) {
         let raw_len = slice.len();
@@ -141,6 +147,7 @@ pub(super) struct HeadInput<'a> {
     pub mime: &'a str,
     pub content_length: Option<u64>,
     pub content_range: Option<String>,
+    pub head_only: bool,
     pub is_artifact: bool,
     pub remote_rel: Option<&'a str>,
     pub requested_range: Option<&'a str>,
@@ -207,7 +214,9 @@ fn validate_head(h: HeadInput<'_>, max_bytes: u64) -> Option<(ProxyHead, RangeSl
                 match parse_range(h.requested_range, total) {
                     RangeSpec::Partial { start, length, content_range, .. } => {
                         (eff_status, eff_cl, eff_cr) = (206, Some(length), Some(content_range));
-                        (skip_remaining, remaining_to_deliver) = (start, Some(length));
+                        if !h.head_only {
+                            (skip_remaining, remaining_to_deliver) = (start, Some(length));
+                        }
                         (Some(total), Some(start))
                     }
                     RangeSpec::Unsatisfiable { content_range } => {
@@ -221,14 +230,18 @@ fn validate_head(h: HeadInput<'_>, max_bytes: u64) -> Option<(ProxyHead, RangeSl
             206 if h.requested_range.is_some() => {
                 let (start, end, total) =
                     parse_content_range(eff_cr.as_deref()).filter(|t| t.2 <= max_bytes)?;
+                let slice_len = end - start + 1;
                 if !matches!(
                     parse_range(h.requested_range, total),
-                    RangeSpec::Partial { start: ws, end: we, length: wl, .. }
-                        if start == ws && end == we && h.content_length == Some(wl)
+                    RangeSpec::Partial { start: ws, end: we, .. }
+                        if start == ws && end <= we && h.content_length.is_none_or(|cl| cl == slice_len)
                 ) {
                     return None;
                 }
-                remaining_to_deliver = h.content_length;
+                eff_cl = Some(slice_len);
+                if !h.head_only {
+                    remaining_to_deliver = Some(slice_len);
+                }
                 (Some(total), Some(start))
             }
             416 if h.requested_range.is_some() => (Some(0), None),
@@ -261,60 +274,84 @@ fn step_proxy(phase: &mut ProxyPhase, event: ProxyEvent<'_>, max_bytes: u64, rev
             if revoked || !matches!(phase, ProxyPhase::AwaitingHead { .. }) {
                 return cancel_phase(phase, true);
             }
+            let head_only = h.head_only;
+            let upstream_status = h.status;
             let Some((head, slicer)) = validate_head(h, max_bytes) else {
                 return cancel_phase(phase, true);
             };
-            let is_416 = head.status == 416;
+            let no_body = head.status == 416 || head_only;
+            // When an upstream `200 OK` ignores an unsatisfiable `Range` and is rewritten into a
+            // synthetic `416`, the host is still streaming the `200` body; cancel immediately so
+            // the host stops downloading instead of stalling on byte credits.
+            let cancel_upstream = head.status == 416 && upstream_status == 200 && !head_only;
             let next = ProxyPhase::Streaming(Box::new(ProxyStream {
                 head, slicer, buffer: CreditBuffer::default(), waiting_read: None,
-                eof: is_416.then_some(true), cancel_notified: false,
+                eof: no_body.then_some(true), cancel_notified: cancel_upstream,
             }));
             let open_cb = match std::mem::replace(phase, next) {
                 ProxyPhase::AwaitingHead { open_cb } => open_cb,
                 _ => None,
             };
-            ProxyEffects { open_cb: open_cb.map(|c| (c, true)), remove_proxy: is_416, ..Default::default() }
+            ProxyEffects {
+                open_cb: open_cb.map(|c| (c, true)),
+                send_cancel: cancel_upstream,
+                remove_proxy: no_body,
+                ..Default::default()
+            }
         }
         ProxyEvent::Chunk(bytes) => {
+            if revoked {
+                return cancel_phase(phase, true);
+            }
             if let ProxyPhase::Streaming(s) = phase {
-                if revoked || s.eof.is_some() {
+                if s.eof.is_some() {
                     return ProxyEffects::remove_cancel(!std::mem::replace(&mut s.cancel_notified, true));
                 }
                 s.slicer.total_received = s.slicer.total_received.saturating_add(bytes.len() as u64);
                 let over_len = s.slicer.upstream_length.is_some_and(|cl| s.slicer.total_received > cl);
                 let over_cap = s.slicer.total_received > max_bytes;
-                let (slice, discarded) = s.slicer.slice_chunk(&bytes);
-                let range_done = s.slicer.range_done();
-                let over_queue = s.buffer.queued_bytes.saturating_add(slice.len()) > MAX_PROXY_QUEUE_BYTES;
-                if !over_cap && !over_len && !over_queue {
-                    let (read_cb, ack_bytes, force) = if slice.is_empty() {
-                        let eof = (range_done && s.buffer.chunks.is_empty())
-                            .then(|| s.waiting_read.take().map(|w| (w.callback, 0)))
-                            .flatten();
-                        (eof, discarded, s.buffer.chunks.is_empty() && s.waiting_read.is_some())
-                    } else if let Some(wait) = s.waiting_read.take() {
-                        let n = slice.len().min(wait.max_len);
-                        // SAFETY: CEF guarantees `data_out` remains valid until `wait.callback.cont`
-                        // runs or `cancel()` returns; `cancel()` acquires `self.state` first.
-                        unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr(), wait.data_out as *mut u8, n) };
-                        if n < slice.len() { s.buffer.push(slice[n..].to_vec(), true); }
-                        (Some((wait.callback, n as i32)), discarded + n, false)
-                    } else {
-                        s.buffer.push(slice.to_vec(), false);
-                        (None, discarded, false)
+                if !over_cap && !over_len {
+                    let (slice, discarded) = s.slicer.slice_chunk(&bytes);
+                    let range_done = s.slicer.range_done();
+                    let queued_add = match &s.waiting_read {
+                        Some(wait) => slice.len().saturating_sub(wait.max_len),
+                        None => slice.len(),
                     };
-                    return if range_done {
-                        let send = !std::mem::replace(&mut s.cancel_notified, true);
-                        ProxyEffects { read_cb, ..ProxyEffects::remove_cancel(send) }
-                    } else {
-                        ProxyEffects { read_cb, credit: s.buffer.ack(ack_bytes, force), ..Default::default() }
-                    };
+                    let over_queue = s.buffer.queued_bytes.saturating_add(queued_add) > MAX_PROXY_QUEUE_BYTES;
+                    if !over_queue {
+                        let (read_cb, ack_bytes, force) = if slice.is_empty() {
+                            let eof = (range_done && s.buffer.chunks.is_empty())
+                                .then(|| s.waiting_read.take().map(|w| (w.callback, 0)))
+                                .flatten();
+                            (eof, discarded, s.buffer.chunks.is_empty() && s.waiting_read.is_some())
+                        } else if let Some(wait) = s.waiting_read.take() {
+                            let n = slice.len().min(wait.max_len);
+                            // SAFETY: CEF guarantees `data_out` remains valid until `wait.callback.cont`
+                            // runs or `cancel()` returns; `cancel()` acquires `self.state` first.
+                            unsafe { std::ptr::copy_nonoverlapping(slice.as_ptr(), wait.data_out as *mut u8, n) };
+                            if n < slice.len() { s.buffer.push(slice[n..].to_vec(), true); }
+                            (Some((wait.callback, n as i32)), discarded + n, false)
+                        } else {
+                            s.buffer.push(slice.to_vec(), false);
+                            (None, discarded, false)
+                        };
+                        return if range_done {
+                            s.eof = Some(true);
+                            let send = !std::mem::replace(&mut s.cancel_notified, true);
+                            ProxyEffects { read_cb, ..ProxyEffects::remove_cancel(send) }
+                        } else {
+                            ProxyEffects { read_cb, credit: s.buffer.ack(ack_bytes, force), ..Default::default() }
+                        };
+                    }
                 }
             }
             cancel_phase(phase, true)
         }
         ProxyEvent::End(ok) => match phase {
             ProxyPhase::Streaming(s) => {
+                if s.eof.is_some() {
+                    return ProxyEffects::default();
+                }
                 let end_ok = ok && !revoked && s.slicer.clean_eof();
                 s.eof = Some(end_ok);
                 if !end_ok {
@@ -360,9 +397,27 @@ fn step_proxy(phase: &mut ProxyPhase, event: ProxyEvent<'_>, max_bytes: u64, rev
                 // On a `200 OK` response, actually discard `want` bytes from buffered & incoming
                 // chunks so CEF never receives offset-0 bytes when skipping to an offset.
                 200 if s.slicer.skip_remaining.saturating_add(want) <= max_bytes => {
+                    let available = if s.eof.is_some() {
+                        Some(s.buffer.queued_bytes as u64)
+                    } else {
+                        s.slicer.upstream_length.map(|cl| {
+                            let unreceived = cl
+                                .saturating_sub(s.slicer.total_received)
+                                .saturating_sub(s.slicer.skip_remaining);
+                            (s.buffer.queued_bytes as u64).saturating_add(unreceived)
+                        })
+                    };
+                    if available.is_some_and(|avail| want > avail) {
+                        return ProxyEffects::err();
+                    }
                     let (left, dropped) = s.buffer.discard(want);
                     s.slicer.skip_remaining = s.slicer.skip_remaining.saturating_add(left);
-                    ProxyEffects { credit: s.buffer.ack(dropped, false), ..ProxyEffects::sync(1, bytes_to_skip) }
+                    let credit = if s.eof.is_none() && !s.cancel_notified {
+                        s.buffer.ack(dropped, left > 0)
+                    } else {
+                        0
+                    };
+                    ProxyEffects { credit, ..ProxyEffects::sync(1, bytes_to_skip) }
                 }
                 _ => ProxyEffects::err(),
             }
@@ -371,12 +426,32 @@ fn step_proxy(phase: &mut ProxyPhase, event: ProxyEvent<'_>, max_bytes: u64, rev
             let ProxyPhase::Streaming(s) = phase else { return ProxyEffects::err() };
             if revoked { return ProxyEffects::err(); }
             if s.head.status == 416 { return ProxyEffects::sync(0, 0); }
-            if let Some(mut chunk) = s.buffer.pop_front() {
-                let n = chunk.len().min(max_len);
-                // SAFETY: CEF passes a writable buffer of at least `max_len` bytes.
-                unsafe { std::ptr::copy_nonoverlapping(chunk.as_ptr(), data_out_addr as *mut u8, n) };
-                if n < chunk.len() { s.buffer.push(chunk.split_off(n), true); }
-                return ProxyEffects { credit: s.buffer.ack(n, false), ..ProxyEffects::sync(1, n as i64) };
+            if !s.buffer.chunks.is_empty() {
+                let mut copied = 0usize;
+                while copied < max_len {
+                    let Some(mut chunk) = s.buffer.pop_front() else { break };
+                    let n = chunk.len().min(max_len - copied);
+                    // SAFETY: CEF passes a writable buffer of at least `max_len` bytes, and
+                    // `copied + n <= max_len`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            chunk.as_ptr(),
+                            (data_out_addr as *mut u8).add(copied),
+                            n,
+                        );
+                    }
+                    copied += n;
+                    if n < chunk.len() {
+                        s.buffer.push(chunk.split_off(n), true);
+                        break;
+                    }
+                }
+                let credit = if s.eof.is_none() && !s.cancel_notified {
+                    s.buffer.ack(copied, false)
+                } else {
+                    0
+                };
+                return ProxyEffects { credit, ..ProxyEffects::sync(1, copied as i64) };
             }
             if s.slicer.range_done() {
                 return ProxyEffects::remove_cancel(!std::mem::replace(&mut s.cancel_notified, true));
@@ -386,7 +461,8 @@ fn step_proxy(phase: &mut ProxyPhase, event: ProxyEvent<'_>, max_bytes: u64, rev
             }
             let Some(cb) = callback else { return ProxyEffects::err() };
             s.waiting_read = Some(WaitingRead { data_out: data_out_addr, max_len, callback: cb });
-            ProxyEffects { credit: s.buffer.ack(0, true), ..ProxyEffects::sync(1, 0) }
+            let credit = if !s.cancel_notified { s.buffer.ack(0, true) } else { 0 };
+            ProxyEffects { credit, ..ProxyEffects::sync(1, 0) }
         }
     }
 }
@@ -446,6 +522,7 @@ impl PendingProxy {
     ) -> bool {
         self.step(ProxyEvent::Head(HeadInput {
             ok, status, mime, content_length, content_range,
+            head_only: self.head_only,
             is_artifact: self.grant.is_artifact(),
             remote_rel: self.remote_rel.as_deref(),
             requested_range: self.requested_range.as_deref(),

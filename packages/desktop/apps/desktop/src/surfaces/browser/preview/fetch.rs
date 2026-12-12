@@ -258,11 +258,12 @@ fn dispatch_preview_fetch(
                             200 => head.content_length.is_some(),
                             416 => true,
                             206 => parse_content_range(head.content_range.as_deref()).is_some_and(|(start, end, total)| {
+                                let slice_len = end - start + 1;
                                 total <= max_bytes
                                     && matches!(
                                         parse_range(range.as_deref(), total),
-                                        RangeSpec::Partial { start: ws, end: we, length: wl, .. }
-                                            if start == ws && end == we && head.content_length == Some(wl)
+                                        RangeSpec::Partial { start: ws, end: we, .. }
+                                            if start == ws && end <= we && head.content_length.is_none_or(|cl| cl == slice_len)
                                     )
                             }),
                             _ => false,

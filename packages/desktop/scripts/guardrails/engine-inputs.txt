@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 55
+revision 56
 0a006ceedcb72b86a2aa4d7497ff9a21fddfd428 apps/browser-engine/Cargo.lock
 d6986d16addff224c664849e24b8117fea27140f apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -100,10 +100,10 @@ d5c00d956fe83dd35b5aba554eac7cacb5ff725a apps/browser-engine/src/passkeys.rs
 a3df8147eb741128e63174452c1cf89f55abda81 apps/browser-engine/src/popup_paint.rs
 0cebdcf546aa45f2054616253815d5b5ba9f232e apps/browser-engine/src/preview/context.rs
 b32dc5da8d84435a6747f16c9401afcfb2c7dcd8 apps/browser-engine/src/preview/handle_path.rs
-6d2441c2cc86c7bdb3dba5b1076b872a879631b0 apps/browser-engine/src/preview/handler.rs
+37271dfc19056184812949597c21bba74b2d3841 apps/browser-engine/src/preview/handler.rs
 18c00599a7bd64ed01b57205d4bffcb6f79346fb apps/browser-engine/src/preview/io_pool.rs
 c496fa1634754782ef646fbbeb9e1af79e97e518 apps/browser-engine/src/preview/mod.rs
-967a7d65fadb23e2d42ffdca830d2f1c8d68b65e apps/browser-engine/src/preview/proxy.rs
+490023d34d47fc073b4c3cac7cfed45c6e21923c apps/browser-engine/src/preview/proxy.rs
 d70dc28e9dda7c5760247976664746bec58ee6e5 apps/browser-engine/src/preview/scheme.rs
 22bbf947174b9a06c22390d9b0a1f28c249bf0e9 apps/browser-engine/src/profile.rs
 30a86347290c311e7d8829600cf6b093fe3ae53e apps/browser-engine/src/prompts.rs
@@ -131,5 +131,5 @@ a260ccd48524d614242614eee24b9465d3403e54 crates/browser-policy/src/local_fs/wind
 75417878741befdb4603ceeb4f5e97a9a5325664 crates/browser-policy/src/local_path.rs
 08f9a47f1bbc112c5035414eb15c6ba0892aaa65 crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs
-fb346c6b3cfb4cf79f238bd07adf1eafa4ae754d crates/browser-policy/src/preview.rs
+e04723e728f7a3879c791948aaf101207d3d18dc crates/browser-policy/src/preview.rs
 235a5c92237c77ec06749db67fe920562100f1e8 crates/browser-policy/src/workspace_root.rs

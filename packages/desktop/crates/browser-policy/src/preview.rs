@@ -16,10 +16,11 @@ pub const PREVIEW_SCHEME: &str = "oc-preview";
 pub const WORKSPACE_SCHEME: &str = "workspace";
 /// Display-only scheme for artifact previews (`artifact://<art_id>/<path>`).
 pub const ARTIFACT_SCHEME: &str = "artifact";
-/// Hard cap on local and remote workspace preview responses (128 MiB).
-pub const MAX_PREVIEW_FILE_BYTES: u64 = 128 * 1024 * 1024;
-/// Hard cap on artifact preview responses (32 MiB).
-pub const MAX_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024;
+/// Hard cap on local and remote workspace preview responses (512 MiB; streamed via `Seek`/`Read`
+/// or bounded byte-credit proxy queues so payloads are never buffered whole in memory).
+pub const MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// Hard cap on artifact preview responses (512 MiB; streamed through bounded byte-credit queues).
+pub const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Strict CSP applied to artifact previews (`profile/serve.ts:38-39`).
 pub const ARTIFACT_CSP: &str = "sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";

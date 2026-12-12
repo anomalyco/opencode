@@ -202,6 +202,8 @@ struct LocalHead {
 struct LocalReader {
     /// `None` only while an async `skip()` or `read()` job holds the `File` on `PreviewIoPool`.
     file: Option<File>,
+    /// Reusable 64 KiB scratch buffer owned by the active stream to avoid per-chunk allocations.
+    buf: Vec<u8>,
     offset: u64,
     remaining: u64,
 }
@@ -235,7 +237,7 @@ enum LocalEffect {
     Open(Box<LocalOpenSpec>),
     OpenResult { ok: bool, notify_denied: bool },
     Skip { file: File, next_offset: u64, skip: u64 },
-    Read { file: File, want: usize },
+    Read { file: File, buf: Vec<u8>, want: usize },
     Sync(i64, i32),
 }
 
@@ -272,7 +274,7 @@ fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> Local
                     status, mime, charset, file_size: size, advertised_len, content_range, head_only,
                 };
                 let body = (!head_only && status != 416)
-                    .then_some(LocalReader { file: Some(file), offset: 0, remaining: advertised_len });
+                    .then_some(LocalReader { file: Some(file), buf: Vec::new(), offset: 0, remaining: advertised_len });
                 *phase = LocalPhase::Ready(Box::new(LocalReady { head, body }));
                 LocalEffect::OpenResult { ok: true, notify_denied: false }
             }
@@ -310,10 +312,16 @@ fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> Local
                 LocalPhase::Ready(r) => {
                     if r.head.head_only || r.head.status == 416 { return LocalEffect::Sync(0, 0); }
                     let Some(body) = r.body.as_mut() else { return LocalEffect::Sync(0, 0) };
-                    if body.remaining == 0 { body.file = None; return LocalEffect::Sync(0, 0); }
+                    if body.remaining == 0 {
+                        body.file = None;
+                        body.buf.clear();
+                        body.buf.shrink_to_fit();
+                        return LocalEffect::Sync(0, 0);
+                    }
                     let want = max_len.min(body.remaining).min(LOCAL_READ_CHUNK_MAX as u64) as usize;
-                    let Some(file) = body.file.take() else { return LocalEffect::Sync(0, 0) };
-                    LocalEffect::Read { file, want }
+                    let Some(file) = body.file.take() else { return LocalEffect::Sync(-2, 0) };
+                    let buf = std::mem::take(&mut body.buf);
+                    LocalEffect::Read { file, buf, want }
                 }
                 LocalPhase::Pending(_) | LocalPhase::Opening | LocalPhase::Failed => LocalEffect::Sync(0, 0),
             }
@@ -321,14 +329,24 @@ fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> Local
         LocalEvent::ReadFinished { file, buf, res, data_out_addr } => {
             let Some((_, body)) = ready_body(phase, revoked) else { return LocalEffect::Sync(-2, 0) };
             match res {
-                Ok(0) => { body.remaining = 0; body.file = None; LocalEffect::Sync(0, 0) }
+                Ok(0) => {
+                    // `BeginRead` only schedules a read when `body.remaining > 0`, so OS EOF here
+                    // means the file shrank/truncated before delivering all advertised bytes.
+                    let code = if body.remaining > 0 { -2 } else { 0 };
+                    body.remaining = 0;
+                    body.file = None;
+                    LocalEffect::Sync(code, 0)
+                }
                 Ok(n) => {
                     // SAFETY: `LocalPhase::Ready` under mutex guarantees `cancel()` has not run,
                     // so CEF's `data_out` buffer of at least `bytes_to_read >= want >= n` bytes is valid.
                     unsafe { std::ptr::copy_nonoverlapping(buf.as_ptr(), data_out_addr as *mut u8, n) };
                     body.offset = body.offset.saturating_add(n as u64);
                     body.remaining = body.remaining.saturating_sub(n as u64);
-                    if body.remaining > 0 { body.file = Some(file); }
+                    if body.remaining > 0 {
+                        body.file = Some(file);
+                        body.buf = buf;
+                    }
                     LocalEffect::Sync(n as i64, 1)
                 }
                 Err(_) => { body.file = None; LocalEffect::Sync(-2, 0) }
@@ -478,9 +496,9 @@ wrap_resource_handler! {
                 *out_n = if self.grant.is_revoked() { -2 } else { 0 };
                 return 0;
             }
-            let (file, want) = match step_local_locked(&self.state, LocalEvent::BeginRead(bytes_to_read as u64), false) {
+            let (file, buf, want) = match step_local_locked(&self.state, LocalEvent::BeginRead(bytes_to_read as u64), false) {
                 LocalEffect::Sync(bytes, ret) => { *out_n = bytes as i32; return ret; }
-                LocalEffect::Read { file, want } => (file, want),
+                LocalEffect::Read { file, buf, want } => (file, buf, want),
                 _ => { *out_n = 0; return 0; }
             };
             let Some(cb) = callback.cloned() else { *out_n = -2; return 0; };
@@ -489,8 +507,16 @@ wrap_resource_handler! {
                 &self.registry, &self.grant, &self.state, move || cb_panic.cont(-2),
                 move |state, grant| {
                     let mut file = file;
-                    let mut buf = vec![0u8; want];
-                    let res = file.read(&mut buf);
+                    let mut buf = buf;
+                    if buf.len() < want {
+                        buf.resize(want, 0);
+                    }
+                    let res = loop {
+                        match file.read(&mut buf[..want]) {
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            other => break other,
+                        }
+                    };
                     // Hold `state` mutex across the `data_out` copy inside `step_local` so `cancel()`
                     // cannot return to CEF until any in-flight write finishes (zero UAF risk).
                     let ev = LocalEvent::ReadFinished { file, buf, res, data_out_addr };
