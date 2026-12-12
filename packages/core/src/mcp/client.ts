@@ -46,6 +46,7 @@ import {
   Schema,
   Semaphore,
   Stream,
+  type Types,
 } from "effect"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/schema/mcp"
@@ -904,25 +905,19 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                   if (!isRecord(tool.inputSchema)) return skip("inputSchema is not an object")
                   if (tool.inputSchema.type !== undefined && tool.inputSchema.type !== "object")
                     return skip('inputSchema type is not "object"')
-                  const { type: _type, properties, required, ...inputSchema } = tool.inputSchema
+                  // Match McpResilience.Saved's key order so switching to live tools preserves the prompt prefix.
+                  // Providers reject malformed top-level fields. Leave nested schemas as sent.
+                  const { type: _type, properties, required, ...rest } = tool.inputSchema
+                  const schema: Types.Mutable<Tool["inputSchema"]> = { type: "object" }
+                  if (isRecord(properties)) schema.properties = properties
+                  if (Array.isArray(required) && required.every((key): key is string => typeof key === "string"))
+                    schema.required = required
                   return [
                     {
                       name: tool.name,
                       title: typeof tool.title === "string" ? tool.title : undefined,
                       description: typeof tool.description === "string" ? tool.description : undefined,
-                      // Providers that check tool parameters against the JSON Schema metaschema reject the
-                      // whole request over a malformed top level. Nested property schemas are left as sent.
-                      // Keys go in the order a saved listing decodes to (McpResilience.Saved), so a session that
-                      // starts on saved tools sends byte-identical schemas once the live listing replaces them;
-                      // otherwise providers' prompt prefix caches miss on the next request.
-                      inputSchema: {
-                        type: "object",
-                        ...(isRecord(properties) ? { properties } : {}),
-                        ...(Array.isArray(required) && required.every((key): key is string => typeof key === "string")
-                          ? { required }
-                          : {}),
-                        ...inputSchema,
-                      },
+                      inputSchema: { ...schema, ...rest },
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
