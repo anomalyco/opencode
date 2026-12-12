@@ -194,9 +194,10 @@ const unsupportedMedia = (
     if (detected !== undefined) mime = detected
   }
   const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
-  const unsupportedApi = apis !== undefined && api !== undefined && !apis.has(api)
+  const unsupportedModel = !capabilities.input.some((item) => item.startsWith(modality))
+  const unsupportedApi = !unsupportedModel && apis !== undefined && api !== undefined && !apis.has(api)
   const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) || unsupportedApi
+    unsupportedModel || unsupportedApi
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
