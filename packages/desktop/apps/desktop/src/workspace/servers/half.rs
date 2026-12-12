@@ -158,29 +158,19 @@ impl Half {
         bump_half_rpc_ver();
     }
 
-    /// Bumps all swapped-out whole `Tracked` cells on a permanent switch (`enter`, `switch`) so
-    /// view `region`s that read the previous server rebuild, including all 10 outgoing `ServerData`
-    /// cells for both unjoined (`local`) and joined (`peer.vault`) servers. Also parks the
-    /// outgoing server's `MediaStore` (closes any open lightbox and trims to the parked warm floor,
-    /// bumping `self.media` via `DerefMut`).
-    pub(super) fn touch_tracked(&mut self) {
-        Tracked::touch(&self.source);
+    /// Parks the outgoing server's half on a permanent switch (`enter`, `switch`): parks its
+    /// `MediaStore` (closing any open lightbox and trimming to the parked warm floor), clears any
+    /// non-empty inactive picker LRU cache, and bumps `HALF_RPC_VER`.
+    ///
+    /// Leaves unchanged swapped-out `Half` (11 cells) and `ServerData` (10 cells) `Tracked`
+    /// versions untouched so cold per-session memos (`session-content-*`, `timeline-fade-*`,
+    /// `session-pills-*`, and virtual row memos) remain valid when returning to this server; each
+    /// server owns distinct `Tracked::id`s and `s.checkout.touch()` invalidates active views.
+    pub(super) fn park_outgoing(&mut self) {
         self.media.park();
-        Tracked::touch(&self.inbox);
-        Tracked::touch(&self.pages);
-        Tracked::touch(&self.opening);
-        Tracked::touch(&self.store);
-        Tracked::untracked(&self.store).touch_server_data();
-        Tracked::touch(&self.request_reads);
-        Tracked::touch(&self.used);
-        Tracked::touch(&self.closed);
         if Tracked::untracked(&self.pickers).has_inactive_lru() {
             self.pickers.clear_inactive_lru();
-        } else {
-            Tracked::touch(&self.pickers);
         }
-        Tracked::touch(&self.branches);
-        Tracked::touch(&self.new_worktree);
         #[cfg(not(target_arch = "wasm32"))]
         bump_half_rpc_ver();
     }

@@ -370,12 +370,11 @@ impl Link {
         }
     }
 
-    /// Bumps all 10 outgoing `ServerData` `Tracked` cells on a permanent switch away from either an
-    /// unjoined (`local`) or joined (`peer.vault`) server, so any view `region` reading only
-    /// `ServerData` cells invalidates immediately. For joined servers this bumps the shared vault
-    /// cells' versions without setting `Edit::Dirty` or calling `stale_others`: another open window
-    /// on the same server is not woken immediately and at most rebuilds once on its next draw.
-    pub(crate) fn touch_server_data(&self) {
+    /// Explicitly bumps all 10 `ServerData` `Tracked` cells on a replaced server listing (`refit`),
+    /// covering both unjoined (`local`) and joined (`peer.vault`) links without setting
+    /// `Edit::Dirty` or waking other windows. Routine active-server switches (`enter`/`switch`) do
+    /// not call this so cold per-session memos stay valid when returning to a parked server.
+    fn touch_server_data(&self) {
         match &self.peer {
             Some(peer) => {
                 let mut vault = peer.vault.borrow_mut();
@@ -605,27 +604,42 @@ pub fn keep_reading(s: &mut App, reading: Reading) {
     for (id, t) in reading.transcripts { s.transcripts.entry(id).or_insert(t); }
 }
 
+fn leave_server_inner(s: &mut App, touch: bool) {
+    if let Some(peer) = s.store.peer.clone() {
+        let token = s.store.token;
+        let mut vault = peer.vault.borrow_mut();
+        if vault.at == (At::Out { token }) {
+            vault.data.swap(s);
+            vault.at = At::Home;
+            // Its writes and shared reconnect reads still out answer no window now.
+            if vault.data.unsent.release(token) | vault.data.stops.active_sync.release_owner(token) {
+                s.store.edit = Edit::Dirty;
+            }
+            sync_rpc_home(&mut vault, &peer);
+        }
+        drop(vault);
+        if touch {
+            Tracked::untracked(&s.store).touch_server_data();
+        }
+        let _ = s.store.peer.take();
+        peer.members.borrow_mut().retain(|m| m.token != token);
+        peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
+        finish_dirty(s, &peer, token);
+    } else if touch {
+        stash(s);
+        Tracked::untracked(&s.store).touch_server_data();
+        unstash(s);
+    }
+}
+
 /// The window leaves its server's peer (it closes, moves to another server, or loses it): it
 /// keeps nothing of the copy, and the other windows keep it all. The last to leave ends the
 /// peer, stream and data.
-pub fn leave_server(s: &mut App) {
-    let Some(peer) = s.store.peer.take() else { return };
-    let token = s.store.token;
-    let mut vault = peer.vault.borrow_mut();
-    if vault.at == (At::Out { token }) {
-        vault.data.swap(s);
-        vault.at = At::Home;
-        // Its writes and shared reconnect reads still out answer no window now.
-        if vault.data.unsent.release(token) | vault.data.stops.active_sync.release_owner(token) {
-            s.store.edit = Edit::Dirty;
-        }
-        sync_rpc_home(&mut vault, &peer);
-    }
-    drop(vault);
-    peer.members.borrow_mut().retain(|m| m.token != token);
-    peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
-    finish_dirty(s, &peer, token);
-}
+pub fn leave_server(s: &mut App) { leave_server_inner(s, false); }
+
+/// Like [`leave_server`], also bumping all 10 outgoing `ServerData` `Tracked` cells (both joined
+/// shared vaults and unjoined local stores) before a replaced server listing is discarded (`refit`).
+pub fn leave_and_touch_server(s: &mut App) { leave_server_inner(s, true); }
 
 /// `setup`, for an adopted window: the stream wakes it from now on.
 pub fn set_waker(s: &App, wake: rune::Waker) {

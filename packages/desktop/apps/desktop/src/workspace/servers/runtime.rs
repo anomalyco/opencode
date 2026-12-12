@@ -530,12 +530,10 @@ fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl Fn
 }
 
 /// Moves the window's fields to `key`'s half (made for it when the window has none), parking the
-/// checked-out one. Nothing may be checked out of a peer. When `touch_old` is true (a permanent
-/// active-server switch), the parked half's ten whole `Tracked` cells, outgoing `ServerData` cells
-/// (both unjoined `local` and joined `peer.vault`), and `s.checkout.state` are bumped so view
-/// regions that read the previous server rebuild. Temporary
-/// `with_server` swaps (`touch_old == false`) mutate only `s.checkout.slot`, leaving
-/// `s.checkout.state` untouched (unless a brand-new half was created).
+/// checked-out one. Nothing may be checked out of a peer. Permanent switches (`touch_old == true`)
+/// park outgoing media/picker caches and bump `s.checkout.state` while preserving outgoing `Half`
+/// and `ServerData` `Tracked` cell versions so cold per-session memos survive cross-server cycles.
+/// Temporary `with_server` swaps (`touch_old == false`) mutate only `s.checkout.slot`.
 fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
     let pos = s.checkout.slot.parked.iter().position(|(k, ..)| k == key);
     let created = pos.is_none();
@@ -548,7 +546,7 @@ fn swap_to(s: &mut App, key: &ServerKey, touch_old: bool) {
     };
     peer::stash(s);
     half.swap(s);
-    if touch_old { half.touch_tracked(); }
+    if touch_old { half.park_outgoing(); }
     peer::unstash(s);
     let slot = &mut s.checkout.slot;
     let old_meta = std::mem::replace(&mut slot.meta, meta);
@@ -740,7 +738,7 @@ fn refit(s: &mut App) {
         // The same server under a new listing (it signed us out, moved, or took us back): what the
         // window read of it stays on screen in the new half, rather than blanking until it reloads.
         let kept = peer::reading(s);
-        peer::leave_server(s);
+        peer::leave_and_touch_server(s);
         let (meta, mut half) = new_half(s, &key, false);
         half.swap(s);
         peer::keep_reading(s, kept);

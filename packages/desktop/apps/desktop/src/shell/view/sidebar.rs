@@ -311,6 +311,12 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
             crate::projects::home::store_version(),
             opencode_kit::model::project_sandboxes_version(),
         ),
+        // Action-row active states read untracked so `sidebar-contents` avoids a direct `&*s.route`
+        // subscription across Session A -> Session B switches while still updating on Home/Automations.
+        (
+            matches!(rune::Tracked::untracked(&s.route), Route::Home),
+            matches!(rune::Tracked::untracked(&s.route), Route::Automations),
+        ),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
         ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",
@@ -333,8 +339,9 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
     let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions;
     let actions_el = show_actions.then(|| {
         let settings_open = s.settings_open();
-        let home = s.route == Route::Home && !settings_open;
-        let automations_open = *s.route == Route::Automations && !settings_open;
+        let route = rune::Tracked::untracked(&s.route);
+        let home = *route == Route::Home && !settings_open;
+        let automations_open = *route == Route::Automations && !settings_open;
         let nav_proto = s.settings.navigation_prototype();
         let proj_nav = s.project_navigation();
         let actions_inputs = (
@@ -354,7 +361,6 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
     let has_native_header = chrome.sidebar_header();
-    let header_in_row = has_native_header && !header_slots.is_empty();
     let header_standalone = !has_native_header && !header_slots.is_empty();
     let mut header_slots_iter = Some(header_slots);
     col()
@@ -368,33 +374,7 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         .pb(10.0)
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
-        .children(has_native_header.then(|| {
-            row()
-                .key("sidebar-header")
-                .w_full()
-                .h(48.0)
-                .mb(2.0)
-                .gap(8.0)
-                .center_y()
-                .window_drag()
-                // The lights' end, less the sidebar's start padding.
-                .child(el().key("lights").w((chrome.lights_end - INSET_START).max(0.0)).h(28.0))
-                // Linux has no titlebar row with side tabs, so its app menu leads this header
-                // (official `titlebar.tsx`'s `linux()` branch, opencode#65912): its glyph sits 2
-                // further into its slot than the sidebar's icons sit into their rows (`-ms-0.5`).
-                .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
-                .child(spacer())
-                .children(header_in_row.then(|| {
-                    row()
-                        .key("plugin-sidebar-header")
-                        .gap(4.0)
-                        .center_y()
-                        .no_window_drag()
-                        .children(header_slots_iter.take().unwrap_or_default())
-                }))
-                // The toggle floats above (see `sidebar_toggle`); its slot keeps the row's shape.
-                .child(el().key("toggle-slot").size(28.0, 28.0))
-        }))
+        .children(has_native_header.then(|| native_header(s, p, chrome.lights_end, header_slots_iter.take().unwrap_or_default())))
         .children(header_standalone.then(|| {
             row()
                 .key("plugin-sidebar-header")
@@ -422,6 +402,27 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         }))
         .children(selection::bar(s, p))
         .children(crate::plugin_host::sidebar_items(s, p))
+}
+
+/// Native sidebar header row (macOS/Linux side tabs), isolated in its own `"sidebar-header"`
+/// region when no dynamic plugin header slots are mounted so tab switches reuse it whole.
+fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El {
+    let build_row = |slots: Option<Vec<El>>| {
+        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag()
+            .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0))
+            .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
+            .child(spacer())
+            .children(slots.map(|items| row().key("plugin-sidebar-header").gap(4.0).center_y().no_window_drag().children(items)))
+            .child(el().key("toggle-slot").size(28.0, 28.0))
+    };
+    if !header_slots.is_empty() {
+        return build_row(Some(header_slots)).key("sidebar-header");
+    }
+    let inputs = (
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        opencode_i18n::locale().id(), lights_end.to_bits(), session_view::scroller::device_scale().to_bits(),
+    );
+    rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
 /// Home, Search sessions and New session; Customize trades Home for Settings at the end;
