@@ -121,6 +121,12 @@ body`)
     expect(() => ConfigMarkdown.parse(input)).toThrow()
   })
 
+  test.each(["js", "javascript"])("does not execute %s frontmatter", (language) => {
+    const input = `---${language}\n({ description: "executed" })\n---\nbody`
+    expect(() => ConfigMarkdown.parse(input)).toThrow()
+    expect(ConfigMarkdown.parseOption(input)).toBeUndefined()
+  })
+
   test("parses plain content without frontmatter", () => {
     const parsed = ConfigMarkdown.parse("just body")
     expect(parsed.content).toBe("just body")
