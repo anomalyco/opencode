@@ -21,3 +21,12 @@ test("treats none inside a keybind array as disabled", () => {
   ).toMatchObject([{ key: "ctrl+b" }])
   expect(parse({ sidebar_toggle: ["none"] }).sidebar_toggle).toEqual([])
 })
+
+test("keeps the removed model dialog usage keybind configurable but unbound", () => {
+  expect(TuiKeybind.Definitions["model.dialog.usage"].default).toBe("none")
+  expect(
+    resolve({ keybinds: { "model.dialog.usage": "ctrl+u" } }, { terminalSuspend: true }).keybinds.get(
+      "model.dialog.usage",
+    ),
+  ).toMatchObject([{ key: "ctrl+u" }])
+})
