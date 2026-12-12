@@ -19,6 +19,8 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
+#[cfg(windows)]
+pub(crate) mod trampoline;
 mod version_notice;
 
 use std::collections::{BTreeMap, HashMap};

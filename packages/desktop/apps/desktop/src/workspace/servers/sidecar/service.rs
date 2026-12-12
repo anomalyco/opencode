@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -145,30 +145,66 @@ const STDERR_LIMIT: usize = 8 * 1024;
 /// to drain already-buffered output, then stop waiting (`stderrDrain`, `opencode#68281`).
 const STDERR_DRAIN: Duration = Duration::from_millis(100);
 
-/// Ensures an exited or released child process is reaped on Unix so detached `opencode-cli`
-/// contenders never accumulate as `<defunct>` zombies of the desktop process.
-fn reap_child(mut child: Child) {
-    if let Ok(Some(_)) = child.try_wait() {
-        return;
-    }
-    #[cfg(unix)]
-    {
-        let _ = std::thread::Builder::new()
-            .name("opencode-svc-reap".into())
-            .spawn(move || {
-                let _ = child.wait();
-            });
+/// Explicit lifecycle state of a spawned background service contender.
+enum ContenderState {
+    Running { child: process::DetachedChild },
+    Draining { status: ExitStatus, exited_at: Instant },
+    Released,
+}
+
+enum ContenderEvent {
+    Exited { status: ExitStatus, now: Instant, stderr_eof: bool },
+    DrainCheck { now: Instant, stderr_eof: bool },
+    Release,
+}
+
+enum ContenderEffect {
+    None,
+    ReportExit(ExitStatus),
+    Reap(process::DetachedChild),
+}
+
+fn step_contender(state: &mut ContenderState, event: ContenderEvent) -> ContenderEffect {
+    match (std::mem::replace(state, ContenderState::Released), event) {
+        (ContenderState::Running { .. }, ContenderEvent::Exited { status, now, stderr_eof }) => {
+            if status.success() || stderr_eof {
+                ContenderEffect::ReportExit(status)
+            } else {
+                // Wait up to STDERR_DRAIN on a failed exit so buffered stderr lands even if a
+                // descendant keeps the pipe open (`service-contender.ts:45-52`, `opencode#68281`).
+                *state = ContenderState::Draining { status, exited_at: now };
+                ContenderEffect::None
+            }
+        }
+        (ContenderState::Running { child }, ContenderEvent::Release) => ContenderEffect::Reap(child),
+        (ContenderState::Running { child }, ContenderEvent::DrainCheck { .. }) => {
+            *state = ContenderState::Running { child };
+            ContenderEffect::None
+        }
+        (ContenderState::Draining { status, exited_at }, ContenderEvent::DrainCheck { now, stderr_eof }) => {
+            if stderr_eof || now.saturating_duration_since(exited_at) >= STDERR_DRAIN {
+                ContenderEffect::ReportExit(status)
+            } else {
+                *state = ContenderState::Draining { status, exited_at };
+                ContenderEffect::None
+            }
+        }
+        (ContenderState::Draining { .. }, ContenderEvent::Release) => ContenderEffect::None,
+        (ContenderState::Draining { status, exited_at }, ContenderEvent::Exited { .. }) => {
+            *state = ContenderState::Draining { status, exited_at };
+            ContenderEffect::None
+        }
+        (ContenderState::Released, _) => ContenderEffect::None,
     }
 }
 
 /// A spawned opencode serve --service contender (packages/client/src/service-contender.ts:4-55).
 struct Contender {
-    child: Option<Child>,
+    state: ContenderState,
     pid: u32,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_eof: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
-    exited: Option<(ExitStatus, Instant)>,
 }
 
 /// The error shown when the service command can't even start, kept off the spawn path.
@@ -225,27 +261,36 @@ impl Contender {
                 stderr_eof.store(true, Ordering::Release);
             }
         }
-        Ok(Self { child: Some(child), pid, stderr, stderr_eof, released, exited: None })
+        Ok(Self { state: ContenderState::Running { child }, pid, stderr, stderr_eof, released })
     }
 
     fn poll_exited(&mut self) -> Option<ExitStatus> {
-        let (status, at) = match self.exited {
-            Some(pair) => pair,
-            None => {
-                let child = self.child.as_mut()?;
-                let Ok(Some(status)) = child.try_wait() else { return None };
-                let pair = (status, Instant::now());
-                self.exited = Some(pair);
-                self.child = None;
-                pair
-            }
+        let event = match &mut self.state {
+            ContenderState::Running { child } => match child.try_wait() {
+                Ok(Some(status)) => ContenderEvent::Exited {
+                    status,
+                    now: Instant::now(),
+                    stderr_eof: self.stderr_eof.load(Ordering::Acquire),
+                },
+                Ok(None) => return None,
+                Err(err) => {
+                    eprintln!("opencode-rune: failed to poll background service contender (pid {}): {err}", self.pid);
+                    return None;
+                }
+            },
+            ContenderState::Draining { .. } => ContenderEvent::DrainCheck {
+                now: Instant::now(),
+                stderr_eof: self.stderr_eof.load(Ordering::Acquire),
+            },
+            ContenderState::Released => return None,
         };
-        // Wait up to STDERR_DRAIN on a failed exit so buffered stderr lands even if a descendant
-        // keeps the pipe open (`packages/client/src/service-contender.ts:45-52`, `opencode#68281`).
-        if status.success() || self.stderr_eof.load(Ordering::Acquire) || at.elapsed() >= STDERR_DRAIN {
-            Some(status)
-        } else {
-            None
+        match step_contender(&mut self.state, event) {
+            ContenderEffect::ReportExit(status) => Some(status),
+            ContenderEffect::Reap(child) => {
+                child.reap();
+                None
+            }
+            ContenderEffect::None => None,
         }
     }
 
@@ -257,10 +302,8 @@ impl Contender {
     fn release(&mut self) {
         self.released.store(true, Ordering::Relaxed);
         self.stderr.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-        if self.exited.is_none()
-            && let Some(child) = self.child.take()
-        {
-            reap_child(child);
+        if let ContenderEffect::Reap(child) = step_contender(&mut self.state, ContenderEvent::Release) {
+            child.reap();
         }
     }
 }

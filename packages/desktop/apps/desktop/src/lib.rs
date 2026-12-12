@@ -535,6 +535,9 @@ fn quit_last() {
 /// Runs the native desktop application entrypoint.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
+    // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.
+    #[cfg(windows)]
+    servers::sidecar::trampoline::run_if_asked();
     // Before anything else starts: an AppImage update's install run ends here with no side effects.
     #[cfg(target_os = "linux")]
     launch::exit_after_appimage_install_if_asked();

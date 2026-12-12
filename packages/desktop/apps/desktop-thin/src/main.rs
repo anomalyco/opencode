@@ -25,9 +25,16 @@
 //! updater links the exe: the swap renames the staged folder, which a library loaded from inside
 //! it would hold.
 
+#[cfg(windows)]
+#[path = "../../desktop/src/workspace/servers/sidecar/trampoline.rs"]
+mod trampoline;
+
 fn main() {
     #[cfg(windows)]
-    std::process::exit(thin::run());
+    {
+        trampoline::run_if_asked();
+        std::process::exit(thin::run());
+    }
 }
 
 #[cfg(windows)]

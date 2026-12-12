@@ -11,7 +11,7 @@
 //! another checksum and another security directory paid the price of a seen file (25-48 ms).
 
 /// The thin exe's own version: raise it when `src/main.rs` changes what it does.
-const THIN_VERSION: &str = "1.0.0";
+const THIN_VERSION: &str = "1.1.0";
 
 fn main() {
     for name in ["OPENCODE_RUNE_BUILD_CHANNEL", "OPENCODE_RUNE_WINDOW_TITLE"] {
