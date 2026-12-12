@@ -356,7 +356,6 @@ export function ComposerEditor(props: ComposerEditorProps) {
               activeAttachmentID={activeAttachmentID()}
               secrets={props.secrets}
               activeCommentID={state.activeContextID}
-              removeLabel={i18n.t("ui.promptInput.removeAttachment")}
               onAttachmentClick={props.controller.openAttachment}
               onAttachmentMention={props.controller.mentionAttachment}
               preview={props.controller.previewAttachment}
@@ -879,7 +878,6 @@ function ComposerAttachments(props: {
   activeAttachmentID?: string
   secrets?: readonly ComposerSecretItem[]
   activeCommentID?: string
-  removeLabel: string
   onAttachmentClick?: (attachment: ComposerAttachment, origin: HTMLElement) => void
   onAttachmentMention?: (attachment: ComposerAttachment) => void
   preview: (attachment: ComposerAttachment) => Promise<string | undefined>
@@ -904,6 +902,15 @@ function ComposerAttachments(props: {
   // Plain functions, not inline conditionals: the tooltip reads these from event handlers, outside any owner.
   const quoteTitle = (comment: ComposerComment) => (comment.type === "quote" ? quoteTooltip(comment) : undefined)
   const quoteHint = (comment: ComposerComment) => comment.type === "quote" && props.quoteComment.key() !== comment.key
+
+  // Names the chip in its remove button, so a screen reader can tell several chips apart.
+  const commentName = (comment: ComposerComment) => {
+    if (comment.type === "note") return comment.label
+    if (comment.type === "quote") return comment.text.length > 60 ? `${comment.text.slice(0, 60)}…` : comment.text
+    if (!comment.selection) return getFilename(comment.path)
+    const { startLine, endLine } = comment.selection
+    return `${getFilename(comment.path)}:${startLine === endLine ? startLine : `${startLine}-${endLine}`}`
+  }
 
   const commentActive = (comment: ComposerComment) =>
     comment.key === props.activeCommentID || comment.key === props.quoteComment.key()
@@ -962,7 +969,7 @@ function ComposerAttachments(props: {
                   type="button"
                   onClick={() => props.onCommentRemove?.(comment)}
                   class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                  aria-label={props.removeLabel}
+                  aria-label={i18n.t("ui.promptInput.removeAttachment.named", { name: commentName(comment) })}
                 >
                   <Icon name="close" class="text-v2-icon-icon-contrast" />
                 </button>
@@ -1018,7 +1025,9 @@ function ComposerAttachments(props: {
                   type="button"
                   onClick={() => props.onFileRemove?.(file)}
                   class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                  aria-label={props.removeLabel}
+                  aria-label={i18n.t("ui.promptInput.removeAttachment.named", {
+                    name: file.name ?? getFilename(file.path),
+                  })}
                 >
                   <Icon name="close" class="text-v2-icon-icon-contrast" />
                 </button>
@@ -1110,7 +1119,7 @@ function ComposerAttachments(props: {
                     type="button"
                     onClick={() => props.onAttachmentRemove(attachment)}
                     class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                    aria-label={props.removeLabel}
+                    aria-label={i18n.t("ui.promptInput.removeAttachment.named", { name: attachment.filename })}
                   >
                     <Icon name="close" class="text-v2-icon-icon-contrast" />
                   </button>
@@ -1133,7 +1142,7 @@ function ComposerAttachments(props: {
                   type="button"
                   onClick={() => props.onUploadCancel?.(upload)}
                   class="absolute -top-1 -end-1 size-4 rounded-full bg-v2-icon-icon-muted outline-solid outline-1 outline-v2-icon-icon-contrast flex items-center justify-center hover-reveal group-hover:opacity-100"
-                  aria-label={i18n.t("ui.promptInput.cancelUpload")}
+                  aria-label={i18n.t("ui.promptInput.cancelUpload.named", { name: upload.filename })}
                 >
                   <Icon name="close" class="text-v2-icon-icon-contrast" />
                 </button>
