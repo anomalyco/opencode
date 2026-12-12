@@ -354,7 +354,8 @@ pub(super) fn offline(cmd: Cmd) {
         Cmd::PluginRecord { done: Some(done), .. } => done(Ok(())),
         Cmd::Outbox { op, done } => crate::outbox::offline(op, done),
         Cmd::LoadState { done: Some(done), .. } | Cmd::LoadDocs { done: Some(done), .. } | Cmd::LoadOutbox { done: Some(done) } => done(),
-        Cmd::GetBlob { done, .. } | Cmd::GetPreview { done, .. } | Cmd::GetCache { done, .. } => done(None),
+        Cmd::GetBlob { done, .. } | Cmd::GetCache { done, .. } => done(None),
+        Cmd::GetPreview { done, .. } => done(None),
         Cmd::CommitSoon => {}
         _ => {}
     }

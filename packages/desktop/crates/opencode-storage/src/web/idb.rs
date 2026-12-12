@@ -15,7 +15,7 @@ use web_sys::{IdbDatabase, IdbKeyRange, IdbObjectStore, IdbRequest, IdbTransacti
 use crate::cache::{Doc, DocsIndex};
 use crate::machine::draft_gc::{BLOB_GRACE_MS, DraftGcEvent, extract_doc_blob_refs, extract_outbox_blob_refs};
 use crate::machine::write_behind as wb;
-use crate::{Cmd, Done, StorageError};
+use crate::{Cmd, StorageError};
 
 use super::coalesce::{
     DocValue, close_idb_buffers, handle_batch_failure, settle_closed_caches, settle_closed_docs,
@@ -32,7 +32,7 @@ const BLOB_META_UPPER: &str = "meta;";
 pub(crate) const OUTBOX_LEASE_PREFIX: &str = "__lease__\n";
 
 /// Operations queued while IndexedDB is opening, replayed in FIFO order once `Idb::Open`.
-pub(super) enum QueuedIdb {
+pub(crate) enum QueuedIdb {
     Cmd(Cmd),
     Docs(Attempt, IndexMap<String, DocValue>),
     Previews(Attempt, IndexMap<String, Option<(i64, Arc<[u8]>)>>),
@@ -561,18 +561,20 @@ pub(super) fn write_batch_isolated(
     });
 }
 
-pub(super) fn put(web: &Rc<RefCell<Web>>, name: &str, key: &str, value: Option<&JsValue>, done: Option<Done>) {
+pub(super) fn put(
+    web: &Rc<RefCell<Web>>,
+    name: &str,
+    key: &str,
+    value: Option<&JsValue>,
+    done: impl FnOnce(Result<(), StorageError>) + 'static,
+) {
     let Some(tx) = transaction(web, &[name], IdbTransactionMode::Readwrite) else {
-        if let Some(done) = done {
-            done(Err(StorageError("IndexedDB is unavailable".into())));
-        }
+        done(Err(StorageError("IndexedDB is unavailable".into())));
         return;
     };
     let Ok(s) = tx.object_store(name) else {
         let _ = tx.abort();
-        if let Some(done) = done {
-            done(Err(StorageError("IndexedDB store unavailable".into())));
-        }
+        done(Err(StorageError("IndexedDB store unavailable".into())));
         return;
     };
     let req = match value {
@@ -584,19 +586,15 @@ pub(super) fn put(web: &Rc<RefCell<Web>>, name: &str, key: &str, value: Option<&
         Err(e) => {
             let (msg, _) = classify_js_error(&e);
             let _ = tx.abort();
-            if let Some(done) = done {
-                done(Err(StorageError(msg)));
-            }
+            done(Err(StorageError(msg)));
             return;
         }
     };
-    if let Some(done) = done {
-        let track = TxErrTrack::new();
-        track.watch_req(&req, "IndexedDB write failed");
-        wire_tx(&tx, track, "IndexedDB write failed", move |res| {
-            done(res.map_err(|(msg, _)| StorageError(msg)));
-        });
-    }
+    let track = TxErrTrack::new();
+    track.watch_req(&req, "IndexedDB write failed");
+    wire_tx(&tx, track, "IndexedDB write failed", move |res| {
+        done(res.map_err(|(msg, _)| StorageError(msg)));
+    });
 }
 
 pub(super) fn get(web: &Rc<RefCell<Web>>, name: &str, key: &str, f: impl FnOnce(JsValue) + 'static) {

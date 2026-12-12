@@ -237,7 +237,7 @@ pub(super) fn handle_batch_failure(
     for (k, v) in entries {
         let rem = remaining.clone();
         let key_name = k.clone();
-        put(web, store_name, &k, v.as_ref(), Some(Box::new(move |res| {
+        put(web, store_name, &k, v.as_ref(), move |res| {
             let done = {
                 let mut g = rem.borrow_mut();
                 match res {
@@ -254,7 +254,7 @@ pub(super) fn handle_batch_failure(
             if let Some((committed, Some(cb))) = done {
                 cb(BatchOutcome::IsolatedQuota { committed });
             }
-        })));
+        });
     }
 }
 
