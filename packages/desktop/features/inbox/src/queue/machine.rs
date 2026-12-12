@@ -17,6 +17,7 @@ use opencode_ui::prompt_history::Entry;
 
 pub use super::edit::{Draft, Edit, merged_text};
 use super::edit::merge;
+use super::transfer::Descent;
 pub use super::view::Row;
 use super::view::RowLabel;
 
@@ -204,6 +205,8 @@ pub struct Queue {
     /// An undo whose cancel failed, until its expiry: the server may have cancelled the prompt
     /// and lost the answer, and then its words belong in the composer (`Synced`).
     doubt: Option<Undone>,
+    /// Pending steers on their way down into the tray (their menu's Move to queue).
+    pub(super) descents: Vec<Descent>,
     seq: Seq,
 }
 
@@ -364,7 +367,16 @@ impl Queue {
     pub fn rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
         let operations: Vec<&Operation> = self.operations().collect();
         let has_active = self.active().is_some();
-        let hidden: Vec<&str> = self.gone.iter().map(|(g, _)| g.as_str()).chain(operations.iter().enumerate().filter(|(k, o)| o.hides(has_active && *k == 0)).map(|(_, o)| o.id())).collect();
+        // A confirmed Steer hides its id until the server catches up. An optimistic Requeue is
+        // the exception: the tray row must mount in the same commit the Pending bubble leaves.
+        let requeueing = self.requeueing();
+        let hidden: Vec<&str> = self
+            .gone
+            .iter()
+            .map(|(g, _)| g.as_str())
+            .filter(|g| Some(*g) != requeueing)
+            .chain(operations.iter().enumerate().filter(|(k, o)| o.hides(has_active && *k == 0)).map(|(_, o)| o.id()))
+            .collect();
         let edits: Vec<&EditOp> = operations.iter().filter_map(|o| if let Operation::Edit(e) = o { Some(&**e) } else { None }).collect();
         let queued: Vec<&&InboxItem> = items.iter().filter(|i| !hidden.contains(&i.id.as_str())).collect();
         let listed = |id: &str| queued.iter().any(|i| i.id == id);
@@ -406,9 +418,10 @@ impl Queue {
     /// The server's queued rows filtered only by `gone` (`queuedPromptRows(items, [], gone)`),
     /// used when activating a queued `First` operation against freshly synced server rows.
     pub fn base_rows(&self, items: &[&InboxItem], label: impl Fn(&InboxItem) -> RowLabel) -> Vec<Row> {
+        let requeueing = self.requeueing();
         items
             .iter()
-            .filter(|i| !self.gone.iter().any(|(g, _)| g == &i.id))
+            .filter(|i| Some(i.id.as_str()) == requeueing || !self.gone.iter().any(|(g, _)| g == &i.id))
             .map(|item| label(item).into_row(item.id.clone(), false))
             .collect()
     }
@@ -441,7 +454,14 @@ impl Queue {
             }
             Event::EditConfirm { delivery, reverted, prompt, admission, ids, now } => self.confirm(Confirm { delivery, reverted, prompt, admission, ids }, rows, base_rows, now),
             Event::ReorderRequested { ids, reverted, rows: current, now } => self.reorder(ids, reverted, current, base_rows, now),
-            Event::FirstRequested { id, after, reverted, force, now } => self.first(id, after, reverted, force, rows, base_rows, now),
+            Event::FirstRequested { id, after, reverted, force, now } => {
+                if reverted { return Effects::one(Effect::Reverted); }
+                if !force {
+                    let Some(pos) = rows.iter().position(|r| r.id == id) else { return Effects::none() };
+                    if pos == after_index(rows, &id, &after) { return Effects::none(); }
+                }
+                self.enqueue(Operation::First { id, after }, base_rows, now)
+            }
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
             Event::UndoRequested { id, text, files, shell, now } => {
@@ -505,18 +525,22 @@ impl Queue {
             })
         };
         let chains = self.moved();
+        // An optimistic Requeue keeps its row's lineage until the server confirms the move;
+        // otherwise a sync could prune the old key and remount the row under a new one mid-flight.
+        let optimistic = self.requeueing();
+        let live = |next: &str| ids.iter().any(|id| id == next) || in_steer(next) || optimistic == Some(next);
         let reaches = |start: &str| {
             let mut at = start;
             for _ in 0..chains.len() {
                 match chains.iter().find(|(o, _)| o == at) {
-                    Some((_, next)) if ids.contains(next) || in_steer(next) => return true,
+                    Some((_, next)) if live(next) => return true,
                     Some((_, next)) => at = next,
                     None => return false,
                 }
             }
             false
         };
-        let kept: Vec<(String, String)> = self.moved.iter().filter(|(_, next)| ids.contains(next) || in_steer(next) || reaches(next)).cloned().collect();
+        let kept: Vec<(String, String)> = self.moved.iter().filter(|(_, next)| live(next) || reaches(next)).cloned().collect();
         self.moved = kept;
         let Some(edit) = self.edit().filter(|e| !ids.contains(&e.id)) else { return Effects::none() };
         // The server delivered or cancelled the prompt being edited: the composer gets its
@@ -527,9 +551,9 @@ impl Queue {
     }
 
     fn start_edit(&mut self, id: String, reverted: bool, draft: Draft, loaded: Draft, rows: &[Row]) -> Effects<Effect> {
-        // Other rows stay editable while an edit, steer or removal runs; the row it's changing
-        // ignores clicks and shows pending until the server catches up.
-        if self.active().is_some_and(|a| !a.operation.concurrent()) || !row_ready(rows, &id) { return Effects::none(); }
+        // Other rows stay editable while an edit, steer or removal runs; a row with an active or
+        // pending operation (including an unconfirmed optimistic Requeue) ignores edits until settled.
+        if self.active().is_some_and(|a| !a.operation.concurrent()) || !row_ready(rows, &id) || self.acting(&id) { return Effects::none(); }
         // Re-admitting a queued prompt commits a staged revert, dropping prompts after its boundary.
         if reverted { return Effects::one(Effect::Reverted); }
         if self.editing() == Some(id.as_str()) { return Effects::none(); }
@@ -550,6 +574,7 @@ impl Queue {
         let Confirm { delivery, reverted, prompt, admission, ids } = c;
         let Some(edit) = self.edit().cloned() else { return Effects::none() };
         if reverted { return Effects::one(Effect::Reverted); }
+        if self.acting(&edit.id) { return Effects::none(); }
         self.close_edit();
         // The composer returns to the draft it held before the edit and the strip shows the
         // edited prompt as pending; a failure hands the edit back.
@@ -587,14 +612,6 @@ impl Queue {
         self.enqueue(Operation::Reorder { kind: ReorderKind::Exact(ids), rows, moved: Vec::new() }, base_rows, now)
     }
 
-    fn first(&mut self, id: String, after: Vec<String>, reverted: bool, force: bool, rows: &[Row], base_rows: &[Row], now: f64) -> Effects<Effect> {
-        if reverted { return Effects::one(Effect::Reverted); }
-        if !force {
-            let Some(pos) = rows.iter().position(|r| r.id == id) else { return Effects::none() };
-            if pos == after_index(rows, &id, &after) { return Effects::none(); }
-        }
-        self.enqueue(Operation::First { id, after }, base_rows, now)
-    }
 
     fn steer_first(&mut self, rows: &[Row], base_rows: &[Row], now: f64) -> Effects<Effect> {
         // Only steer the first row when idle so a second Mod+Enter never skips a busy first row (`#63111`).

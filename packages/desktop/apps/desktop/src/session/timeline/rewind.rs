@@ -61,10 +61,7 @@ impl RewindHost for App {
         if let Some(
             crate::queue::machine::State::Editing { edit }
             | crate::queue::machine::State::EditingWhileMutating { edit, .. },
-        ) = self
-            .kernel
-            .slots
-            .get_mut(&crate::queue::QUEUE_OPS)
+        ) = crate::queue::QueueHost::queue_ops_mut(self)
             .get_mut(session)
             .map(|q| &mut q.state)
         {
@@ -173,12 +170,12 @@ impl RewindHost for App {
         }
     }
 
-    fn queue_pending(&mut self, session: &str, message_id: &str) {
-        App::queue_pending(self, session, message_id);
+    fn queue_pending(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
+        App::queue_pending(self, session, message_id, tx);
     }
 
-    fn withdraw_pending(&mut self, session: &str, message_id: &str) {
-        App::withdraw(self, session, message_id);
+    fn withdraw_pending(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
+        App::withdraw(self, session, message_id, tx);
     }
 
     fn fork_from_message(&mut self, session: &str, message_id: &str, tx: &mut Tx) {

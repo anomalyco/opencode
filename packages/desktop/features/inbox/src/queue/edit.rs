@@ -92,6 +92,9 @@ pub fn base_rows(host: &dyn QueueHost, session: &str) -> Vec<Row> {
 
 /// A row's words: the queued prompt goes into the composer (`edit.start`).
 pub fn edit_queued(host: &mut dyn QueueHost, session: &str, id: &str) -> bool {
+    if host.queue_ops().get(session).is_some_and(|q| q.acting(id)) {
+        return false;
+    }
     if host.has_pending_draft_blobs(session) {
         host.toast_say(
             opencode_i18n::t!("rune.send.loadingAttachments.title").into(),
@@ -308,6 +311,14 @@ pub fn leave_edits(host: &mut dyn QueueHost) {
         .collect();
     for session in editing_sessions {
         super::step_queue(host, &session, Event::Leave);
+    }
+}
+
+/// Steps [`Event::Leave`] on a removed `(session, queue)` entry and applies any resulting
+/// [`Effect::Restore`] directly onto `host` (used when dropping a server's queue map).
+pub fn leave_removed_queue(host: &mut dyn QueueHost, session: &str, queue: &mut Queue) {
+    for effect in queue.step(Event::Leave, &[], &[]) {
+        let _ = apply_draft_effect(host, session, effect);
     }
 }
 

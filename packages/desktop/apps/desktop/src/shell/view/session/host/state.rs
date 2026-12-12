@@ -354,7 +354,7 @@ pub(super) fn composer_rim_card(app: &App) -> bool {
     let has_queued = rune::Tracked::untracked(&app.inboxes)
         .get(id)
         .is_some_and(|i| i.queued().next().is_some());
-    let has_ops = app.kernel.slots.untracked(&crate::queue::QUEUE_OPS).contains_key(id);
+    let has_ops = app.kernel.slots.untracked(&crate::queue::QUEUE_OPS).has(app, id);
     !((has_queued || has_ops) && !crate::queue::rows(app, id).is_empty())
         && !crate::go_limit::shown_for(app, id)
 }

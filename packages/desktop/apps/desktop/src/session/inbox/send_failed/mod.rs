@@ -181,7 +181,7 @@ impl SendFailedHost for App {
     }
 
     fn is_queue_busy(&self, session: &str) -> bool {
-        self.kernel.slots.get(&crate::queue::QUEUE_OPS).get(session).is_some_and(crate::queue::machine::Queue::busy)
+        crate::queue::QueueHost::queue_ops(self).get(session).is_some_and(crate::queue::machine::Queue::busy)
     }
 
     fn on_admitted_first(&mut self, session: &str, id: &str, after: Vec<String>, force: bool) {

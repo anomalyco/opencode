@@ -601,7 +601,7 @@ fn collect_protected(
         aux_ids.push(sid);
     }
     if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
-        for (sid, q) in ops {
+        for (sid, q) in ops.for_server(server) {
             if q.busy() || q.editing().is_some() || q.undoing() || q.doubted().is_some() {
                 aux_ids.push(sid);
             }

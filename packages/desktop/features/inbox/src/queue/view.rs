@@ -470,6 +470,7 @@ fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: usize, busy: 
         dragging: host.queue_drag().active(session),
         offset: host.queue_drag().offset(session, k),
         key: row_key(ops, r),
+        transfer: ops.and_then(|q| q.descent_for(&r.id)).map(|d| d.chrome.clone()),
         index: k,
     }
 }
@@ -494,6 +495,8 @@ struct RowState {
     dragging: bool,
     offset: f32,
     key: String,
+    /// The gate of a message face flying down into this row (`transfer.rs`).
+    transfer: Option<rune::Live<f32>>,
     /// Its place in the strip, which keys its words and handle for scripts.
     index: usize,
 }
@@ -513,7 +516,7 @@ fn sort_motion() -> rune::Anim {
     rune::Anim::new(rune::Curve::tween(0.25, rune::Easing::cubic(0.25, 1.0, 0.5, 1.0)))
 }
 
-fn icon_button<H: QueueHost + 'static>(p: &Pal, key: &str, label: &str, glyph: &'static Icon, side: f32, size: f32, f: impl Fn(&mut H) + 'static) -> El {
+fn icon_button<H: QueueHost + 'static>(p: &Pal, key: &str, label: &str, glyph: &'static Icon, side: f32, size: f32, f: impl Fn(&mut H, &mut Tx) + 'static) -> El {
     row()
         .key(key.to_owned())
         .role("button")
@@ -525,7 +528,7 @@ fn icon_button<H: QueueHost + 'static>(p: &Pal, key: &str, label: &str, glyph: &
         .press(p.pressed)
         // The row it takes away goes at once (rows enter and leave on `SpringPair::NONE`), and the
         // tray closes over it on its height spring, as Desktop's `Grow` does.
-        .on_press(move |s: &mut H| f(s))
+        .on_press(move |s: &mut H, tx: &mut Tx| f(s, tx))
         .child(icon(glyph, size).color(p.icon_muted))
 }
 
@@ -557,6 +560,10 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         Shown::OnHover => e.group_opacity(0.0, 1.0),
     };
     let dim = st.editing || r.pending;
+    // A message face is flying down into this row: draw it as one preview, and let the tray's
+    // own controls take their place on landing (never fly a 32 pt control down the window).
+    let transfer = st.transfer.clone();
+    let transferring = transfer.is_some();
     let steer_label = if busy { opencode_i18n::t!("session.queue.steer") } else { opencode_i18n::t!("session.queue.send") };
     let steer = row()
         .key("steer")
@@ -616,7 +623,7 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
     // the row. A copy of the words draws in their place, running to the row's right padding; it
     // takes no input and says nothing to a screen reader, and gives way to the real words (bound
     // by the actions) on the same hover track that shows the actions.
-    let full = (shown != Shown::Always).then(|| {
+    let full = (!transferring && shown != Shown::Always).then(|| {
         let words = words_body(
             p,
             r,
@@ -639,7 +646,10 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         if shown == Shown::OnHover { full.group_opacity(1.0, 0.0) } else { full }
     });
     let words = reveal(line(p, r, &counts, words));
-    let left = row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending)).child(words);
+    // The real words keep their layout, key and accessible name, but their ink gives way to the
+    // single preview in the air.
+    let words = if transferring { words.opacity(0.0).inert() } else { words };
+    let left = row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending || transferring)).child(words);
     let actions = if r.pending {
         // `Loader class="size-3.5 text-v2-text-text-faint"` (`queue-panel.tsx`).
         row().key("actions").gap(4.0).center_y().child(rune_kit::Loader::new().size(14.0).color(p.faint).build(&opencode_ui::palette::kit(p)))
@@ -648,13 +658,41 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         if !st.editing {
             actions = actions
                 .child(steer.child(marker(format!("steer-{}", st.index))))
-                .child(icon_button::<H>(p, "undo", opencode_i18n::t!("session.queue.undo"), &UNDO, 24.0, 16.0, move |s| super::undo_queued(s, &su, &iu)).child(marker(format!("undo-{}", st.index))));
+                .child(icon_button::<H>(p, "undo", opencode_i18n::t!("session.queue.undo"), &UNDO, 24.0, 16.0, move |s, _| super::undo_queued(s, &su, &iu)).child(marker(format!("undo-{}", st.index))));
         }
-        let actions = actions.child(icon_button::<H>(p, "remove", opencode_i18n::t!("session.queue.remove"), &XMARK, 24.0, 16.0, move |s| super::withdraw(s, &sr, &ir)).child(marker(format!("remove-{}", st.index))));
+        let actions = actions.child(icon_button::<H>(p, "remove", opencode_i18n::t!("session.queue.remove"), &XMARK, 24.0, 16.0, move |s, tx| super::withdraw(s, &sr, &ir, tx)).child(marker(format!("remove-{}", st.index))));
         // While another change runs or a row is dragged, the actions wait
         // (`pointer-events-none`, `disabled`).
         if st.changing || st.dragging { actions.inert() } else { actions }
     };
+    // The row's actions wait for the face to land, then fade in in place.
+    let actions = match &transfer {
+        Some(chrome) => actions.inert().live_opacity(super::transfer::chrome_fade(chrome)),
+        None => actions,
+    };
+    // The landing face: the same line at the row's final words inset, keyed where the Pending
+    // bubble's `Tx::launch_gated` sends it. It carries no input and no screen-reader name.
+    let face = transferring.then(|| {
+        let words = words_body(
+            p,
+            r,
+            dim,
+            &counts,
+            row().key("face-label").transition(rune::Transition::none()).self_start().shrink().min_w(0.0),
+        );
+        row()
+            .key("transfer-face")
+            .transition(rune::Transition::none())
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .pl(2.0)
+            .pr(4.0)
+            .gap(8.0)
+            .center_y()
+            .inert()
+            .a11y_hidden()
+            .child(el().w(HANDLE_W))
+            .child(line(p, r, &counts, words))
+    });
     let row_el = row()
         .key(st.key)
         .role("listitem")
@@ -672,7 +710,8 @@ fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &QueueRow, ids: 
         .transition(rune::Transition::opacity().springs(rune::SpringPair::NONE))
         .children(full)
         .child(left)
-        .child(actions);
+        .child(actions)
+        .children(face);
     // The lifted row follows the pointer at 60% over the others, which step aside for it.
     if st.lifted {
         row_el.opacity(0.6).raise().offset(0.0, st.offset).offset_motion(rune::Anim::INSTANT)

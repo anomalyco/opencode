@@ -91,7 +91,9 @@ impl App {
                 *self.kernel.slots.get_mut(&TAIL_CHANGE) = TailChange::Live { route, from };
             }
         }
-        self.react_with(e, Some(tx)) | promoted
+        let reacted = self.react_with(e, Some(tx));
+        // An inbox event can admit the next waiting Requeue; this commit still owns the `Tx`.
+        reacted | promoted | crate::queue::flush_descents(self, tx)
     }
 
     pub(super) fn showing_here(&self, sid: &str) -> bool {
@@ -249,6 +251,9 @@ impl App {
             }
             changed |= done.inbox | landed;
             crate::background::admitted(self, ty, data, sid);
+        }
+        if done.transcript && matches!(ty, "session.user.message" | "session.prompted") && !sid.is_empty() {
+            crate::queue::prompt_delivered_landed(self, sid, data["messageID"].as_str().unwrap_or(""), done.inbox);
         }
         if ty.starts_with("shell.") {
             changed |= crate::subagents::shells::event(self, ty, data);

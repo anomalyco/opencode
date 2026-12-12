@@ -300,6 +300,7 @@ impl App {
         self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
+        self.forget_server_queues(key);
         if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
         crate::session::meta::flags::connection_replaced(self, key);
         #[cfg(not(target_arch = "wasm32"))]

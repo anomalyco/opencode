@@ -521,7 +521,12 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_STREAM, "servers.background", |s, _, tx| crate::servers::runtime::poll_background(s, tx))
         .after("tick.stream");
     // Known: `tick.submit` commits staged reverts and mutates `composer`/`inboxes`/`transcripts`/`route`.
-    b.schedule(stage::INGEST_STREAM, "tick.submit", |s, _, tx| crate::tick::poll_submit(s, tx)).after("history.jump");
+    b.schedule(stage::INGEST_STREAM, "tick.submit", |s, _, tx| crate::tick::poll_submit(s, tx))
+        .after("history.jump")
+        .per_server(|s, _, tx| {
+            s.queue_timers_parked(tx);
+            false
+        });
     // Known: reads the idle marks `tick.stream` brings and the `route` `tick.submit` may change.
     b.schedule(stage::INGEST_STREAM, "session_viewed.poll", |s, _, tx| crate::session_viewed::poll(s, tx))
         .after_all(&["tick.stream", "tick.submit"])

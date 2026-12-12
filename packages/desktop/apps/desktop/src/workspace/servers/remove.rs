@@ -164,6 +164,7 @@ impl App {
         {
             crate::servers::runtime::switch(self, &first.key());
         }
+        self.forget_server_queues(key);
     }
 }
 

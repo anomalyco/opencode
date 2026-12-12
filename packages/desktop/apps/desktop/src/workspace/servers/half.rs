@@ -214,6 +214,7 @@ impl Half {
         let mut out = self.jobs.parked_readiness(now, now_inst)
             .merge(crate::launch::parked_readiness(s, key, now, now_inst))
             .merge(crate::session_viewed::parked_readiness(key, now_ms, now_inst))
+            .merge(crate::queue::parked_readiness(s, key, now, now_inst))
             .merge(server_data_r)
             .merge(crate::inbox_model::parked_archived_readiness(s, key, source, now, now_inst));
         if out.is_ready() { return out; }

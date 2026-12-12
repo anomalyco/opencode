@@ -130,8 +130,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn popup_open_at(&self, _anchor: &str) -> bool { false }
     fn dismiss_popup(&mut self, _tx: &mut Tx) {}
     fn open_message_popup(&mut self, _menu: Menu, _anchor: String, _session: String, _message_id: String, _tx: &mut Tx) {}
-    fn queue_pending(&mut self, _session: &str, _message_id: &str) {}
-    fn withdraw_pending(&mut self, _session: &str, _message_id: &str) {}
+    fn queue_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+    fn withdraw_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn fork_from_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
 }
 
@@ -599,7 +599,7 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
 /// Runs message item `id` ([`message_items`]) on message `mid`.
 pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &str, tx: &mut Tx) {
     match id {
-        "queue" => host.queue_pending(sid, mid),
+        "queue" => host.queue_pending(sid, mid, tx),
         "copy" => {
             if let Some(body) = message_body(host, sid, mid).or_else(|| pending_body(host, sid, mid)).or_else(|| reply_body(host, sid, mid)) {
                 tx.copy(body);
@@ -612,7 +612,7 @@ pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &st
             tx.animated();
             rewind_to(host, sid, mid, tx);
         }
-        "delete" => host.withdraw_pending(sid, mid),
+        "delete" => host.withdraw_pending(sid, mid, tx),
         _ => {}
     }
 }

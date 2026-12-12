@@ -27,7 +27,7 @@ fn draft_has_content_untracked(s: &App, key: &str) -> bool {
 
 fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
     if composer_holds_untracked(s, r, id)
-        && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).get(id).and_then(|q| q.edit())
+        && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).edit_any(id)
     {
         return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
     }
