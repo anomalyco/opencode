@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect"
 import { eq } from "drizzle-orm"
 import { StreamEvent } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
@@ -310,6 +310,36 @@ test("local failure metadata completes the progress snapshot", async () => {
   expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
     metadata: { phase: "running", provider: "exa" },
   })
+})
+
+test("failure and progress metadata are stored as JSON", async () => {
+  const { published, publisher } = capture()
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "running", detail: undefined }))
+  await Effect.runPromise(publisher.progress(call.id, { phase: "skipped", count: 1n }))
+  await Effect.runPromise(
+    publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, { advisor: { question: undefined } }),
+  )
+
+  expect(
+    published.filter((event) => event.type === SessionEvent.Tool.Progress.type).map((event) => event.data),
+  ).toEqual([expect.objectContaining({ metadata: { phase: "running" } })])
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    metadata: { phase: "running", advisor: {} },
+  })
+  expect(() => Schema.encodeUnknownSync(SessionEvent.Tool.Failed.data)(published.at(-1)?.data)).not.toThrow()
+})
+
+test("cyclic progress and error metadata cannot prevent a failed call from settling", async () => {
+  const { published, publisher } = capture()
+  const cycle: Record<string, unknown> = {}
+  cycle.self = cycle
+  await Effect.runPromise(publisher.publish(call))
+  await Effect.runPromise(publisher.progress(call.id, cycle))
+  await Effect.runPromise(publisher.failTool(call.id, { type: "tool.execution", message: "failed" }, cycle))
+  expect(published.some((event) => event.type === SessionEvent.Tool.Progress.type)).toBe(false)
+  expect(published.at(-1)?.type).toBe("session.tool.failed.2")
+  expect(published.at(-1)?.data).not.toHaveProperty("metadata")
 })
 
 test("failure snapshot retains canonical progress above the default byte limit", async () => {
