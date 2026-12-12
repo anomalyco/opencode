@@ -3091,6 +3091,7 @@ export type ConfigEntry =
           session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
+          bifrost?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean

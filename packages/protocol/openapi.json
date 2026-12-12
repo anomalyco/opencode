@@ -21663,6 +21663,9 @@
               "portkey": {
                 "type": "boolean"
               },
+              "bifrost": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },

@@ -650,6 +650,50 @@ LM Studio discovers language models from `/api/v1/models`. vLLM checks `/health`
 discovery cannot infer tool support, so discovered vLLM models start with tools disabled. For another OpenAI-compatible
 runtime, use the [custom provider](#custom) recipe and list its models explicitly.
 
+## Bifrost
+
+<Callout type="warning">
+  Bifrost support is experimental and may change in any release. It's on in development builds; in releases, turn it on
+  with `"experimental": { "bifrost": true }` or `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Run `/connect`, select Bifrost, and enter your [Bifrost](https://docs.getbifrost.ai) gateway's URL, such as
+`http://localhost:8080`, with or without `/v1`, and a [virtual key](https://docs.getbifrost.ai/features/governance/virtual-keys).
+The URL is skipped when config or `BIFROST_BASE_URL` sets it. You can also provide `BIFROST_API_KEY` to the OpenCode
+server, or set them in config, where the URL includes `/v1`. A gateway that doesn't enforce virtual keys works with the
+URL alone.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode lists the models the virtual key may use from `/v1/models` by Bifrost's ID, such as `bifrost/openai/gpt-5.2`,
+with the context and output limits and prices Bifrost reports, which its budgets use. Tool, image and reasoning support
+come from the same model on models.dev; a model models.dev doesn't know keeps tool calling on, and embedding, image and
+audio models are left out. The list refreshes every 10 minutes and when the key or config changes, and the last list
+stays during an outage. Override a model under `models`; your values win.
+
+The key goes in Bifrost's `x-bf-vk` header, which also takes keys without the `sk-bf-` prefix. Discovery sends the same
+headers as chat requests. A rejected key shows as needing a new key in `/connect`, and Bifrost's refusals, such as a
+model outside the key's allow-list, say what to change. Budget and rate limits come back as Bifrost words them.
+
+Bifrost Enterprise also accepts a token from your identity provider in place of a virtual key. Define the identity under
+`identities` (see [company sign-in](/enterprise#company-sign-in)) and name it as the provider's `identity`: `/connect` then
+offers only its sign-in, discovery and chat send its token as the bearer token, and while it is signed out the discovered
+models are hidden. Open-source Bifrost doesn't validate these tokens.
+
 ## Portkey
 
 <Callout type="warning">
