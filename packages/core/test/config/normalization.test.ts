@@ -364,6 +364,28 @@ describe("ConfigNormalize", () => {
     expect(JSON.stringify(result.diagnostics)).not.toContain("TOPSECRET")
   })
 
+  test("names the malformed field of a skipped provider", () => {
+    const result = normalized({
+      providers: {
+        local: {
+          models: {
+            "some-model": {
+              variants: { low: { settings: { reasoningEffort: "low" } } },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded).not.toHaveProperty("providers.local")
+    expect(result.diagnostics).toEqual([
+      {
+        kind: "invalid",
+        path: ["providers", "local"],
+        message: "skipped malformed recognized value (invalid field models.some-model.variants)",
+      },
+    ])
+  })
+
   test("recovers list items for skills, instructions, and permissions", () => {
     const result = normalized({
       skills: { paths: ["./skills", 1], urls: [false, "https://example.com/skills"] },
