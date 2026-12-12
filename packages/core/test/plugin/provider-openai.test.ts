@@ -458,7 +458,7 @@ describe("OpenAIPlugin", () => {
     }),
   )
 
-  it.effect("exposes the persistent variant only on direct OpenAI API gpt-6.3-astra when flagged", () =>
+  it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth when flagged", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service
       const models = yield* Model.Service
@@ -523,7 +523,7 @@ describe("OpenAIPlugin", () => {
         required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
       ).toEqual([Model.VariantID.make("high")])
 
-      // Switching to OAuth (Codex or ChatGPT token sharing) removes the persistent variant.
+      // Switching to OAuth exposes the persistent variant with client-side effort: "disabled".
       yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
         value: Credential.OAuth.make({
@@ -537,9 +537,18 @@ describe("OpenAIPlugin", () => {
       })
       yield* drain
 
-      expect(
-        required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra"))).variants.map((v) => v.id),
-      ).toEqual([Model.VariantID.make("high")])
+      const astraOAuth = required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra")))
+      expect(astraOAuth.variants).toEqual([
+        { id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } },
+        {
+          id: Model.VariantID.make("persistent"),
+          settings: {
+            reasoningEffort: "disabled",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
+        },
+      ])
     }),
   )
 })

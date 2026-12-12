@@ -309,7 +309,6 @@ export const OpenAIPlugin = define({
         models.update(model.providerID, model.id, (draft) => {
           const apiID = draft.modelID ?? draft.id
           if (
-            !oauth &&
             flags.current().openai_persistent_reasoning.enabled &&
             apiID === "gpt-6.3-astra" &&
             !draft.variants.some((variant) => variant.id === "persistent")
@@ -318,12 +317,18 @@ export const OpenAIPlugin = define({
               ...draft.variants,
               {
                 id: Model.VariantID.make("persistent"),
-                settings: {
-                  experimental: { persistentReasoning: { deadline: "24h" } },
-                  truncation: "disabled",
-                  reasoningSummary: "auto",
-                  include: ["reasoning.encrypted_content"],
-                },
+                settings: oauth
+                  ? {
+                      reasoningEffort: "disabled",
+                      reasoningSummary: "auto",
+                      include: ["reasoning.encrypted_content"],
+                    }
+                  : {
+                      experimental: { persistentReasoning: { deadline: "24h" } },
+                      truncation: "disabled",
+                      reasoningSummary: "auto",
+                      include: ["reasoning.encrypted_content"],
+                    },
               },
             ]
           }

@@ -52,7 +52,7 @@ export const registry = {
   go_onboarding:
     'In the desktop and web app, offer OpenCode Go natively: a first-run choice between Go, free models and your own provider; Go listed in the provider picker before it\'s connected; sign-in and browser checkout with in-app activation, automatic Go model selection and a "You\'re on Go" confirmation.',
   openai_persistent_reasoning:
-    "Expose the experimental persistent reasoning variant (24h deadline) on direct OpenAI API gpt-6.3-astra. Off by default in every build; opt in with OPENCODE_FLAGS=openai_persistent_reasoning or experimental.openai_persistent_reasoning: true.",
+    "Expose the experimental persistent reasoning variant on OpenAI gpt-6.3-astra. Off by default in every build; opt in with OPENCODE_FLAGS=openai_persistent_reasoning or experimental.openai_persistent_reasoning: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 

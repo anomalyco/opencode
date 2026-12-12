@@ -63,7 +63,8 @@ const isPersistentModel = (model: SessionContext.Loaded["model"]) => {
 const wasPersistentAssistant = (message: SessionMessage.Assistant, model: SessionContext.Loaded["model"]["ref"]) =>
   message.model.providerID === model.providerID &&
   message.model.id === model.id &&
-  (message.model.variant === "persistent" ||
+  ((model.variant !== undefined && message.model.variant === model.variant) ||
+    message.model.variant === "persistent" ||
     message.content.some((part) => part.type === "tool" && part.executed === true && part.name === "reasoning_deadline"))
 
 // OpenAI rejects enabling persistent reasoning after any non-persistent assistant output.

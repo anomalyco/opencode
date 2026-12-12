@@ -8736,4 +8736,43 @@ describe("SessionRunnerLLM", () => {
     expect(error.message).toContain("Persistent reasoning must be enabled before the first assistant response")
     expect(s.requests).toHaveLength(3)
   })
+
+  scenario("allows custom-named persistent variants past turn 2", function* (s) {
+    const persistent = openai({
+      apiKey: "test",
+      experimental: { persistentReasoning: { deadline: "24h" } },
+    }).model("gpt-6.3-astra")
+    const customRef = Model.Ref.make({
+      providerID: Provider.ID.make("openai"),
+      id: Model.ID.make("gpt-6.3-astra"),
+      variant: Model.VariantID.make("long-run"),
+    })
+
+    s.currentModel = persistent
+    yield* s.session.switchModel({ sessionID, model: customRef })
+    yield* s.llm.push(
+      TestLLM.text("Persistent turn 1.", "msg_1"),
+      TestLLM.text("Persistent turn 2.", "msg_2"),
+      TestLLM.text("Persistent turn 3.", "msg_3"),
+    )
+
+    yield* s.runPrompt("Turn 1")
+    yield* s.runPrompt("Turn 2")
+    yield* s.runPrompt("Turn 3")
+    expect(s.requests).toHaveLength(3)
+  })
+
+  scenario("allows mid-session effort=disabled on OAuth after ordinary output", function* (s) {
+    const standard = openai({ apiKey: "test", reasoningEffort: "high" }).model("gpt-6.3-astra")
+    const oauthPersistent = openai({ apiKey: "test", reasoningEffort: "disabled" }).model("gpt-6.3-astra")
+
+    s.currentModel = standard
+    yield* s.llm.push(TestLLM.text("Ordinary answer.", "msg_1"))
+    yield* s.runPrompt("Turn 1")
+
+    s.currentModel = oauthPersistent
+    yield* s.llm.push(TestLLM.text("Uncapped answer.", "msg_2"))
+    yield* s.runPrompt("Turn 2")
+    expect(s.requests).toHaveLength(2)
+  })
 })
