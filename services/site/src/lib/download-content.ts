@@ -1,5 +1,4 @@
 import {
-  aiDocs,
   androidSoon,
   installs,
   mobileStores,
@@ -94,7 +93,7 @@ export function productDownloads(slug: PageSlug, route: (path: string) => string
         : slug === "sdk"
           ? { ...none, commands: sdkInstalls, more: { label: "Read the SDK docs", href: route(sdkDocs) } }
           : slug === "ai"
-            ? { ...none, commands: aiInstalls, more: { label: "Read the AI docs", href: route(aiDocs) } }
+            ? { ...none, commands: aiInstalls }
           : slug === "mini"
             ? {
                 ...none,
@@ -110,7 +109,7 @@ export function productDownloadMarkdown(slug: PageSlug, context: MarkdownContext
   const content = downloadContent(context.t, context.route)
   const details = productDownloads(slug, context.route)
   return blocks(
-    slug === "terminal" ? "## Install" : "## Download",
+    slug === "terminal" || slug === "ai" ? "## Install" : "## Download",
     details.lead,
     slug === "desktop" &&
       blocks(
