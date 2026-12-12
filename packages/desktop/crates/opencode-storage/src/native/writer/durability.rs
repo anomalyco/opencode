@@ -152,6 +152,7 @@ impl Wal {
         self == Self::Clean
     }
 
+    /// True when every committed WAL frame is durably synced (or no frames remain).
     pub(super) fn is_durable(self) -> bool {
         matches!(self, Self::Clean | Self::BootStale | Self::Dirty { sync: WalSync::Synced { .. }, .. })
     }
@@ -181,6 +182,9 @@ pub(super) enum WalEvent {
     WalSyncFailed { now: Instant },
     TimerFired { attempt: Attempt },
     QuitRequested,
+    /// Update handoff exit: flush pending writes to WAL and sync `-wal` durably without a
+    /// synchronous full `TRUNCATE` checkpoint or boot-record rebuild.
+    UpdateRestartRequested,
     Checkpointed { boot_rebuilt: bool },
     /// `boot_rebuilt`: `boot_record::rebuild` succeeded (so `boot_stale` is now cleared).
     /// `wrote_wal`: new frames (`rebuild` or `unstamp`) landed in `-wal` before `TRUNCATE` failed.
@@ -315,6 +319,12 @@ fn wal_step(seq: &mut Seq, state: &mut Wal, event: WalEvent) -> Effects<WalEffec
         }
         (Wal::BootStale, WalEvent::QuitRequested) => {
             Effects::two(WalEffect::CancelTimer, WalEffect::Checkpoint { rebuild_boot: true })
+        }
+        (Wal::Dirty { sync: WalSync::Unsynced { .. }, .. }, WalEvent::UpdateRestartRequested) => {
+            Effects::two(WalEffect::CancelTimer, WalEffect::SyncWal { allow_truncate: false })
+        }
+        (Wal::Dirty { sync: WalSync::Synced { .. }, .. }, WalEvent::UpdateRestartRequested) => {
+            Effects::one(WalEffect::CancelTimer)
         }
         (Wal::Dirty { boot_stale, .. }, WalEvent::Checkpointed { boot_rebuilt }) => {
             *state = if boot_stale && !boot_rebuilt { Wal::BootStale } else { Wal::Clean };
@@ -475,13 +485,22 @@ impl Writer {
     }
 
     pub(super) fn flush(&mut self, reason: FlushReason, started: Instant) -> FlushReport {
-        let quit = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart);
-        if !self.has_pending() && (!quit || self.wal.is_clean()) {
+        let full_quit = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd);
+        let update_restart = reason == FlushReason::UpdateRestart;
+        let wal_needs_work = if full_quit {
+            !self.wal.is_clean()
+        } else if update_restart {
+            matches!(self.wal, Wal::Dirty { sync: WalSync::Unsynced { .. }, .. })
+        } else {
+            false
+        };
+        if !self.has_pending() && !wal_needs_work {
             let _ = self.ensure_pragma(PragmaMode::Synced);
             if reason == FlushReason::Hide {
                 self.conn.execute_batch("PRAGMA shrink_memory").ok();
             }
-            return FlushReport { clean: true, micros: super::super::micros(started), ..FlushReport::default() };
+            let clean = !update_restart || self.wal.is_clean();
+            return FlushReport { clean, micros: super::super::micros(started), ..FlushReport::default() };
         }
         self.written = 0;
         let mut batches: Vec<Batch> = Vec::new();
@@ -501,12 +520,14 @@ impl Writer {
         let had_wal = !self.wal.is_clean();
         self.quit_checkpoint(reason);
         let _ = self.ensure_pragma(PragmaMode::Synced);
-        if quit {
+        if full_quit {
             rune_core::marks::mark("writer.checkpointed");
+        } else if update_restart && self.wal.is_durable() {
+            rune_core::marks::mark("writer.wal_synced");
         } else if reason == FlushReason::Hide {
             self.conn.execute_batch("PRAGMA shrink_memory").ok();
         }
-        let checkpointed = quit && had_wal && self.wal.is_clean();
+        let checkpointed = full_quit && had_wal && self.wal.is_clean();
         FlushReport { clean: false, rows: self.written, micros: super::super::micros(started), checkpointed, timed_out: false }
     }
 
@@ -618,11 +639,14 @@ impl Writer {
         (deferred, prev_due)
     }
 
-    /// The quit's checkpoint, after its flush answered: the next open finds the WAL empty and
-    /// reads the boot record raw.
+    /// The quit's checkpoint, after its flush answered: normal quit empties the WAL so the next
+    /// open reads the boot record raw; an update handoff syncs `-wal` durably without a full
+    /// `TRUNCATE` checkpoint so the replacement process opens as quickly as possible.
     pub(super) fn quit_checkpoint(&mut self, reason: FlushReason) {
-        if matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart) {
-            self.wal_event(WalEvent::QuitRequested);
+        match reason {
+            FlushReason::Quit | FlushReason::SessionEnd => self.wal_event(WalEvent::QuitRequested),
+            FlushReason::UpdateRestart => self.wal_event(WalEvent::UpdateRestartRequested),
+            FlushReason::Hide | FlushReason::Close => {}
         }
     }
 

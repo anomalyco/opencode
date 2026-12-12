@@ -107,7 +107,12 @@ mod native {
             effect
         });
         if effect == QuitEffect::Flush {
-            crate::storage::flush(opencode_storage::FlushReason::Quit, true);
+            let reason = if crate::updater::handoff_quit() {
+                opencode_storage::FlushReason::UpdateRestart
+            } else {
+                opencode_storage::FlushReason::Quit
+            };
+            crate::storage::flush(reason, true);
         }
     }
 

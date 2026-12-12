@@ -40,7 +40,7 @@ pub(crate) enum Msg {
     Wake,
     Flush { reason: FlushReason, started: Instant, reply: SyncSender<FlushReport> },
     FirstFrame { done: Option<Loaded> },
-    Stop,
+    Stop { reason: FlushReason },
 }
 
 type StateKey = (String, String);

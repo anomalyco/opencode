@@ -183,53 +183,12 @@ impl Writer {
                     self.first_frame(done);
                     slow("the work that waited for the first frame", t);
                 }
-                Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => {
-                    rune_core::marks::mark("writer.stop");
-                    self.reserve_stopped();
-                    let handoff = if self.pending_handoff.is_some()
-                        && !self.has_pending()
-                        && self.wal.is_durable()
-                        && crate::write_trouble().is_none()
-                    {
-                        // Skip checkpoint on close so `db_len`/`wal_len` stay stable across drop.
-                        drop(self.conn.set_db_config(
-                            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-                            true,
-                        ));
-                        match self.pending_handoff.take() {
-                            Some((db, bytes, db_len, wal_len))
-                                if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) =>
-                            {
-                                Some((db, bytes, db_len, wal_len))
-                            }
-                            Some((db, ..)) => {
-                                handoff_packet::remove(&db);
-                                None
-                            }
-                            None => None,
-                        }
-                    } else {
-                        self.clear_boot_handoff();
-                        self.flush(FlushReason::Quit, Instant::now());
-                        self.repage();
-                        None
-                    };
-                    self.close_machines();
-                    if self.tracer.is_enabled() {
-                        let wal_bytes = self.wal_file.len(&self.conn);
-                        self.tracer.report_final(wal_bytes);
-                    }
-                    // Close SQLite and `-wal` handles while still holding the profile lease, verify
-                    // no unexpected DB/WAL mutation occurred during close, then write the final stamp.
-                    drop(self);
-                    if let Some((db, bytes, db_len, wal_len)) = handoff {
-                        if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) {
-                            handoff_packet::write(&db, &bytes);
-                        } else {
-                            handoff_packet::remove(&db);
-                        }
-                    }
-                    rune_core::marks::mark("writer.stopped");
+                Ok(Msg::Stop { reason }) => {
+                    self.finish_stop(Some(reason));
+                    return;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.finish_stop(None);
                     return;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -304,6 +263,78 @@ impl Writer {
             }
         }
         true
+    }
+
+    fn finish_stop(mut self, reason: Option<FlushReason>) {
+        rune_core::marks::mark("writer.stop");
+        self.reserve_stopped();
+        let update_restart = reason == Some(FlushReason::UpdateRestart);
+        if update_restart
+            && (self.pending_handoff.is_none() || self.has_pending() || !self.wal.is_durable())
+        {
+            let report = self.flush(FlushReason::UpdateRestart, Instant::now());
+            if !report.timed_out
+                && crate::write_trouble().is_none()
+                && !self.has_pending()
+                && self.wal.is_durable()
+            {
+                self.prepare_boot_handoff();
+            } else {
+                self.clear_boot_handoff();
+            }
+        }
+        let handoff = if (update_restart || reason.is_none())
+            && self.pending_handoff.is_some()
+            && !self.has_pending()
+            && self.wal.is_durable()
+            && crate::write_trouble().is_none()
+        {
+            // Skip checkpoint on close so `db_len`/`wal_len` stay stable across drop.
+            drop(self.conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            ));
+            match self.pending_handoff.take() {
+                Some((db, bytes, db_len, wal_len))
+                    if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) =>
+                {
+                    Some((db, bytes, db_len, wal_len))
+                }
+                Some((db, ..)) => {
+                    handoff_packet::remove(&db);
+                    None
+                }
+                None => None,
+            }
+        } else if update_restart && !self.has_pending() && self.wal.is_durable() {
+            // In-memory DB or unavailable boot packet, but WAL is synced: still skip close checkpoint.
+            drop(self.conn.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            ));
+            None
+        } else {
+            self.clear_boot_handoff();
+            self.flush(FlushReason::Quit, Instant::now());
+            self.repage();
+            None
+        };
+        self.close_machines();
+        if self.tracer.is_enabled() {
+            let wal_bytes = self.wal_file.len(&self.conn);
+            self.tracer.report_final(wal_bytes);
+        }
+        // Close SQLite and `-wal` handles while still holding the profile lease, verify
+        // no unexpected DB/WAL mutation occurred during close, then write the final stamp.
+        drop(self);
+        if let Some((db, bytes, db_len, wal_len)) = handoff {
+            if handoff_packet::lengths_of(&db) == Some((db_len, wal_len)) {
+                handoff_packet::write(&db, &bytes);
+            } else {
+                handoff_packet::remove(&db);
+            }
+        }
+        rune_core::marks::mark("writer.stopped");
     }
 
     /// Captures the current boot packet after a confirmed durable `UpdateRestart` flush and

@@ -34,7 +34,7 @@
 #[cfg(target_arch = "wasm32")]
 extern crate ureq_web as ureq;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub mod apply;
 pub mod dialog;
 pub mod engine;
@@ -554,10 +554,14 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     match (quit, relaunch) {
         (true, true) => {
             HANDOFF_QUIT.store(true, std::sync::atomic::Ordering::Release);
+            #[cfg(target_os = "macos")]
+            rune::fast_exit_hide_after_last(true);
             tx.relaunch();
         }
         (true, false) => {
             HANDOFF_QUIT.store(true, std::sync::atomic::Ordering::Release);
+            #[cfg(target_os = "macos")]
+            rune::fast_exit_hide_after_last(true);
             tx.quit();
         }
         (false, _) => {}

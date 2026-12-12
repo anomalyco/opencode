@@ -158,6 +158,8 @@ pub enum Event {
     StageFallback(Attempt, String, String),
     RestartSucceeded(Attempt),
     RestartFailed(Attempt, String),
+    /// Install failed and invalidated/removed the staged bundle; leave `Ready` and clear persisted state.
+    RestartInvalidated(Attempt, String),
     /// In-app install failed on a platform with a manual download link (Linux): report error and offer download.
     RestartFallback(Attempt, String, String),
     ExternalSucceeded(Attempt),
@@ -380,9 +382,12 @@ fn install_requested(state: &State, w: Waiter) -> Transition {
             };
             (installing_state(info.meta.clone(), info.version.clone(), plan, vec![w]), Vec::new())
         }
+        // A verified update is already staged and ready: hand off immediately instead of blocking
+        // the user's click on a synchronous HTTP feed round-trip (periodic and manual checks keep
+        // the staged release fresh in the background).
         State::Ready { info, refresh: None } => {
             let (meta, attempt) = issue(state);
-            (installing_state(meta, info.version.clone(), Plan::Checking { attempt, waiters: Vec::new() }, vec![w]), vec![Effect::Check(attempt)])
+            (installing_state(meta, info.version.clone(), Plan::Restarting { attempt }, vec![w]), vec![Effect::Restart(attempt)])
         }
         State::DownloadRequired(d) if !d.meta.external => (state.clone(), vec![Effect::RejectInstalls(vec![w], EXTERNAL_UNAVAILABLE.into())]),
         // A silent check already running becomes the install's last check.
@@ -533,6 +538,10 @@ fn restart_settled(meta: &Meta, version: &str, plan: &Plan, installs: &[Waiter],
                 Effect::RejectInstalls(installs.to_vec(), message),
             ],
         ),
+        (Plan::Restarting { .. }, Event::RestartInvalidated(_, message)) => (
+            State::Error { meta: Box::new(meta.clone()), message: message.clone() },
+            vec![Effect::PersistClear, Effect::RejectInstalls(installs.to_vec(), message)],
+        ),
         (Plan::Restarting { .. }, Event::RestartFailed(_, message)) => {
             (ready_state(meta.clone(), version.to_owned(), None), vec![Effect::RejectInstalls(installs.to_vec(), message)])
         }
@@ -612,6 +621,7 @@ fn attempt_of(event: &Event) -> Option<Attempt> {
         | Event::StageFallback(a, _, _)
         | Event::RestartSucceeded(a)
         | Event::RestartFailed(a, _)
+        | Event::RestartInvalidated(a, _)
         | Event::RestartFallback(a, _, _)
         | Event::ExternalSucceeded(a)
         | Event::ExternalFailed(a, _) => Some(*a),

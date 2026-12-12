@@ -1,14 +1,15 @@
 //! macOS: team builds update from their channel on Anomaly's release feed. A download is
-//! verified (size, SHA-256, code signature, signing team, Gatekeeper) and staged into a private
-//! folder under `~/Library/Caches/<bundle id>/Updates` (using APFS copy-on-write cloning and
-//! persistent `ready-*` reuse across restarts); Restart to update or quitting with a ready update
-//! checks the staged bundle again and swaps it in atomically (the old bundle comes back when the
-//! move fails), and Restart to update hands off to a detached non-GUI helper that waits for this
-//! process to exit before reopening the swapped bundle via Launch Services without `-n`, so macOS
-//! reuses any pinned ("Keep in Dock") Dock tile instead of spawning a second icon. Local dev
-//! bundles (`anomaly.opencode-rune.dev`) and bare `cargo` binaries never update. A bundle this
-//! user can't replace (translocated, read-only) keeps checking and links to the DMG;
-//! `DisableUpdates` in the app's defaults domain turns updates off.
+//! verified (size, SHA-256, code signature, signing team, Gatekeeper) and staged into a `0700`
+//! user-owned folder (under `~/Library/Caches/<bundle id>/Updates`, or on the target bundle's
+//! own volume when it differs so `renamex_np(RENAME_SWAP)` is always same-volume O(1)). Restart
+//! to update and install-on-quit run an O(1) receipt-backed check (`verify_quick`, falling back
+//! to full `verify_bundle` on any mismatch) and spawn the staged bundle's own pre-warmed
+//! executable as `--apply-update` (`mac/handoff`), returning in milliseconds so the app exits
+//! promptly while the native helper waits via `kqueue`, swaps atomically via `RENAME_SWAP`,
+//! registers via `LSRegisterURL`, and reopens via `NSWorkspace` without `-n` (preserving any
+//! pinned "Keep in Dock" tile). Local dev bundles (`anomaly.opencode-rune.dev`) and bare `cargo`
+//! binaries never update. A bundle this user can't replace (translocated, read-only) keeps
+//! checking and links to the DMG; `DisableUpdates` in the app's defaults domain turns updates off.
 
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt as _;
@@ -19,16 +20,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod bundle;
 mod clone;
+pub mod handoff;
 mod receipt;
 
 use super::engine::{self, DeltaBase, Engine, Facts};
 use super::feed;
 use super::platform::{Platform, Report, StagePhase};
 use super::protocol::Target;
-use self::bundle::{check_replaceable, find_app_bundle, first_run, swap, unpack_zip};
+use self::bundle::{check_replaceable, find_app_bundle, read_plist_identity, swap, unpack_zip, warm_staged_bundle};
 use self::receipt::{
-    clear_staged_receipt, file_id, read_installed_receipt, read_staged_receipt, sweep_old_stages,
-    sweep_swap_leftovers, sync_installed_receipt, write_installed_receipt, write_staged_receipt,
+    StagedMeta, clear_staged_receipt, current_euid, ensure_private_dir, file_dev, file_id,
+    is_private_owned_dir, read_installed_receipt, read_staged_receipt, staged_meta,
+    sweep_old_stages, sweep_swap_leftovers, sync_installed_receipt, take_apply_failure,
+    write_installed_receipt, write_staged_receipt,
 };
 
 pub use self::bundle::{BundleInfo, bundle_info, bundle_root_from_exe, verify_bundle};
@@ -64,11 +68,13 @@ fn updates_disabled_by_policy(bundle_id: &str) -> bool {
 
 static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone)]
 struct Staged {
     version: String,
     dir: PathBuf,
     app: PathBuf,
     sha256: String,
+    meta: Option<StagedMeta>,
 }
 
 pub struct Mac {
@@ -78,6 +84,11 @@ pub struct Mac {
     check_team: Option<String>,
     check_gatekeeper: bool,
     staged: Mutex<Option<Staged>>,
+}
+
+fn target_volume_stage_dir(app: &Path) -> Option<PathBuf> {
+    let parent = app.parent()?;
+    Some(parent.join(format!(".OpenCode-Rune.updates-{}", current_euid())))
 }
 
 /// The updater for the running bundle, when it's a team build; `None` keeps it off.
@@ -100,7 +111,10 @@ pub fn platform(exe: &Path, updates: PathBuf) -> Option<Mac> {
     let local_loopback_test = feed::debug_skip_gatekeeper() && feed::loopback(&service) && bundle.team.is_none();
     // Always Anomaly's team, never whichever team signed the running bundle.
     let (check_team, check_gatekeeper) = if local_loopback_test { (None, false) } else { (Some(EXPECTED_SIGNING_TEAM.to_owned()), true) };
-    sweep_old_stages(&updates);
+    sweep_old_stages(&updates, &updates);
+    if let Some(vol_dir) = target_volume_stage_dir(&app) {
+        sweep_old_stages(&vol_dir, &updates);
+    }
     sweep_swap_leftovers(&app);
     sync_installed_receipt(&updates, &exe, &app.join(&exe_rel));
     let facts = Facts { version: bundle.version.clone(), channel: feed::feed_channel(), service, updates };
@@ -112,21 +126,70 @@ impl Mac {
         Mac { engine: Engine::new(facts), bundle, exe_rel, check_team, check_gatekeeper, staged: Mutex::new(None) }
     }
 
-    /// Swaps the staged bundle in, without opening it (`install` spawns the post-exit relaunch
-    /// helper). Writes a receipt keyed by the placed executable's `(dev, ino)` into `Updates/`
-    /// after `swap` succeeds so the record survives even when `apply` runs after `storage::close()`.
-    pub fn apply(&self) -> Result<(), String> {
-        self.apply_inner(false)
+    /// Chooses the staging root: when the running `.app` lives on a different volume than
+    /// `~/Library/Caches/<id>/Updates` and its parent directory is writable, stages inside a
+    /// `0700` user-owned `.OpenCode-Rune.updates-<uid>/` directory on the target volume so
+    /// `renamex_np(RENAME_SWAP)` is guaranteed same-volume O(1) with zero `ditto` copy.
+    fn stage_root(&self) -> PathBuf {
+        let updates = &self.engine.facts.updates;
+        std::fs::create_dir_all(updates).ok();
+        let Some(app_dev) = file_dev(&self.bundle.path) else { return updates.clone() };
+        let Some(updates_dev) = file_dev(updates) else { return updates.clone() };
+        if app_dev == updates_dev {
+            return updates.clone();
+        }
+        let Some(parent) = self.bundle.path.parent() else { return updates.clone() };
+        if engine::probe_writable_dir(parent).is_err() {
+            return updates.clone();
+        }
+        let Some(vol_dir) = target_volume_stage_dir(&self.bundle.path) else { return updates.clone() };
+        match ensure_private_dir(&vol_dir) {
+            Ok(()) => vol_dir,
+            Err(_) => updates.clone(),
+        }
     }
 
-    fn apply_inner(&self, on_quit: bool) -> Result<(), String> {
+    /// O(1) receipt-backed pre-handoff check: verifies `ready_dir` is `0700` owned by `geteuid()`,
+    /// confirms `(dev, ino, size, ctime_nsec)` of the staged `.app` and executable match the
+    /// metadata recorded immediately after full `verify_bundle(..., check_gatekeeper = true)` +
+    /// `first_run()`, and checks `CFBundleIdentifier` / `CFBundleShortVersionString` by parsing
+    /// `Info.plist` natively in Rust (zero subprocesses).
+    fn verify_quick(&self, staged: &Staged) -> Result<(), String> {
+        let Some(expected) = staged.meta else {
+            return Err("staged bundle has no O(1) metadata receipt".to_owned());
+        };
+        if !is_private_owned_dir(&staged.dir) {
+            return Err(format!("staged dir {} is not a private 0700 user-owned directory", staged.dir.display()));
+        }
+        let actual = staged_meta(&staged.app, &staged.app.join(&self.exe_rel))
+            .ok_or_else(|| "could not stat staged bundle or executable".to_owned())?;
+        if actual != expected {
+            return Err("staged bundle inode, size, or ctime changed since verification".to_owned());
+        }
+        let (id, version) = read_plist_identity(&staged.app)?;
+        if id != self.bundle.id {
+            return Err(format!("staged Info.plist bundle ID {id} did not match {}", self.bundle.id));
+        }
+        if version != staged.version {
+            return Err(format!("staged Info.plist version {version} did not match {}", staged.version));
+        }
+        Ok(())
+    }
+
+    fn verify_staged(&self, staged: &Staged, check_gatekeeper: bool) -> Result<(), String> {
+        match self.verify_quick(staged) {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                eprintln!("updater: fast receipt check fell back to full verification ({why})");
+                verify_bundle(&staged.app, &self.bundle.id, self.check_team.as_deref(), check_gatekeeper)
+            }
+        }
+    }
+
+    /// Swaps the staged bundle in synchronously without opening it.
+    pub fn apply(&self) -> Result<(), String> {
         let staged = self.staged.lock().ok().and_then(|mut s| s.take()).ok_or_else(|| "No staged update ready to install.".to_owned())?;
-        // On quit, `spctl --assess` already passed during `stage()` and can stall online past
-        // `exit_deadline`, so verify bundle ID, `codesign --verify --strict --deep`, and signing
-        // team locally; also skip `engine::record_installed` because `storage::close()` has run
-        // (`sync_installed_receipt` promotes `installed-bundle.json` on next boot).
-        let check_gatekeeper = if on_quit { false } else { self.check_gatekeeper };
-        if let Err(e) = verify_bundle(&staged.app, &self.bundle.id, self.check_team.as_deref(), check_gatekeeper) {
+        if let Err(e) = self.verify_staged(&staged, self.check_gatekeeper) {
             clear_staged_receipt(&self.engine.facts.updates);
             std::fs::remove_dir_all(&staged.dir).ok();
             return Err(e);
@@ -134,10 +197,86 @@ impl Mac {
         swap(&staged.app, &self.bundle.path)?;
         clear_staged_receipt(&self.engine.facts.updates);
         write_installed_receipt(&self.engine.facts.updates, &self.bundle.path.join(&self.exe_rel), &staged.version, &staged.sha256);
-        if !on_quit {
-            engine::record_installed(&staged.version, &staged.sha256);
-        }
+        engine::record_installed(&staged.version, &staged.sha256);
         std::fs::remove_dir_all(&staged.dir).ok();
+        Ok(())
+    }
+
+    /// Verifies the staged bundle (O(1) fast path, falling back to full `verify_bundle` on any
+    /// mismatch) and spawns the staged bundle's own pre-warmed executable as detached
+    /// `--apply-update`. Returns in milliseconds so the app can quit immediately while the native
+    /// helper waits on `kqueue`, swaps via `RENAME_SWAP`, and (when `relaunch`) reopens via
+    /// `NSWorkspace` without `-n`.
+    fn hand_off(&self, relaunch: bool) -> Result<(), String> {
+        rune::marks::mark("update.handoff.start");
+        let staged = self
+            .staged
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .ok_or_else(|| "No staged update ready to install.".to_owned())?;
+        let check_gatekeeper = relaunch && self.check_gatekeeper;
+        if let Err(e) = self.verify_staged(&staged, check_gatekeeper) {
+            clear_staged_receipt(&self.engine.facts.updates);
+            std::fs::remove_dir_all(&staged.dir).ok();
+            if let Ok(mut slot) = self.staged.lock() {
+                *slot = None;
+            }
+            return Err(e);
+        }
+        rune::marks::mark("update.handoff.verified");
+
+        let helper_exe = staged.app.join(&self.exe_rel);
+        let args: Vec<OsString> = if relaunch {
+            rune::tooling::without_relaunch_drops(std::env::args_os().skip(1).collect())
+                .into_iter()
+                .filter(|a| !a.to_str().is_some_and(|s| s.starts_with("-psn_")))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut cmd = Command::new(&helper_exe);
+        cmd.arg("--apply-update")
+            .arg("--wait")
+            .arg(std::process::id().to_string())
+            .arg("--dest")
+            .arg(&self.bundle.path)
+            .arg("--staged")
+            .arg(&staged.app)
+            .arg("--ready-dir")
+            .arg(&staged.dir)
+            .arg("--exe-rel")
+            .arg(&self.exe_rel)
+            .arg("--version")
+            .arg(&staged.version)
+            .arg("--sha256")
+            .arg(&staged.sha256)
+            .arg("--updates")
+            .arg(&self.engine.facts.updates);
+        if relaunch {
+            cmd.arg("--relaunch");
+            if !handoff::current_app_is_active() {
+                cmd.arg("--no-activate");
+            }
+        }
+        cmd.arg("--")
+            .args(&args)
+            .current_dir("/")
+            .env_remove("RUNE_RELAUNCH_AFTER")
+            .env_remove("RUNE_INSTANCE_HANDED")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+
+        cmd.spawn()
+            .map(drop)
+            .map_err(|e| format!("could not start the update helper: {e}"))?;
+        if let Ok(mut slot) = self.staged.lock() {
+            *slot = None;
+        }
+        rune::marks::mark("update.handoff.spawned");
         Ok(())
     }
 }
@@ -179,8 +318,9 @@ impl Platform for Mac {
             return Ok(());
         }
         let mut persisted_base: Option<(String, String, PathBuf)> = None;
-        if let Some(r) = read_staged_receipt(&self.engine.facts.updates) {
-            let ready_dir = self.engine.facts.updates.join(&r.dir);
+        if let Some(r) = read_staged_receipt(&self.engine.facts.updates)
+            && let Some(ready_dir) = r.ready_dir(&self.engine.facts.updates)
+        {
             let owned_by_active = in_mem.as_ref().is_some_and(|(_, _, dir, _)| *dir == ready_dir);
             if !owned_by_active {
                 let verified_app = find_app_bundle(&ready_dir.join("unpacked")).ok().filter(|app| {
@@ -190,11 +330,24 @@ impl Platform for Mac {
                 });
                 match verified_app {
                     Some(app) if found.matches_sha256(&r.sha256) && r.version == found.version => {
-                        let adopted = Staged { version: found.version.clone(), dir: ready_dir.clone(), app, sha256: r.sha256 };
+                        let meta = ensure_private_dir(&ready_dir)
+                            .ok()
+                            .and_then(|()| staged_meta(&app, &app.join(&self.exe_rel)))
+                            .or_else(|| r.meta());
+                        let warm_app = app.clone();
+                        let warm_exe_rel = self.exe_rel.clone();
+                        let adopted = Staged { version: found.version.clone(), dir: ready_dir.clone(), app, sha256: r.sha256, meta };
                         let prev = self.staged.lock().ok().and_then(|mut slot| slot.replace(adopted));
                         if let Some(prev) = prev && prev.dir != ready_dir {
                             std::fs::remove_dir_all(prev.dir).ok();
                         }
+                        // Re-warm AMFI/syspolicyd + Metal PSO cache asynchronously once on adoption:
+                        // macOS drops its in-memory vnode execution cache across reboots, so a
+                        // post-reboot Restart to Update click would otherwise hit a ~1.3 s cold spike.
+                        std::thread::Builder::new()
+                            .name("updater-adopt-warm".into())
+                            .spawn(move || warm_staged_bundle(&warm_app, &warm_exe_rel))
+                            .ok();
                         eprintln!("updater: reused persisted staged bundle {}", found.version);
                         return Ok(());
                     }
@@ -250,21 +403,24 @@ impl Platform for Mac {
             })
         })?;
         let keep_dir = staged.dir.clone();
+        let stage_root = keep_dir.parent().map(Path::to_path_buf);
         let prev = self.staged.lock().ok().and_then(|mut slot| slot.replace(staged));
         if let Some(prev) = prev && prev.dir != keep_dir {
             std::fs::remove_dir_all(prev.dir).ok();
         }
-        sweep_old_stages(&self.engine.facts.updates);
+        sweep_old_stages(&self.engine.facts.updates, &self.engine.facts.updates);
+        if let Some(root) = stage_root && root != self.engine.facts.updates {
+            sweep_old_stages(&root, &self.engine.facts.updates);
+        }
         Ok(())
     }
 
     fn install(&self) -> Result<(), String> {
-        self.apply()?;
-        self.spawn_relaunch_helper()
+        self.hand_off(true)
     }
 
-    /// Handled by `spawn_relaunch_helper` after this process exits (not `Tx::relaunch`, which
-    /// runs `open -n` while the old process is still alive and causes macOS Dock to spawn a
+    /// Handled by the detached `--apply-update` helper after this process exits (not `Tx::relaunch`,
+    /// which runs `open -n` while the old process is still alive and causes macOS Dock to spawn a
     /// second icon when the app is pinned with "Keep in Dock").
     fn relaunches(&self) -> bool {
         false
@@ -275,14 +431,14 @@ impl Platform for Mac {
     }
 
     /// Opt-in install-on-quit (`packages/gui-plugins/src/updater/platform.ts`, `opencode#66501`).
-    /// Because Rune swaps the signed bundle directly at quit (no Squirrel.Mac), turning the
-    /// setting off mid-session always disarms quit-install cleanly.
+    /// Because Rune swaps the signed bundle directly via its detached helper on quit (no
+    /// Squirrel.Mac), turning the setting off mid-session always disarms quit-install cleanly.
     fn installs_on_quit(&self) -> bool {
         super::install_on_quit_enabled()
     }
 
     fn install_on_quit(&self) {
-        if let Err(e) = self.apply_inner(true) {
+        if let Err(e) = self.hand_off(false) {
             eprintln!("updater: couldn't install on quit: {e}");
         }
     }
@@ -305,82 +461,37 @@ impl Platform for Mac {
             Err(e) => Err(format!("Could not open the download: {e}")),
         }
     }
+
+    fn has_staged(&self) -> bool {
+        self.staged.lock().ok().is_some_and(|s| s.is_some())
+    }
+
+    fn take_last_error(&self) -> Option<String> {
+        take_apply_failure(&self.engine.facts.updates)
+    }
 }
 
-/// Detached POSIX shell helper spawned by `Mac::spawn_relaunch_helper`.
-///
-/// Running `/usr/bin/open -n` while the old app is still alive starts a second concurrent
-/// instance while the exiting process still owns any pinned ("Keep in Dock") tile, leaving the
-/// updated app stuck on a separate transient Dock icon. Waiting for the exiting PID to terminate
-/// and clear Launch Services first, then opening the swapped bundle without `-n`, reuses the
-/// existing Dock tile.
-const RELAUNCH_HELPER_SCRIPT: &str = r#"pid="$1"
-bundle="$2"
-shift 2
-i=0
-while /bin/kill -0 "$pid" 2>/dev/null; do
-    i=$((i + 1))
-    if [ "$i" -ge 600 ]; then
-        exit 0
-    fi
-    /bin/sleep 0.05
-done
-if [ -x /usr/bin/lsappinfo ]; then
-    j=0
-    while /usr/bin/lsappinfo find "pid=$pid" 2>/dev/null | /usr/bin/grep -q "ASN:"; do
-        j=$((j + 1))
-        if [ "$j" -ge 40 ]; then
-            break
-        fi
-        /bin/sleep 0.05
-    done
-    # Sweep any stale lease-less (`Hold::Memory`) sibling registered at the same bundle path so
-    # `/usr/bin/open "$bundle"` launches the swapped binary instead of activating the old sibling.
-    for asn in $(/usr/bin/lsappinfo find "bundlepath=$bundle" 2>/dev/null | /usr/bin/tr ' ' '\n' | /usr/bin/sed -n 's/^\(ASN:[^:"]*\).*/\1/p'); do
-        spid=$(/usr/bin/lsappinfo info -only pid "$asn" 2>/dev/null | /usr/bin/sed -n 's/.*pid = \([0-9][0-9]*\).*/\1/p')
-        if [ -n "$spid" ] && [ "$spid" != "$$" ]; then
-            /bin/kill -TERM "$spid" 2>/dev/null || true
-        fi
-    done
-    k=0
-    while /usr/bin/lsappinfo find "bundlepath=$bundle" 2>/dev/null | /usr/bin/grep -q "ASN:"; do
-        k=$((k + 1))
-        if [ "$k" -ge 40 ]; then
-            break
-        fi
-        /bin/sleep 0.05
-    done
-fi
-/bin/sleep 0.1
-attempt=0
-while [ "$attempt" -lt 10 ]; do
-    if [ "$#" -gt 0 ]; then
-        /usr/bin/open --env "RUNE_RELAUNCH_AFTER=$pid" "$bundle" --args "$@" && exit 0
-    else
-        /usr/bin/open --env "RUNE_RELAUNCH_AFTER=$pid" "$bundle" && exit 0
-    fi
-    attempt=$((attempt + 1))
-    /bin/sleep 0.15
-done
-"#;
-
 impl Mac {
-    /// Creates a fresh `updates/stage-<pid>-<seq>` workspace, runs `build(dir, unpacked)` to
-    /// produce the verified `.app` bundle, warms its executable via `first_run`, promotes it to
-    /// `updates/ready-<sha256>-<pid>-<seq>`, records `staged-bundle.json`, and cleans up on error.
+    /// Creates a fresh `stage-<pid>-<seq>` workspace (on the target volume when it differs from
+    /// `updates`), runs `build(dir, unpacked)` to produce the verified `.app` bundle, warms its
+    /// executable via `first_run`, enforces `0700` permissions, promotes it to
+    /// `ready-<sha256>-<pid>-<seq>`, records `staged-bundle.json` with full O(1) verification
+    /// metadata, and cleans up on error.
     fn stage_in_dir(
         &self,
         version: &str,
         target: &Target,
         build: impl FnOnce(&Path, &Path) -> Result<PathBuf, String>,
     ) -> Result<Staged, String> {
-        let root = &self.engine.facts.updates;
-        std::fs::create_dir_all(root).map_err(|e| format!("could not create update dir: {e}"))?;
+        let updates = &self.engine.facts.updates;
+        let root = self.stage_root();
+        std::fs::create_dir_all(&root).map_err(|e| format!("could not create update dir: {e}"))?;
         let pid = std::process::id();
         let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = root.join(format!("stage-{pid}-{seq}"));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).map_err(|e| format!("could not create stage dir: {e}"))?;
+        ensure_private_dir(&dir)?;
         let ready_name = format!("ready-{}-{pid}-{seq}", target.sha256);
         let ready_dir = root.join(&ready_name);
         let mut promoted = false;
@@ -388,7 +499,7 @@ impl Mac {
             let unpacked = dir.join("unpacked");
             std::fs::create_dir_all(&unpacked).map_err(|e| format!("could not create unpack dir: {e}"))?;
             let app = build(&dir, &unpacked)?;
-            first_run(&app.join(&self.exe_rel));
+            warm_staged_bundle(&app, &self.exe_rel);
             let app_rel = app
                 .strip_prefix(&dir)
                 .map_err(|_| "staged app bundle escaped stage directory".to_owned())?
@@ -398,9 +509,12 @@ impl Mac {
             }
             std::fs::rename(&dir, &ready_dir).map_err(|e| format!("could not promote staged bundle: {e}"))?;
             promoted = true;
+            ensure_private_dir(&ready_dir)?;
             let ready_app = ready_dir.join(app_rel);
-            write_staged_receipt(root, &ready_name, &ready_app.join(&self.exe_rel), version, &target.sha256)?;
-            Ok(Staged { version: version.to_owned(), dir: ready_dir.clone(), app: ready_app, sha256: target.sha256.clone() })
+            let meta = staged_meta(&ready_app, &ready_app.join(&self.exe_rel))
+                .ok_or_else(|| format!("could not inspect staged bundle {}", ready_app.display()))?;
+            write_staged_receipt(updates, &root, &ready_name, meta, version, &target.sha256)?;
+            Ok(Staged { version: version.to_owned(), dir: ready_dir.clone(), app: ready_app, sha256: target.sha256.clone(), meta: Some(meta) })
         })();
         if result.is_err() {
             if promoted {
@@ -410,30 +524,5 @@ impl Mac {
             }
         }
         result
-    }
-
-    /// Spawns a detached non-GUI `/bin/sh` helper that waits for this process to exit and leave
-    /// Launch Services, then reopens `self.bundle.path` via `/usr/bin/open` without `-n`.
-    fn spawn_relaunch_helper(&self) -> Result<(), String> {
-        let pid = std::process::id().to_string();
-        let args: Vec<OsString> = rune::tooling::without_relaunch_drops(std::env::args_os().skip(1).collect())
-            .into_iter()
-            .filter(|a| !a.to_str().is_some_and(|s| s.starts_with("-psn_")))
-            .collect();
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args(["-c", RELAUNCH_HELPER_SCRIPT, "opencode-updater-relaunch"])
-            .arg(&pid)
-            .arg(&self.bundle.path)
-            .args(&args)
-            .current_dir("/")
-            .env_remove("RUNE_RELAUNCH_AFTER")
-            .env_remove("RUNE_INSTANCE_HANDED")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0);
-        cmd.spawn()
-            .map(drop)
-            .map_err(|e| format!("could not start the relaunch helper: {e}"))
     }
 }

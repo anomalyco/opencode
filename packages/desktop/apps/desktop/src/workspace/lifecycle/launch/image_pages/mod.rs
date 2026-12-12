@@ -4,18 +4,22 @@
 //!
 //! Shared codec, run-list algebra, probe sampler, first-frame gate, and explicit worker state
 //! machine; OS-specific image discovery, prefetch, optional touch, thread priority, and working
-//! set queries live in `win` (Windows) and `linux` (Linux).
+//! set queries live in `win` (Windows), `linux` (Linux), and `macos` (macOS).
 //!
 //! `OPENCODE_RUNE_IMAGE_PAGES=off` skips all of it; `=all` asks for the whole code and constants
 //! and `=listed` for a list's pages, both without looking first (a bench's arms).
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod win;
 
 #[cfg(target_os = "linux")]
 use linux as os;
+#[cfg(target_os = "macos")]
+use macos as os;
 #[cfg(target_os = "windows")]
 use win as os;
 
@@ -107,7 +111,11 @@ pub(super) struct Image {
     pub(super) pages: u32,
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     pub(super) exec: Runs,
+    #[cfg(target_os = "macos")]
+    pub(super) text: Runs,
     pub(super) sections: Runs,
+    #[cfg(target_os = "macos")]
+    extra_layers: Vec<macos::ExtraImage>,
 }
 
 impl Image {
@@ -132,6 +140,11 @@ enum Mode {
     All,
     /// Stored list unconditionally without probing (benchmark arm).
     Listed,
+    /// macOS update handoff already issued `F_RDADVISE` on `__TEXT` + `__DATA_CONST`: skip
+    /// pre-frame cold-page probing and `madvise(MADV_WILLNEED)`, going straight to
+    /// `WaitingFirstFrame` so `mincore` still snapshots Frame 1 for subsequent cold launches.
+    #[cfg(target_os = "macos")]
+    WarmedCaptureOnly,
 }
 
 /// Explicit lifecycle state of the `image-pages` worker thread.
@@ -185,6 +198,13 @@ fn step(state: &mut State, event: Event, image: &Image, can_touch: bool, can_sav
     match (std::mem::replace(state, State::Done), event) {
         (State::Init { mode, listed }, Event::Started) => {
             let wanted = match (&listed, mode) {
+                #[cfg(target_os = "macos")]
+                (_, Mode::WarmedCaptureOnly) => {
+                    let (next, mut effects) = wait_or_done(listed, Vec::new(), can_save);
+                    *state = next;
+                    effects.insert(0, Effect::Mark("image.pages.update_warmed"));
+                    return effects;
+                }
                 (Some(runs), Mode::Auto | Mode::Listed) => Some(runs.clone()),
                 (None, Mode::Listed) => None,
                 (_, Mode::All) => Some(image.sections.clone()),
@@ -262,14 +282,35 @@ pub fn ask() {
         Some("off") => return,
         Some("all") => Mode::All,
         Some("listed") => Mode::Listed,
-        _ => Mode::Auto,
+        _ => {
+            #[cfg(target_os = "macos")]
+            if super::update_ready::update_warmed() {
+                Mode::WarmedCaptureOnly
+            } else {
+                Mode::Auto
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Mode::Auto
+            }
+        }
     };
     let config = os::Config::from_env();
-    std::thread::Builder::new().name("image-pages".into()).spawn(move || run(mode, config)).ok();
+    // macOS: discover `_mh_execute_header` and already-loaded layer dylibs synchronously while
+    // single-threaded so dyld image tables are never walked concurrently from a background thread.
+    #[cfg(target_os = "macos")]
+    let Some(image) = os::image() else { return };
+    std::thread::Builder::new()
+        .name("image-pages".into())
+        .spawn(move || {
+            #[cfg(not(target_os = "macos"))]
+            let Some(image) = os::image() else { return };
+            run(mode, config, image)
+        })
+        .ok();
 }
 
-fn run(mode: Mode, config: os::Config) {
-    let Some(image) = os::image() else { return };
+fn run(mode: Mode, config: os::Config, image: Image) {
     let path = crate::dirs::cache().map(|dir| dir.join("launch-pages.bin"));
     let listed = path.as_deref().and_then(|p| read_list(p, &image));
     let can_touch = config.can_touch();

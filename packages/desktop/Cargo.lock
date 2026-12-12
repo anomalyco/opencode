@@ -3668,10 +3668,14 @@ name = "opencode-feature-updater"
 version = "0.0.1"
 dependencies = [
  "authenticode",
+ "block2 0.6.2",
  "browser-policy",
  "harness-log",
  "libc",
  "net-trust",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-platform",

@@ -410,7 +410,14 @@ impl Storage {
 
     /// Flushes and stops the writer. The database closes; later writes stay in memory only.
     pub fn close(&self) -> FlushReport {
-        let report = self.inner.backend.close();
+        self.close_with(FlushReason::Quit)
+    }
+
+    /// Flushes with `reason` and stops the writer. On `FlushReason::UpdateRestart`, pending
+    /// rows commit and `-wal` syncs durably without a full `TRUNCATE` checkpoint so the file
+    /// lock releases immediately for the replacement process.
+    pub fn close_with(&self, reason: FlushReason) -> FlushReport {
+        let report = self.inner.backend.close_with(reason);
         self.cache().loading_state.clear();
         report
     }

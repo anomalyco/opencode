@@ -416,8 +416,8 @@ impl Backend {
         }
     }
 
-    pub(crate) fn close(&self) -> FlushReport {
-        let report = self.flush(FlushReason::Quit, Duration::from_secs(2));
+    pub(crate) fn close_with(&self, reason: FlushReason) -> FlushReport {
+        let report = self.flush(reason, Duration::from_secs(2));
         // Before the writer stops (its repage may move pages): the journal is clean only once
         // every draft it holds is checkpointed into the database (or the database was clean).
         journal::finish(!report.timed_out && crate::write_trouble().is_none() && (report.clean || report.checkpointed));
@@ -425,10 +425,10 @@ impl Backend {
         self.backing.store(false, Ordering::Release);
         self.sqlite_bytes.store(0, Ordering::Relaxed);
         if let Writer::Running { tx, join } = w {
-            tx.send(writer::Msg::Stop).ok();
+            tx.send(writer::Msg::Stop { reason }).ok();
             join.join().ok();
         }
-        // The writer's last write and its repage are done: another process may have the profile.
+        // The writer's last write (and repage on normal quit) is done: another process may have the profile.
         lease::release();
         report
     }
