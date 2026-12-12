@@ -492,10 +492,12 @@ pub fn enter(s: &mut App) {
 /// `App::turn_scope`: the turn ends; the copy goes back, and if the turn changed it from what
 /// only it heard, the server's other windows draw it.
 pub fn leave(s: &mut App) {
-    let Some(peer) = s.store.peer.clone() else { return };
-    let token = s.store.token;
-    let wants_meta = s.wants_tool_progress_meta();
-    let wants_tool_data = s.wants_tool_event_data();
+    let (peer, token) = {
+        let link = Tracked::untracked(&s.store);
+        let Some(peer) = link.peer.clone() else { return };
+        (peer, link.token)
+    };
+    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
     if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
         m.wants_tool_progress_meta = wants_meta;
         m.wants_tool_event_data = wants_tool_data;
@@ -578,7 +580,8 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             peer
         }
     };
-    push_member(&peer, token, wake, s.wants_tool_progress_meta(), s.wants_tool_event_data());
+    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
+    push_member(&peer, token, wake, wants_meta, wants_tool_data);
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 

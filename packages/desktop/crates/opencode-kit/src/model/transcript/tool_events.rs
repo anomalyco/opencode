@@ -2,9 +2,12 @@
 //! worker-prepared O(1) [`PreparedToolPayload`] (`session.tool.called`, `session.tool.success`,
 //! `session.tool.failed`), and lossless `serde_json::Value` fallback helpers.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 
 use super::Transcript;
+use super::super::tool::PreparedToolProgress;
 use super::super::{Part, PreparedToolPayload, ToolPayload, ToolStatus, parse_attachments};
 
 impl Transcript {
@@ -29,6 +32,44 @@ impl Transcript {
                     && tool.status == ToolStatus::Running
                 {
                     tool.payload.replace_metadata_raw(&tool.name, meta_raw);
+                    return true;
+                }
+                false
+            });
+            updated.then_some(msg_at)
+        });
+        if unpacked { Some(0) } else { hit }
+    }
+
+    /// Event-owned prepared fast path for `session.tool.progress` carrying a raw JSON object
+    /// `meta_raw` and optional pre-scanned [`PreparedToolProgress`]. Consumes `prepared` by value
+    /// when a matching running tool call is updated (rebinding `input`, `summary.input`, `ran`,
+    /// and `metadata_hash` without re-running `wire_scan` or `scan_output_facts`), leaving
+    /// `prepared` untouched for caller-side off-UI drop when no running tool matches, and falling
+    /// back losslessly to [`ToolPayload::replace_metadata_raw`] when `prepared` is `None` or on
+    /// edge cases.
+    pub fn apply_tool_progress_prepared(
+        &mut self,
+        sid: &str,
+        mid: &str,
+        id: &str,
+        meta_raw: &str,
+        prepared: &mut Option<Arc<PreparedToolProgress>>,
+    ) -> Option<usize> {
+        if sid != self.session.as_str() || !meta_raw.trim_start().starts_with('{') {
+            return None;
+        }
+        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
+        let hit = self.assistant_at(mid).and_then(|(msg_at, a)| {
+            let updated = a.parts.update_each(|_, p| {
+                if let Part::Tool(tool) = p
+                    && &*tool.id == id
+                    && tool.status == ToolStatus::Running
+                {
+                    match prepared.take() {
+                        Some(p) => tool.payload.apply_prepared_progress(&tool.name, p, meta_raw),
+                        None => tool.payload.replace_metadata_raw(&tool.name, meta_raw),
+                    }
                     return true;
                 }
                 false

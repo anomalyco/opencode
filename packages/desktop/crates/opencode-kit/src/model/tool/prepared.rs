@@ -1,8 +1,9 @@
-//! Worker-side prepared tool SSE payloads (`session.tool.called`, `session.tool.success`,
-//! `session.tool.failed`): streaming `content` / `error` parsing, `wire_scan` summary extraction,
-//! dead-member splicing, and `ColdStr` compression (`zstd -1` native / `flate2` `wasm32`) run off
-//! the UI poll loop so the UI thread installs [`ToolPayload`] without `json_or_null`
-//! re-serialization or UI-thread compression.
+//! Worker-side prepared tool SSE payloads (`session.tool.called`, `session.tool.progress`,
+//! `session.tool.success`, `session.tool.failed`): streaming `content` / `error` parsing,
+//! `wire_scan` summary extraction, dead-member splicing, and `ColdStr` compression (`zstd -1`
+//! native / `flate2` `wasm32`) run off the UI poll loop so the UI thread installs [`ToolPayload`]
+//! in O(1) without `json_or_null` re-serialization, UI-thread `wire_scan`, or UI-thread
+//! compression.
 
 use std::fmt;
 use std::sync::Arc;
@@ -48,6 +49,56 @@ pub struct PreparedToolFinish {
     pub(crate) prepared: ToolPayload,
     /// Parsed file attachments from `content[]`.
     pub files: Vec<Attachment>,
+}
+
+/// Worker-prepared `session.tool.progress` payload: `metadata` already scanned and spliced
+/// (with `compress: false` so streaming progress updates pay zero compression overhead) before UI
+/// delivery (off the UI thread on native SSE workers) so [`ToolPayload::apply_prepared_progress`]
+/// rebinds `input` and `ran` without re-scanning output.
+pub struct PreparedToolProgress {
+    /// Tool name used when scanning `metadata` on the SSE worker (`None` if unknown).
+    pub(crate) scanned_name: Option<Box<str>>,
+    /// Pre-built plain (uncompressed) `ToolPayload` with placeholder `input` and `ran = None`.
+    pub(crate) prepared: ToolPayload,
+}
+
+impl PreparedToolProgress {
+    /// Scans and splices `clean_meta` (`keep_meta_out: true`, `compress: false`) so
+    /// [`ToolPayload::apply_prepared_progress`] can rebind `input` and `ran` directly.
+    pub fn build(known_name: Option<&str>, clean_meta: &str) -> Self {
+        let scan_name = known_name.unwrap_or("");
+        // Set `has_code = true` so `scan_output_facts` computes `clean_output_lines` while
+        // uncompressed output text is hot in cache; `rebind_from_running` clears it if unneeded.
+        #[allow(clippy::field_reassign_with_default)]
+        let placeholder_input = {
+            let mut res = InputScanResult::default();
+            res.has_code = true;
+            res
+        };
+        let inner = wire_scan::scan_metadata_with_input(
+            scan_name,
+            ColdStr::Empty,
+            placeholder_input,
+            clean_meta,
+            None,
+            None,
+            None,
+            None,
+            true,
+            false,
+        );
+        Self {
+            scanned_name: known_name.map(Box::from),
+            prepared: ToolPayload(Arc::new(inner)),
+        }
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.scanned_name
+            .as_deref()
+            .map_or(0, str::len)
+            .saturating_add(self.prepared.heap_bytes())
+    }
 }
 
 /// Worker-prepared tool lifecycle SSE payload (`session.tool.called`, `session.tool.success`,
@@ -238,6 +289,63 @@ impl PreparedToolFinish {
 }
 
 impl ToolPayload {
+    /// Installs an event-owned `session.tool.progress` payload by rebinding `input`,
+    /// `summary.input`, `ran`, and `metadata_hash` onto the pre-scanned `ToolPayload`, moving
+    /// `summary` / `metadata` / `tail` by value without cloning when `progress` is uniquely held,
+    /// and falling back losslessly to [`Self::replace_metadata_raw`] on edge cases (e.g. reconnect
+    /// mid-call for a spliced built-in tool or pre-existing `content_output` / `error`).
+    pub(crate) fn apply_prepared_progress(
+        &mut self,
+        name: &str,
+        progress: Arc<PreparedToolProgress>,
+        meta_raw: &str,
+    ) {
+        let error_ok = self.0.summary.error().is_none();
+        let content_ok = self.0.tail.content_output().is_none();
+        let name_ok = progress.scanned_name.as_deref() == Some(name)
+            || (progress.scanned_name.is_none()
+                && !wire_scan::splices_file_diff_meta(name)
+                && !wire_scan::splices_tool_calls_meta(name));
+        if name_ok && error_ok && content_ok {
+            let input = self.0.input.clone();
+            let ran = self.0.summary.ran();
+            let (mut summary, metadata, tail) = match Arc::try_unwrap(progress) {
+                Ok(owned) => match Arc::try_unwrap(owned.prepared.0) {
+                    Ok(inner) => (inner.summary, inner.metadata, inner.tail),
+                    Err(shared) => (
+                        shared.summary.clone(),
+                        shared.metadata.clone(),
+                        shared.tail.clone(),
+                    ),
+                },
+                Err(shared) => (
+                    shared.prepared.0.summary.clone(),
+                    shared.prepared.0.metadata.clone(),
+                    shared.prepared.0.tail.clone(),
+                ),
+            };
+            let metadata_hash = wire_scan::mix_ran_hash(summary.metadata_hash, ran);
+            let keep_lines = self.0.summary.input.has_code
+                || summary.execute().is_some()
+                || !summary.job_id_is_absent()
+                || matches!(metadata.as_plain_str(), Some("{}" | "null"));
+            summary.rebind_from_running(
+                self.0.summary.input.clone(),
+                ran,
+                metadata_hash,
+                keep_lines,
+            );
+            *self = Self(Arc::new(ToolPayloadInner {
+                summary,
+                input,
+                metadata,
+                tail,
+            }));
+            return;
+        }
+        self.replace_metadata_raw(name, meta_raw);
+    }
+
     /// Installs a worker-prepared `session.tool.called` payload for a new `Part::Tool`, reusing
     /// pre-scanned `input_scan` and worker-compressed `input_cold` with zero UI-thread
     /// `json_or_null` re-serialization or zstd/deflate compression.

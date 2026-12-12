@@ -155,13 +155,15 @@ pub enum Incoming {
     Messages { session: String, messages: Vec<Message> },
     Event { ty: String, data: Value },
     /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
-    /// contiguous `Arc<str>` (`O(1)` coalesce and drop; no `serde_json::Value` DOM tree).
+    /// contiguous `Arc<str>` alongside its event-owned pre-scanned `PreparedToolProgress`
+    /// (coalesced and dropped together with zero global cache retention).
     ToolProgress {
         session_id: String,
         assistant_message_id: String,
         id: String,
         location: Option<EventLocation>,
         raw_metadata: Arc<str>,
+        prepared: Option<Arc<model::PreparedToolProgress>>,
     },
     /// Worker-prepared `session.tool.called` / `session.tool.success` / `session.tool.failed`
     /// SSE fast path with pre-scanned summaries and pre-compressed `ColdStr` payloads.
@@ -234,18 +236,34 @@ impl Incoming {
     /// payloads against `seen` so multi-subscriber/multi-window queues never double-count.
     pub fn heap_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         match self {
-            Self::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata } => {
+            Self::ToolProgress {
+                session_id,
+                assistant_message_id,
+                id,
+                location,
+                raw_metadata,
+                prepared,
+            } => {
                 let meta = if seen.insert(Arc::as_ptr(raw_metadata).cast::<()>() as usize) {
                     raw_metadata.len()
                 } else {
                     0
                 };
+                let prep = prepared.as_ref().map_or(0, |p| {
+                    if seen.insert(Arc::as_ptr(p) as usize) {
+                        std::mem::size_of::<model::PreparedToolProgress>()
+                            .saturating_add(p.heap_bytes())
+                    } else {
+                        0
+                    }
+                });
                 session_id
                     .capacity()
                     .saturating_add(assistant_message_id.capacity())
                     .saturating_add(id.capacity())
                     .saturating_add(location.as_ref().map_or(0, EventLocation::heap_bytes))
                     .saturating_add(meta)
+                    .saturating_add(prep)
             }
             Self::ToolEvent(ev) => PreparedToolEvent::heap_bytes_dedup(ev, seen),
             Self::Event { ty, data } => {

@@ -27,18 +27,22 @@ pub fn heard(
     const PENDING_SHRINK_TRIGGER: usize = 128;
     const PENDING_SHRINK_FLOOR: usize = 16;
     const LARGE_DROP_BYTES: usize = 64 * 1024;
-    let Some(peer) = s.store.peer.clone() else { return (Vec::new(), false) };
+    let (peer, token) = {
+        let link = rune::Tracked::untracked(&s.store);
+        // O(1) empty-stream fast exit: zero `Instant::now()`, zero `Rc` clone, zero member scan.
+        if !link.has_pending_events() {
+            return (Vec::new(), false);
+        }
+        let Some(peer) = link.peer.clone() else { return (Vec::new(), false) };
+        (peer, link.token)
+    };
     let bounded = !crate::headless() || crate::harness_writes();
-    let token = s.store.token;
     if bounded && items_applied >= 1 && rune::time::Instant::now() >= deadline {
-        let has_more = peer.stream.events.has_pending()
-            || !peer.stream.pending.borrow().is_empty()
-            || peer.members.borrow().iter().any(|m| m.token == token && !m.heard.is_empty());
+        let has_more = peer.has_pending_events(token);
         return (Vec::new(), has_more);
     }
     let max_react = max_react.max(1);
-    let wants_meta = s.wants_tool_progress_meta();
-    let wants_tool_data = s.wants_tool_event_data();
+    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
     let (already_queued, keep_meta, keep_tool_data) = {
         let mut members = peer.members.borrow_mut();
         let mut queued = 0usize;

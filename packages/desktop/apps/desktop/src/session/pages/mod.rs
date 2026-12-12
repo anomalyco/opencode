@@ -29,6 +29,7 @@ mod cache_ref;
 pub(crate) mod cold_pack;
 mod early;
 mod machines;
+mod poll;
 mod ready;
 mod shared;
 mod shown;
@@ -43,6 +44,7 @@ pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
 pub use early::Early;
 pub use machines::{History, Key, LATEST, OpenEvent, Opening};
 use machines::{HOLD, Histories, HistoryEffect, HistoryEvent, Stall};
+use poll::ColdPackProbe;
 
 /// Session-page prefetch pool, each session's history above its latest page, and older pages
 /// on scroll.
@@ -79,6 +81,11 @@ pub struct State {
     /// Interior-mutable so bookkeeping-only `poll_cold_pack` ticks never call `DerefMut` on
     /// `Tracked<State>` (which `timeline-fade` subscribes to via `more_above`).
     cold_pack: std::cell::RefCell<cold_pack::Driver>,
+    /// Cached `(route_ver, tabs_ver, checkout_ver, pages_ver)` stamp skipping redundant
+    /// `set_active` / `sync_protected_tabs` calls on steady `poll_pages` frames.
+    sync_stamp: std::cell::Cell<Option<(u64, u64, u64, u64)>>,
+    /// Cached probe of `cold_pack` readiness across idle `poll_pages` frames.
+    cold_pack_probe: std::cell::Cell<ColdPackProbe>,
 }
 
 /// How long the server may stay silent before the app says so.
@@ -98,6 +105,8 @@ impl State {
         self.cursor_recovered.clear();
         self.revert_replace.clear();
         self.has_timed.set(false);
+        self.sync_stamp.set(None);
+        self.cold_pack_probe.set(ColdPackProbe::Unknown);
         for (id, h) in &self.bridges { pages.set_bridge_users(id.clone(), h.user_ids()); }
         self.pool = Some(pages);
     }
@@ -133,6 +142,8 @@ impl State {
         self.evict_ready_and_bridges(keep, true, sync_drop);
         self.histories.retain(&server, keep);
         self.cold_pack.get_mut().retain(keep);
+        self.sync_stamp.set(None);
+        self.cold_pack_probe.set(ColdPackProbe::Unknown);
     }
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
@@ -149,6 +160,8 @@ impl State {
         self.histories.forget(&server, id);
         self.clear_near_top(Some(id));
         self.cold_pack.get_mut().forget(id);
+        self.sync_stamp.set(None);
+        self.cold_pack_probe.set(ColdPackProbe::Unknown);
     }
 
     /// The user messages of the pages in the reader's cache, which a tab shows when it opens.
@@ -684,100 +697,5 @@ impl crate::App {
             self.context_window_landed(&id);
         }
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);
-    }
-
-    pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
-        let active_route = match rune::Tracked::untracked(&self.route) {
-            crate::Route::Session { id, server } if server == crate::servers::runtime::active(self) => Some(id.as_str()),
-            _ => None,
-        };
-        rune::Tracked::untracked(&self.pages).set_active(active_route);
-        rune::Tracked::untracked(&self.pages).sync_protected_tabs(rune::Tracked::version(&self.tabs), crate::servers::runtime::active(self), rune::Tracked::untracked(&self.tabs));
-        let mut changed = false;
-        let bounded = !crate::headless() || crate::harness_writes();
-        let (mut started, mut cached_epoch, mut shown, mut seen) = (None, None, 0usize, 0usize);
-        loop {
-            // Cap adoption to 1 page per frame and wake immediately so multi-page landings slice cleanly.
-            if bounded && (shown >= 1 || seen >= 32 || (seen > 0 && started.is_some_and(|s: Instant| s.elapsed() >= Duration::from_millis(3)))) {
-                tx.wake_after(Duration::ZERO);
-                break;
-            }
-            let Some(((epoch, result), _flight)) = self.pages.pool.as_ref().and_then(Pages::try_recv_delivered) else { break };
-            let current_epoch = *cached_epoch.get_or_insert_with(|| self.pages.pool.as_ref().map_or(0, Pages::epoch));
-            if bounded && started.is_none() { started = Some(Instant::now()); }
-            seen += 1;
-            let taken = result.as_ref().ok().is_some_and(|p| self.pages.pool.as_ref().is_some_and(|pool| pool.consume_taken(p)));
-            if epoch != current_epoch { changed |= self.discard_obsolete_page(result, tx); continue; }
-            // A late speculative response cannot rewind a transcript reconciled by an
-            // explicit read while the speculative lane was still in flight.
-            if let Ok(page) = &result && !page.explicit_open && self.pages.sync.live(&page.key.id) { continue; }
-            if let Ok(page) = &result {
-                // A prefetched page warms the cache. Resident transcripts also receive it
-                // below, so a later tab visit can reuse it without reading again.
-                changed |= self.judge_sends_by_page(&page.key.id, &page.messages);
-                self.check_sends();
-                if taken { continue; }
-            }
-            match result {
-                Ok(page) if self.route == crate::Route::here(page.key.id.clone()) || self.opening.as_ref().is_some_and(|o| o.id == page.key.id) || self.transcripts.contains_key(&page.key.id) => {
-                    self.land_polled_page(page, tx); shown += 1; changed = true;
-                }
-                Ok(page) if !page.history && self.page_key(&page.key.id).updated <= page.key.updated => {
-                    changed |= crate::subagents::marks::note_messages(self, &page.key.id, &page.messages);
-                }
-                Err((key, bridge::ReadOf::Newest, _, error)) => {
-                    let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
-                    let is_routed = self.route == crate::Route::here(key.id.clone());
-                    let is_404 = error.status() == Some(404);
-                    if is_404 && (is_opening || is_routed || self.services.session_states.get(crate::servers::runtime::active(self).as_str(), &key.id).is_some()) {
-                        if is_opening { *self.opening = None; }
-                        if rune::Tracked::untracked(&self.queue.starts).has_rollback(&key.id) { changed |= is_opening; } else { changed |= crate::session_state::missing(self, &key.id, tx); }
-                    } else if is_opening {
-                        *self.diag.status = error.to_string();
-                        // What the timeline's loading row says: why, from the typed error (`crate::errors`).
-                        let server = crate::servers::runtime::label(crate::servers::runtime::active(self));
-                        let why = crate::errors::UserError::from_wire("Couldn't load this session", &server, &error).description().replace('\n', " ");
-                        if let Some(o) = &mut *self.opening {
-                            o.step(match error.kind { opencode_kit::wire_error::WireKind::PartialOutput { head, .. } => OpenEvent::Partial(why, head), _ => OpenEvent::Failed(why) });
-                        }
-                        changed = true;
-                    } else if is_routed {
-                        self.pages.remove_bridge(&key.id);
-                        // A busy server is waited out; only silence that lasts is told (below).
-                        if error.transient() { eprintln!("opencode-rune: session read failed: {error}"); } else { crate::status_toast::failed_wire(self, "Couldn't load this session", &error); changed = true; }
-                    }
-                }
-                Err((key, bridge::ReadOf::Before(cursor), _, error)) => changed |= self.before_page_failed(key, cursor, error, tx),
-                _ => {}
-            }
-        }
-        // Run after draining `pool.results` so a ready page in the channel unwraps uniquely instead of cloning.
-        if !bounded || shown == 0 { changed |= self.read_shown_session(tx); }
-        changed |= self.poll_open(tx);
-        changed |= self.tell_stall();
-        // Each timed history (the first page's wait, a slow or stuck older page).
-        if rune::Tracked::untracked(&self.pages).has_timed() {
-            let server = rune::Tracked::untracked(&self.pages).server().to_owned();
-            let timed = rune::Tracked::untracked(&self.pages).histories.timed(&server);
-            rune::Tracked::untracked(&self.pages).has_timed.set(false);
-            let mut any_timed = false;
-            for id in timed {
-                let routed = *rune::Tracked::untracked(&self.route) == crate::Route::here(id.clone());
-                let expanding = matches!(
-                    rune::Tracked::untracked(&self.pages).histories.get(&server, &id),
-                    Some(History::Expanding { .. })
-                );
-                if routed || !expanding {
-                    changed |= self.step_history(&id, HistoryEvent::Tick { now: Instant::now() }, tx);
-                    any_timed |= is_timed_history(rune::Tracked::untracked(&self.pages).histories.get(&server, &id));
-                } else {
-                    any_timed = true;
-                }
-            }
-            if any_timed {
-                rune::Tracked::untracked(&self.pages).has_timed.set(true);
-            }
-        }
-        changed | self.load_older(tx, shown > 0) | self.poll_cold_pack(tx)
     }
 }

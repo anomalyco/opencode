@@ -111,6 +111,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             id: pid,
             location: ploc,
             raw_metadata: pmeta,
+            prepared: pprep,
         },
         Incoming::ToolProgress {
             session_id: nsid,
@@ -118,6 +119,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             id: nid,
             location: nloc,
             raw_metadata: nmeta,
+            prepared: nprep,
         },
     ) = (&mut *prev, next)
     {
@@ -129,6 +131,7 @@ pub fn try_coalesce_delta(prev: &mut Incoming, next: &Incoming) -> bool {
             && pid == nid
         {
             *pmeta = Arc::clone(nmeta);
+            *pprep = nprep.clone();
             *ploc = nloc.clone();
             return true;
         }

@@ -74,6 +74,9 @@ pub(crate) struct ServerJobs {
     rx: Receiver<Apply>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
     server_pending: RefCell<VecDeque<Apply>>,
+    /// Last verified `SyncActiveStamp` mirrored beside `picker_reads` so unchanged frames skip
+    /// `is_side_effects_armed` and `&mut dyn ConnectHost` dispatch in O(1).
+    last_picker_stamp: Cell<Option<crate::connect::SyncActiveStamp>>,
 }
 
 impl ServerJobs {
@@ -102,6 +105,7 @@ impl Default for ServerJobs {
             tx,
             rx,
             server_pending: RefCell::new(VecDeque::new()),
+            last_picker_stamp: Cell::new(None),
         }
     }
 }
@@ -122,6 +126,9 @@ pub struct Jobs {
     /// Explicit fairness turn machine: alternates queue priority whenever a frame slice yields
     /// with pending work so neither queue starves.
     turn: Cell<QueueTurn>,
+    /// Cached `(checkout_ver, source_id, active_server_hash)` so steady frames never re-hash
+    /// `active_srv.as_str()` bytes in [`App::picker_sync_stamp`].
+    active_server_hash: Cell<Option<(u64, u64, u64)>>,
 }
 
 impl Default for Jobs {
@@ -133,6 +140,7 @@ impl Default for Jobs {
             window_rx,
             window_pending: RefCell::new(VecDeque::new()),
             turn: Cell::new(QueueTurn::WindowFirst),
+            active_server_hash: Cell::new(None),
         }
     }
 }
@@ -359,10 +367,21 @@ impl App {
     }
 
     fn picker_sync_stamp(&self, active_srv: &opencode_kit::servers::ServerKey) -> crate::connect::SyncActiveStamp {
-        let active_server_hash = active_srv
-            .as_str()
-            .bytes()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        let checkout_ver = self.checkout.version();
+        let source_id = rune::Tracked::id(&self.source);
+        let active_server_hash = match self.jobs.active_server_hash.get() {
+            Some((cv, sid, hash)) if cv == checkout_ver && sid == source_id => hash,
+            _ => {
+                let hash = active_srv
+                    .as_str()
+                    .bytes()
+                    .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+                    });
+                self.jobs.active_server_hash.set(Some((checkout_ver, source_id, hash)));
+                hash
+            }
+        };
         crate::connect::SyncActiveStamp {
             route_ver: rune::Tracked::version(&self.route),
             tabs_ver: rune::Tracked::version(&self.tabs),
@@ -370,8 +389,8 @@ impl App {
             settings_ver: self.kernel.slots.version(&crate::settings::SETTINGS_SCREEN),
             connect_ver: self.kernel.slots.version(&crate::connect::CONNECT),
             sessions_lineage_ver: crate::session_cost::sessions_lineage_version(self),
-            checkout_ver: self.checkout.version(),
-            source_ver: (rune::Tracked::id(&self.source), rune::Tracked::version(&self.source)),
+            checkout_ver,
+            source_ver: (source_id, rune::Tracked::version(&self.source)),
             active_server_hash,
             picker_reads_rev: self.jobs.server.picker_reads.rev(),
         }
@@ -379,78 +398,108 @@ impl App {
 
     /// Lands finished server jobs on the checked-out server half (`servers::runtime::background`).
     pub(crate) fn poll_server_jobs(&mut self, tx: &mut Tx) -> bool {
-        let bounded = !crate::headless() || crate::harness_writes();
-        let (max_jobs, budget) = self.job_slice_limits(tx);
-        let (ran, _) = self.drain_server_jobs(tx, bounded, max_jobs, budget, Instant::now());
-        let now = *self.clock;
-        crate::connect::picker_reads::poll(self, now, tx);
+        let ran = if self.has_pending_server_jobs() {
+            let bounded = !crate::headless() || crate::harness_writes();
+            let (max_jobs, budget) = self.job_slice_limits(tx);
+            self.drain_server_jobs(tx, bounded, max_jobs, budget, Instant::now()).0
+        } else {
+            0
+        };
+        if self.jobs.server.picker_reads.next_debounce_due().is_some() {
+            let now = *self.clock;
+            crate::connect::picker_reads::poll(self, now, tx);
+        }
         ran > 0
     }
 
     /// Lands finished window and active-server jobs, bounded by an adaptive per-frame slice in live mode.
     pub(crate) fn poll_jobs(&mut self, tx: &mut Tx) -> bool {
         let bounded = !crate::headless() || crate::harness_writes();
-        let started = Instant::now();
-        let (max_jobs, budget) = self.job_slice_limits(tx);
-        let turn = if bounded { self.step_turn(QueueTurnEvent::BeginPoll) } else { QueueTurn::WindowFirst };
-        let mut any = match turn {
-            QueueTurn::ServerFirst => {
-                let (srv_ran, srv_more) = self.drain_server_jobs(tx, bounded, max_jobs, budget, started);
-                if srv_more {
-                    self.step_turn(QueueTurnEvent::DeferWindow);
-                    srv_ran > 0
-                } else {
-                    let rem = max_jobs.saturating_sub(srv_ran);
-                    if bounded && srv_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
-                        if self.has_pending_window_jobs() {
-                            self.step_turn(QueueTurnEvent::DeferWindow);
-                            tx.wake_after(Duration::ZERO);
-                        }
-                        true
+        let has_window = self.has_pending_window_jobs();
+        let has_server = self.has_pending_server_jobs();
+        let mut any = if has_window || has_server {
+            let started = Instant::now();
+            let (max_jobs, budget) = self.job_slice_limits(tx);
+            let turn = if bounded { self.step_turn(QueueTurnEvent::BeginPoll) } else { QueueTurn::WindowFirst };
+            match turn {
+                QueueTurn::ServerFirst => {
+                    let (srv_ran, srv_more) = if has_server {
+                        self.drain_server_jobs(tx, bounded, max_jobs, budget, started)
                     } else {
-                        let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
-                        if win_more {
-                            self.step_turn(QueueTurnEvent::DeferServer);
+                        (0, false)
+                    };
+                    if srv_more {
+                        self.step_turn(QueueTurnEvent::DeferWindow);
+                        srv_ran > 0
+                    } else {
+                        let rem = max_jobs.saturating_sub(srv_ran);
+                        if bounded && srv_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
+                            if self.has_pending_window_jobs() {
+                                self.step_turn(QueueTurnEvent::DeferWindow);
+                                tx.wake_after(Duration::ZERO);
+                            }
+                            true
+                        } else if has_window || srv_ran > 0 {
+                            let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, rem.max(1), budget, started);
+                            if win_more {
+                                self.step_turn(QueueTurnEvent::DeferServer);
+                            }
+                            srv_ran > 0 || win_ran > 0
+                        } else {
+                            false
                         }
-                        srv_ran > 0 || win_ran > 0
+                    }
+                }
+                QueueTurn::WindowFirst => {
+                    let (win_ran, win_more) = if has_window {
+                        self.drain_window_jobs(tx, bounded, max_jobs, budget, started)
+                    } else {
+                        (0, false)
+                    };
+                    if win_more {
+                        self.step_turn(QueueTurnEvent::DeferServer);
+                        win_ran > 0
+                    } else {
+                        let rem = max_jobs.saturating_sub(win_ran);
+                        if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
+                            if self.has_pending_server_jobs() {
+                                self.step_turn(QueueTurnEvent::DeferServer);
+                                tx.wake_after(Duration::ZERO);
+                            }
+                            true
+                        } else if has_server || win_ran > 0 {
+                            let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
+                            win_ran > 0 || srv_ran > 0
+                        } else {
+                            false
+                        }
                     }
                 }
             }
-            QueueTurn::WindowFirst => {
-                let (win_ran, win_more) = self.drain_window_jobs(tx, bounded, max_jobs, budget, started);
-                if win_more {
-                    self.step_turn(QueueTurnEvent::DeferServer);
-                    win_ran > 0
-                } else {
-                    let rem = max_jobs.saturating_sub(win_ran);
-                    if bounded && win_ran > 0 && (rem == 0 || started.elapsed() >= budget) {
-                        if self.has_pending_server_jobs() {
-                            self.step_turn(QueueTurnEvent::DeferServer);
-                            tx.wake_after(Duration::ZERO);
-                        }
-                        true
-                    } else {
-                        let (srv_ran, _) = self.drain_server_jobs(tx, bounded, rem.max(1), budget, started);
-                        win_ran > 0 || srv_ran > 0
-                    }
-                }
-            }
+        } else {
+            false
         };
-        let now = *self.clock;
-        crate::connect::picker_reads::poll(self, now, tx);
+        if self.jobs.server.picker_reads.next_debounce_due().is_some() {
+            let now = *self.clock;
+            crate::connect::picker_reads::poll(self, now, tx);
+        }
         // Defer per-directory picker catalog fan-out while held-key navigation repeats are armed;
         // `tabs.navigation` (`stage::INGEST_HYDRATE`) disarms before `jobs.poll` (`stage::INGEST_PAGES`)
         // on the settle tick so the final resting tab syncs immediately without an extra frame.
         let active_srv = self.checkout.active_untracked();
-        let deferring_picker = match rune::Tracked::untracked(&self.route) {
-            crate::Route::Session { id, server } if server == active_srv => {
-                crate::session::meta::open::is_side_effects_armed(self, server, id)
+        let mut stamp = self.picker_sync_stamp(active_srv);
+        if self.jobs.server.last_picker_stamp.get() != Some(stamp) {
+            let deferring_picker = match rune::Tracked::untracked(&self.route) {
+                crate::Route::Session { id, server } if server == active_srv => {
+                    crate::session::meta::open::is_side_effects_armed(self, server, id)
+                }
+                _ => false,
+            };
+            if !deferring_picker {
+                any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
+                stamp.picker_reads_rev = self.jobs.server.picker_reads.rev();
+                self.jobs.server.last_picker_stamp.set(Some(stamp));
             }
-            _ => false,
-        };
-        if !deferring_picker {
-            let stamp = self.picker_sync_stamp(active_srv);
-            any |= crate::connect::picker_reads::sync_active_stamped(self, stamp, tx);
         }
         // In headless mode (`!harness_writes()`), `job_after(Duration::ZERO, ...)` runs inline
         // and pushes its reply straight into `self.jobs.server.rx`. Drain it once so the active

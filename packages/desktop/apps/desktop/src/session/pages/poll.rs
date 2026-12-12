@@ -1,0 +1,440 @@
+//! Bounded per-frame `poll_pages` drain and O(1) idle fast exit.
+//!
+//! Avoids redundant `set_active` / `sync_protected_tabs` checks, `near_top` mutable borrows,
+//! `recall.scroll_offset` lookups, and `Instant::now()` syscalls on steady-state frames when no
+//! pool results, opening/stalled/timed histories, near-top transitions, or due `cold_pack` work
+//! exist.
+
+#![forbid(unsafe_code)]
+
+use std::time::Duration;
+
+use rune::Tracked;
+use rune::time::Instant;
+
+use super::bridge;
+use super::cold_pack::{NearTopState, ParkedFingerprint};
+use super::machines::{History, HistoryEvent, OpenEvent, Stall};
+use super::{Pages, is_timed_history};
+use crate::tick::ParkedReadiness;
+
+/// Small safety margin (2 ms) before an armed `cold_pack` deadline so frame-clock vs monotonic
+/// `Instant` rounding never delays a due compression tick.
+const COLD_PACK_CLOCK_SLACK_SECS: f64 = 0.002;
+
+/// Untracked snapshot matching `cold_pack::Fingerprint` plus `pages` cell version so idle
+/// `poll_pages` frames skip `poll_cold_pack` and `Instant::now()` while settled or cooling down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ColdPackStamp {
+    route_ver: u64,
+    ends_ver: u64,
+    running_ver: u64,
+    starts_ver: u64,
+    sessions_ver: (u64, u64),
+    find_ver: u64,
+    fork_ver: u64,
+    jump_ver: u64,
+    rewind_ver: u64,
+    transcripts_len: usize,
+    unpack_seq: u64,
+    turn_or_tool_settled_seq: u64,
+    active_server_ver: u64,
+    pages_ver: u64,
+}
+
+impl ColdPackStamp {
+    #[inline]
+    fn capture(s: &crate::App, pages_ver: u64) -> Self {
+        let slots = &s.kernel.slots;
+        Self {
+            route_ver: Tracked::version(&s.route),
+            ends_ver: Tracked::version(&s.timeline_fx.ends),
+            running_ver: Tracked::version(&s.running),
+            starts_ver: Tracked::version(&s.queue.starts),
+            sessions_ver: crate::session_cost::sessions_structural_version(s),
+            find_ver: slots
+                .try_tracked(&crate::find::FIND)
+                .map_or(0, Tracked::version),
+            fork_ver: slots
+                .try_tracked(&crate::fork::FORK)
+                .map_or(0, Tracked::version),
+            jump_ver: slots
+                .try_tracked(&crate::message_nav::JUMP)
+                .map_or(0, Tracked::version),
+            rewind_ver: slots
+                .try_tracked(&crate::rewind::REWIND)
+                .map_or(0, Tracked::version),
+            transcripts_len: Tracked::untracked(&s.transcripts).len(),
+            unpack_seq: s.transcript_edits.unpack_seq(),
+            turn_or_tool_settled_seq: s.transcript_edits.turn_or_tool_settled_seq(),
+            active_server_ver: s.checkout.version(),
+            pages_ver,
+        }
+    }
+
+    #[inline]
+    fn parked(self) -> ParkedFingerprint {
+        ParkedFingerprint {
+            active_server_ver: self.active_server_ver,
+            running_ver: self.running_ver,
+            sessions_ver: self.sessions_ver,
+            transcripts_len: self.transcripts_len,
+            unpack_seq: self.unpack_seq,
+            turn_or_tool_settled_seq: self.turn_or_tool_settled_seq,
+        }
+    }
+}
+
+/// Explicit probe state machine mirroring `cold_pack::Driver` readiness across idle `poll_pages`
+/// frames so cooled-down (`Armed`) and `Settled` frames avoid repeated `Instant::now()` calls.
+#[derive(Clone, Copy, Default)]
+pub(super) enum ColdPackProbe {
+    #[default]
+    Unknown,
+    Settled {
+        stamp: ColdPackStamp,
+        anchor: Instant,
+    },
+    Armed {
+        stamp: ColdPackStamp,
+        due_clock: f64,
+    },
+}
+
+enum ColdPackProbeEvent {
+    Observed {
+        stamp: ColdPackStamp,
+        now_inst: Instant,
+        now_clock: f64,
+        readiness: ParkedReadiness,
+    },
+}
+
+fn step_cold_pack_probe(state: &mut ColdPackProbe, event: ColdPackProbeEvent) {
+    let ColdPackProbeEvent::Observed {
+        stamp,
+        now_inst,
+        now_clock,
+        readiness,
+    } = event;
+    *state = match readiness {
+        ParkedReadiness::Idle => ColdPackProbe::Settled {
+            stamp,
+            anchor: now_inst,
+        },
+        ParkedReadiness::DueAt(due) => ColdPackProbe::Armed {
+            stamp,
+            due_clock: now_clock + due.saturating_duration_since(now_inst).as_secs_f64(),
+        },
+        ParkedReadiness::ReadyNow => ColdPackProbe::Unknown,
+    };
+}
+
+impl crate::App {
+    /// True when `near_top` is `Far` and cannot transition on this frame (non-session route,
+    /// bottom-pinned / returning, or scrolled past `NEAR_TOP_PT`), skipping `borrow_mut()` and
+    /// `load_older` on idle frames.
+    #[inline]
+    fn near_top_idle_far(&self) -> bool {
+        if !matches!(
+            *Tracked::untracked(&self.pages).near_top.borrow(),
+            NearTopState::Far
+        ) {
+            return false;
+        }
+        let crate::Route::Session { id, .. } = Tracked::untracked(&self.route) else {
+            return true;
+        };
+        let ends = Tracked::untracked(&self.timeline_fx.ends);
+        if ends.at_end(id) || ends.due(id) {
+            return true;
+        }
+        !ends
+            .recall
+            .scroll_offset(id)
+            .is_some_and(|y| y < session_view::timeline::NEAR_TOP_PT)
+    }
+
+    /// True when `cold_pack` is known to have no due poll for the current untracked stamp with
+    /// zero `Instant::now()` syscalls.
+    #[inline]
+    fn cold_pack_idle_fast(&self, pages_ver: u64) -> bool {
+        if crate::launch::trace::held().is_some() {
+            return false;
+        }
+        let pages = Tracked::untracked(&self.pages);
+        match pages.cold_pack_probe.get() {
+            ColdPackProbe::Unknown => false,
+            ColdPackProbe::Armed { stamp, due_clock } => {
+                matches!(Tracked::untracked(&self.source), crate::Source::Live { .. })
+                    && *self.clock + COLD_PACK_CLOCK_SLACK_SECS < due_clock
+                    && stamp == ColdPackStamp::capture(self, pages_ver)
+            }
+            ColdPackProbe::Settled { stamp, anchor } => {
+                let cur = ColdPackStamp::capture(self, pages_ver);
+                stamp == cur
+                    && matches!(
+                        pages
+                            .cold_pack
+                            .borrow()
+                            .parked_readiness(cur.parked(), anchor),
+                        ParkedReadiness::Idle
+                    )
+            }
+        }
+    }
+
+    pub fn poll_pages(&mut self, tx: &mut rune::Tx) -> bool {
+        let route_ver = Tracked::version(&self.route);
+        let tabs_ver = Tracked::version(&self.tabs);
+        let checkout_ver = self.checkout.version();
+        let pages_ver = Tracked::version(&self.pages);
+        let active_srv = crate::servers::runtime::active(self);
+
+        let sync_key = (route_ver, tabs_ver, checkout_ver, pages_ver);
+        let pages = Tracked::untracked(&self.pages);
+        if pages.sync_stamp.get() != Some(sync_key) {
+            let active_route = match Tracked::untracked(&self.route) {
+                crate::Route::Session { id, server } if server == active_srv => Some(id.as_str()),
+                _ => None,
+            };
+            pages.set_active(active_route);
+            pages.sync_protected_tabs(tabs_ver, active_srv, Tracked::untracked(&self.tabs));
+            pages.sync_stamp.set(Some(sync_key));
+        }
+
+        let pool_pending = pages.pool.as_ref().is_some_and(Pages::has_pending_results);
+        let opening_active = Tracked::untracked(&self.opening).is_some();
+        let has_timed = pages.has_timed();
+        let stalled =
+            pages.stall != Stall::Quiet || pages.pool.as_ref().is_some_and(Pages::is_stalled);
+
+        // O(1) idle fast exit: no delivered pages, no opening/stalled/timed state, shown session
+        // already settled, `near_top` is `Far`, and `cold_pack` has no due poll.
+        if !pool_pending && !opening_active && !has_timed && !stalled {
+            let launch = Tracked::untracked(&self.launch);
+            let shown_idle = matches!(
+                launch.page_tab,
+                crate::launch::saved::page_tab::PageTab::Unsaid
+            ) && launch.shown_read.is_none()
+                && match Tracked::untracked(&self.route) {
+                    crate::Route::Session { id, server } if server == active_srv => {
+                        Tracked::untracked(&self.transcripts).contains_key(id)
+                    }
+                    _ => true,
+                };
+            if shown_idle && self.near_top_idle_far() && self.cold_pack_idle_fast(pages_ver) {
+                return false;
+            }
+        }
+
+        let mut changed = false;
+        let bounded = !crate::headless() || crate::harness_writes();
+        let (mut started, mut cached_epoch, mut shown, mut seen) = (None, None, 0usize, 0usize);
+        if pool_pending {
+            loop {
+                // Cap adoption to 1 page per frame and wake immediately so multi-page landings slice cleanly.
+                if bounded
+                    && (shown >= 1
+                        || seen >= 32
+                        || (seen > 0
+                            && started
+                                .is_some_and(|s: Instant| s.elapsed() >= Duration::from_millis(3))))
+                {
+                    tx.wake_after(Duration::ZERO);
+                    break;
+                }
+                let Some(((epoch, result), _flight)) =
+                    self.pages.pool.as_ref().and_then(Pages::try_recv_delivered)
+                else {
+                    break;
+                };
+                let current_epoch = *cached_epoch
+                    .get_or_insert_with(|| self.pages.pool.as_ref().map_or(0, Pages::epoch));
+                if bounded && started.is_none() {
+                    started = Some(Instant::now());
+                }
+                seen += 1;
+                let taken = result.as_ref().ok().is_some_and(|p| {
+                    self.pages
+                        .pool
+                        .as_ref()
+                        .is_some_and(|pool| pool.consume_taken(p))
+                });
+                if epoch != current_epoch {
+                    changed |= self.discard_obsolete_page(result, tx);
+                    continue;
+                }
+                // A late speculative response cannot rewind a transcript reconciled by an
+                // explicit read while the speculative lane was still in flight.
+                if let Ok(page) = &result
+                    && !page.explicit_open
+                    && self.pages.sync.live(&page.key.id)
+                {
+                    continue;
+                }
+                if let Ok(page) = &result {
+                    // A prefetched page warms the cache. Resident transcripts also receive it
+                    // below, so a later tab visit can reuse it without reading again.
+                    changed |= self.judge_sends_by_page(&page.key.id, &page.messages);
+                    self.check_sends();
+                    if taken {
+                        continue;
+                    }
+                }
+                match result {
+                    Ok(page)
+                        if self.route == crate::Route::here(page.key.id.clone())
+                            || self.opening.as_ref().is_some_and(|o| o.id == page.key.id)
+                            || self.transcripts.contains_key(&page.key.id) =>
+                    {
+                        self.land_polled_page(page, tx);
+                        shown += 1;
+                        changed = true;
+                    }
+                    Ok(page)
+                        if !page.history
+                            && self.page_key(&page.key.id).updated <= page.key.updated =>
+                    {
+                        changed |= crate::subagents::marks::note_messages(
+                            self,
+                            &page.key.id,
+                            &page.messages,
+                        );
+                    }
+                    Err((key, bridge::ReadOf::Newest, _, error)) => {
+                        let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
+                        let is_routed = self.route == crate::Route::here(key.id.clone());
+                        let is_404 = error.status() == Some(404);
+                        if is_404
+                            && (is_opening
+                                || is_routed
+                                || self
+                                    .services
+                                    .session_states
+                                    .get(crate::servers::runtime::active(self).as_str(), &key.id)
+                                    .is_some())
+                        {
+                            if is_opening {
+                                *self.opening = None;
+                            }
+                            if Tracked::untracked(&self.queue.starts).has_rollback(&key.id) {
+                                changed |= is_opening;
+                            } else {
+                                changed |= crate::session_state::missing(self, &key.id, tx);
+                            }
+                        } else if is_opening {
+                            *self.diag.status = error.to_string();
+                            // What the timeline's loading row says: why, from the typed error (`crate::errors`).
+                            let server = crate::servers::runtime::label(
+                                crate::servers::runtime::active(self),
+                            );
+                            let why = crate::errors::UserError::from_wire(
+                                "Couldn't load this session",
+                                &server,
+                                &error,
+                            )
+                            .description()
+                            .replace('\n', " ");
+                            if let Some(o) = &mut *self.opening {
+                                o.step(match error.kind {
+                                    opencode_kit::wire_error::WireKind::PartialOutput {
+                                        head,
+                                        ..
+                                    } => OpenEvent::Partial(why, head),
+                                    _ => OpenEvent::Failed(why),
+                                });
+                            }
+                            changed = true;
+                        } else if is_routed {
+                            self.pages.remove_bridge(&key.id);
+                            // A busy server is waited out; only silence that lasts is told (below).
+                            if error.transient() {
+                                eprintln!("opencode-rune: session read failed: {error}");
+                            } else {
+                                crate::status_toast::failed_wire(
+                                    self,
+                                    "Couldn't load this session",
+                                    &error,
+                                );
+                                changed = true;
+                            }
+                        }
+                    }
+                    Err((key, bridge::ReadOf::Before(cursor), _, error)) => {
+                        changed |= self.before_page_failed(key, cursor, error, tx)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Run after draining `pool.results` so a ready page in the channel unwraps uniquely instead of cloning.
+        if !bounded || shown == 0 {
+            changed |= self.read_shown_session(tx);
+        }
+        changed |= self.poll_open(tx);
+        changed |= self.tell_stall();
+        // Each timed history (the first page's wait, a slow or stuck older page).
+        if Tracked::untracked(&self.pages).has_timed() {
+            let server = Tracked::untracked(&self.pages).server().to_owned();
+            let timed = Tracked::untracked(&self.pages).histories.timed(&server);
+            Tracked::untracked(&self.pages).has_timed.set(false);
+            let mut any_timed = false;
+            for id in timed {
+                let routed = *Tracked::untracked(&self.route) == crate::Route::here(id.clone());
+                let expanding = matches!(
+                    Tracked::untracked(&self.pages).histories.get(&server, &id),
+                    Some(History::Expanding { .. })
+                );
+                if routed || !expanding {
+                    changed |= self.step_history(
+                        &id,
+                        HistoryEvent::Tick {
+                            now: Instant::now(),
+                        },
+                        tx,
+                    );
+                    any_timed |= is_timed_history(
+                        Tracked::untracked(&self.pages).histories.get(&server, &id),
+                    );
+                } else {
+                    any_timed = true;
+                }
+            }
+            if any_timed {
+                Tracked::untracked(&self.pages).has_timed.set(true);
+            }
+        }
+        let older_changed = self.load_older(tx, shown > 0);
+        let pack_changed = self.poll_cold_pack(tx);
+        let next_probe = if !pack_changed
+            && Tracked::untracked(&self.opening).is_none()
+            && crate::launch::trace::held().is_none()
+        {
+            let pages_ver_after = Tracked::version(&self.pages);
+            let stamp = ColdPackStamp::capture(self, pages_ver_after);
+            let now_inst = Instant::now();
+            let readiness = Tracked::untracked(&self.pages)
+                .cold_pack
+                .borrow()
+                .parked_readiness(stamp.parked(), now_inst);
+            let mut probe = ColdPackProbe::Unknown;
+            step_cold_pack_probe(
+                &mut probe,
+                ColdPackProbeEvent::Observed {
+                    stamp,
+                    now_inst,
+                    now_clock: *self.clock,
+                    readiness,
+                },
+            );
+            probe
+        } else {
+            ColdPackProbe::Unknown
+        };
+        Tracked::untracked(&self.pages)
+            .cold_pack_probe
+            .set(next_probe);
+        changed | older_changed | pack_changed
+    }
+}

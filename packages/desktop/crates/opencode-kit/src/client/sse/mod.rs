@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::{EventLocation, Incoming, PreparedToolEvent};
-use crate::model::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload};
+use crate::model::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress};
 use crate::wire_error::{WireError, WireKind};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -177,7 +177,6 @@ impl OwnedDelta {
 pub(super) enum ParsedFrame<'a> {
     Delta(BorrowedDelta<'a>),
     StepStreamed(BorrowedStepStreamed<'a>),
-    ToolProgress(BorrowedToolProgress<'a>),
     Other(Incoming),
 }
 
@@ -193,16 +192,6 @@ impl ParsedFrame<'_> {
                 map.insert("assistantMessageID".to_owned(), Value::String(step.assistant_message_id.into_owned()));
                 insert_event_location(&mut map, location);
                 Incoming::Event { ty: "session.step.streamed".to_owned(), data: Value::Object(map) }
-            }
-            Self::ToolProgress(tp) => {
-                let clean = crate::json::sanitize_str(tp.raw_metadata);
-                Incoming::ToolProgress {
-                    session_id: tp.session_id.into_owned(),
-                    assistant_message_id: tp.assistant_message_id.into_owned(),
-                    id: tp.id.into_owned(),
-                    location: tp.location.map(owned_location),
-                    raw_metadata: Arc::from(clean.as_ref()),
-                }
             }
             Self::Other(incoming) => incoming,
         }
@@ -320,6 +309,24 @@ fn invalid_json_err(err: serde_json::Error) -> WireError {
     WireError::new("GET", "/api/event", WireKind::Dropped(format!("invalid JSON in event stream: {err}")))
 }
 
+fn prepare_tool_progress(tp: BorrowedToolProgress<'_>, tool_names: &ToolNameCache) -> Incoming {
+    let clean = crate::json::sanitize_str(tp.raw_metadata);
+    let raw_metadata: Arc<str> = Arc::from(clean.as_ref());
+    let known = tool_names.get(&tp.session_id, &tp.assistant_message_id, &tp.id);
+    let prepared = raw_metadata
+        .trim_start()
+        .starts_with('{')
+        .then(|| Arc::new(PreparedToolProgress::build(known, &raw_metadata)));
+    Incoming::ToolProgress {
+        session_id: tp.session_id.into_owned(),
+        assistant_message_id: tp.assistant_message_id.into_owned(),
+        id: tp.id.into_owned(),
+        location: tp.location.map(owned_location),
+        raw_metadata,
+        prepared,
+    }
+}
+
 fn prepare_tool_event(te: BorrowedToolEvent<'_>, tool_names: &mut ToolNameCache) -> Incoming {
     let wire_name = te.name.as_deref().map(Box::<str>::from);
     let payload = match te.kind {
@@ -375,7 +382,9 @@ fn parse_payload_borrowed<'a>(
             BorrowedEvent::Ignore => None,
             BorrowedEvent::Delta(delta) => Some(ParsedFrame::Delta(delta)),
             BorrowedEvent::StepStreamed(step) => Some(ParsedFrame::StepStreamed(step)),
-            BorrowedEvent::ToolProgress(tp) => Some(ParsedFrame::ToolProgress(tp)),
+            BorrowedEvent::ToolProgress(tp) => {
+                Some(ParsedFrame::Other(prepare_tool_progress(tp, tool_names)))
+            }
             BorrowedEvent::ToolEvent(te) => {
                 Some(ParsedFrame::Other(prepare_tool_event(te, tool_names)))
             }

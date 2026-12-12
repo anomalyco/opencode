@@ -192,11 +192,22 @@ impl App {
         keep_tool_event_data: bool,
     ) -> Heard {
         match m {
-            Incoming::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata } => {
-                self.apply_tool_progress_shared(
-                    session_id, assistant_message_id, id, location, raw_metadata, keep_tool_progress_meta,
-                )
-            }
+            Incoming::ToolProgress {
+                session_id,
+                assistant_message_id,
+                id,
+                location,
+                raw_metadata,
+                prepared,
+            } => self.apply_tool_progress_shared(
+                session_id,
+                assistant_message_id,
+                id,
+                location,
+                raw_metadata,
+                prepared,
+                keep_tool_progress_meta,
+            ),
             Incoming::ToolEvent(ev) => self.apply_tool_event_shared(ev, keep_tool_event_data),
             Incoming::Event { ty, mut data } => {
                 let done = self.apply_event_shared(&ty, &data);

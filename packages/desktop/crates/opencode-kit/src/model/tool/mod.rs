@@ -21,7 +21,9 @@ use serde_json::{Map, Value, json};
 
 use super::ToolStatus;
 pub use bytes::ToolPayloadBytes;
-pub use prepared::{PreparedToolCalled, PreparedToolFinish, PreparedToolPayload};
+pub use prepared::{
+    PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress,
+};
 pub use codemode::{
     CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
     ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,

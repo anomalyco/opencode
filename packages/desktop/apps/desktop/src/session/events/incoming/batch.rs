@@ -382,6 +382,28 @@ pub(crate) fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
+    // O(1) empty-stream fast exit: zero `Instant::now()`, zero `ServerKey` clone, zero map lookup.
+    let has_phases = s
+        .kernel
+        .slots
+        .try_untracked(&STREAM_BACKLOG)
+        .is_some_and(|slot| !slot.phases.borrow().is_empty());
+    if !has_phases
+        && !rune::Tracked::untracked(&s.inbox)
+            .as_ref()
+            .is_some_and(crate::servers::runtime::InboxRx::has_pending)
+        && !windows::peer::has_pending_events(rune::Tracked::untracked(&s.store).as_ref())
+    {
+        let reload_idle = match s.recent_reload {
+            crate::recent_page::Reload::Idle | crate::recent_page::Reload::BeforeFirstPage => true,
+            crate::recent_page::Reload::Truncated => background,
+            crate::recent_page::Reload::Scheduled(_) => false,
+        };
+        if !reload_idle {
+            s.poll_recent_reload(tx);
+        }
+        return s.settle_picks();
+    }
     let entered_at = rune::time::Instant::now();
     let bounded = !crate::headless() || crate::harness_writes();
     let server_key = crate::servers::runtime::active(s).clone();
