@@ -49,7 +49,7 @@ const assistantCallError = (sessionID: SessionSchema.ID, error: { readonly messa
   new CodeModeAgents.CallError({ message: `${error.message} (session ${sessionID})`, limit: isLimit(error.type) })
 
 const SkillDescription =
-  "Read before writing a Code Mode script that calls agent(), agent.start() or llm(): the full API, schemas, and patterns for fanning work out, verifying it and combining the results."
+  "Optional advanced patterns for Code Mode scripts that call agent(), agent.start() or llm(): fan-out, verification, schemas, retries and worker lifetimes."
 
 export const Plugin = {
   id: "opencode.tool.codemode-agents",

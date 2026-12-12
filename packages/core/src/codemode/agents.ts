@@ -236,20 +236,41 @@ export const unavailable = Service.of({ register: () => Effect.void, current: Ef
 // prettier-ignore
 const guide = `## agent(), agent.start() and llm() in Code Mode
 
-Scripts you run with \`execute\` also have these globals:
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
-- \`await agent.start({ agent?, model?, label? })\` starts a reusable worker handle (\`id\`, \`await ask(message, { schema?, retries? })\`, \`await jobs()\`, \`await stop()\`, \`await close()\`). Handles close automatically when \`execute\` returns — put multi-turn \`w.ask()\` calls in the same \`execute\` script; closed workers stay readable in history, not promptable.
-- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant). Use it whenever the script already has the text to classify, extract, summarize or verify.
+Scripts you run with \`execute\` also have these globals. Options are optional, and unknown option keys are errors.
+- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` runs one child with tools and no parent history, waits for it, and returns its final text or a value checked against \`schema\` (a JSON Schema object). The child is a full subagent run; \`agent()\` stops anything it left running when the call ends.
+- \`const w = await agent.start({ agent?, model?, label? })\` starts a reusable worker that keeps its history for this script. \`await w.ask(message, { schema?, retries? })\` runs one turn and returns its reply, or a value checked against \`schema\`. \`w.id\` is its transcript ID. \`await w.jobs()\` lists its running background jobs as \`{ id, kind: "shell" | "codemode", title, command?, status: "running", startedAt }\`. \`await w.stop()\` interrupts active and queued work but leaves the handle open; \`await w.close()\` disposes of it.
+- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the checked value, so do not parse it. Use it to classify, extract, summarize or judge text the script already has.
 
-For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\` (for example a \`#low\` variant for mechanical stages); omit it to inherit. Look ids and variants up with \`tools.opencode.models\`. After any usage/rate limit, no more calls start.
+\`agent\` is the subagent role (\`"general"\` by default, \`"explore"\` for read-only work). \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\`; omit it to inherit, and find ids and variants with \`tools.opencode.models\`. \`label\` titles the call's progress row and any child session, not the prompt. \`system\` is an instruction separate from \`prompt\`. \`retries\` allows 0–3 additional attempts after a failed turn or schema miss, never a manual loop. After any usage or rate limit, no more calls start. Read a small shared file once and include it in worker prompts instead of having each worker read it.
 
-Each \`agent()\` or \`agent.start()\` worker is a full subagent run. Start agents only when the user asks for parallel agents, multi-agent work or a workflow; otherwise describe what a script would do and ask. Load the \`codemode-agents\` skill only if you need advanced multi-stage patterns.`
+Reuse one worker when later turns need earlier context:
+\`\`\`js
+const w = await agent.start({ agent: "explore", label: "docs" })
+try {
+  const names = await w.ask("Find documented features", {
+    schema: { type: "array", items: { type: "string" } },
+  })
+  if (!names.length) return []
+  return await w.ask(\`Explain \${names[0]}\`, { retries: 2 })
+} finally {
+  await w.close()
+}
+\`\`\`
+
+A worker belongs to the script that started it. It closes when that script ends, including failure or interruption; a script that moves to the background keeps its workers until it finishes. Closed workers stay readable in history but cannot be prompted, so do not keep a handle for a later script.
+
+Independent calls run together when started before awaiting. When some may fail, keep each item's identity and skip its dependent work on rejection:
+\`\`\`js
+const settled = await Promise.allSettled(items.map((item) => agent(\`Review \${item.id}\`, { label: item.id })))
+return settled.map((r, i) => r.status === "fulfilled" ? { item: items[i], reply: r.value } : { failed: items[i].id })
+\`\`\`
+If a later required step fails, return the requested failure value or propagate it rather than an earlier answer. Await every call whose result or cleanup matters. The \`codemode-agents\` skill has advanced fan-out, verification and reuse patterns.`
 
 // prettier-ignore
 const llmOnlyGuide = `## llm() in Code Mode
 
 Scripts you run with \`execute\` also have this global:
-- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to pick another, see \`tools.opencode.models\`). Use it whenever the script already has the text to classify, extract, summarize or verify. After any usage/rate limit, no more calls start.`
+- \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one stateless model call with no tools or history. Without \`schema\` it returns text; with \`schema\` it returns the value checked against that JSON Schema, so do not parse it. \`system\` is an instruction separate from \`prompt\`. It defaults to the model's low variant; pass \`model: "providerID/modelID#variant"\` to choose another, using \`tools.opencode.models\` for ids and variants. \`label\` titles the call in progress. \`retries\` allows 0–3 additional attempts after a failure or schema miss, never a manual loop. Use it for text the script already has. After any usage or rate limit, no more calls start.`
 
 const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)

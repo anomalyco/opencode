@@ -8,7 +8,7 @@ Inside `execute`, `agent` and `llm` let one script run many model calls:
 | `agent.start(options?)`   | Starts a reusable worker handle for multi-turn `ask()` calls in one script, with clean closure | A full subagent run |
 | `llm(prompt, options?)`   | One model call: no tools, no conversation history                                              | One request         |
 
-Start agents only when the user asked for parallel agents, multi-agent work or a workflow. For anything else, describe what a script would do and roughly how many agents it would start, and ask. `llm()` is cheap enough to use whenever a script needs a model.
+Use `agent()` when a step needs tools or its own child session, `agent.start()` when one child should keep its history across turns, and `llm()` when the script already has the text.
 
 ## agent()
 
@@ -20,9 +20,9 @@ const review = await agent(`Review ${file} for bugs`, { schema: Findings, label:
 Options (anything else is an error):
 
 - `schema`: return a value checked against this schema instead of text. See Schemas.
-- `agent`: the subagent type, default `"general"`. Use `"explore"` for read-only research.
+- `agent`: the subagent role, default `"general"`. Use `"explore"` for read-only research.
 - `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
-- `label`: a short title for the child session and the progress row.
+- `label`: a short title for the child session and the progress row, not part of the prompt.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
 
 The child starts with no context: put everything it needs in the prompt (paths, what to look for, what to return). It gets the project's instructions files itself. Its result goes to your script, not to a person, so ask for data, not prose.
@@ -65,7 +65,7 @@ Handle properties and methods:
 - `await worker.stop()`: cancels the worker's active `ask()` turn and any queued `ask()` calls without closing the handle, so you can call `worker.ask()` again afterwards.
 - `await worker.close()`: idempotently closes the worker, cancels any background jobs and child sessions it started, and leaves its transcript readable in history and the UI, not promptable.
 
-Handles close automatically when `execute` returns, throws, times out, or is interrupted — put multi-turn `worker.ask()` calls in the same `execute` script.
+Handles close automatically when the script that started them ends, including on a throw or interruption. A script that moves to the background keeps running with its workers until it finishes. Put multi-turn `worker.ask()` calls in that script; a closed worker stays readable in history and the UI, but it cannot be prompted.
 
 ## llm()
 
@@ -83,11 +83,11 @@ const label = await llm(`Is this a bug report or a feature request?\n\n${issue.b
 })
 ```
 
-Options: `schema`, `system`, `model`, `label`, `retries`. Without a `#variant` it uses the model's `low` variant when it has one; pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
+Options: `schema`, `system`, `model`, `label`, `retries`; `label` titles the call, not the prompt. Without a `#variant` it uses the model's `low` variant when it has one; pass `model: "providerID/modelID#high"` for harder steps. It sees only `system` and `prompt`, so include the text it should work on. Use it to classify, extract, summarize, deduplicate or judge text the script already has. If the step needs to read files or run commands, use `agent()` or `agent.start()`.
 
 ## Schemas
 
-With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix until it does, so the script gets a value it can use without parsing.
+With `schema`, the model must return a value that matches; `agent()`, `worker.ask()`, and `llm()` check it and give the model the exact problems to fix, so the script gets a value it can use without parsing. Repair is bounded: for `agent()` and `worker.ask()`, a mismatch gets one reminder in that attempt and `retries` (0–3) allows another; `llm()` retries a mismatch internally up to three times.
 
 ```js
 const Findings = {
@@ -127,7 +127,7 @@ Calls run concurrently when you start them before awaiting:
 const results = await Promise.all(files.map((file) => agent(`Review ${file}`, { schema: Findings })))
 ```
 
-- `Promise.all` rejects on the first failure. Use `Promise.allSettled` when some may fail and the rest are still useful.
+- `Promise.all` rejects on the first failure. Use `Promise.allSettled` when some may fail and the rest are still useful, and map results back by index so each failure stays tied to its item. Skip that item's dependent work and return the requested failure value or propagate it; never substitute an earlier answer for a required later step that failed.
 - After any call hits a usage or rate limit, no more calls start: they would fail the same way.
 
 Chain each item's steps inside one async function, so an item moves on as soon as its own step finishes instead of waiting for the slowest item:
@@ -164,7 +164,7 @@ Wait for every result first only when the next step needs all of them, such as d
 
 ## Rules of thumb
 
-- Put scouting, per-item pipelining, multi-turn `worker.ask()` loops, and writing final files in one `execute` call instead of bouncing intermediate results back to the main session between turns.
+- A script can scout, pipeline per-item work, run multi-turn `worker.ask()` loops, and write final files in one run; intermediate results need not go back to the main session between turns.
 - Keep each agent's task small and specific, with a clear result. One agent per file or per finding beats one agent for everything.
 - Agents that edit files at the same time can overwrite each other. Give them separate files, or have them return changes and apply them yourself.
 - Return the summary the user needs from the script, not every raw result: the script's return value is what you read next.
