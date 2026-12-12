@@ -28,6 +28,9 @@ export { LocationServiceMap } from "./location-service-map.js"
 export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
+const succeedTrue = Effect.succeed(true)
+const succeedFalse = Effect.succeed(false)
+const locationKey = (ref: Location.Ref) => `${ref.directory}\0${ref.workspaceID ?? ""}`
 
 const loadInstance = lazy(() => import("./instance.js"))
 
@@ -113,7 +116,17 @@ export function buildLocationServiceMap(
       }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
-      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void> }>()
+      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void>; readonly drop: () => void }>()
+      // Refcount of currently cached instances (default and private) per canonical Location key for O(1) has().
+      const activeCounts = new Map<string, number>()
+      const releaseActive = (id: string) => {
+        const next = (activeCounts.get(id) ?? 0) - 1
+        if (next <= 0) {
+          activeCounts.delete(id)
+          return
+        }
+        activeCounts.set(id, next)
+      }
       // Every RcMap entry scope until it closes, including ones invalidation detached while a borrower holds them.
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
@@ -126,16 +139,28 @@ export function buildLocationServiceMap(
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
           for (const listener of listeners) listener(key.ref)
-          const build: { close?: Effect.Effect<void> } = {}
-          MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
+          const id = locationKey(key.ref)
+          let active = tracked !== undefined
+          if (active) activeCounts.set(id, (activeCounts.get(id) ?? 0) + 1)
+          const drop = () => {
+            if (!active) return
+            active = false
+            releaseActive(id)
+          }
+          Option.getOrUndefined(MutableHashMap.get(builds, key))?.drop()
+          const build: { close?: Effect.Effect<void>; readonly drop: () => void } = { drop }
+          MutableHashMap.set(builds, key, build)
           return Layer.fromBuild((memoMap, scope) =>
             Effect.gen(function* () {
               if (tracked) {
                 live.add(tracked)
                 yield* Scope.addFinalizer(
                   tracked,
-                  Effect.sync(() => live.delete(tracked)),
+                  Effect.sync(() => {
+                    live.delete(tracked)
+                    drop()
+                  }),
                 )
               }
               const layer = yield* boot(key, yield* host)
@@ -155,6 +180,7 @@ export function buildLocationServiceMap(
                   // An explicitly invalidated build must not evict its replacement.
                   if (Option.getOrUndefined(MutableHashMap.get(builds, key)) !== build) return Effect.void
                   MutableHashMap.remove(builds, key)
+                  drop()
                   // Evict once per failed build, before its result reaches borrowers.
                   return inner.invalidate(key)
                 })
@@ -177,7 +203,7 @@ export function buildLocationServiceMap(
         Effect.forEach(Array.from(live), (scope) => Effect.exit(Scope.close(scope, Exit.void)), {
           concurrency: "unbounded",
           discard: true,
-        }),
+        }).pipe(Effect.ensuring(Effect.sync(() => activeCounts.clear()))),
       )
       const cached = Effect.map(RcMap.keys(inner.rcMap), (keys) => Array.from(keys))
       const at = (ref: Location.Ref): Key => ({ ref: LocationServiceMap.canonical(ref), instance: undefined })
@@ -189,6 +215,7 @@ export function buildLocationServiceMap(
         Effect.suspend(() => {
           const build = Option.getOrUndefined(MutableHashMap.get(builds, key))
           MutableHashMap.remove(builds, key)
+          build?.drop()
           const state = inner.rcMap.state
           const held = state._tag === "Open" ? Option.getOrUndefined(MutableHashMap.get(state.map, key)) : undefined
           // Detach routing first, then cancel interactions and notify clients. Running
@@ -252,10 +279,14 @@ export function buildLocationServiceMap(
           yield* LocationServiceMap.settle(keys.map(contextEffect))
         }),
         keys: Effect.map(cached, (keys) => Array.from(MutableHashSet.fromIterable(keys.map((key) => key.ref)))),
-        has: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.map(cached, (keys) => keys.some((key) => Equal.equals(key.ref, target)))
-        },
+        has: (ref) =>
+          Effect.suspend(() => {
+            if (inner.rcMap.state._tag === "Closed") return Effect.interrupt
+            if (activeCounts.size === 0) return succeedFalse
+            return activeCounts.has(locationKey(ref)) || activeCounts.has(locationKey(LocationServiceMap.canonical(ref)))
+              ? succeedTrue
+              : succeedFalse
+          }),
         instances: (build) =>
           Effect.sync(() => {
             const owner = privateBuilds.push(build) - 1

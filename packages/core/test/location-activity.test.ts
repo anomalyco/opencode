@@ -366,4 +366,78 @@ describe("LocationActivity eviction", () => {
       }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
     }),
   )
+
+  testEffect(Layer.empty).effect("wakes sweeper when onBoot fires for a tracked location before entries.clear()", () =>
+    Effect.gen(function* () {
+      const sleeps = yield* trackSleeps
+      const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make("/race-boot") })
+      let raceOnCall = -1
+      let keyCalls = 0
+      const racingLocations = Layer.effect(
+        LocationServiceMap.Service,
+        Effect.gen(function* () {
+          const inner = yield* LocationServiceMap.Service
+          const bootListeners = new Set<(location: Location.Ref) => void>()
+          return LocationServiceMap.Service.of({
+            ...inner,
+            onBoot: (listener) => {
+              bootListeners.add(listener)
+              const unwatch = inner.onBoot?.(listener)
+              return () => {
+                bootListeners.delete(listener)
+                unwatch?.()
+              }
+            },
+            keys: Effect.map(inner.keys, (list) => {
+              keyCalls++
+              if (keyCalls === raceOnCall) {
+                // Simulate ref re-booting after keys() observed [] while entries still holds ref before entries.clear().
+                for (const listener of bootListeners) listener(ref)
+                return []
+              }
+              return list
+            }),
+          })
+        }),
+      ).pipe(Layer.provide(locations))
+
+      const layer = AppNodeBuilder.build(
+        LayerNode.group([
+          Database.node,
+          Bus.node,
+          Job.node,
+          SessionStore.node,
+          LocationServiceMap.node,
+          SessionExecution.node,
+          LocationActivity.node,
+        ]),
+        [
+          LocationServiceMap.node.replace(
+            makeGlobalNode({
+              service: LocationServiceMap.Service,
+              layer: racingLocations,
+              deps: [Bus.node],
+            }),
+          ),
+        ],
+      )
+      yield* Effect.gen(function* () {
+        const map = yield* LocationServiceMap.Service
+        yield* Effect.yieldNow
+        yield* Location.Service.pipe(Effect.provide(map.get(ref)), Effect.scoped)
+        yield* Effect.yieldNow
+        expect(sleeps.pending()).toBe(1)
+
+        // Next tick calls keys() once inside sweep (keeping ref in entries), then again in the idle-gate check.
+        raceOnCall = keyCalls + 2
+        yield* TestClock.adjust("1 minute")
+        yield* Effect.yieldNow
+        expect(yield* map.keys).toEqual([ref])
+        expect(sleeps.pending()).toBe(1)
+
+        yield* TestClock.adjust("61 minutes")
+        expect(yield* map.keys).toEqual([])
+      }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+    }),
+  )
 })
