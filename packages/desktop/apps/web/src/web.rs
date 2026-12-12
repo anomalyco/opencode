@@ -11,14 +11,14 @@ use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
 
 use crate::{browser_history, icons};
 
-#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0);\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onPermanent) {\n  if (typeof PerformanceObserver === 'undefined') return;\n  const marks = new Set(['web.gpu.failed', 'web.handover.failed', 'web.gpu.lost']);\n  const obs = new PerformanceObserver(list => {\n    for (const entry of list.getEntries()) {\n      if (marks.has(entry.name)) {\n        obs.disconnect();\n        onPermanent();\n        return;\n      }\n    }\n  });\n  try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\nexport function watchDevicePixelRatio(onChange) {\n  const read = () => {\n    const dpr = window.devicePixelRatio;\n    return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 0;\n  };\n  let last = read();\n  let media = null;\n  const watch = () => {\n    media?.removeEventListener('change', check);\n    media = null;\n    if (last <= 0 || typeof matchMedia !== 'function') return;\n    let m = matchMedia(`(resolution: ${last}dppx)`);\n    if (!m.matches) {\n      const wk = matchMedia(`(-webkit-device-pixel-ratio: ${last})`);\n      if (wk.matches) m = wk;\n    }\n    media = m;\n    media.addEventListener('change', check, { once: true });\n  };\n  const check = () => {\n    const next = read();\n    if (next === last) { watch(); return; }\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  watch();\n  window.addEventListener('resize', check, { passive: true });\n  window.visualViewport?.addEventListener('resize', check, { passive: true });\n}\n")]
+#[wasm_bindgen(inline_js = "export function initialPointer() {\n  const hoverNone = matchMedia('(hover: none)').matches;\n  const coarse = matchMedia('(pointer: coarse)').matches;\n  return (hoverNone ? 1 : 0) | (hoverNone && coarse ? 2 : 0);\n}\nexport function initialCpuCanvasOnly() {\n  return !(globalThis.navigator && 'gpu' in globalThis.navigator) || globalThis.RUNE_CPU_FIRST === 'only';\n}\nexport function watchPermanentCpuCanvas(onChange) {\n  const permanentMarks = new Set(['web.gpu.failed', 'web.handover.failed']);\n  let settled = false;\n  let obs = null;\n  const finishPermanent = () => {\n    if (settled) return;\n    settled = true;\n    obs?.disconnect();\n    window.removeEventListener('runegpufallback', onFallback);\n    onChange(true);\n  };\n  const onFallback = () => finishPermanent();\n  window.addEventListener('runegpufallback', onFallback);\n  if (typeof PerformanceObserver !== 'undefined') {\n    obs = new PerformanceObserver(list => {\n      for (const entry of list.getEntries()) {\n        if (settled) return;\n        if (permanentMarks.has(entry.name)) {\n          finishPermanent();\n          return;\n        }\n        if (entry.name === 'web.gpu.lost') {\n          onChange(true);\n        } else if (entry.name === 'web.gpu.restored') {\n          onChange(false);\n        }\n      }\n    });\n    try { obs.observe({ type: 'mark', buffered: true }); } catch {}\n  }\n}\nexport function watchKeyboardDismiss(onDismiss) {\n  let touchDown = 0;\n  window.addEventListener('touchstart', () => { touchDown++; }, { passive: true, capture: true });\n  const end = () => { touchDown = Math.max(0, touchDown - 1); };\n  window.addEventListener('touchend', end, { passive: true, capture: true });\n  window.addEventListener('touchcancel', end, { passive: true, capture: true });\n  window.addEventListener('focusout', ev => {\n    const tag = ev.target?.tagName;\n    if (tag !== 'TEXTAREA' && tag !== 'INPUT') return;\n    queueMicrotask(() => {\n      if (touchDown > 0) return;\n      const a = document.activeElement?.tagName;\n      if (a === 'TEXTAREA' || a === 'INPUT') return;\n      onDismiss();\n    });\n  });\n}\nexport function watchDevicePixelRatio(onChange) {\n  const read = () => {\n    const dpr = window.devicePixelRatio;\n    return typeof dpr === 'number' && Number.isFinite(dpr) && dpr > 0 ? dpr : 0;\n  };\n  let last = read();\n  let media = null;\n  const watch = () => {\n    media?.removeEventListener('change', onMediaChange);\n    media = null;\n    if (last <= 0 || typeof matchMedia !== 'function') return;\n    let m = matchMedia(`(resolution: ${last}dppx)`);\n    if (!m.matches) {\n      const wk = matchMedia(`(-webkit-device-pixel-ratio: ${last})`);\n      if (wk.matches) m = wk;\n    }\n    media = m;\n    media.addEventListener('change', onMediaChange, { once: true });\n  };\n  const onMediaChange = () => {\n    const next = read();\n    if (next === last) { watch(); return; }\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  const onResize = () => {\n    const next = read();\n    if (next === last) return;\n    last = next;\n    watch();\n    if (next > 0) onChange(next);\n  };\n  watch();\n  window.addEventListener('resize', onResize, { passive: true });\n  window.visualViewport?.addEventListener('resize', onResize, { passive: true });\n}\n")]
 extern "C" {
     #[wasm_bindgen(js_name = initialPointer)]
     fn initial_pointer() -> u32;
     #[wasm_bindgen(js_name = initialCpuCanvasOnly)]
     fn initial_cpu_canvas_only() -> bool;
     #[wasm_bindgen(js_name = watchPermanentCpuCanvas)]
-    fn watch_permanent_cpu_canvas(on_permanent: &js_sys::Function);
+    fn watch_permanent_cpu_canvas(on_change: &js_sys::Function);
     #[wasm_bindgen(js_name = watchKeyboardDismiss)]
     fn watch_keyboard_dismiss(on_dismiss: &js_sys::Function);
     #[wasm_bindgen(js_name = watchDevicePixelRatio)]
@@ -250,6 +250,14 @@ pub fn start(password: Option<String>) {
             icons::start_lazy_load(handle.clone());
         })
         .on_rest(web_api::rest)
+        .on_quit(|s, _| {
+            // Reversible, idempotent flush inside Rune's synchronous pagehide hook: lands
+            // debounced tabs, routes, drafts, and terminals without destructive server teardown
+            // or undo commits so BFCache hide/restore resumes cleanly.
+            s.poll_restore(true);
+            web_api::terminal_flush();
+            web_api::storage_flush(opencode_storage::FlushReason::Close, false);
+        })
         .run();
     }
 }
@@ -332,25 +340,26 @@ fn sync_keyboard_dismiss(handle: rune::AppHandle<App>) {
     on_dismiss.forget();
 }
 
-/// When WebGPU fails or loses the device (`web.gpu.failed`, `web.handover.failed`, `web.gpu.lost`),
-/// the page stays on `CpuCanvas` for good: switch `backdrop_blur` surfaces to their flat tint.
+/// Tracks WebGPU fallback and transient device-loss recovery: `web.gpu.lost` temporarily switches
+/// `backdrop_blur` surfaces to flat tint, `web.gpu.restored` re-enables GPU blur, and permanent
+/// failures (`web.gpu.failed`, `web.handover.failed`, `runegpufallback`) lock flat tint on.
 fn sync_permanent_cpu_canvas(handle: rune::AppHandle<App>) {
-    let on_permanent = Closure::<dyn FnMut()>::new(move || {
-        handle.update_if(|_, _| {
-            if opencode_ui::style::permanent_cpu_canvas() {
+    let on_change = Closure::<dyn FnMut(bool)>::new(move |permanent: bool| {
+        handle.update_if(move |_, _| {
+            if opencode_ui::style::permanent_cpu_canvas() == permanent {
                 return false;
             }
-            opencode_ui::style::set_permanent_cpu_canvas(true);
+            opencode_ui::style::set_permanent_cpu_canvas(permanent);
             true
         });
     });
-    watch_permanent_cpu_canvas(on_permanent.as_ref().unchecked_ref());
-    on_permanent.forget();
+    watch_permanent_cpu_canvas(on_change.as_ref().unchecked_ref());
+    on_change.forget();
 }
 
-/// Closing or reloading a browser tab never runs winit's `on_close`: land any queued terminal
-/// snapshot and write-behind state rows synchronously on `pagehide` so nothing in the 1 s / 250 ms
-/// buffers is lost.
+/// Flushes queued terminal snapshots and write-behind storage buffers synchronously on
+/// `pagehide` (covering early startup before `App::on_quit` mounts) and `visibilitychange` hides
+/// without queueing duplicate callbacks that would re-run after BFCache restore.
 #[cfg(not(feature = "playground"))]
 fn flush_on_pagehide() {
     let Some(window) = web_sys::window() else { return };
@@ -360,6 +369,16 @@ fn flush_on_pagehide() {
     });
     window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref()).ok();
     on_hide.forget();
+    if let Some(doc) = window.document() {
+        let on_vis = Closure::<dyn FnMut()>::new(|| {
+            if web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden()) {
+                web_api::terminal_flush();
+                web_api::storage_flush(opencode_storage::FlushReason::Hide, false);
+            }
+        });
+        doc.add_event_listener_with_callback("visibilitychange", on_vis.as_ref().unchecked_ref()).ok();
+        on_vis.forget();
+    }
 }
 
 /// Known, validated page query parameters mapped to app arguments. CLI-only, headless and

@@ -16,13 +16,12 @@
 mod json_writer;
 mod notice;
 mod queued;
+mod tabs;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_storage::WindowFrame;
 use opencode_storage::{AppStorage, BootPacket, FlushReason, ImportGroup, Lookup, Opening, PluginRecord, Storage, StorageConfig};
 use rune::Waker;
 use serde_json::Value;
@@ -30,12 +29,18 @@ use serde_json::Value;
 pub use self::notice::{Notice, drafts_replayed, seed_deferred, take_notice};
 use self::notice::{BootNoticeEvent, Opened, told};
 use self::queued::{Queued, StorageTask};
+#[cfg(target_arch = "wasm32")]
+pub use self::tabs::forget_web_window;
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::tabs::{forget_window, frame, set_frame};
+pub use self::tabs::{doc, doc_keys, hand_off_doc, load_docs, save_window_ids, set_doc, update, window_ids, window_rows};
 
 /// Where the open is.
 enum Phase {
     /// Nothing opened: a run that keeps its state in memory (headless, fixtures, stories).
     Memory(Storage),
     /// `main` started the open; stage A hasn't been taken yet.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Opening { opening: Opening },
     /// The first frames are built from `boot`; stage B still runs on the open's thread.
     Booted { boot: Arc<BootPacket>, opening: Opening, queued: Queued },
@@ -253,11 +258,30 @@ pub(crate) fn wake_all() {
 /// boot record's raw read starts now, beside the instance claim that follows; SQLite's open, which
 /// locks the file, waits for the claim ([`claimed`]), so a launch that hands off never takes it.
 pub fn start() {
+    #[cfg(target_arch = "wasm32")]
+    let (phase, ready_for_index) = match config() {
+        Some(config) => {
+            // Browser storage hydrates localStorage synchronously at open: transition directly to
+            // Ready without serializing or cloning a BootPacket, while gating `is_ready()` on
+            // IndexedDB `docs_index_ready()` so draft hydration waits for document keys.
+            let (storage, report) = Storage::open_async(config).storage();
+            told().boot.step(BootNoticeEvent::Adopted { opened: Opened::of(report), held_by_another_copy: false });
+            rune::marks::mark("storage.boot");
+            let s = storage.clone();
+            (Phase::Ready(storage), Some(s))
+        }
+        None => (Phase::Memory(Storage::memory()), None),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
     let phase = match config() {
         Some(config) => Phase::Opening { opening: Storage::open_async(config) },
         None => Phase::Memory(Storage::memory()),
     };
     *lock() = Some(phase);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = ready_for_index {
+        storage.on_docs_index_ready(Box::new(wake_all));
+    }
     rune::marks::mark("storage.started");
     rune::marks::mark("instance.claim");
 }
@@ -300,10 +324,11 @@ pub fn on_ready(waker: Waker) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn on_disk() -> bool { !in_memory() }
 
-/// Whether every stored value is in memory (stage B joined, or a run in memory).
+/// Whether every stored value and document key index is ready (stage B joined on native,
+/// IndexedDB `docs_index` indexed or failed on `wasm32`, or a run in memory).
 pub fn is_ready() -> bool {
     let guard = lock();
-    guard.as_ref().is_none_or(|p| p.storage().is_some())
+    guard.as_ref().is_none_or(|p| p.storage().is_some_and(Storage::docs_index_ready))
 }
 
 /// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
@@ -463,6 +488,8 @@ fn put_raw(name: &str, key: &str, value: Option<Arc<str>>) {
             }
         },
     );
+    #[cfg(target_arch = "wasm32")]
+    tabs::note_web_window_write(name);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -470,84 +497,6 @@ fn flush_ready_nonblocking(reason: FlushReason) {
     if let Some(storage) = ready_storage() {
         storage.flush(reason, Duration::ZERO);
     }
-}
-
-/// Changes part of a JSON value shared by several owners (`layout`, `server`): `f` edits the
-/// stored value (an object when absent), and it's written only when it changed.
-pub fn update(name: &str, key: &str, f: impl FnOnce(&mut serde_json::Map<String, Value>)) {
-    let before = json(name, key).filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()));
-    let mut after = before.clone();
-    if let Some(map) = after.as_object_mut() { f(map); }
-    if after != before { set_json_owned(name, key, after); }
-}
-
-/// A document's JSON text (drafts, prompt history); `None` when absent, `Pending` while it waits
-/// on disk ([`load_docs`]).
-pub fn doc(key: &str) -> Lookup {
-    with(
-        |s| s.documents().get(key),
-        |boot, queued| match queued.doc(key) {
-            Some(v) => Lookup::Ready(v.map(Arc::from)),
-            // The packet holds each window's shown draft; any other waits for stage B.
-            None => boot.document(key).map_or(Lookup::Pending, |v| Lookup::Ready(Some(Arc::from(v)))),
-        },
-    )
-}
-
-/// Sets or removes a document (unchanged writes nothing). Drafts use the mmap journal first and
-/// only `commit_soon` when unjournaled; non-draft docs coalesce under `DOCS_MS` write-behind.
-pub fn set_doc(key: &str, value: Option<String>) {
-    let (rev, journaled) = opencode_storage::journal::record_journaled(key, value.as_deref());
-    put_doc(key, value, rev, opencode_storage::journal::is_draft_key(key) && !journaled);
-}
-
-/// A draft whose words a prompt takes (`send_failed`): removed without a journal record, since
-/// until the prompt's row is committed the words are only there. Returns the revision the row
-/// settles ([`opencode_storage::OutboxPut::clear_documents`]).
-pub fn hand_off_doc(key: &str) -> u64 {
-    let rev = opencode_storage::journal::latest(key);
-    put_doc(key, None, 0, true);
-    rev
-}
-
-fn put_doc(key: &str, value: Option<String>, rev: u64, commit: bool) {
-    with(
-        |s| { if s.documents().set_rev(key, value.clone(), rev) && commit { s.commit_soon(); } },
-        |boot, queued| {
-            let current = queued.doc(key).unwrap_or_else(|| boot.document(key).map(str::to_owned));
-            if current != value { queued.docs.push((key.to_owned(), value.clone(), rev)); }
-        },
-    );
-}
-
-/// The documents stored under `prefix`; empty until the storage is ready.
-pub fn doc_keys(prefix: &str) -> Vec<String> { with(|s| s.documents().keys(prefix), |_, _| Vec::new()) }
-
-/// Reads documents into memory on the storage thread; `done` runs there once they're in (at
-/// once when they are, or when nothing is stored).
-pub fn load_docs(keys: &[&str], done: Box<dyn FnOnce() + Send>) { with(|s| s.documents().load(keys, Some(done)), |_, _| {}); }
-
-/// The window ids saved at the last quit, in order; none when no list was ever saved.
-pub fn window_ids() -> Option<Vec<String>> {
-    let ids: Vec<String> = serde_json::from_str(&text("opencode.settings", "windowIds")?).ok()?;
-    Some(ids.into_iter().filter(|id| !id.is_empty()).collect())
-}
-
-pub fn save_window_ids(ids: &[String]) { set_json_owned("opencode.settings", "windowIds", serde_json::json!(ids)); }
-
-/// Window `id`'s frame as last saved.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn frame(id: &str) -> Option<WindowFrame> {
-    with(|s| s.windows().frame(id), |boot, queued| queued.frame(boot, id))
-}
-
-/// Records window `id`'s frame (coalesced under `WINDOWS_MS`; call when a move or resize settles and on close).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn set_frame(id: &str, frame: WindowFrame) {
-    with(
-        |s| { s.windows().set_frame(id, frame); },
-        |boot, queued| { if queued.frame(boot, id) != Some(frame) { queued.frames.push((id.to_owned(), frame)); } },
-    );
 }
 
 /// Every stored key of `name` (including cold evicted lazy plugin rows); none while unloaded.
@@ -641,33 +590,6 @@ pub fn load_state(names: Vec<String>, done: Box<dyn FnOnce() + Send>) {
 pub fn with_storage(f: impl FnOnce(&Storage) + Send + 'static) {
     let f: std::cell::Cell<Option<StorageTask>> = std::cell::Cell::new(Some(Box::new(f)));
     with(|s| { if let Some(f) = f.take() { f(s); } }, |_, queued| queued.later.extend(f.take()));
-}
-
-/// Window `id` closed for good: its frame, tabs, panes and drafts go (Desktop's `registry.closed`).
-#[cfg(not(target_arch = "wasm32"))]
-pub fn forget_window(id: &str) {
-    let _ = json_writer::drain();
-    with(|s| { s.windows().forget(id); s.commit_soon(); }, |_, queued| queued.forgotten.push(id.to_owned()));
-}
-
-/// Window `id`'s own namespace (`opencode.window.<id>.dat`), every row of it: what the packet
-/// holds before stage B, everything after.
-pub fn window_rows(id: &str) -> BTreeMap<String, Arc<str>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let _ = json_writer::drain();
-    let name = opencode_storage::window_namespace(id);
-    with(
-        |s| s.state().items(&name).unwrap_or_default().into_iter().collect(),
-        |boot, queued| {
-            let mut rows: BTreeMap<String, Arc<str>> = boot.namespace(&name).map(|(k, v)| (k.to_owned(), Arc::from(v))).collect();
-            for (n, k, v) in &queued.state {
-                if *n == name {
-                    match v { Some(v) => { rows.insert(k.clone(), v.clone()); } None => { rows.remove(k); } }
-                }
-            }
-            rows
-        },
-    )
 }
 
 /// The session preview the boot packet holds for `session` on `server` (each window's shown

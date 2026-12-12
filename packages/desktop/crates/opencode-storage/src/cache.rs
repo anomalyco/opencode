@@ -13,7 +13,13 @@ mod trim;
 /// Whether `(name, key)` is a large boot-only row evictable to [`StateVal::Stored`] once clean
 /// (keeping `opencode.window.*.dat` resident so window-close snapshots never block the UI thread).
 pub(crate) fn is_cold_boot_row(name: &str, key: &str) -> bool {
-    name == "rune.dev" && key == "plugins.contributions"
+    (name == "rune.dev" && key == "plugins.contributions")
+        || (name == "opencode.global.dat"
+            && (key == "legacy"
+                || key == "rune.launch.list"
+                || key.starts_with("rune.launch.list.")
+                || key == "rune.launch.catalog"
+                || key.starts_with("rune.launch.catalog.")))
 }
 
 /// Whether `(name, key)` is a consumed launch first-screen row (`rune.launch.*` in
@@ -78,6 +84,10 @@ pub(crate) enum Doc {
     Present(Arc<str>),
     /// Stored but not read yet: it loads on the storage thread.
     Stored,
+    /// Deleted while `DocsIndex::Loading`: prevents `index_documents` from resurrecting a buffered
+    /// delete as `Doc::Stored`; pruned once `DocsIndex::Ready`.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Absent,
 }
 
 /// Explicit eviction guard for freshly loaded documents so `trim_cold` never drops a document
@@ -456,6 +466,30 @@ impl Cache {
             None if self.complete || crate::is_boot_namespace(name) => Some(Vec::new()),
             None => None,
         }
+    }
+
+    /// Evicts clean boot-only rows in `opencode.global.dat` (`rune.launch.list*`,
+    /// `rune.launch.catalog*`, `legacy`) back to [`StateVal::Stored`] after boot reads.
+    pub fn trim_cold_global_boot_rows(&mut self) -> usize {
+        const GLOBAL: &str = "opencode.global.dat";
+        let Some(Namespace::Loaded { rows, .. }) = self.state.get_mut(GLOBAL) else { return 0 };
+        let dirty = self.dirty_state.get(GLOBAL);
+        let mut freed = 0usize;
+        for (key, val) in rows {
+            if !is_cold_boot_row(GLOBAL, key) || dirty.is_some_and(|m| m.contains_key(key)) {
+                continue;
+            }
+            if let StateVal::Present(text) = val {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let sum = (text.len(), twox_hash::XxHash3_64::oneshot(text.as_bytes()));
+                    self.state_sums.entry(GLOBAL.to_owned()).or_default().insert(key.clone(), sum);
+                }
+                freed = freed.saturating_add(text.len());
+                *val = StateVal::Stored;
+            }
+        }
+        freed
     }
 
     pub fn clear(&mut self, name: &str) -> u64 {

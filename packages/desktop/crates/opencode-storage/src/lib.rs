@@ -58,7 +58,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub use boot_packet::{BootPacket, BootSource};
 pub use cache::{ColdRead, Lookup};
 pub use model::{FlushReason, FlushReport, ImportGroup, OutboxAttachment, OutboxRow, WindowFrame};
-pub use outbox::{OutboxBuild, OutboxEntry, OutboxPut, OutboxRead, OutboxStore, OutboxUpdate};
+pub use outbox::{OutboxBuild, OutboxEntry, OutboxLease, OutboxPut, OutboxRead, OutboxStore, OutboxUpdate, acquire_outbox_lease, release_outbox_lease};
 pub use plugins::{HOST_KEY_PREFIX, PluginRecord, PluginStore};
 pub use stores::{CacheStore, DocumentStore, PreviewStore, StateClaim, StateStore, WindowStore};
 
@@ -379,6 +379,28 @@ impl Storage {
         self.send(Cmd::CommitSoon);
     }
 
+    /// Whether the document key index is ready (always `true` on native and in-memory storage;
+    /// on `wasm32`, `true` once IndexedDB `index_documents` finishes or IDB fails permanently).
+    pub fn docs_index_ready(&self) -> bool {
+        self.cache().docs_index == cache::DocsIndex::Ready
+    }
+
+    /// Invokes `wake` once [`Self::docs_index_ready`] becomes `true` (immediately if ready).
+    pub fn on_docs_index_ready(&self, wake: Loaded) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if self.docs_index_ready() {
+                wake();
+                return;
+            }
+            self.inner.backend.on_docs_index_ready(wake);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            wake();
+        }
+    }
+
     /// The first frame is on screen: the work that waited for it (removing imported files, the
     /// first-run seed from Desktop's database, the blob sweep's clock) starts on the storage
     /// thread. `done` runs there once a seed put new rows in memory.
@@ -408,7 +430,13 @@ impl Storage {
     pub fn trim_cold(&self) -> usize {
         let evict_docs = self.inner.backend.evictable_docs();
         let evict_state = self.inner.backend.evictable_state();
-        let freed = self.inner.cache.try_lock().map_or(0, |mut c| c.trim_cold(evict_docs, evict_state));
+        let freed = self.inner.cache.try_lock().map_or(0, |mut c| {
+            let mut n = c.trim_cold(evict_docs, evict_state);
+            if evict_state {
+                n = n.saturating_add(c.trim_cold_global_boot_rows());
+            }
+            n
+        });
         if evict_docs {
             self.inner.backend.shrink_memory();
         }

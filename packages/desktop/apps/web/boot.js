@@ -754,9 +754,13 @@ function postDiag(payload) {
 }
 const unstarted = (stage, words) => postDiag({ stage, source: String(words ?? '').slice(0, 300), ua: navigator.userAgent, standalone: matchMedia('(display-mode: standalone)').matches || navigator.standalone === true });
 // Explicit service-worker update prompt state:
-// `{ kind: 'idle' } | { kind: 'ready', worker: ServiceWorker } | { kind: 'dismissed', worker: ServiceWorker } | { kind: 'applying', worker: ServiceWorker } | { kind: 'reloading' }`.
+// `{ kind: 'idle' } | { kind: 'ready', worker: ServiceWorker } | { kind: 'dismissed', worker: ServiceWorker } | { kind: 'applying', worker: ServiceWorker } | { kind: 'superseded' } | { kind: 'supersededDismissed' } | { kind: 'reloading' }`.
 let swUpdate = { kind: 'idle' };
 let swControlWired = false;
+// Track the exact controller identity observed when this page booted so first-install activation
+// (initial controller === null) and duplicate events for the same controller never prompt reload.
+let activeSwController = navigator.serviceWorker?.controller ?? null;
+let activeSwScriptUrl = activeSwController?.scriptURL ?? null;
 const expectedSwScope = new URL('./', location.href).href;
 const watchedRegistrations = new WeakSet();
 const trackedWorkers = new WeakSet();
@@ -764,10 +768,17 @@ const updateBar = document.querySelector('#update');
 const updateReloadBtn = document.querySelector('#update-reload');
 const updateDismissBtn = document.querySelector('#update-dismiss');
 
+function reportClientBuildToSw(controller) {
+  if (!controller || !PAGE.build) return;
+  try {
+    controller.postMessage({ type: 'CLIENT_BUILD', build: PAGE.build });
+  } catch {}
+}
+
 function stepSwUpdate(state, event) {
   switch (event.type) {
     case 'waiting':
-      if (!event.worker || state.kind === 'reloading' || state.kind === 'applying') {
+      if (!event.worker || state.kind === 'reloading' || state.kind === 'applying' || state.kind === 'superseded') {
         return { state, effect: 'none' };
       }
       if ((state.kind === 'ready' || state.kind === 'dismissed') && state.worker === event.worker) {
@@ -775,17 +786,33 @@ function stepSwUpdate(state, event) {
       }
       return { state: { kind: 'ready', worker: event.worker }, effect: 'show' };
     case 'dismiss':
-      if (state.kind !== 'ready') return { state, effect: 'none' };
-      return { state: { kind: 'dismissed', worker: state.worker }, effect: 'hide' };
+      if (state.kind === 'ready') {
+        return { state: { kind: 'dismissed', worker: state.worker }, effect: 'hide' };
+      }
+      if (state.kind === 'superseded') {
+        return { state: { kind: 'supersededDismissed' }, effect: 'hide' };
+      }
+      return { state, effect: 'none' };
     case 'reload':
+      if (state.kind === 'superseded') {
+        return { state: { kind: 'reloading' }, effect: 'reload' };
+      }
       if (state.kind !== 'ready') return { state, effect: 'none' };
       if (state.worker.state === 'activated' || event.controller === state.worker) {
         return { state: { kind: 'reloading' }, effect: 'reload' };
       }
       return { state: { kind: 'applying', worker: state.worker }, effect: 'skipWaiting', worker: state.worker };
     case 'controllerchange':
-      if (state.kind !== 'applying') return { state, effect: 'none' };
-      return { state: { kind: 'reloading' }, effect: 'reload' };
+      if (state.kind === 'reloading') return { state, effect: 'none' };
+      if (state.kind === 'applying') {
+        return { state: { kind: 'reloading' }, effect: 'reload' };
+      }
+      // Only treat `controllerchange` as a sibling-tab upgrade when an existing active controller
+      // was replaced by a genuinely different ServiceWorker instance.
+      if (event.replaced) {
+        return { state: { kind: 'superseded' }, effect: 'show' };
+      }
+      return { state, effect: 'none' };
     case 'redundant':
       if ((state.kind === 'ready' || state.kind === 'dismissed' || state.kind === 'applying') && state.worker === event.worker) {
         return { state: { kind: 'idle' }, effect: 'hide' };
@@ -818,12 +845,33 @@ function dispatchSwUpdate(event) {
   }
 }
 
+function observeControllerChange(sw) {
+  const next = sw.controller ?? null;
+  if (!next) return;
+  const prev = activeSwController;
+  const prevUrl = activeSwScriptUrl;
+  activeSwController = next;
+  activeSwScriptUrl = next.scriptURL ?? null;
+  reportClientBuildToSw(next);
+  // First-install activation (`prev === null`) or duplicate signal for the identical controller.
+  if (!prev || next === prev) return;
+  const replaced = next !== prev || (prevUrl !== null && activeSwScriptUrl !== prevUrl);
+  dispatchSwUpdate({ type: 'controllerchange', replaced });
+}
+
 function watchServiceWorkerRegistration(reg) {
   const sw = navigator.serviceWorker;
   if (!reg || !sw || reg.scope !== expectedSwScope) return;
+  if (sw.controller) {
+    if (!activeSwController) {
+      activeSwController = sw.controller;
+      activeSwScriptUrl = sw.controller.scriptURL ?? null;
+    }
+    reportClientBuildToSw(sw.controller);
+  }
   if (!swControlWired) {
     swControlWired = true;
-    sw.addEventListener('controllerchange', () => dispatchSwUpdate({ type: 'controllerchange' }));
+    sw.addEventListener('controllerchange', () => observeControllerChange(sw));
     if (updateReloadBtn) updateReloadBtn.onclick = () => dispatchSwUpdate({ type: 'reload', controller: sw.controller ?? null });
     if (updateDismissBtn) updateDismissBtn.onclick = () => dispatchSwUpdate({ type: 'dismiss' });
   }
@@ -834,7 +882,7 @@ function watchServiceWorkerRegistration(reg) {
       if (worker.state === 'installed' && sw.controller) {
         dispatchSwUpdate({ type: 'waiting', worker });
       } else if (worker.state === 'activated' && sw.controller === worker) {
-        dispatchSwUpdate({ type: 'controllerchange' });
+        observeControllerChange(sw);
       } else if (worker.state === 'redundant') {
         dispatchSwUpdate({ type: 'redundant', worker });
       }
@@ -1534,10 +1582,85 @@ let serverVerified = false;
 const queryServer = params.get('server');
 let server = isPlayground ? null : (queryServer ?? remembered());
 const serverFromRemembered = !isPlayground && !queryServer && !!server;
-// Settings › Server › Sign out (the app calls it): the kept password goes, and the page asks again.
+// Explicit runtime panic recovery state (`runepanic`): `{ kind: 'idle' } | { kind: 'shown' }`.
+let panicView = { kind: 'idle' };
+
+function showPanicRecovery(detail) {
+  if (panicView.kind === 'shown') return;
+  panicView = { kind: 'shown' };
+  stopWarming();
+  clearFirstReads();
+  dispatchOffline({ type: 'clear' });
+  delete document.documentElement.dataset.connect;
+  for (const el of document.querySelectorAll('canvas[data-rune-canvas]')) {
+    el.remove();
+  }
+  for (const id of ['#shell-skeleton', '#status', '#update', '#offline', '#stay', '#notice', '#connect']) {
+    const el = document.querySelector(id);
+    if (el) el.hidden = true;
+  }
+  const message = typeof detail?.message === 'string' && detail.message.trim()
+    ? detail.message.trim().slice(0, 300)
+    : 'An unexpected error interrupted this tab.';
+  stage('panic', message);
+  if (!isPlayground) unstarted('panic', message);
+
+  const overlay = document.createElement('div');
+  overlay.id = 'panic-recovery';
+  overlay.setAttribute('role', 'alertdialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:20;box-sizing:border-box;display:grid;place-items:center;padding:24px;background:var(--bg-deep);touch-action:manipulation;';
+
+  const card = document.createElement('div');
+  card.className = 'box';
+  card.style.cssText = 'box-sizing:border-box;width:100%;max-width:380px;padding:18px;border-radius:10px;color:var(--fg);box-shadow:var(--shadow);';
+
+  const heading = document.createElement('h2');
+  heading.textContent = 'OpenCode ran into a problem';
+  heading.style.cssText = 'margin:0 0 8px;font-size:14px;font-weight:600;color:var(--fg);';
+
+  const body = document.createElement('p');
+  body.textContent = 'Reload this tab to continue. Unsaved changes from the last few seconds may need to be re-entered.';
+  body.style.cssText = 'margin:0 0 10px;font-size:13px;line-height:19px;color:var(--fg-muted);';
+
+  const errText = document.createElement('pre');
+  errText.textContent = message;
+  errText.style.cssText = 'margin:0 0 14px;padding:8px 10px;font:11px/16px ui-monospace,monospace;white-space:pre-wrap;word-break:break-word;border:1px solid var(--border);border-radius:6px;background:var(--bg-deep);color:var(--fg-muted);max-height:120px;overflow:auto;';
+
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+
+  const reloadBtn = document.createElement('button');
+  reloadBtn.type = 'button';
+  reloadBtn.textContent = 'Reload';
+  reloadBtn.style.cssText = 'border-radius:6px;font-weight:500;';
+  reloadBtn.onclick = () => location.reload();
+
+  actions.append(reloadBtn);
+  card.append(heading, body, errText, actions);
+  overlay.append(card);
+  document.body.append(overlay);
+  reloadBtn.focus();
+}
+
+window.addEventListener('runepanic', (event) => {
+  event.preventDefault();
+  showPanicRecovery(event.detail);
+});
+
+// Settings › Server › Sign out (the app calls it): the kept password goes, and the page asks again,
+// preserving `?session=<id>` and other active URL query params across re-authentication.
 window.opencodeSignOut = async () => {
   if (server) await forget(server);
-  location.replace(server ? `${folder}?server=${encodeURIComponent(server)}` : folder);
+  const target = new URL(folder, window.location.origin);
+  const next = new URLSearchParams(window.location.search);
+  next.delete('password');
+  next.delete('auth_token');
+  next.delete('settings');
+  if (server) next.set('server', server);
+  else next.delete('server');
+  target.search = next.toString();
+  window.location.replace(target.href);
 };
 // Remembered only once it answered, so a mistyped address never becomes the next start.
 function connect(next, answered) {

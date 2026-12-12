@@ -152,16 +152,15 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
 
 /// Initial window identity for [`App::new`]:
 /// - Native: preserves harness-write persistence ([`first_saved`]), otherwise [`Window::unsaved`].
-/// - Browser (`wasm32`): deterministic server-scoped `browser.<fnv1a64>` ID for attended live
-///   sessions so tabs, `lastActiveUrl`, drafts, and previews persist per `?server=` endpoint
-///   without cross-server bleed; fixtures and demos stay unsaved.
+/// - Browser (`wasm32`): per-tab `sessionStorage`-backed `browser.<fnv1a64>.<sub8>` ID seeded from
+///   the server's last active window snapshot so sibling tabs never clobber each other's open tabs,
+///   routes, or drafts; fixtures and demos stay unsaved.
 pub fn initial_window() -> Window {
     #[cfg(target_arch = "wasm32")]
     if crate::attended() && crate::arg("--fixture").is_none() && !crate::demo::requested() {
         let server = crate::launch::initial_server();
         let canonical = server.base.trim_end_matches('/');
-        let hash = fnv1a_64(canonical.as_bytes());
-        return Window::new(format!("browser.{hash:016x}"), false);
+        return Window::new(store::web_tab_window_id(canonical), false);
     }
     if crate::harness_writes() { first_saved() } else { Window::unsaved() }
 }

@@ -4,12 +4,12 @@
 //!
 //! Fetches run concurrently after Frame 0 paints using browser-native `fetch` anchored to
 //! `app.js`'s `import.meta.url` (so subpath mounts and deep `pushState` paths always resolve beside
-//! the module without occupying the shared JSPI task fibers). Registration runs inside
-//! `AppHandle::update_if` atomically with `Tx::invalidate_memos_by_prefix("")` so cached memos and
-//! regions upgrade seamlessly to the full icons with zero stale frames, while fetch or validation
-//! failures log a warning and keep the inline fallback icons visible.
+//! the module without occupying the shared JSPI task fibers). Both packs settle into an explicit
+//! [`IconsState`] machine and register inside a single `AppHandle::update_if` with one
+//! `Tx::invalidate_memos_by_prefix("")`, avoiding duplicate full-app memo invalidations while
+//! gracefully falling back if either pack fails.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 
 use opencode_desktop::App;
 use rune::AppHandle;
@@ -46,60 +46,99 @@ impl PackKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PackState {
+#[derive(Debug)]
+enum PackSlot {
+    Pending,
+    Ready(String),
+    Failed,
+}
+
+impl PackSlot {
+    fn settled(&self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+
+    fn take_json(self) -> Option<String> {
+        match self {
+            Self::Ready(json) => Some(json),
+            Self::Pending | Self::Failed => None,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+enum IconsState {
+    #[default]
     Idle,
-    Loading,
-    Ready,
-    Failed,
+    Loading {
+        provider: PackSlot,
+        file: PackSlot,
+    },
+    Settled,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PackEvent {
+enum IconsEvent {
     Start,
-    Registered,
-    Failed,
+    Arrived { kind: PackKind, result: Result<String, String> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PackEffect {
+enum IconsEffect {
     None,
-    Fetch,
-    RefreshUi,
+    FetchBoth,
+    Warn { kind: PackKind, detail: String, commit: Option<(Option<String>, Option<String>)> },
+    Commit { provider: Option<String>, file: Option<String> },
 }
 
-fn step(state: &mut PackState, event: PackEvent) -> PackEffect {
-    match (*state, event) {
-        (PackState::Idle, PackEvent::Start) => {
-            *state = PackState::Loading;
-            PackEffect::Fetch
+fn step(state: &mut IconsState, event: IconsEvent) -> IconsEffect {
+    match (std::mem::take(state), event) {
+        (IconsState::Idle, IconsEvent::Start) => {
+            *state = IconsState::Loading { provider: PackSlot::Pending, file: PackSlot::Pending };
+            IconsEffect::FetchBoth
         }
-        (PackState::Loading, PackEvent::Registered) => {
-            *state = PackState::Ready;
-            PackEffect::RefreshUi
+        (IconsState::Loading { mut provider, mut file }, IconsEvent::Arrived { kind, result }) => {
+            let warn = match result {
+                Ok(json) => {
+                    match kind {
+                        PackKind::Provider => provider = PackSlot::Ready(json),
+                        PackKind::File => file = PackSlot::Ready(json),
+                    }
+                    None
+                }
+                Err(detail) => {
+                    match kind {
+                        PackKind::Provider => provider = PackSlot::Failed,
+                        PackKind::File => file = PackSlot::Failed,
+                    }
+                    Some(detail)
+                }
+            };
+            let commit = if provider.settled() && file.settled() {
+                *state = IconsState::Settled;
+                let pair = (provider.take_json(), file.take_json());
+                (pair.0.is_some() || pair.1.is_some()).then_some(pair)
+            } else {
+                *state = IconsState::Loading { provider, file };
+                None
+            };
+            match (warn, commit) {
+                (Some(detail), commit) => IconsEffect::Warn { kind, detail, commit },
+                (None, Some((provider, file))) => IconsEffect::Commit { provider, file },
+                (None, None) => IconsEffect::None,
+            }
         }
-        (PackState::Loading, PackEvent::Failed) => {
-            *state = PackState::Failed;
-            PackEffect::None
+        (other, _) => {
+            *state = other;
+            IconsEffect::None
         }
-        _ => PackEffect::None,
     }
 }
 
 thread_local! {
-    static PROVIDER_STATE: Cell<PackState> = const { Cell::new(PackState::Idle) };
-    static FILE_STATE: Cell<PackState> = const { Cell::new(PackState::Idle) };
+    static STATE: RefCell<IconsState> = const { RefCell::new(IconsState::Idle) };
 }
 
-fn dispatch(kind: PackKind, event: PackEvent) -> PackEffect {
-    let slot = match kind {
-        PackKind::Provider => &PROVIDER_STATE,
-        PackKind::File => &FILE_STATE,
-    };
-    let mut state = slot.get();
-    let effect = step(&mut state, event);
-    slot.set(state);
-    effect
+fn dispatch(event: IconsEvent) -> IconsEffect {
+    STATE.with(|slot| step(&mut slot.borrow_mut(), event))
 }
 
 fn warn_pack(kind: PackKind, detail: &str) {
@@ -107,44 +146,53 @@ fn warn_pack(kind: PackKind, detail: &str) {
     web_sys::console::warn_1(&JsValue::from_str(&msg));
 }
 
+fn commit_packs(handle: AppHandle<App>, provider: Option<String>, file: Option<String>) {
+    handle.update_if(move |_, tx| {
+        let mut any_ok = false;
+        if let Some(payload) = provider {
+            match rune_theme_opencode::provider_icons::register_provider_icons_json(&payload) {
+                Ok(_) => any_ok = true,
+                Err(err) => warn_pack(PackKind::Provider, &err.to_string()),
+            }
+        }
+        if let Some(payload) = file {
+            match rune_theme_opencode::file_icons::register_file_icons_json(&payload) {
+                Ok(_) => any_ok = true,
+                Err(err) => warn_pack(PackKind::File, &err.to_string()),
+            }
+        }
+        if any_ok {
+            tx.invalidate_memos_by_prefix("");
+        }
+        any_ok
+    });
+}
+
 /// Starts concurrent post-Frame-0 fetches for both extended icon packs (idempotent: calls after
-/// the first are ignored by the state machine).
+/// the first are ignored by [`IconsState`]).
 pub(crate) fn start_lazy_load(handle: AppHandle<App>) {
+    if !matches!(dispatch(IconsEvent::Start), IconsEffect::FetchBoth) {
+        return;
+    }
     let base_url = MODULE_URL.with(String::clone);
     for kind in [PackKind::Provider, PackKind::File] {
-        if matches!(dispatch(kind, PackEvent::Start), PackEffect::Fetch) {
-            spawn_fetch(kind, &base_url, handle.clone());
-        }
+        spawn_fetch(kind, &base_url, handle.clone());
     }
 }
 
 fn spawn_fetch(kind: PackKind, base_url: &str, handle: AppHandle<App>) {
     let on_done = Closure::once_into_js(move |ok: bool, payload: String| {
-        if !ok {
-            warn_pack(kind, &payload);
-            let _ = dispatch(kind, PackEvent::Failed);
-            return;
-        }
-        handle.update_if(move |_, tx| {
-            let registered = match kind {
-                PackKind::Provider => rune_theme_opencode::provider_icons::register_provider_icons_json(&payload),
-                PackKind::File => rune_theme_opencode::file_icons::register_file_icons_json(&payload),
-            };
-            match registered {
-                Ok(_) => match dispatch(kind, PackEvent::Registered) {
-                    PackEffect::RefreshUi => {
-                        tx.invalidate_memos_by_prefix("");
-                        true
-                    }
-                    PackEffect::None | PackEffect::Fetch => false,
-                },
-                Err(err) => {
-                    warn_pack(kind, &err.to_string());
-                    let _ = dispatch(kind, PackEvent::Failed);
-                    false
+        let result = if ok { Ok(payload) } else { Err(payload) };
+        match dispatch(IconsEvent::Arrived { kind, result }) {
+            IconsEffect::None | IconsEffect::FetchBoth => {}
+            IconsEffect::Warn { kind, detail, commit } => {
+                warn_pack(kind, &detail);
+                if let Some((provider, file)) = commit {
+                    commit_packs(handle, provider, file);
                 }
             }
-        });
+            IconsEffect::Commit { provider, file } => commit_packs(handle, provider, file),
+        }
     });
     fetch_icon_pack(kind.url(), base_url, MAX_PACK_JSON_BYTES, on_done.unchecked_ref());
 }

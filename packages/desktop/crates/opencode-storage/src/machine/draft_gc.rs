@@ -117,3 +117,80 @@ fn collect(seq: &mut Seq, at_ms: i64) -> (DraftGcState, Effects<DraftGcEffect>) 
     let attempt = seq.next();
     (DraftGcState::Collecting { attempt }, Effects::two(DraftGcEffect::CancelTimer, DraftGcEffect::Collect { attempt, at_ms, before_ms: at_ms - BLOB_GRACE_MS }))
 }
+
+/// Extracts all blob IDs referenced in a JSON document or outbox payload (`{ "blob": { "id" |
+/// "ids" } }`, `{ "blob": "<id>" }`, or `"blob:<id>"` URI strings) without concatenating rows.
+#[cfg(target_arch = "wasm32")]
+fn collect_json_blob_refs(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
+    use serde_json::Value;
+    match v {
+        Value::Object(map) => {
+            if let Some(blob) = map.get("blob") {
+                match blob {
+                    Value::String(id) if !id.is_empty() => { out.insert(id.clone()); }
+                    Value::Object(b) => {
+                        if let Some(id) = b.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            out.insert(id.to_owned());
+                        }
+                        if let Some(ids) = b.get("ids").and_then(Value::as_array) {
+                            for id in ids.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+                                out.insert(id.to_owned());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for child in map.values() {
+                collect_json_blob_refs(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_json_blob_refs(item, out);
+            }
+        }
+        Value::String(s) => {
+            if let Some(id) = s.strip_prefix("blob:").filter(|s| !s.is_empty()) {
+                out.insert(id.to_owned());
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn extract_uri_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
+    let mut rest = raw;
+    while let Some(idx) = rest.find("blob:") {
+        let after = &rest[idx + 5..];
+        let end = after.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
+        if end >= 16 {
+            out.insert(after[..end].to_owned());
+        }
+        rest = &after[end..];
+    }
+}
+
+/// Extracts all referenced blob IDs from a single document row into `out`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn extract_doc_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
+    extract_uri_blob_refs(raw, out);
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+        collect_json_blob_refs(&v, out);
+    }
+}
+
+/// Extracts all referenced blob IDs from a single outbox row (including embedded `prompt_json` and
+/// `draft_json` strings) into `out`.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn extract_outbox_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
+    extract_uri_blob_refs(raw, out);
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { return };
+    collect_json_blob_refs(&v, out);
+    for nested in ["prompt_json", "draft_json"] {
+        if let Some(inner) = v.get(nested).and_then(serde_json::Value::as_str) {
+            extract_doc_blob_refs(inner, out);
+        }
+    }
+}

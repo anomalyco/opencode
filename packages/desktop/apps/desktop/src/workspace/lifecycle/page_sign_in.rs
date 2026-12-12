@@ -14,8 +14,12 @@ pub(crate) fn is_page_server(url: &str) -> bool {
 }
 
 /// Forgets the password the page keeps for its server, and goes back to asking for it.
+/// Flushes queued terminal and storage writes synchronously before navigating away so the last
+/// debounced tabs and drafts are preserved across re-authentication.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn sign_out() {
+    crate::terminal::persist::flush();
+    crate::storage::flush(opencode_storage::FlushReason::Close, false);
     if let Some(f) = sign_out_fn() {
         let _ = f.call0(&wasm_bindgen::JsValue::UNDEFINED);
     }

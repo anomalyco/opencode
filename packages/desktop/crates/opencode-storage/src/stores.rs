@@ -57,8 +57,26 @@ impl StateStore<'_> {
     /// [`Self::text`] when backing storage is unavailable.
     pub fn text_fresh(&self, name: &str, key: &str) -> Option<Arc<str>> {
         match self.storage.read_state_cold(name, key) {
-            ColdRead::Present(v) => Some(v),
-            ColdRead::Absent => None,
+            ColdRead::Present(v) => {
+                #[cfg(target_arch = "wasm32")]
+                if !crate::cache::is_cold_boot_row(name, key) {
+                    let mut cache = self.storage.cache();
+                    if !matches!(cache.get(name, key), Lookup::Ready(Some(ref cur)) if *cur == v) {
+                        cache.set(name, key.to_owned(), Some(v.clone()));
+                    }
+                }
+                Some(v)
+            }
+            ColdRead::Absent => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let mut cache = self.storage.cache();
+                    if matches!(cache.get(name, key), Lookup::Ready(Some(_))) {
+                        cache.set(name, key.to_owned(), None);
+                    }
+                }
+                None
+            }
             ColdRead::Unavailable => self.text(name, key),
         }
     }
@@ -309,6 +327,7 @@ impl DocumentStore<'_> {
                 Lookup::Ready(Some(v))
             }
             Some(Doc::Stored) => Lookup::Pending,
+            Some(Doc::Absent) => Lookup::Ready(None),
             None if cache.docs_index == crate::cache::DocsIndex::Loading => Lookup::Pending,
             None => Lookup::Ready(None),
         }
@@ -334,7 +353,7 @@ impl DocumentStore<'_> {
         let mut cache = self.storage.cache();
         let same = match (cache.docs.get(key), &value) {
             (Some(Doc::Present(old)), Some(new)) => **old == **new,
-            (None, None) => true,
+            (None | Some(Doc::Absent), None) => true,
             _ => false,
         };
         if same {
@@ -342,8 +361,11 @@ impl DocumentStore<'_> {
         }
         let value: Option<Arc<str>> = value.map(Into::into);
         match &value {
-            Some(v) => cache.docs.insert(key.to_owned(), Doc::Present(v.clone())),
-            None => cache.docs.remove(key),
+            Some(v) => { cache.docs.insert(key.to_owned(), Doc::Present(v.clone())); }
+            None if cache.docs_index == crate::cache::DocsIndex::Loading => {
+                cache.docs.insert(key.to_owned(), Doc::Absent);
+            }
+            None => { cache.docs.remove(key); }
         };
         let seq = if self.storage.tracks_dirty_docs() { cache.mark_doc_dirty(key) } else { 0 };
         #[cfg(target_arch = "wasm32")]
@@ -361,7 +383,14 @@ impl DocumentStore<'_> {
 
     /// The keys stored under `prefix` (what's in memory and what waits on disk).
     pub fn keys(&self, prefix: &str) -> Vec<String> {
-        let mut keys: Vec<String> = self.storage.cache().docs.keys().filter(|k| k.starts_with(prefix)).cloned().collect();
+        let mut keys: Vec<String> = self
+            .storage
+            .cache()
+            .docs
+            .iter()
+            .filter(|(k, v)| !matches!(v, Doc::Absent) && k.starts_with(prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
         // Map keys are unique, so an unstable sort gives the same order without its scratch buffer.
         keys.sort_unstable();
         keys

@@ -12,10 +12,12 @@ use rune_core::machine::{Attempt, Effects, Seq};
 /// A run of failed writes backs off up to `2 ** 6 = 64` times the base delay (`:2`).
 pub const MAX_RETRY_EXPONENT: u32 = 6;
 
-/// Whether an in-flight flush keeps the buffer open or closes it once settled.
+/// Whether an in-flight flush keeps the buffer open, immediately flushes queued rows once
+/// settled, or closes the buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FlushGoal {
     KeepOpen,
+    FlushAgain,
     Close,
 }
 
@@ -154,7 +156,7 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
         WriteBehindEvent::Set { key, value } => {
             let eff = match f.goal {
                 FlushGoal::Close => Effects::one(WriteBehindEffect::RejectClosed),
-                FlushGoal::KeepOpen => {
+                FlushGoal::KeepOpen | FlushGoal::FlushAgain => {
                     f.queued.insert(key, value);
                     Effects::none()
                 }
@@ -168,6 +170,13 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             *state = WriteBehindState::Flushing(f);
             Effects::none()
         }
+        WriteBehindEvent::FlushRequested => {
+            if f.goal == FlushGoal::KeepOpen {
+                f.goal = FlushGoal::FlushAgain;
+            }
+            *state = WriteBehindState::Flushing(f);
+            Effects::none()
+        }
         WriteBehindEvent::CloseRequested => {
             f.goal = FlushGoal::Close;
             *state = WriteBehindState::Flushing(f);
@@ -178,9 +187,22 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
                 *state = WriteBehindState::Closed;
                 Effects::none()
             }
-            FlushGoal::KeepOpen if f.queued.is_empty() => {
+            FlushGoal::KeepOpen | FlushGoal::FlushAgain if f.queued.is_empty() => {
                 *state = WriteBehindState::Idle;
                 Effects::none()
+            }
+            FlushGoal::FlushAgain => {
+                let Flushing { queued, .. } = *f;
+                let attempt = seq.next();
+                let batch = queued.clone();
+                *state = WriteBehindState::Flushing(Box::new(Flushing {
+                    in_flight: queued,
+                    queued: IndexMap::new(),
+                    attempt,
+                    failures: 0,
+                    goal: FlushGoal::KeepOpen,
+                }));
+                Effects::one(WriteBehindEffect::WriteBatch { attempt, batch })
             }
             FlushGoal::KeepOpen => {
                 let Flushing { queued, .. } = *f;
@@ -235,5 +257,58 @@ pub fn has_pending<K, V>(state: &WriteBehindState<K, V>) -> bool {
         WriteBehindState::Scheduled(s) => !s.pending.is_empty(),
         WriteBehindState::Flushing(f) => !f.in_flight.is_empty() || !f.queued.is_empty(),
         WriteBehindState::Idle | WriteBehindState::Closed => false,
+    }
+}
+
+/// The latest queued or in-flight value for `key`, preserving read-your-own-writes while
+/// coalesced writes wait for their timer or settle.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn peek<'a, K: Hash + Eq, V>(state: &'a WriteBehindState<K, V>, key: &K) -> Option<&'a V> {
+    match state {
+        WriteBehindState::Scheduled(s) => s.pending.get(key),
+        WriteBehindState::Flushing(f) => f.queued.get(key).or_else(|| f.in_flight.get(key)),
+        WriteBehindState::Idle | WriteBehindState::Closed => None,
+    }
+}
+
+/// Visits every queued or in-flight `(key, value)` entry in `state` (latest value last).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn visit_entries<K, V>(state: &WriteBehindState<K, V>, mut f: impl FnMut(&K, &V)) {
+    match state {
+        WriteBehindState::Scheduled(s) => {
+            for (k, v) in &s.pending {
+                f(k, v);
+            }
+        }
+        WriteBehindState::Flushing(fl) => {
+            for (k, v) in &fl.in_flight {
+                f(k, v);
+            }
+            for (k, v) in &fl.queued {
+                f(k, v);
+            }
+        }
+        WriteBehindState::Idle | WriteBehindState::Closed => {}
+    }
+}
+
+/// Visits every queued or in-flight value currently buffered in `state`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn visit_values<K, V>(state: &WriteBehindState<K, V>, mut f: impl FnMut(&V)) {
+    match state {
+        WriteBehindState::Scheduled(s) => {
+            for v in s.pending.values() {
+                f(v);
+            }
+        }
+        WriteBehindState::Flushing(fl) => {
+            for v in fl.in_flight.values() {
+                f(v);
+            }
+            for v in fl.queued.values() {
+                f(v);
+            }
+        }
+        WriteBehindState::Idle | WriteBehindState::Closed => {}
     }
 }
