@@ -43,7 +43,7 @@ export function sanitize(content: string) {
       return [line]
     }
     if (line.trim().startsWith("#") || line.trim() === "" || /^\s+/.test(line)) return [line]
-    const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)$/)
+    const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_.-]*)\s*:\s*(.*)$/)
     if (!entry) return [line]
     const value = entry[2].trim()
     if (value === "" || value.startsWith('"') || value.startsWith("'")) return [line]
@@ -56,7 +56,8 @@ export function sanitize(content: string) {
     if (!value.includes(":") || isValidYaml(line)) return [line]
     return [`${entry[1]}: |-`, `  ${value}`]
   })
-  return content.replace(frontmatter, () => result.join("\n"))
+  const open = content.indexOf("\n") + 1
+  return `${content.slice(0, open)}${result.join("\n")}${content.slice(open + frontmatter.length)}`
 }
 
 function isValidYaml(line: string) {
