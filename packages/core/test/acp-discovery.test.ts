@@ -1,11 +1,17 @@
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber } from "effect"
+import { DateTime, Deferred, Effect, Fiber } from "effect"
 import { probeContextLimits, type UsageProbe } from "../src/plugin/provider/antigravity/index.js"
 import {
+  effectiveContextLimit,
   hydrateContextLimit,
   recordContextLimit,
   registerContextLimitReloader,
 } from "../src/plugin/provider/antigravity/models.js"
+import { SessionRunnerLLM } from "../src/session/runner/llm.js"
+import { SessionMessage } from "../src/session/message.js"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
+import { Agent } from "@opencode/schema/agent"
 import { it } from "./lib/effect"
 
 function makeUsageProbe() {
@@ -165,5 +171,49 @@ describe("ACP discovery context-limit probing", () => {
       { initialMs: 10, modelMs: 15, timeoutMs: 500 },
     )
     expect(limits).toEqual({ a: 1_048_576, b: 1_048_576, c: 1_000_000 })
+  })
+
+  test("caps published Antigravity context limits to effective compaction ceilings", () => {
+    expect(effectiveContextLimit("gemini-4-neon", 1_048_576)).toBe(512_000)
+    expect(effectiveContextLimit("gemini-4-carbon", 1_048_576)).toBe(512_000)
+    expect(effectiveContextLimit("gemini-4-hydrogen-high", 1_048_576)).toBe(512_000)
+    expect(effectiveContextLimit("gemini-pro-orchestrator", 1_048_576)).toBe(512_000)
+    expect(effectiveContextLimit("gemini-pro-orchestrator-neon", 1_048_576)).toBe(512_000)
+    expect(effectiveContextLimit("claude-opus-5-5", 1_000_000)).toBe(840_000)
+    expect(effectiveContextLimit("claude-sonnet-5-5-high", 1_000_000)).toBe(840_000)
+    expect(effectiveContextLimit("gemini-4-neon", 256_000)).toBe(256_000)
+    expect(effectiveContextLimit("future-model", 1_048_576)).toBe(1_048_576)
+    expect(effectiveContextLimit("gemini-4-neon", 0)).toBe(0)
+  })
+
+  test("triggers ACP auto-compaction against configured model limits when smaller than usage_update.size", () => {
+    const messages = [
+      {
+        id: SessionMessage.ID.make("msg_1"),
+        type: "assistant",
+        agent: Agent.ID.make("build"),
+        model: { providerID: Provider.ID.make("antigravity"), id: Model.ID.make("gemini-4-neon") },
+        content: [],
+        time: { created: DateTime.makeUnsafe(1), completed: DateTime.makeUnsafe(2) },
+        native: {
+          acpBackend: "antigravity",
+          acp: { contextSize: 1_048_576, contextUsed: 490_000 },
+        },
+      } satisfies SessionMessage.Info,
+    ]
+    const ceiling = (size: number) => Math.floor(size * 0.9)
+    expect(SessionRunnerLLM.shouldAutoCompactAcp(messages, "antigravity", ceiling, 512_000)).toBe(true)
+    expect(SessionRunnerLLM.shouldAutoCompactAcp(messages, "antigravity", ceiling, 1_048_576)).toBe(false)
+    expect(SessionRunnerLLM.shouldAutoCompactAcp(messages, "antigravity", ceiling, 0)).toBe(false)
+    const smallWindow = [
+      {
+        ...messages[0],
+        native: {
+          acpBackend: "antigravity",
+          acp: { contextSize: 200_000, contextUsed: 190_000 },
+        },
+      } satisfies SessionMessage.Info,
+    ]
+    expect(SessionRunnerLLM.shouldAutoCompactAcp(smallWindow, "antigravity", ceiling, 1_048_576)).toBe(true)
   })
 })

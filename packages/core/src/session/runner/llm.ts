@@ -94,10 +94,11 @@ const AcpContextUsage = Schema.Struct({
   contextUsed: Schema.Number,
 })
 
-const shouldAutoCompactAcp = (
+export const shouldAutoCompactAcp = (
   messages: readonly SessionMessage.Info[],
   backendID: string,
   autoCeiling: (contextSize: number) => number | undefined,
+  configuredLimit = 0,
 ) => {
   const last = messages.at(-1)
   if (!last || (last.type === "compaction" && last.status === "completed")) return false
@@ -113,7 +114,8 @@ const shouldAutoCompactAcp = (
   if (reply?.type !== "assistant") return false
   const usage = Option.getOrUndefined(Schema.decodeUnknownOption(AcpContextUsage)(reply.native?.acp))
   if (!usage) return false
-  const ceiling = autoCeiling(usage.contextSize)
+  const contextSize = configuredLimit > 0 ? Math.min(configuredLimit, usage.contextSize) : usage.contextSize
+  const ceiling = autoCeiling(contextSize)
   return ceiling !== undefined && usage.contextUsed >= ceiling
 }
 
@@ -312,7 +314,21 @@ const layer = Layer.effect(
                     model && backend
                       ? yield* Effect.gen(function* () {
                           const priorMessages = transcript(yield* store.context(sessionID, "local"))
-                          if (!shouldAutoCompactAcp(priorMessages, backend.id, compaction.autoCeiling)) return
+                          const catalog = (yield* models.all()).filter((info) => !info.package)
+                          const matched = backend.resolve(catalog, model, selected.session.location.directory)
+                          const limit =
+                            matched?.limit ??
+                            catalog.find((info) => info.providerID === model.providerID && info.id === model.id)?.limit
+                          const configuredLimit = limit ? SessionCompaction.inputWindow(limit) : 0
+                          if (
+                            !shouldAutoCompactAcp(
+                              priorMessages,
+                              backend.id,
+                              compaction.autoCeiling,
+                              configuredLimit,
+                            )
+                          )
+                            return
                           const target = yield* resolveAcp(selected, sessionID, model, backend, "compaction")
                           if (target.unavailable) return
                           return { priorMessages, target }

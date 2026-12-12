@@ -82,7 +82,11 @@ The plugin skips registration where opencode cannot start local processes
   best-effort defaults (`antigravity:probed-limits`) and refreshed on subsequent
   discoveries, while limits observed during real turns (`antigravity:context-limit:<modelID>`)
   remain authoritative per model and are never overwritten by discovery probing or concurrent projects. Models start at
-  0 if the agent does not emit `usage_update` during setup. The provider publishes no
+  0 if the agent does not emit `usage_update` during setup. Because `agy acp` reports the
+  underlying model's physical window (for example 1M) rather than Antigravity's active
+  compaction ceiling, published `limit.context` values are capped to known effective ceilings
+  (512K for Gemini 4 and Orchestrator models, 840K for Claude 5.5) while keeping raw observed
+  sizes in storage so explicit `opencode.json` overrides still win. The provider publishes no
   prices. Input is text, plus images only when the agent advertises image prompts.
   Tools are marked unsupported because OpenCode does not offer its tools to the agent.
 - `provider.list` keeps the provider registered even when discovery fails, with an
@@ -143,10 +147,11 @@ The plugin skips registration where opencode cannot start local processes
 
 - Manual `/compact` and automatic compaction both run through Antigravity itself on
   the selected model, without switching to another provider.
-- Automatic compaction uses the latest `usage_update` occupancy (`contextUsed` /
-  `contextSize`) against OpenCode's configured compaction ceiling (`compaction.auto`
-  and `compaction.buffer`). When due before a new user turn, OpenCode compacts prior
-  history first, then delivers the new user prompt after the checkpoint.
+- Automatic compaction uses the latest `usage_update` occupancy (`contextUsed`) against the
+  effective context window (`min(model.limit, usage.contextSize)` when the model has a
+  configured/published limit, otherwise `usage.contextSize`) and OpenCode's configured compaction
+  ceiling (`compaction.auto` and `compaction.buffer`). When due before a new user turn, OpenCode
+  compacts prior history first, then delivers the new user prompt after the checkpoint.
 - Compaction reuses the active ACP session when valid and can rebuild from bounded
   history if restoration fails before dispatch. It denies ACP permission requests
   and publishes `Compaction.Ended` only for a nonempty summary with an `end_turn`

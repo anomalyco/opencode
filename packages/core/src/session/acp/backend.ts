@@ -16,6 +16,7 @@ export type Peer = Omit<Awaited<ReturnType<typeof connect>>, "session" | "setCon
 
 type Target = {
   readonly modelID?: string
+  readonly limit?: Model.Info["limit"]
   readonly onContextLimit?: (size: number) => Effect.Effect<void>
 }
 

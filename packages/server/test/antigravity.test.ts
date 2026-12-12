@@ -162,7 +162,7 @@ test("switches providers through the session API and preserves ACP context", () 
       ).toEqual(["gemini-4-neon", "gemini-4-neon-xhigh", "gemini-one", "gemini-two", "gemini-unavailable", "new-model"])
       const neon = models.find((model) => model.id === "gemini-4-neon")
       expect(neon).toMatchObject({ modelID: "gemini-4-neon-high", variants: [{ id: "low" }, { id: "high" }], cost: [] })
-      expect(neon?.limit).toEqual({ context: 524288, output: 0 })
+      expect(neon?.limit).toEqual({ context: 512000, output: 0 })
       expect(models.find((model) => model.id === "new-model")).toMatchObject({
         modelID: "new-model-high",
         variants: [{ id: "low" }, { id: "high" }],
@@ -573,7 +573,7 @@ test("switches providers through the session API and preserves ACP context", () 
       expect(
         refreshedModels.find((model) => model.providerID === "antigravity" && model.id === "gemini-4-neon")?.limit,
       ).toEqual({
-        context: 1048576,
+        context: 512000,
         output: 0,
       })
       const pluginStorage = storage(kv, "opencode.provider.antigravity")
