@@ -27,9 +27,10 @@ use crate::style::{
 };
 use crate::user_parts::{recorded_mentions, session_link, short_session_id};
 
-/// Parse dialect used to render and index Markdown user bubbles: single newlines become line
-/// breaks (matching Shift+Return in the composer) and raw `<tag>` text stays literal.
-pub const DIALECT: Dialect = Dialect::new().hard_breaks(true).html_as_text(true);
+/// Parse dialect used to render and index Markdown user bubbles: inline-code HTTP(S) URLs are
+/// clickable, single newlines become line breaks (matching Shift+Return in the composer), and
+/// raw `<tag>` text stays literal.
+pub const DIALECT: Dialect = Dialect::new().autolink_code(true).hard_breaks(true).html_as_text(true);
 
 /// Detection dialect: identical to [`DIALECT`] with bare-URL autolinking off so plain prompts
 /// containing a bare `https://…` link keep using the plain-text bubble renderer.

@@ -8,7 +8,8 @@ use crate::stories::{Story, replay, stage};
 
 const REPLY: &str = "The plan is in [the proposal](/Users/demo/code/lumen/docs/proposal.md#L12-L20), \
 following [Rust's guidance](https://doc.rust-lang.org/book/ch09-00-error-handling.html?x=1). \
-Older notes are [here](link).";
+Older notes are [here](link). \
+Shipped in (`https://github.com/anomalyco/rune/pull/6513`, `836164a775`) — install via `curl -fsSL https://opencode.ai/install`.";
 
 fn setup(s: &mut App, _: &mut Play<'_, App>) {
     crate::open_scene(s);

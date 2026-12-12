@@ -14,7 +14,7 @@ use std::rc::Rc;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, ScrollAnchor, TextSelection, Tx, col, el, memo};
-use rune_kit::markdown::{Block, Inline, parse};
+use rune_kit::markdown::{Block, Inline, parse_with};
 use rustc_hash::FxHashSet;
 
 use super::blocks::unpad_inline;
@@ -387,9 +387,9 @@ fn format_plain_range(src: &str, vdoc: &VirtualDoc, rows: Range<usize>) -> Strin
         return String::new();
     };
     let blocks = if !vdoc.ref_defs.is_empty() && span_src.contains('[') {
-        parse(&format!("{span_src}\n\n{}", vdoc.ref_defs))
+        parse_with(&format!("{span_src}\n\n{}", vdoc.ref_defs), super::DIALECT)
     } else {
-        parse(span_src)
+        parse_with(span_src, super::DIALECT)
     };
     let mut pieces: Vec<([u8; 2], String)> = Vec::new();
     let mut stack = vec![Step::Blocks {

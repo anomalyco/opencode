@@ -29,6 +29,11 @@ pub use index::MIN_VIRTUAL_BLOCKS;
 use crate::{FilesHost, FilesPane, SessionFiles};
 use cache::PreparedDoc;
 
+/// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
+/// spans while keeping parse caches unified across rendering, block indexing, and ⌘F search.
+pub(crate) const DIALECT: rune_kit::markdown::Dialect =
+    rune_kit::markdown::Dialect::new().autolink_code(true);
+
 /// The rendered column's width: a comfortable line for reading.
 pub const READ_W: f32 = 720.0;
 
@@ -333,6 +338,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
 ) -> El {
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
     let mut md = Markdown::borrowed()
+        .dialect(DIALECT)
         // Outside the timeline, so not its selection colour (`quote-highlight.css`).
         .style(markdown_style(p, p.text, READ_W).selection(p.selection))
         .highlights(opts.highlights)

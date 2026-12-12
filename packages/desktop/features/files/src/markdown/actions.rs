@@ -147,7 +147,7 @@ pub fn sync_rendered_find(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &
     let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
     let split = crate::frontmatter::split(doc.text());
     // The rendered body's offsets, which the highlights in [`rendered`] are given in.
-    v.matches = rune_kit::markdown::find(&split.body, &q, Case::Folded(fold));
+    v.matches = rune_kit::markdown::find_with(&split.body, &q, Case::Folded(fold), super::DIALECT);
     v.applied = q;
     v.applied_mermaid_gen = mermaid_gen;
     v.active = 0;

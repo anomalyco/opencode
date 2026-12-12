@@ -23,6 +23,11 @@ mod wrap;
 pub use opencode_ui::style::*;
 pub use self::wrap::CodeWrap;
 
+/// Parse dialect for assistant replies, reasoning thoughts, GenUI Markdown, and tinted Markdown
+/// views: enables clickable HTTP(S) URLs inside inline code spans.
+pub const REPLY_DIALECT: rune_kit::markdown::Dialect =
+    rune_kit::markdown::Dialect::new().autolink_code(true);
+
 /// A thought's Markdown: 13/20 at the body weight (`message-part.css:677-682`), stepping up to
 /// 13.5/21.5 in High-readability mode.
 const THOUGHT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
@@ -394,6 +399,7 @@ pub(crate) fn configure_markdown<S: TimelineHost, H: rune_kit::markdown::Highlig
     let override_scope = wrap_overrides.is_some().then(|| Rc::clone(&wrap_scope));
     let MarkdownLinkOpts { check_can_open_session, instant_external, session: msg_session, message } = link_opts;
     let mut md = md
+        .autolink_code(true)
         .style(style)
         .highlights(highlights)
         .selectable(true)

@@ -121,11 +121,17 @@ fn folded() -> Case {
 /// words it shows.
 pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
     let case = folded();
-    let Some(segs) = split(body, false) else { return markdown::find(body, query, case) };
+    let Some(segs) = split(body, false) else {
+        return markdown::find_with(body, query, case, crate::style::REPLY_DIALECT);
+    };
     let mut out = Vec::new();
     for seg in segs {
         match seg {
-            Seg::Md(r) => out.extend(markdown::find(&body[r.clone()], query, case).into_iter().map(|m| shift(m, r.start))),
+            Seg::Md(r) => out.extend(
+                markdown::find_with(&body[r.clone()], query, case, crate::style::REPLY_DIALECT)
+                    .into_iter()
+                    .map(|m| shift(m, r.start)),
+            ),
             Seg::Ui { src_at, nodes, .. } => {
                 for (at, piece) in inline::pieces(body, src_at, &nodes) {
                     out.extend(inline::find(piece, query).into_iter().map(|m| shift(m, at)));
@@ -249,7 +255,7 @@ fn md_edges(src: &str) -> (f32, f32) {
         Some(Block::Image { .. }) => (24.0, 24.0),
         Some(Block::Para(_)) | None => (0.0, 12.0),
     };
-    let blocks = markdown::parse_cached(src);
+    let blocks = markdown::parse_cached_with(src, crate::style::REPLY_DIALECT);
     (edge(blocks.first()).0, edge(blocks.last()).1)
 }
 

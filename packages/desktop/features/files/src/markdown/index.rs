@@ -14,7 +14,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::Direction;
-use rune_kit::markdown::{Block, Inline, parse, parse_cached};
+use rune_kit::markdown::{Block, Inline, parse_cached_with, parse_with};
 
 use super::blocks::{
     LineMeta, block_dir, block_min_height, candidate_spans, collapsed_bottom, collapsed_top,
@@ -152,7 +152,7 @@ pub(super) fn source_heading_offset(raw_after_frontmatter: &str, want: &str) -> 
     if raw_after_frontmatter.is_empty() {
         return None;
     }
-    let blocks = parse_cached(raw_after_frontmatter);
+    let blocks = parse_cached_with(raw_after_frontmatter, super::DIALECT);
     scan_eager_headings(raw_after_frontmatter, &blocks)
         .into_iter()
         .find(|h| h.slug.as_ref() == want)
@@ -333,7 +333,7 @@ pub(super) fn build_plan(
     if src.is_empty() || u32::try_from(src.len()).is_err() {
         return DocPlan::Eager(Rc::from([]));
     }
-    let full_blocks = parse_cached(src);
+    let full_blocks = parse_cached_with(src, super::DIALECT);
     let Some(vdoc) = try_build_virtual(sid, path, keys_rev, doc_rev, body_rest, body, &full_blocks)
     else {
         return DocPlan::Eager(Rc::from(scan_eager_headings(src, &full_blocks)));
@@ -382,7 +382,7 @@ fn try_build_virtual(
             if verify_bytes > max_verify_bytes {
                 return None;
             }
-            let mut sub = parse(raw);
+            let mut sub = parse_with(raw, super::DIALECT);
             if sub.is_empty() {
                 if end_ci == ci {
                     matched = Some((end_ci, 0, false));
@@ -400,7 +400,7 @@ fn try_build_virtual(
                 if verify_bytes > max_verify_bytes {
                     return None;
                 }
-                sub = parse(&with_refs);
+                sub = parse_with(&with_refs, super::DIALECT);
                 if !sub.is_empty()
                     && bi + sub.len() <= full_blocks.len()
                     && sub.as_slice() == &full_blocks[bi..bi + sub.len()]
@@ -630,7 +630,7 @@ fn extract_ref_defs(src: &str, lines: &[LineMeta]) -> Box<str> {
                     .map(|ln| ln.trim_start_matches(['>', ' ', '\t']))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if parse(&normalized).is_empty() {
+                if parse_with(&normalized, super::DIALECT).is_empty() {
                     matched_span = Some((end_i, normalized));
                     break;
                 }

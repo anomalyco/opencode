@@ -62,7 +62,7 @@ pub fn pieces<'a>(body: &'a str, src_at: usize, nodes: &[Node]) -> Vec<(usize, &
 
 /// Matches of `query` in one part's words, as they draw.
 pub(super) fn find(words: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-    markdown::find(words, query, super::folded())
+    markdown::find_with(words, query, super::folded(), crate::style::REPLY_DIALECT)
 }
 
 /// Words that need Markdown to draw as written; the rest draw as plain text, which is cheaper.
