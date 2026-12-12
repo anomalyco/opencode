@@ -15,7 +15,20 @@ import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue, Schedule, Schema } from "effect"
+import {
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Equal,
+  Fiber,
+  FiberMap,
+  Layer,
+  Option,
+  Queue,
+  Schedule,
+  Schema,
+} from "effect"
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
@@ -172,20 +185,23 @@ const layer = Layer.effect(
     })
 
     const generate = <A>(
-      location: Location.Ref,
+      options: StartOptions | undefined,
       run: (generate: Generate.Interface) => Effect.Effect<A, Generate.Error>,
-    ) =>
-      Generate.Service.pipe(
+    ) => {
+      const location = options?.location ?? base
+      const stateless = options?.sessionID === undefined && Equal.equals(location, base)
+      return Generate.Service.pipe(
         Effect.flatMap(run),
-        Effect.provide(locations.get(location)),
+        Effect.provide(locations.get(location, stateless ? { mcp: false } : undefined)),
         Effect.catchTag("FileSystem.DirectoryNotFoundError", (error) =>
           Effect.fail(new Generate.UnavailableError({ message: `Location not found: ${error.directory}` })),
         ),
       )
+    }
 
     // All or nothing: a job never reports only some of its videos.
     const download = Effect.fnUntraced(function* (job: Running) {
-      const videos = yield* generate(job.location, (service) => service.video.result(job.model, job.remote))
+      const videos = yield* generate(job, (service) => service.video.result(job.model, job.remote))
       const written: BlobStore.ID[] = []
       yield* Effect.forEach(videos, (video, index) =>
         blobs
@@ -226,7 +242,7 @@ const layer = Layer.effect(
           reason: "unknown",
           error: `The provider had no result ${Duration.format(DEADLINE)} after submission`,
         })
-      const status = yield* generate(job.location, (service) => service.video.status(job.model, job.remote)).pipe(
+      const status = yield* generate(job, (service) => service.video.status(job.model, job.remote)).pipe(
         Effect.catch((error) =>
           Effect.logWarning("video status read failed", { id, error: error.message }).pipe(
             Effect.as({ status: "running" } as const),
@@ -257,7 +273,7 @@ const layer = Layer.effect(
     const start = Effect.fn("VideoGeneration.start")(function* (input: Generate.VideoInput, options?: StartOptions) {
       const location = options?.location ?? base
       const submit = Effect.gen(function* () {
-        const started = yield* generate(location, (service) => service.video.start(input))
+        const started = yield* generate(options, (service) => service.video.start(input))
         const id = VideoID.create()
         const created = yield* Clock.currentTimeMillis
         yield* kv.set(
@@ -311,7 +327,7 @@ const layer = Layer.effect(
       yield* FiberMap.remove(checks, id)
       // Best effort: some providers can't cancel, and the paid job then runs to completion on their side. Forked, so a
       // slow provider doesn't hold up the cancel, which is already recorded.
-      yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(
+      yield* generate(job, (service) => service.video.cancel(job.model, job.remote)).pipe(
         Effect.ignore,
         Effect.forkIn(scope, { startImmediately: true }),
       )
