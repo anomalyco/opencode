@@ -98,7 +98,11 @@ export function FileCommentSelection(props: {
   makeEventListener(window, "blur", () => dispatch(RELEASED))
   makeEventListener(document, "selectionchange", () => dispatch(CHANGED))
   makeEventListener(document, "keydown", (event) => {
-    if (event.key === "Escape" && !event.defaultPrevented) dispatch({ type: "escape" })
+    if (event.key !== "Escape" || event.defaultPrevented) return
+    const before = state()
+    dispatch({ type: "escape" })
+
+    if (state() !== before) event.preventDefault()
   })
   makeEventListener(document, "scroll", () => dispatch(MOVED), { capture: true, passive: true })
   makeEventListener(window, "resize", () => dispatch(MOVED))

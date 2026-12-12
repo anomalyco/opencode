@@ -278,6 +278,7 @@ export function createTimelineQuote(input: {
     const active = document.activeElement
 
     if (event.key === "Escape" && activeQuote(current)) {
+      event.preventDefault()
       const selection = window.getSelection()
 
       return dispatch({
