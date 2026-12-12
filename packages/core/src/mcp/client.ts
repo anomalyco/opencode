@@ -8,6 +8,7 @@ import {
   OAuthError,
   OAuthErrorCode,
   ProtocolError,
+  ProtocolErrorCode,
   SdkError,
   SdkErrorCode,
   SdkHttpError,
@@ -52,6 +53,7 @@ import { Mcp } from "@opencode/schema/mcp"
 import type { Session } from "@opencode/schema/session"
 import { isRecord } from "@opencode/util/record"
 import { codecFor } from "../tool/runtime.js"
+import { McpCooldown } from "./cooldown.js"
 import { McpStdio } from "./stdio.js"
 import { McpTarget } from "./target.js"
 import { EventStreamRejectedError, EventStreamTerminatedError, reopen } from "./event-stream.js"
@@ -425,7 +427,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       Schedule.max([Schedule.exponential("250 millis", 4), Schedule.recurs(2)]).pipe(
         Schedule.setInputType<E>(),
         Schedule.while(({ input, now, duration }) =>
-          !isTransient(input) || now + Duration.toMillis(duration) >= deadline
+          !isTransient(input) ||
+          (input instanceof SdkHttpError && input.status === 429) ||
+          now + Duration.toMillis(duration) >= deadline
             ? Effect.succeed(false)
             : Effect.logWarning(`retrying ${what}`, { server, error: describe(input) }).pipe(Effect.as(true)),
         ),
@@ -523,9 +527,18 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       )
     }
 
+    // Preserve the first 429 if auto negotiation replaces it with a later probe failure.
+    let probeRejection: SdkHttpError | undefined
+    if (protocol === "auto") {
+      const onerror = transport.onerror
+      transport.onerror = (error) => {
+        if (error instanceof SdkHttpError && error.status === 429) probeRejection ??= error
+        onerror?.(error)
+      }
+    }
     yield* Effect.tryPromise({
       try: (signal) => client.connect(transport, { timeout: startup, signal }),
-      catch: (error) => error,
+      catch: (error) => probeRejection ?? error,
     }).pipe(Effect.onError(() => Effect.promise(() => transport.close()).pipe(Effect.ignore)))
     return client
   })
@@ -600,11 +613,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
     const fetch = yield* McpOAuth.loggedFetch({ server, directory: options.directory })
     const dialed = McpTarget.dialUrl(target.url, target.config.codemode)
+    const limitedFetch = McpCooldown.wrap(target.url, dialed ?? target.url, fetch)
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
         authProvider: options.authProvider,
-        fetch,
+        fetch: limitedFetch,
       })
       return yield* initialize(session.transport, protocol, startup)
     })
@@ -620,7 +634,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
-              (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
+              (error instanceof SdkHttpError &&
+                error.code === SdkErrorCode.EraNegotiationFailed &&
+                error.status !== 429)),
           (error) =>
             Clock.currentTimeMillis.pipe(
               Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),
@@ -952,7 +968,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       resourceTemplates: () =>
         advertised("resources")
           ? list("list MCP resource templates", (signal) =>
-              client.listResourceTemplates(undefined, { ...catalog, signal }),
+              // Some servers declare resources without implementing template listing.
+              client.listResourceTemplates(undefined, { ...catalog, signal }).catch((error: unknown) => {
+                if (error instanceof ProtocolError && error.code === ProtocolErrorCode.MethodNotFound)
+                  return { resourceTemplates: [] }
+                throw error
+              }),
             ).pipe(Effect.map((r) => r.resourceTemplates))
           : Effect.succeed([]),
       readResource: (input) => {
