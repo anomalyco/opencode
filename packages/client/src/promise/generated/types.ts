@@ -5646,6 +5646,15 @@ export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
 
+export type ExperimentalPluginReadinessInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+
+export type ExperimentalPluginReadinessOutput = {
+  location: LocationPublicRef
+  data: { plugins: boolean; models: boolean }
+}
+
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ShellListOutput = { location: LocationPublicRef; data: Array<ShellInfo1> }

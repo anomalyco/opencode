@@ -1,9 +1,11 @@
 import { EOL } from "node:os"
 import { Effect, Option } from "effect"
+import { OpenCode } from "@opencode/client"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { ServerConnection } from "../../services/server-connection"
+import { waitForReadiness } from "../../services/plugin-startup"
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
 
@@ -33,8 +35,23 @@ export default Runtime.handler(
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
+    const url = new URL(request.path, endpoint.url)
+    if (request.method === "GET" && url.origin === new URL(endpoint.url).origin) {
+      const { readinessFor } = yield* Effect.promise(() => import("@opencode/protocol/client"))
+      const requirement = readinessFor(url.pathname)
+      if (requirement) {
+        const readinessHeaders = new Headers()
+        for (const name of ["authorization", "x-opencode-directory"]) {
+          const value = headers.get(name)
+          if (value) readinessHeaders.set(name, value)
+        }
+        const client = OpenCode.make({ baseUrl: endpoint.url, headers: readinessHeaders })
+        yield* waitForReadiness(client, requirement, url.searchParams.get("location[directory]") || undefined)
+      }
+    }
+
     const response = yield* Effect.tryPromise(() =>
-      fetch(new URL(request.path, endpoint.url), {
+      fetch(url, {
         method: request.method,
         headers,
         body,

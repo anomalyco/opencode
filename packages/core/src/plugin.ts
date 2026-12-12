@@ -270,6 +270,7 @@ const layer = Layer.effect(
       activate,
       close,
       awaitActivation: ready.await,
+      activationSettled: Effect.sync(() => ready.isOpen()),
       hold,
       list,
       gui,

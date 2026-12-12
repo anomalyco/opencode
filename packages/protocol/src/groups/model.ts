@@ -3,7 +3,7 @@ import { Location } from "@opencode/schema/location"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { ServiceUnavailableError } from "../errors.js"
-import { LocationQuery, locationQueryOpenApi } from "./location.js"
+import { LocationQuery, locationQueryOpenApi, needsReadiness } from "./location.js"
 
 const ListQuery = Schema.Struct({
   ...LocationQuery.fields,
@@ -20,6 +20,7 @@ export const ModelGroup = HttpApiGroup.make("server.model")
       error: ServiceUnavailableError,
     })
       .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(needsReadiness("models"))
       .annotateMerge(
         OpenApi.annotations({
           identifier: "model.list",

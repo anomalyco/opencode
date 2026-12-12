@@ -3076,6 +3076,21 @@ export interface ExperimentalApi<E = never> {
   }
 }
 
+export type ExperimentalPluginReadinessInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalPluginReadinessOutput = {
+  readonly location: Location.PublicRef
+  readonly data: { readonly plugins: boolean; readonly models: boolean }
+}
+export type ExperimentalPluginReadinessOperation<E = never> = (
+  input?: ExperimentalPluginReadinessInput,
+) => Effect.Effect<ExperimentalPluginReadinessOutput, E>
+
+export interface ExperimentalPluginApi<E = never> {
+  readonly readiness: ExperimentalPluginReadinessOperation<E>
+}
+
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type ShellListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Shell.Info> }
 export type ShellListOperation<E = never> = (input?: ShellListInput) => Effect.Effect<ShellListOutput, E>
@@ -3598,6 +3613,7 @@ export interface AppApi<E = never> {
     readonly integration: ExperimentalIntegrationApi<E>
     readonly mcp: ExperimentalMcpApi<E>
     readonly file: ExperimentalFileApi<E>
+    readonly plugin: ExperimentalPluginApi<E>
     readonly migration: ExperimentalMigrationApi<E>
     readonly usage: ExperimentalUsageApi<E>
     readonly flag: ExperimentalFlagApi<E>

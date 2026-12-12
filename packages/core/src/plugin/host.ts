@@ -295,6 +295,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       activate: (input) => integration.connection.activate(input.credentialID),
     },
     experimental: {
+      modelDiscovery: { begin: () => providers.beginDiscovery.pipe(Effect.map((dispose) => ({ dispose }))) },
       terminal: {
         read: (input) => persistentPty.read(input.sessionID, input.lines),
       },

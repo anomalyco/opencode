@@ -5319,7 +5319,8 @@
           }
         },
         "description": "Retrieve the current snapshot of available models of the requested types, chat by default, ordered by release date within each type. The snapshot may precede initial plugin settlement.",
-        "summary": "List models"
+        "summary": "List models",
+        "x-opencode-readiness": "models"
       }
     },
     "/api/model/default": {
@@ -6497,7 +6498,8 @@
           }
         },
         "description": "Retrieve active AI providers so clients can show provider availability and configuration.",
-        "summary": "List providers"
+        "summary": "List providers",
+        "x-opencode-readiness": "plugins"
       }
     },
     "/api/provider/{providerID}": {
@@ -11041,7 +11043,8 @@
           }
         },
         "description": "Retrieve currently registered skills.",
-        "summary": "List skills"
+        "summary": "List skills",
+        "x-opencode-readiness": "plugins"
       }
     },
     "/api/experimental/skill/{skillID}/file/*": {
@@ -17263,6 +17266,104 @@
         },
         "description": "Replace the epoch, so every client's saved cursor becomes unusable and its next sync starts from a snapshot. A restored backup brings back its old epoch, and cursors issued after the backup would then get wrong deltas: after restoring one, call this before clients reconnect, and do not serve writes or subscribers until it has run. To follow a space, a client opens /api/event and reads its stream ID from server.connected, syncs with experimental.space.sync until no space has a `next` or is left without a page, then subscribes the stream with the saved cursor through experimental.space.subscribe and applies the stream's events in order. On experimental.space.resync it syncs and subscribes that space again; after a reconnect it subscribes again with its latest cursor. Experimental: may change without compatibility guarantees.",
         "summary": "Reset revisions"
+      }
+    },
+    "/api/experimental/plugin/readiness": {
+      "get": {
+        "tags": ["server.experimental.plugin"],
+        "operationId": "experimental.plugin.readiness",
+        "parameters": [
+          {
+            "name": "location",
+            "in": "query",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Absolute path of the directory."
+                }
+              },
+              "additionalProperties": false
+            },
+            "required": false,
+            "style": "deepObject",
+            "explode": true,
+            "description": "Location to run the request in, sent as location[directory]. Omit to use the server's default location."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "location": {
+                      "$ref": "#/components/schemas/Location.PublicRef"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "plugins": {
+                          "type": "boolean"
+                        },
+                        "models": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["plugins", "models"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["location", "data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Returns immediately with whether plugin activation (plugins) and initial provider model discovery (models) have settled for this location. Settlement does not imply success: providers can still be retrying in the background. An operation's x-opencode-readiness extension identifies which status a client can wait for before making a one-shot request.",
+        "summary": "Read plugin and model readiness"
       }
     },
     "/api/shell": {
@@ -37780,6 +37881,9 @@
     {
       "name": "persistentPty",
       "description": "Prototype persistent PTY routes."
+    },
+    {
+      "name": "server.experimental.plugin"
     },
     {
       "name": "shell",

@@ -15,6 +15,7 @@ import type { PermissionDomain } from "./permission.js"
 import type { ProviderDomain } from "./provider.js"
 import type { ExperimentalPushDomain } from "./push.js"
 import type { ReferenceDomain } from "./reference.js"
+import type { Registration } from "./registration.js"
 import type { RpcDomain } from "./rpc.js"
 import type { SessionDomain } from "./session.js"
 import type { ShellDomain } from "./shell.js"
@@ -35,6 +36,10 @@ export interface Context {
   readonly credential: Pick<CredentialApi, "activate">
   readonly event: EventDomain
   readonly experimental: {
+    readonly modelDiscovery: {
+      /** Call during setup before starting initial model discovery. Dispose after publishing, failing, or skipping it. */
+      readonly begin: () => Promise<Registration>
+    }
     readonly terminal: Pick<OpenCodeClient["experimental"]["persistentPty"], "read">
     /**
      * Stateless generation with a model and a prompt: no session, history or tools. Video jobs and streamed speech are

@@ -56,6 +56,15 @@ await client.session.list(undefined, {
 })
 ```
 
+## Wait for a first catalog
+
+Catalog requests return the current snapshot, even for a location that has just started.
+For a one-shot tool, the experimental `client.experimental.plugin.readiness({ location })`
+reports whether plugin activation (`data.plugins`) and initial model discovery (`data.models`)
+have settled. The OpenAPI `x-opencode-readiness` field tells you which status a catalog
+operation needs. Poll that status with a deadline, then read the same location.
+Providers in retry backoff no longer hold up readiness. Their models can still appear after a successful retry.
+
 ## Stream events
 
 Streaming endpoints return async iterables:

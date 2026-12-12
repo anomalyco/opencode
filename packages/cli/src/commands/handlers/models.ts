@@ -5,7 +5,7 @@ import { EOL } from "node:os"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
-import { waitForPlugins } from "../../services/plugin-startup"
+import { waitForPlugins, waitForReadiness } from "../../services/plugin-startup"
 
 export default Runtime.handler(
   Commands.commands.models,
@@ -15,8 +15,9 @@ export default Runtime.handler(
       baseUrl: server.endpoint.url,
       headers: Service.headers(server.endpoint),
     })
-    yield* waitForPlugins(client, process.cwd())
-    const response = yield* Effect.promise(() => client.model.list({ location: { directory: process.cwd() } }))
+    const directory = process.cwd()
+    yield* waitForReadiness(client, "models", directory, waitForPlugins(client, directory))
+    const response = yield* Effect.promise(() => client.model.list({ location: { directory } }))
     const models = response.data
       .map((model) => `${model.providerID}/${model.id}`)
       .toSorted((a, b) => a.localeCompare(b))

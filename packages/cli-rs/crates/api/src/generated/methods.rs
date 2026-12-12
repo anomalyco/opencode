@@ -245,6 +245,7 @@ impl Client {
         empty,
         ()
     );
+    endpoint!(" `GET /api/experimental/plugin/readiness` (`readiness`)", experimental_plugin_readiness, experimental_plugin_readiness_call, json, ExperimentalPluginReadinessOutput, input: ExperimentalPluginReadinessInput);
     endpoint!(" `GET /api/shell` (`list`)", shell_list, shell_list_call, json, ShellListOutput, input: ShellListInput);
     endpoint!(" `POST /api/shell` (`create`)", shell_create, shell_create_call, json, ShellCreateOutput, input: ShellCreateInput);
     endpoint!(" `GET /api/shell/:id` (`get`)", shell_get, shell_get_call, json, ShellGetOutput, input: ShellGetInput);

@@ -182,6 +182,7 @@
 "experimental.space.subscribe":{"method":"POST","path":"/api/experimental/space/subscribe","fields":[["stream","payload",false,null],["spaces","payload",false,null]],"body":"object","reply":"empty"},
 "experimental.space.unsubscribe":{"method":"POST","path":"/api/experimental/space/unsubscribe","fields":[["stream","payload",false,null],["spaces","payload",false,null]],"body":"object","reply":"empty"},
 "experimental.space.reset":{"method":"POST","path":"/api/experimental/space/reset","fields":[],"body":null,"reply":"empty"},
+"experimental.plugin.readiness":{"method":"GET","path":"/api/experimental/plugin/readiness","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "shell.list":{"method":"GET","path":"/api/shell","fields":[["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
 "shell.create":{"method":"POST","path":"/api/shell","fields":[["location","query",true,"{ directory: string? }?"],["command","payload",false,null],["cwd","payload",true,null],["timeout","payload",true,null],["metadata","payload",true,null]],"body":"object","reply":"json"},
 "shell.get":{"method":"GET","path":"/api/shell/:id","fields":[["id","params",false,"string"],["location","query",true,"{ directory: string? }?"]],"body":null,"reply":"json"},
