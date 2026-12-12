@@ -12,7 +12,7 @@ import {
 } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
 import { Icon } from "@opencode/ui/icon"
-import { encodeFilePath, getFilename, isMachinePath } from "@opencode/util/path"
+import { encodeFilePath, getDirectory, getFilename, isMachinePath } from "@opencode/util/path"
 import {
   Command,
   createKeyed,
@@ -34,6 +34,7 @@ import { artifactKind } from "@opencode/util/artifact"
 import { uuid } from "@opencode/util/uuid"
 import { resolveArtifactPath } from "./artifact"
 import { FileContext, type FileShared } from "./context"
+import { downloadFile, startUpload } from "./transfer"
 import { FileSource } from "./contract"
 import {
   ARRIVAL_GUARD_MS,
@@ -600,6 +601,49 @@ const setup: Plugin.Setup<typeof File> = (ctx) => {
       editable: true,
       enabled: !!sessions.current(),
       run: browse,
+    }),
+  )
+
+  const upload = () => {
+    const session = sessions.current()
+    const screen = ctx.screen.current()
+
+    if (!session || !screen) return
+    const id = focused.get(screen)
+    const initial = id && isFileTab(id) ? getDirectory(fileTabPath(screen.file, id)) : ""
+    void startUpload(ctx, session, screen, initial)
+  }
+
+  const download = () => {
+    const session = sessions.current()
+    const screen = ctx.screen.current()
+
+    if (!session || !screen) return
+    const id = focused.get(screen)
+
+    if (!id || !isFileTab(id)) return
+    void downloadFile(ctx, session, screen, fileTabPath(screen.file, id))
+  }
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "upload",
+      title: ctx.t("command.upload"),
+      group: ctx.t("command.category.file"),
+      enabled: !!sessions.current(),
+      run: upload,
+    }),
+  )
+
+  ctx.add(
+    Command,
+    (): Command => ({
+      id: "download",
+      title: ctx.t("command.download"),
+      group: ctx.t("command.category.file"),
+      enabled: !!sessions.current(),
+      run: download,
     }),
   )
 

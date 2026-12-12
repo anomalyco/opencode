@@ -13,9 +13,12 @@ import {
 import { createStore } from "solid-js/store"
 import { Button } from "@opencode/ui/button"
 import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
+import { Loader } from "@opencode/ui/loader"
+import { Tooltip } from "@opencode/ui/tooltip"
 import { SessionFilePanelV2, SessionFilePanelV2Empty } from "@opencode/session-ui/v2/session-file-panel-v2"
 import { SessionReviewV2Sidebar, SessionReviewV2SidebarToggle } from "@opencode/session-ui/v2/session-review-v2"
-import { getFilename } from "@opencode/util/path"
+import { getDirectory, getFilename } from "@opencode/util/path"
 import { artifactKind } from "@opencode/util/artifact"
 import type { ChangeKind } from "@opencode/plugin/gui/review"
 import {
@@ -30,6 +33,7 @@ import {
 import { current, useShared } from "./context"
 import SessionFileList, { applyFileListKeyDown } from "./list"
 import OpenInAppButton, { useOpenInApp } from "./open-in-app"
+import { downloadFile, startUpload, type UploadProgress } from "./transfer"
 import { fileTabPath, isFileTab } from "./path"
 import PierreFileTree from "./pierre-tree"
 import {
@@ -66,6 +70,7 @@ export function SessionFileBrowserTab(props: {
   const file = props.screen.file
   const resultsID = `session-file-browser-results-${createUniqueId()}`
   const [store, setStore] = createStore<{ explicitHighlight?: string; input?: HTMLInputElement }>({})
+  const [uploadProgress, setUploadProgress] = createSignal<UploadProgress>()
   const filter = () => shared.filter.get(props.session.key)
   const setFilter = (value: string) => shared.filter.set(props.session.key, value)
   const setExplicitHighlight = (value: string) => setStore("explicitHighlight", value)
@@ -84,6 +89,61 @@ export function SessionFileBrowserTab(props: {
   // A file tab's header ends with "Open in": the tree's header while the tree is open, else the preview's.
   const openInShown = () => !props.mobile && !props.placeholder && !!file.root && !!openIn?.canOpen()
   const openInButton = () => <OpenInAppButton session={props.session} screen={props.screen} />
+  const initialFolder = () => (props.active ? getDirectory(props.active) : "")
+
+  const transferActions = () => (
+    <div class="flex items-center gap-0.5">
+      <Show
+        when={uploadProgress()}
+        fallback={
+          <Tooltip value={ctx.t("command.upload")}>
+            <IconButton
+              data-slot="file-upload"
+              variant="ghost-muted"
+              size="large"
+              aria-label={ctx.t("command.upload")}
+              onClick={() => void startUpload(ctx, props.session, props.screen, initialFolder(), setUploadProgress)}
+              icon={<Icon name="cloud-upload" size="normal" />}
+            />
+          </Tooltip>
+        }
+      >
+        {(value) => (
+          <div
+            data-slot="file-upload-progress"
+            class="flex items-center gap-1.5 px-1.5 text-11-regular text-v2-text-text-muted"
+            aria-live="polite"
+          >
+            <Loader />
+            <span>
+              {value().done}/{value().total}
+            </span>
+            <div class="h-1 w-12 overflow-hidden rounded-full bg-v2-overlay-simple-overlay-pressed">
+              <div
+                class="h-full rounded-full bg-v2-state-fg-info"
+                style={{ width: `${(value().done / Math.max(1, value().total)) * 100}%` }}
+              />
+            </div>
+          </div>
+        )}
+      </Show>
+      <Show when={props.active}>
+        <Tooltip value={ctx.t("command.download")}>
+          <IconButton
+            data-slot="file-download"
+            variant="ghost-muted"
+            size="large"
+            aria-label={ctx.t("command.download")}
+            onClick={() => {
+              if (props.active) void downloadFile(ctx, props.session, props.screen, props.active)
+            }}
+            icon={<Icon name="download" size="normal" />}
+          />
+        </Tooltip>
+      </Show>
+      <Show when={openInShown()}>{openInButton()}</Show>
+    </div>
+  )
 
   // The filter's search. It asks the server directly: the screen's search reads a failure as no results.
   const [searchState, setSearchState] = createSignal<FileSearchState>(INITIAL_FILE_SEARCH_STATE)
@@ -240,7 +300,7 @@ export function SessionFileBrowserTab(props: {
     <SessionFilePanelV2
       toolbar={!props.mobile && !props.placeholder && !sidebarOpened()}
       toolbarStart={<span class="truncate font-[530]">{title()}</span>}
-      toolbarEnd={openInShown() ? openInButton() : undefined}
+      toolbarEnd={transferActions()}
       sidebarCollapsed={!sidebarOpened()}
       sidebarSide={props.mobile ? undefined : props.state.side()}
       onSidebarSideChange={props.mobile ? undefined : props.state.move}
