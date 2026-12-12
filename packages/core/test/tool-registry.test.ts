@@ -1103,6 +1103,35 @@ describe("Tool", () => {
     }),
   )
 
+  it.effect("offers fetch in the execute description unless webfetch is wholly denied", () =>
+    Effect.gen(function* () {
+      const service = yield* Tool.Service
+      yield* transform(service, { lookup: make() }, { namespace: "mcp" })
+      const execute = (policy: Permission.Policy.Policy) =>
+        service
+          .snapshot(policy)
+          .pipe(Effect.map((snapshot) => snapshot.definitions.find((tool) => tool.name === "execute")!.description))
+
+      const allowed = yield* execute(Permission.Policy.empty)
+      expect(allowed).toContain("`fetch` does HTTP")
+      expect(allowed).toContain("HTTP requests")
+
+      const scoped = yield* execute(
+        Permission.Policy.fromRules([{ action: "webfetch", resource: "https://example.com/*", effect: "deny" }]),
+      )
+      expect(scoped).toContain("`fetch` does HTTP")
+
+      const denied = yield* execute(
+        Permission.Policy.fromRules([{ action: "webfetch", resource: "*", effect: "deny" }]),
+      )
+      expect(denied).not.toContain("`fetch` does HTTP")
+      expect(denied).not.toContain("HTTP requests")
+      expect(denied).toContain("HTTP `fetch` is denied by permission policy")
+      // A cached definition from an earlier policy is not reused.
+      expect(yield* execute(Permission.Policy.empty)).toBe(allowed)
+    }),
+  )
+
   it.effect("denies a nested-namespace tool by its flattened name in Code Mode and as a direct tool", () =>
     Effect.gen(function* () {
       const service = yield* Tool.Service
