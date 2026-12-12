@@ -329,6 +329,144 @@ describe("OpenAI Responses route", () => {
       ])
     }),
   )
+  it.effect("sends persistent reasoning without effort and adds the hosted clock", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Plan the season.",
+          tools: [
+            ToolDefinition.make({
+              name: "lookup",
+              description: "Look up a team.",
+              inputSchema: { type: "object", properties: { team: { type: "string" } } },
+            }),
+          ],
+          native: {
+            reasoningEffort: "high",
+            reasoningSummary: "auto",
+            truncation: "disabled",
+            experimental: { persistentReasoning: { deadline: "24h" } },
+          },
+        }),
+      )
+
+      expect(prepared.body.reasoning).toEqual({
+        summary: "auto",
+        experimental: { persistent: { deadline: "24h" } },
+      })
+      expect(prepared.body).not.toHaveProperty("experimental")
+      expect(prepared.body.truncation).toBe("disabled")
+      expect(prepared.body.tools).toEqual([
+        {
+          type: "function",
+          name: "lookup",
+          description: "Look up a team.",
+          parameters: { type: "object", properties: { team: { type: "string" } } },
+          strict: false,
+        },
+        { type: "clock" },
+      ])
+    }),
+  )
+
+  it.effect("rejects persistent reasoning with automatic truncation", () =>
+    Effect.gen(function* () {
+      const error = yield* compileRequest(
+        ai.request({
+          model,
+          prompt: "Plan the season.",
+          native: { truncation: "auto", experimental: { persistentReasoning: { deadline: "24h" } } },
+        }),
+      ).pipe(Effect.flip)
+
+      expect(error.message).toContain('persistent reasoning requires truncation: "disabled"')
+    }),
+  )
+
+  it.effect("keeps persistent reasoning items and replays them unchanged while it stays on", () =>
+    Effect.gen(function* () {
+      const items = [
+        { type: "reasoning_deadline", id: "rd_1", deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+        { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-11T23:46:18.10Z" },
+        { type: "clock_call", id: "cc_1", call_id: "call_1" },
+        { type: "clock_call_output", id: "cco_1", call_id: "call_1", output: "2026-12-11T23:46:20.40Z" },
+      ]
+      const native = { experimental: { persistentReasoning: { deadline: "24h" } } }
+      const question = Message.user("What time is it?")
+      const response = yield* generateResponse(ai.request({ model, messages: [question], native })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              ...items.flatMap((item) => [
+                { type: "response.output_item.added", item },
+                { type: "response.output_item.done", item },
+              ]),
+              {
+                type: "response.output_item.done",
+                item: {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  phase: "final_answer",
+                  content: [{ type: "output_text", text: "23:46 UTC." }],
+                },
+              },
+              { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 1 } } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.events.filter((event) => event.type === "tool-call")).toMatchObject([
+        {
+          id: "rd_1",
+          name: "reasoning_deadline",
+          providerExecuted: true,
+          input: { deadline: "2026-12-12T23:46:17.96Z", reason: "activated" },
+        },
+        {
+          id: "ctr_1",
+          name: "current_time_reminder",
+          providerExecuted: true,
+          input: { current_time: "2026-12-11T23:46:18.10Z" },
+        },
+        { id: "cc_1", name: "clock", providerExecuted: true, input: { call_id: "call_1" } },
+        { id: "cco_1", name: "clock", providerExecuted: true, input: { call_id: "call_1" } },
+      ])
+      expect(response.events.filter((event) => event.type === "tool-result").map((event) => event.result)).toEqual(
+        items.map((value) => ({ type: "json", value })),
+      )
+
+      const answer = {
+        type: "message",
+        id: "msg_1",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "23:46 UTC." }],
+        phase: "final_answer",
+      }
+      const followUp = (native?: Record<string, unknown>) =>
+        compileRequest(ai.request({ model, messages: [question, response.message, Message.user("And now?")], native }))
+      const persistent = yield* followUp(native)
+      expect(persistent.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "What time is it?" }] },
+        ...items,
+        answer,
+        { type: "message", role: "user", content: [{ type: "input_text", text: "And now?" }] },
+      ])
+
+      // OpenAI treats a history with timing items as persistent, so turning it off drops them.
+      const standard = yield* followUp()
+      expect(standard.body.input).toEqual([
+        { type: "message", role: "user", content: [{ type: "input_text", text: "What time is it?" }] },
+        answer,
+        { type: "message", role: "user", content: [{ type: "input_text", text: "And now?" }] },
+      ])
+      expect(standard.body.tools).toBeUndefined()
+    }),
+  )
   it.effect("lowers tool namespaces without flattening leaf names", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
