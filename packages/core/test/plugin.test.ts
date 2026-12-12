@@ -9,6 +9,7 @@ import { Bus } from "@opencode/core/bus"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { Plugin } from "@opencode/core/plugin"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Rpc } from "@opencode/core/rpc"
 import { Event } from "@opencode/schema/config"
@@ -801,5 +802,43 @@ it.effect("unknown event type warnings name the subscribing plugin", () =>
     ])
 
     expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
+  }),
+)
+
+it.effect("warns when a Promise plugin registers an unknown session hook", () =>
+  Effect.gen(function* () {
+    const host = yield* PluginHost.make(yield* Plugin.Service, "probe")
+    const hooks = yield* PluginHooks.Service
+    const warnings: unknown[] = []
+    const forked: SessionSchema.ID[] = []
+
+    yield* fromPromise({
+      id: "probe",
+      async setup(ctx) {
+        // @ts-expect-error JavaScript plugins can pass unknown hook names
+        const ignored = await ctx.session.hook("experimental.session.compacting", () => {})
+        await ignored.dispose()
+        await ctx.session.hook("fork", ({ sessionID }) => {
+          forked.push(sessionID)
+        })
+      },
+    })
+      .effect(host)
+      .pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make((entry) => {
+              if (entry.logLevel === "Warn") warnings.push(entry.message)
+            }),
+          ]),
+        ),
+      )
+
+    const sessionID = Session.ID.create()
+    yield* hooks.trigger("session", "fork", { sessionID })
+    expect(forked).toEqual([sessionID])
+    expect(warnings).toEqual([
+      ["ignoring unknown session hook", { pluginID: "probe", name: "experimental.session.compacting" }],
+    ])
   }),
 )
