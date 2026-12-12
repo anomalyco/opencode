@@ -333,7 +333,7 @@ impl Inner {
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
                 }),
-            // Rust-only and without a key, as above. Listed while a compaction with a summary is on screen.
+            // Without a key. Listed while a compaction with a summary is on screen.
             command("session.compaction.toggle", "Toggle compaction summary", |inner, tui| {
                 inner.transcript.toggle_compaction(tui)
             })

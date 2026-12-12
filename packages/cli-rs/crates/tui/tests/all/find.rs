@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const SESSION: &str = "ses_find_test";
 
 fn mount_session(width: u16, height: u16, messages: Vec<Value>, enabled: bool) -> Harness {
-    let experimental = if enabled { json!({ "session-find": true }) } else { json!({}) };
+    let experimental = if enabled { json!({ "session-find": true, "compaction_fold": true }) } else { json!({}) };
     let mut info: Info = opencode_local::cli_config::decode_text(
         &json!({ "animations": false, "experimental": experimental }).to_string(),
     )
@@ -244,6 +244,44 @@ fn narrow_terminal_hides_next_and_previous_hints_and_keeps_esc_close() {
     assert!(screen.contains("esc close"), "{screen}");
     assert!(!screen.contains("shift+enter previous"), "{screen}");
     assert!(!screen.contains("enter next"), "{screen}");
+}
+
+/// Find counts a folded summary's matches on its line, opens the one that holds the current match, folds it again as it
+/// moves on, and leaves the last one open when it closes.
+#[test]
+fn find_opens_the_compaction_that_holds_the_match() {
+    let compaction = |id: &str, summary: &str, created: u64| {
+        json!({
+            "id": id, "type": "compaction", "status": "completed", "reason": "auto", "summary": summary,
+            "time": { "created": created },
+        })
+    };
+    let messages = vec![
+        user_msg("m1", "Prompt needle", 1),
+        compaction("m2", "First needle and needle", 2),
+        compaction("m3", "Second needle", 3),
+    ];
+    let h = mount_session(100, 30, messages, true);
+    h.wait_for("Prompt needle");
+    h.leader("f");
+    h.wait_for("Find in session...");
+    h.app.type_text("needle");
+    let steps: [(&str, [&str; 2], &[&str]); 5] = [
+        ("1 of 4", ["+ Compaction · 2 matches ─", "+ Compaction · 1 match ─"], &["First needle", "Second needle"]),
+        ("2 of 4", ["− Compaction ─", "First needle and needle"], &["Second needle"]),
+        ("3 of 4", ["− Compaction ─", "First needle and needle"], &["Second needle"]),
+        ("4 of 4", ["+ Compaction · 2 matches ─", "Second needle"], &["First needle"]),
+        ("", ["+ Compaction ─", "Second needle"], &["First needle", "of 4", "match"]),
+    ];
+    for (index, (counter, shown, hidden)) in steps.iter().enumerate() {
+        match index {
+            0 => {}
+            4 => h.app.press("escape"),
+            _ => h.app.press("enter"),
+        }
+        let screen = h.wait_for_all(&[counter, shown[0], shown[1]]);
+        assert!(hidden.iter().all(|text| !screen.contains(text)), "step {index}: {screen}");
+    }
 }
 
 #[test]

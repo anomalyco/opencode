@@ -13,7 +13,7 @@ use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
-use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, Spec};
+use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
 use opencode_tui_ui::locale::duration;
 
@@ -28,8 +28,6 @@ pub enum Kind {
     /// Consecutive delegations at Low verbosity, one `→ Launched N agents` / `→ Script: …` line
     /// instead of a count inside `+ N tools`.
     Agents,
-    /// A finished compaction's summary. Its row folds itself (`messages/compaction.rs`), so no group holds it.
-    Compaction,
 }
 
 impl Kind {
@@ -40,7 +38,6 @@ impl Kind {
             Self::Exploration => "exploration",
             Self::Instructions => "instructions",
             Self::Agents => "agents",
-            Self::Compaction => "compaction",
         }
     }
 }
@@ -96,11 +93,6 @@ pub struct GroupId {
 }
 
 impl GroupId {
-    /// The compaction `message`, which folds like a group and keeps its state under the same kind of name.
-    pub fn compaction(message: MessageKey) -> Self {
-        Self { message, part: None, kind: Kind::Compaction, level: 0 }
-    }
-
     /// The ID the expanded groups are kept under: `<message>␟<part>␟<kind>␟<level>`.
     pub fn name(self, messages: &Messages<'_>) -> String {
         let message = messages.get(self.message);
@@ -142,8 +134,9 @@ pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 pub struct Settings {
     pub grouping: Cell<bool>,
     pub verbosity: Cell<Verbosity>,
+    /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
-    /// The compaction that holds Find's current match, open while it does.
+    /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
 }
 
@@ -169,16 +162,25 @@ impl Settings {
     }
 
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
+        self.expanded.borrow().get(id).copied().unwrap_or(
+            self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
+        )
+    }
+
+    pub fn compaction_expanded(&self, id: &str) -> bool {
         self.found.borrow().as_deref() == Some(id)
-            || self.expanded.borrow().get(id).copied().unwrap_or(
-                self.verbosity.get() == Verbosity::High
-                    && matches!(kind, Kind::Exploration | Kind::Instructions | Kind::Compaction),
-            )
+            || self.expanded.borrow().get(id).copied().unwrap_or(self.verbosity.get() == Verbosity::High)
+    }
+
+    /// Keeps the reader's choice, which wins over Find's until it comes to another match.
+    pub fn set_expanded(&self, id: String, open: bool) {
+        self.found.borrow_mut().take_if(|found| *found == id);
+        self.expanded.borrow_mut().insert(id, open);
     }
 
     /// [`Self::expanded`] for a group ID, named only when the reader opened or closed some group.
     pub fn group_expanded(&self, id: GroupId, messages: &Messages<'_>) -> bool {
-        if self.expanded.borrow().is_empty() && self.found.borrow().is_none() {
+        if self.expanded.borrow().is_empty() {
             return self.expanded("", id.kind);
         }
         self.expanded(&id.name(messages), id.kind)
@@ -667,7 +669,7 @@ impl GroupView {
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
-            let held = (kind == Kind::Activity).then_some(group);
+            let held = (kind == Kind::Activity).then_some(RowKey::Group(group));
             inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
         if level == 0 {
@@ -691,19 +693,11 @@ impl GroupView {
         if !inner.open.get() {
             return None;
         }
-        let group = inner.id.borrow().as_ref()?.0;
+        let (group, name) = inner.id.borrow().clone()?;
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { group, header, top: top.screen_y, end, x, ruled: false })
-    }
-
-    /// Closes the group, as a click on its header does, without holding its line.
-    pub fn close(&self) {
-        let inner = &self.0;
-        let Some((_, id)) = inner.id.borrow().clone() else { return };
-        inner.settings.expanded.borrow_mut().insert(id, false);
-        inner.events.send(RowEvent::Toggled { held: None, closed: inner.body_rows() });
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -740,7 +734,6 @@ impl GroupView {
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
             Kind::Agents => self.agents(cx, group, expanded, pending),
-            Kind::Compaction => (None, None),
         };
         inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
@@ -1175,15 +1168,17 @@ fn stuck_surface(theme: &Theme, hover: bool) -> Color {
 
 /// An open group's or compaction's header and where it is on screen ([`GroupView::open`]).
 pub struct Open {
-    pub group: GroupId,
+    pub row: RowKey,
+    /// What [`Settings::expanded`] keeps its state under.
+    pub name: String,
     pub header: Header,
     /// The header's top line, and where its icon starts.
     pub top: f64,
     pub x: f64,
     /// The line after the body.
     pub end: f64,
-    /// A rule leads up to the icon, as on a compaction's line.
-    pub ruled: bool,
+    /// The rows the body takes with it when it closes.
+    pub closed: f32,
 }
 
 /// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
@@ -1195,7 +1190,7 @@ struct StuckInner {
     app: App,
     theme: Live,
     root: View,
-    /// From the left edge to the icon, which it lines up with the header's.
+    /// From the left edge to the icon, which lines the copy up with the header.
     lead: View,
     /// The header's icon and label.
     line: View,
@@ -1203,8 +1198,8 @@ struct StuckInner {
     rule: View,
     painted: RefCell<Option<(Header, Painted)>>,
     hover: Cell<bool>,
-    group: Cell<Option<GroupId>>,
-    /// The icon's column, and whether a rule leads up to it.
+    row: Cell<Option<RowKey>>,
+    /// The icon's column, and whether a rule leads up to it, as on a compaction's line.
     place: Cell<(f64, bool)>,
 }
 
@@ -1235,7 +1230,7 @@ impl Stuck {
             rule,
             painted: RefCell::default(),
             hover: Cell::new(false),
-            group: Cell::new(None),
+            row: Cell::new(None),
             place: Cell::new((-1.0, false)),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
@@ -1252,20 +1247,21 @@ impl Stuck {
         &self.0.root
     }
 
-    /// The group whose header the line shows.
-    pub fn group(&self) -> Option<GroupId> {
-        self.0.group.get()
+    /// The row whose header the line shows.
+    pub fn row(&self) -> Option<RowKey> {
+        self.0.row.get()
     }
 
     /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
     pub fn show(&self, open: Option<(Open, f64)>) {
         let inner = &self.0;
-        inner.group.set(open.as_ref().map(|(open, _)| open.group));
+        inner.row.set(open.as_ref().map(|(open, _)| open.row));
         inner.root.visible(open.is_some());
         let Some((open, indent)) = open else { return };
-        if inner.place.replace((indent, open.ruled)) != (indent, open.ruled) {
-            inner.lead.width((indent - 1.0).max(0.0) as f32);
-            inner.lead.border_sides(if open.ruled { Sides::TOP } else { Sides::NONE });
+        let ruled = matches!(open.row, RowKey::Message(_));
+        if inner.place.replace((indent, ruled)) != (indent, ruled) {
+            let sides = if ruled { Sides::TOP } else { Sides::NONE };
+            inner.lead.width((indent - 1.0).max(0.0) as f32).border_sides(sides);
         }
         // A scroll calls this on every move; only a changed header paints.
         if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {

@@ -1,5 +1,5 @@
-//! Transcript rows for running, queued, and completed compactions. A completed one's summary folds under its line, with
-//! the state, the defaults and the pinned header of a group ([`grouping`]).
+//! Transcript rows for running, queued, and completed compactions. Behind the `compaction_fold` experiment, a completed
+//! one's summary folds under its line like a group's body ([`grouping`]).
 
 use opencode_api::generated::{SessionMessageCompaction, TokenUsageInfo};
 use opencode_store::MessageKey;
@@ -8,65 +8,31 @@ use opentui::widget::Markdown;
 
 use super::super::find::{FindPartId, FindPartKey};
 use super::super::find_view::FindMarkdown;
-use super::super::grouping::{self, GroupId, Kind};
-use super::list::{Context, Events, RowEvent};
+use super::super::grouping::{self, Header, HeaderColor};
+use super::list::{Context, Events, RowEvent, RowKey};
 use crate::features::session_links::{self, Links};
 use crate::prelude::*;
 
 pub struct Compaction {
     root: View,
+    line: View,
     left: View,
+    label: View,
     right: View,
-    fold: Rc<Fold>,
+    body: View,
+    theme: Live,
+    settings: Rc<grouping::Settings>,
+    events: Events,
+    /// The message, while it has a summary to fold.
+    fold: RefCell<Option<(MessageKey, String)>>,
+    hover: Cell<bool>,
+    /// The label's texts, so a hover only recolors them.
+    texts: RefCell<Vec<Text>>,
     markdown: Markdown,
     _links: Rc<Links>,
     find: FindMarkdown,
     rendered: RefCell<Option<Rendered>>,
     stale: Cell<bool>,
-}
-
-/// The line that opens and closes a completed compaction's summary. The whole line takes the click.
-pub struct Fold {
-    theme: Live,
-    settings: Rc<grouping::Settings>,
-    events: Events,
-    line: View,
-    label: View,
-    body: View,
-    /// The compaction and the name its state is kept under, while it has a summary to fold.
-    group: RefCell<Option<(GroupId, String)>>,
-    open: Cell<bool>,
-    hover: Cell<bool>,
-    texts: RefCell<Vec<Text>>,
-}
-
-impl Fold {
-    pub fn group(&self) -> Option<GroupId> {
-        self.group.borrow().as_ref().map(|(group, _)| *group)
-    }
-
-    /// Opens or closes the summary. With `hold` the line stays where it is on screen.
-    pub fn toggle(&self, hold: bool) {
-        let Some((group, name)) = self.group.borrow().clone() else { return };
-        // The reader's choice wins over Find's until it comes to another match.
-        self.settings.found.borrow_mut().take_if(|found| *found == name);
-        self.settings.expanded.borrow_mut().insert(name, !self.open.get());
-        let (line, body) = (self.line.rect(), self.body.rect());
-        let closed =
-            if self.open.get() { (body.screen_y - line.screen_y) as f32 + body.height - line.height } else { 0.0 };
-        self.events.send(RowEvent::Toggled { held: hold.then_some(group), closed });
-    }
-
-    fn paint(&self) {
-        if self.group.borrow().is_none() {
-            return;
-        }
-        let text = self.theme.get().text;
-        let color = if self.hover.get() { text.base } else { text.muted };
-        self.texts.borrow().iter().for_each(|text| {
-            text.fg(color);
-        });
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -90,7 +56,7 @@ enum Status {
 }
 
 impl Compaction {
-    pub fn new(cx: &Context<'_>) -> Self {
+    pub fn new(cx: &Context<'_>) -> Rc<Self> {
         let (left, label, right) = rule(cx);
         let markdown = opencode_tui_ui::markdown::view(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
         let links = session_links::attach(cx.tui, &markdown, cx.renderers);
@@ -98,71 +64,77 @@ impl Compaction {
             View::new(cx.app).padding_edge(Edge::Top, 1).padding_edge(Edge::Left, 3).visible(false).child(&markdown);
         let line = View::new(cx.app).row().align_items(Align::Center).child(&left).child(&label).child(&right);
         let root = View::new(cx.app).column().shrink(0.0).child(&line).child(&body);
-        let fold = Rc::new(Fold {
+        let view = Rc::new(Self {
+            root,
+            line,
+            left,
+            label,
+            right,
+            body,
             theme: cx.tui.live_theme(),
             settings: cx.groups.clone(),
             events: cx.events.clone(),
-            line,
-            label,
-            body,
-            group: RefCell::default(),
-            open: Cell::new(false),
+            fold: RefCell::default(),
             hover: Cell::new(false),
             texts: RefCell::default(),
-        });
-        fold.line.on_click(bind!(fold, |fold, cx, _| {
-            if cx.app().selected_text().is_none_or(|text| text.is_empty()) {
-                fold.toggle(true);
-            }
-        }));
-        fold.line.on_hover(bind!(fold, |fold, _, hovered| {
-            fold.hover.set(hovered);
-            fold.paint();
-        }));
-        // Later than the line's, so both have this layout round's places.
-        fold.body.on_resize(bind!(fold, |fold, _, _| fold.events.send(RowEvent::Placed)));
-        Self {
-            root,
-            left,
-            right,
-            fold,
             markdown,
             _links: links,
             find: FindMarkdown::default(),
             rendered: RefCell::default(),
             stale: Cell::new(false),
-        }
+        });
+        view.line.on_click(bind!(view, |view, cx, _| {
+            if cx.app().selected_text().is_none_or(|text| text.is_empty()) {
+                view.toggle();
+            }
+        }));
+        view.line.on_hover(bind!(view, |view, _, hovered| {
+            view.hover.set(hovered);
+            if view.foldable() {
+                let text = view.theme.get().text;
+                view.texts.borrow().iter().for_each(|label| {
+                    label.fg(if hovered { text.base } else { text.muted });
+                });
+            }
+        }));
+        // Later than the line's, so both have this layout round's places.
+        view.body.on_resize(bind!(view, |view, _, _| view.events.send(RowEvent::Placed)));
+        view
     }
 
     pub fn root(&self) -> &View {
         &self.root
     }
 
-    pub fn fold(&self) -> &Rc<Fold> {
-        &self.fold
+    pub fn foldable(&self) -> bool {
+        self.fold.borrow().is_some()
     }
 
-    /// The open summary's line and where it is, for the copy pinned to the first line.
+    /// Opens or closes the summary, and keeps its line where it is on screen.
+    pub fn toggle(&self) {
+        let Some((key, id)) = self.fold.borrow().clone() else { return };
+        let open = self.settings.compaction_expanded(&id);
+        let closed = if open { self.body.rect().height } else { 0.0 };
+        self.settings.set_expanded(id, !open);
+        self.events.send(RowEvent::Toggled { held: Some(RowKey::Message(key)), closed });
+    }
+
+    /// The open summary's line and where it is, as [`grouping::GroupView::open`].
     pub fn open(&self) -> Option<grouping::Open> {
-        let fold = &self.fold;
-        let group = fold.group().filter(|_| fold.open.get())?;
+        let (key, name) = self.fold.borrow().clone()?;
         let rendered = self.rendered.borrow();
-        let rendered = rendered.as_ref()?;
+        let rendered = rendered.as_ref().filter(|rendered| rendered.open == Some(true))?;
         let usage = rendered.usage.as_ref().map(|usage| format!(" · {usage}")).unwrap_or_default();
-        let header = grouping::Header {
-            icon: "−",
-            label: format!("{}{usage}", rendered.title),
-            spinner: false,
-            color: grouping::HeaderColor::Muted,
-        };
-        let body = fold.body.rect();
+        let label = format!("{}{usage}", rendered.title);
+        let body = self.body.rect();
         Some(grouping::Open {
-            group,
-            header,
-            top: fold.line.rect().screen_y,
-            x: fold.label.rect().screen_x + 1.0,
+            row: RowKey::Message(key),
+            name,
+            header: Header { icon: "−", label, spinner: false, color: HeaderColor::Muted },
+            top: self.line.rect().screen_y,
+            x: self.label.rect().screen_x + 1.0,
             end: body.screen_y + f64::from(body.height),
-            ruled: true,
+            closed: body.height,
         })
     }
 
@@ -190,16 +162,12 @@ impl Compaction {
             SessionMessageCompaction::Unknown(_) => return,
         };
         let content = text.trim();
-        // A failure always shows its error.
-        let group = (status == Status::Completed && !content.is_empty()).then(|| GroupId::compaction(key));
-        let fold = &self.fold;
-        if fold.group() != group {
-            *fold.group.borrow_mut() = group.map(|group| (group, group.name(&cx.lookup)));
-            fold.line.mouse_pointer(if group.is_some() { MousePointer::POINTER } else { MousePointer::DEFAULT });
-        }
-        let open = fold.group.borrow().as_ref().map(|(_, name)| fold.settings.expanded(name, Kind::Compaction));
+        // A running one streams, and a failure shows its error.
+        let foldable = cx.compaction_fold && status == Status::Completed && !content.is_empty();
+        *self.fold.borrow_mut() = foldable.then(|| (key, message_id.to_owned()));
+        self.line.mouse_pointer(if foldable { MousePointer::POINTER } else { MousePointer::DEFAULT });
+        let open = foldable.then(|| cx.groups.compaction_expanded(message_id));
         let folded = open == Some(false);
-        fold.open.set(open == Some(true));
         let rendered = Rendered {
             status,
             title: if native { "Provider compaction" } else { "Compaction" },
@@ -209,33 +177,28 @@ impl Compaction {
             matches: cx.find.filter(|_| folded).map_or(0, |find| find.matches(&FindPartKey::message(message_id))),
         };
         self.markdown.conceal(cx.conceal);
-        // Streams only while it runs, so a finished summary's last line is final (#63989).
-        self.markdown.streaming(status == Status::Running);
-        // A folded summary is not built until it opens or Find looks through it. Find feeds an empty view itself.
-        let empty = self.markdown.with_markdown(str::is_empty);
-        if !content.is_empty() && !(folded && empty && cx.find.is_none()) {
-            let changed = self.rendered.borrow().as_ref().is_none_or(|rendered| rendered.content != content);
-            if (empty || changed) && !(empty && cx.find.is_some()) {
-                self.find.feed(&self.markdown, content, cx.find.is_some());
-            }
-            self.find.sync(cx, &self.markdown, &self._links, message_id, FindPartId::Message, content);
-        }
         if !self.stale.replace(false) && self.rendered.borrow().as_ref() == Some(&rendered) {
+            if !rendered.content.is_empty() {
+                self.find.sync(cx, &self.markdown, &self._links, message_id, FindPartId::Message, &rendered.content);
+            }
             return;
         }
         let theme = cx.theme;
         let color = if status == Status::Failed { theme.text.feedback.error.base } else { theme.text.muted };
         self.left.border_color(color);
         self.right.border_color(color);
-        fold.label.clear();
-        let mut texts: Vec<Text> = Vec::new();
-        match (status, open) {
-            (Status::Running, _) => {
-                fold.label.add(&Spinner::new(cx.app).color(color));
+        self.label.clear();
+        let color = if foldable && self.hover.get() { theme.text.base } else { color };
+        let mut texts = Vec::new();
+        match status {
+            Status::Running => {
+                self.label.add(&Spinner::new(cx.app).color(color));
             }
-            (Status::Failed, _) => texts.push(Text::new(cx.app, "✗")),
-            (_, Some(open)) => texts.push(Text::new(cx.app, if open { "−" } else { "+" })),
+            Status::Failed => texts.push(Text::new(cx.app, "✗")),
             _ => {}
+        }
+        if let Some(open) = open {
+            texts.push(Text::new(cx.app, if open { "−" } else { "+" }));
         }
         texts.push(Text::new(cx.app, rendered.title));
         if status == Status::Cancelled {
@@ -249,12 +212,22 @@ impl Compaction {
             let mark = Style::new().bg(theme.find.background.r#match);
             texts.push(Text::new(cx.app, vec![Span::raw("· "), Span::styled(matches, mark)]));
         }
-        for text in &texts {
-            fold.label.add(&text.fg(color));
+        texts.iter().for_each(|text| {
+            self.label.add(&text.fg(color));
+        });
+        *self.texts.borrow_mut() = texts;
+        // Streams only while it runs, so a finished summary's last line is final (#63989).
+        self.markdown.streaming(status == Status::Running);
+        let previous = self.rendered.borrow().as_ref().map(|r| r.content.clone());
+        let defer_feed =
+            cx.find.is_some() && !rendered.content.is_empty() && self.markdown.with_markdown(str::is_empty);
+        if !defer_feed && previous.as_deref() != Some(rendered.content.as_str()) {
+            self.find.feed(&self.markdown, rendered.content.as_str(), cx.find.is_some());
         }
-        *fold.texts.borrow_mut() = texts;
-        fold.paint();
-        fold.body.visible(!content.is_empty() && !folded);
+        self.body.visible(!rendered.content.is_empty() && !folded);
+        if !rendered.content.is_empty() {
+            self.find.sync(cx, &self.markdown, &self._links, message_id, FindPartId::Message, &rendered.content);
+        }
         *self.rendered.borrow_mut() = Some(rendered);
     }
 }

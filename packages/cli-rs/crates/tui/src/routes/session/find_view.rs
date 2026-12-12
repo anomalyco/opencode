@@ -479,7 +479,7 @@ impl FindInner {
         self.root.visible(false);
         self.transcript.clear_find_pinned(tui);
         self.transcript.keep_found(tui);
-        self.transcript.refresh_find(tui, None);
+        self.transcript.refresh_find(tui);
         crate::features::release::freed(&tui.app);
         if restore_prompt {
             (self.on_visibility)(tui, false);
@@ -569,9 +569,8 @@ impl FindInner {
         self.recompute(tui);
         self.paint_counter(tui);
         if !same {
-            let current = self.current();
-            self.transcript.refresh_find(tui, current.as_ref());
-            self.reveal(tui, current);
+            self.transcript.refresh_find(tui);
+            self.reveal(tui, self.current());
         }
     }
 
@@ -586,7 +585,7 @@ impl FindInner {
         self.index.set(next_index);
         *self.spot.borrow_mut() = None;
         self.paint_counter(tui);
-        self.transcript.refresh_find(tui, Some(&next));
+        self.transcript.refresh_find(tui);
         self.reveal(tui, Some(next));
     }
 
@@ -804,7 +803,7 @@ impl FindInner {
         self.paint_counter(tui);
         let next = self.current();
         if next != previous {
-            self.transcript.refresh_find(tui, next.as_ref());
+            self.transcript.refresh_find(tui);
             if *self.seek.borrow() != next {
                 self.reveal(tui, next);
             }

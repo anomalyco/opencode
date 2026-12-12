@@ -31,6 +31,12 @@ pub const EXPERIMENTS: &[Experiment] = &[
         flag: None,
     },
     Experiment {
+        id: "compaction_fold",
+        title: "Fold compactions",
+        description: "Show a finished compaction as one line that opens its summary",
+        flag: None,
+    },
+    Experiment {
         id: "rich_media",
         title: "Rich media",
         description: "Inline video, a fullscreen media viewer and picture-in-picture",
