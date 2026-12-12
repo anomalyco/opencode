@@ -54,8 +54,8 @@ describe("sanitizeSurrogates", () => {
   })
 
   test("strips NUL bytes from nested tool output and keys", () => {
-    const result = { "out\0put": ["HEAD\0multi_ack\0", "valid\n"] }
-    expect(sanitizeSurrogates(result)).toEqual({ output: ["HEADmulti_ack", "valid\n"] })
+    const result = { "out\0put": ["HEAD\0multi_ack\0", "valid\n", "\uD800\0\uDC00", "🐛\\u0000"] }
+    expect(sanitizeSurrogates(result)).toEqual({ output: ["HEADmulti_ack", "valid\n", "\uFFFD\uFFFD", "🐛\\u0000"] })
   })
 
   test("keeps clean requests equal and shares unchanged nested values", () => {

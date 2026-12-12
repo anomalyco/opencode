@@ -493,7 +493,8 @@ pub(crate) async fn execute_decision(
         }
     };
 
-    let merged_http = request.model.http().merge(&request.http);
+    let mut merged_http = request.model.http().merge(&request.http);
+    sanitize::http_options(&mut merged_http);
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();

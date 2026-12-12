@@ -604,7 +604,8 @@ impl<'a> TranscriptionClient<'a> {
             }
             TranscriptionKind::Queued => {
                 let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
+                let mut http = request.model.http().merge(&request.http);
+                sanitize::transport(&mut http);
                 let api_key = request.api_key.clone();
                 let run = options.run.clone();
                 let started = self
@@ -718,7 +719,8 @@ impl<'a> TranscriptionClient<'a> {
             }
             TranscriptionKind::Queued => {
                 let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
+                let mut http = request.model.http().merge(&request.http);
+                sanitize::transport(&mut http);
                 let api_key = request.api_key.clone();
                 let run = options.run.clone();
                 let started = self

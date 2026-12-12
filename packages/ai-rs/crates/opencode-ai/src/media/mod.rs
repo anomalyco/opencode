@@ -467,7 +467,7 @@ pub(crate) async fn execute_media_http(
     path: &str,
     body: Option<MediaBody>,
     fixed_headers: &[(&str, &str)],
-    request_http: &HttpOptions,
+    merged_http: &HttpOptions,
     api_key: Option<&Secret>,
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
@@ -484,7 +484,6 @@ pub(crate) async fn execute_media_http(
         )
     })?;
 
-    let merged_http = model.http().merge(request_http);
     let url = build_media_url(
         base_url,
         path,

@@ -17,7 +17,9 @@ use crate::provider::Model;
 use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{
+    HttpOptions, NativeMetadata, NativeOptions, SpeechFormat, deep_merge_json,
+};
 use crate::schema::provider_options::SpeechProviderOptions;
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
@@ -500,6 +502,7 @@ impl<'a> SpeechClient<'a> {
         resolved.http = merged_http.clone();
         sanitize::options(&mut resolved.native, &mut resolved.http);
         sanitize::text(&mut resolved.text);
+        sanitize::wire(&mut resolved.format, SpeechFormat::as_str);
         sanitize::optional(&mut resolved.language);
         sanitize::optional(&mut resolved.instructions);
         if let Some(SpeechVoice::Name(s) | SpeechVoice::Id { id: s }) = &mut resolved.voice {

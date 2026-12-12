@@ -1291,7 +1291,6 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     }
     resolved.native = effective_native;
     resolved.http = resolved.model.http().merge(&resolved.http);
-    crate::sanitize::language(&mut resolved);
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1302,6 +1301,8 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
         resolved.top_k = None;
     }
     resolved.messages = normalize_tool_history(resolved.messages);
+    // As in TypeScript, only originally empty results get the empty-output placeholder.
+    crate::sanitize::language(&mut resolved);
     resolved = plan_tool_updates(resolved, protocol);
     project_tool_schemas(&mut resolved, protocol.sanitizer());
     resolved = apply_effort_updates(resolved, protocol);

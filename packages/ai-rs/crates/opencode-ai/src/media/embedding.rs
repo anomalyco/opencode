@@ -278,7 +278,8 @@ async fn execute_single(
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
     let mut query = request.model.query().clone();
-    let merged_http = request.model.http().merge(&request.http);
+    let mut merged_http = request.model.http().merge(&request.http);
+    sanitize::http_options(&mut merged_http);
     query.extend(
         merged_http
             .query
@@ -294,7 +295,7 @@ async fn execute_single(
         resolved.native = effective;
     }
     resolved.http = merged_http.clone();
-    sanitize::options(&mut resolved.native, &mut resolved.http);
+    sanitize::object(&mut resolved.native);
     for input in &mut resolved.values {
         if let EmbeddingValue::Text(text) = input {
             sanitize::text(text);
