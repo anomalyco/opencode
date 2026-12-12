@@ -1,4 +1,6 @@
 import { Data, Match, Predicate } from "effect"
+import { isScriptFilePartID } from "./facts"
+import type { TurnLimitKind } from "./turn-phase-machine"
 
 export type PartRef = {
   messageID: string
@@ -18,8 +20,8 @@ export type PartGroup =
     }
   | {
       key: string
-      /** A subagent row holds one call or report; events count background shells. */
-      type: "file" | "read" | "events" | "subagent"
+      /** A subagent row holds one call or report; events count background shells; thought holds thoughts one after another. */
+      type: "file" | "read" | "events" | "subagent" | "thought"
       refs: PartRef[]
     }
 
@@ -37,9 +39,15 @@ export namespace TimelineRow {
     messageID: string
   }> {}
 
+  /**
+   * `alongside` is a second notice drawn in the same row: the model switched to with the agent before one prompt.
+   * `from` is the first model switch of a run that later ones replaced, which the row names the change since.
+   */
   export class Notice extends Data.TaggedClass("Notice")<{
     userMessageID: string
     messageID: string
+    alongside?: string
+    from?: string
   }> {}
 
   export class TurnDivider extends Data.TaggedClass("TurnDivider")<{
@@ -53,22 +61,32 @@ export namespace TimelineRow {
     spacing?: "tool" | "content"
   }> {}
 
+  /** The thought the model is writing, after the finished thoughts (`before`) it follows with nothing between. */
   export class Thinking extends Data.TaggedClass("Thinking")<{
     userMessageID: string
     ref: PartRef
+    before?: readonly PartRef[]
   }> {}
 
   /**
    * `free-limit` marks OpenCode Zen's daily free allowance running out and `go-limit` an OpenCode Go subscription's
    * usage limit. `budget-limit` marks an OpenCode Console budget
-   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `resetAt` is when
-   * the allowance or budget comes back, if known.
+   * on all spend pausing paid models, and `model-budget-limit` one pausing only the models it covers. `go-ended`,
+   * `go-lapsed` and `go-paused` mark OpenCode Go refusing for its subscription's standing with a step to offer, and
+   * `go-balance` and `balance` an empty balance behind Go's Use balance or OpenCode API billing.
+   * `resetAt` is when the allowance, budget or paused Go comes back, if known.
    */
   export class Error extends Data.TaggedClass("Error")<{
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUseBalance?: string
+    goUpgrade?: string
+    goProduct?: "go-plus" | "go-teams"
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
+    goActionURL?: string
   }> {}
 
   /** The active turn waits to retry its step: `attempt` counts tries, `next` is when the next one starts. */
@@ -150,19 +168,33 @@ export namespace TimelineRow {
     TurnGap: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnGap"),
     UserMessage: () => (other: TimelineRow) => Predicate.isTagged(other, "UserMessage"),
     Shell: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Shell") && other.messageID === row.messageID,
-    Notice: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Notice") && other.messageID === row.messageID,
+    Notice: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Notice") &&
+      other.messageID === row.messageID &&
+      other.alongside === row.alongside &&
+      other.from === row.from,
     TurnDivider: () => (other: TimelineRow) => Predicate.isTagged(other, "TurnDivider"),
     AssistantPart: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "AssistantPart") &&
       other.previousAssistantPart === row.previousAssistantPart &&
       other.spacing === row.spacing &&
       sameGroup(other.group, row.group),
-    Thinking: (row) => (other: TimelineRow) => Predicate.isTagged(other, "Thinking") && sameRef(other.ref, row.ref),
+    Thinking: (row) => (other: TimelineRow) =>
+      Predicate.isTagged(other, "Thinking") &&
+      sameRef(other.ref, row.ref) &&
+      (other.before?.length ?? 0) === (row.before?.length ?? 0) &&
+      (row.before ?? []).every((ref, index) => sameRef(ref, other.before![index]!)),
     Error: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "Error") &&
       other.text === row.text &&
       other.kind === row.kind &&
-      other.resetAt === row.resetAt,
+      other.resetAt === row.resetAt &&
+      other.goWindow === row.goWindow &&
+      other.goUseBalance === row.goUseBalance &&
+      other.goUpgrade === row.goUpgrade &&
+      other.goProduct === row.goProduct &&
+      other.goActionKind === row.goActionKind &&
+      other.goActionURL === row.goActionURL,
     Retry: (row) => (other: TimelineRow) =>
       Predicate.isTagged(other, "Retry") &&
       other.attempt === row.attempt &&
@@ -179,6 +211,17 @@ export namespace TimelineRow {
     Worked: () => (other: TimelineRow) => Predicate.isTagged(other, "Worked"),
     Activity: () => (other: TimelineRow) => Predicate.isTagged(other, "Activity"),
   })
+
+  /**
+   * A row of the changes a script made, drawn as their own cards, which belongs to the script's block above it. Changes
+   * grouped into a summary row with other edits stand apart from the script, as any other block does.
+   */
+  export function scriptChanges(row: TimelineRow) {
+    if (!Predicate.isTagged(row, "AssistantPart") || row.group.type !== "file") return false
+    const refs = row.group.refs
+
+    return refs.length > 0 && refs.every((ref) => isScriptFilePartID(ref.partID))
+  }
 
   export function equals(a: TimelineRow, b: TimelineRow) {
     return a === b || (a.userMessageID === b.userMessageID && sameFields(a)(b))
@@ -217,13 +260,19 @@ export type TimelineRowMap = {
     previousAssistantPart: boolean
     spacing?: "tool" | "content"
   }
-  Thinking: { userMessageID: string; ref: PartRef }
+  Thinking: { userMessageID: string; ref: PartRef; before?: readonly PartRef[] }
   Retry: { userMessageID: string; attempt: number; message: string; next: number }
   Error: {
     userMessageID: string
     text: string
-    kind?: "free-limit" | "go-limit" | "budget-limit" | "model-budget-limit"
+    kind?: TurnLimitKind
     resetAt?: number
+    goWindow?: "5 hour" | "weekly" | "monthly"
+    goUseBalance?: string
+    goUpgrade?: string
+    goProduct?: "go-plus" | "go-teams"
+    goActionKind?: "renew" | "pay" | "update_payment" | "resume" | "add_balance"
+    goActionURL?: string
   }
   CompactionQueued: { userMessageID: string; inboxID: string }
   TurnDiff: { userMessageID: string; messageID: string; from: string; files: readonly string[] }

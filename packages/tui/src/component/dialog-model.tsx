@@ -1,8 +1,9 @@
 import type { ModelInfo } from "@opencode/client"
-import { createMemo, createSignal, Show } from "solid-js"
+import { useRenderer } from "@opentui/solid"
+import { createMemo, createSignal, onCleanup, Show } from "solid-js"
 import { useLocal } from "../context/local"
 import { DialogSelect } from "../ui/dialog-select"
-import { useDialog } from "../ui/dialog"
+import { DIALOG_LIST_INSET, useDialog } from "../ui/dialog"
 import { DialogIntegration } from "./dialog-integration"
 import { DialogVariant } from "./dialog-variant"
 import * as fuzzysort from "fuzzysort"
@@ -13,8 +14,28 @@ import { useLocation } from "../context/location"
 import { useNewDesigns } from "../config"
 import { DialogFreeModels } from "./dialog-model-free"
 import { FavoriteMarker, isFreeModel, prioritizeFavorites, sortModelOptions } from "./model-options"
+import { Spinner } from "./spinner"
 
-export function DialogModel(props: { providerID?: string }) {
+const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen", variant: "high" }]])
+
+/** After a sign-in: selects the provider's recommended model, or lists the models the integration just connected. */
+export function openAfterSignIn(
+  local: ReturnType<typeof useLocal>,
+  dialog: ReturnType<typeof useDialog>,
+  integrationID?: string,
+) {
+  const preset = integrationID ? signInDefaults.get(integrationID) : undefined
+  const model = integrationID && preset ? { providerID: integrationID, modelID: preset.modelID } : undefined
+  if (!preset || !model || !local.model.available(model)) {
+    dialog.replace(() => <DialogModel integrationID={integrationID} />)
+    return
+  }
+  local.model.set(model, { recent: true })
+  if (local.model.variant.list().includes(preset.variant)) local.model.variant.set(preset.variant)
+  dialog.clear()
+}
+
+export function DialogModel(props: { integrationID?: string }) {
   const local = useLocal()
   const dialog = useDialog()
   const newDesigns = useNewDesigns()
@@ -37,14 +58,14 @@ export function DialogModel(props: { providerID?: string }) {
 
   function connect() {
     dialog.replace(() => (
-      <DialogIntegration onConnected={(providerID) => dialog.replace(() => <DialogModel providerID={providerID} />)} />
+      <DialogIntegration onConnected={(integrationID) => openAfterSignIn(local, dialog, integrationID)} />
     ))
   }
 
   return (
     <Show
-      when={newDesigns() && !connected() && !props.providerID}
-      fallback={<DialogConnectedModels providerID={props.providerID} onSelect={select} onConnect={connect} />}
+      when={newDesigns() && !connected() && !props.integrationID}
+      fallback={<DialogConnectedModels integrationID={props.integrationID} onSelect={select} onConnect={connect} />}
     >
       <DialogFreeModels onSelect={select} onConnect={connect} />
     </Show>
@@ -52,7 +73,8 @@ export function DialogModel(props: { providerID?: string }) {
 }
 
 function DialogConnectedModels(props: {
-  providerID?: string
+  // Lists only the models of this integration's providers, such as OpenCode's workspace and OpenCode Go.
+  integrationID?: string
   onSelect: (providerID: string, modelID: string) => void
   onConnect: () => void
 }) {
@@ -74,7 +96,7 @@ function DialogConnectedModels(props: {
   }
   // OpenCode's own free models get their own group at the end of the list instead of joining "OpenCode".
   const freeGroup = (model: ModelInfo) =>
-    newDesigns() && !props.providerID && model.providerID === "opencode" && isFreeModel(model)
+    newDesigns() && !props.integrationID && model.providerID === "opencode" && isFreeModel(model)
 
   const connected = useConnected()
   const providers = createMemo(
@@ -82,11 +104,68 @@ function DialogConnectedModels(props: {
   )
   const models = createMemo(() => data.location.model.list(location.ref) ?? [])
 
-  const showExtra = createMemo(() => connected() && !props.providerID)
+  const showExtra = createMemo(() => connected() && !props.integrationID)
+
+  // Right after a sign-in, some providers are still discovering their models, such as a LiteLLM proxy's deployments,
+  // so an empty list says it is loading for a while before saying it is empty.
+  const renderer = useRenderer()
+  const [discovering, setDiscovering] = createSignal(props.integrationID !== undefined)
+  if (props.integrationID) {
+    const timer = renderer.clock.setTimeout(() => setDiscovering(false), 10_000)
+    onCleanup(() => renderer.clock.clearTimeout(timer))
+  }
+
+  // Built apart from the query so that typing reuses the same options and the list keeps its rows instead of
+  // rebuilding one per model on every key.
+  const modelOptions = createMemo(() =>
+    sortModelOptions(
+      models()
+        .filter((model) => model.status !== "deprecated")
+        .filter(
+          (model) =>
+            !props.integrationID ||
+            model.providerID === props.integrationID ||
+            providers().get(model.providerID)?.integrationID === props.integrationID,
+        )
+        .map((model) => {
+          const provider = providers().get(model.providerID)
+          const value = { providerID: model.providerID, modelID: model.id }
+          const favorite = isFavorite(value)
+          return {
+            value,
+            providerID: model.providerID,
+            providerName: provider?.name ?? model.providerID,
+            title: model.name,
+            releaseDate: model.time.released,
+            description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
+            category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
+            footer: trailing(model, favorite),
+            // Search results name the provider inline. The trailing slot keeps the favorite marker instead of
+            // falling back to the provider name.
+            searchDescription: newDesigns() ? (provider?.name ?? model.providerID) : undefined,
+            searchFooter: newDesigns() ? (trailing(model, favorite) ?? "") : undefined,
+            free: isFreeModel(model),
+            onSelect() {
+              props.onSelect(model.providerID, model.id)
+            },
+          }
+        }),
+      connected(),
+    ),
+  )
 
   const options = createMemo(() => {
     const needle = query().trim()
-    const showSections = showExtra() && needle.length === 0
+    if (needle)
+      return prioritizeFavorites(
+        sortModelOptions(
+          fuzzysort.go(needle, modelOptions(), { keys: ["title", "category"] }).map((item) => item.obj),
+          false,
+        ),
+        favoritePriority,
+      )
+
+    const showSections = showExtra()
     const favorites = connected() ? (newDesigns() ? favoritesAtOpen : local.model.favorite()) : []
     const recents = local.model.recent()
 
@@ -121,77 +200,33 @@ function DialogConnectedModels(props: {
       "Recent",
     )
 
-    const modelOptions = sortModelOptions(
-      models()
-        .filter((model) => model.status !== "deprecated")
-        .filter((model) => (props.providerID ? model.providerID === props.providerID : true))
-        .map((model) => {
-          const provider = providers().get(model.providerID)
-          const value = { providerID: model.providerID, modelID: model.id }
-          const favorite = isFavorite(value)
-          return {
-            value,
-            providerID: model.providerID,
-            providerName: provider?.name ?? model.providerID,
-            title: model.name,
-            releaseDate: model.time.released,
-            description: newDesigns() ? undefined : favorite ? "(Favorite)" : undefined,
-            category: connected() ? (freeGroup(model) ? "Free" : (provider?.name ?? model.providerID)) : undefined,
-            footer: trailing(model, favorite),
-            free: isFreeModel(model),
-            onSelect() {
-              props.onSelect(model.providerID, model.id)
-            },
-          }
-        })
-        .filter((option) => {
-          if (!showSections) return true
-          if (
-            favorites.some(
-              (item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID,
-            )
-          )
-            return false
-          if (
-            recents.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID)
-          )
-            return false
-          return true
-        }),
-      connected(),
-    )
-
-    if (needle) {
-      const results = prioritizeFavorites(
-        sortModelOptions(
-          fuzzysort.go(needle, modelOptions, { keys: ["title", "category"] }).map((item) => item.obj),
-          false,
-        ),
-        favoritePriority,
+    const listed = modelOptions().filter((option) => {
+      if (!showSections) return true
+      if (
+        favorites.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID)
       )
-      // Search results name the provider inline. Without a category, the trailing slot keeps the favorite marker
-      // instead of falling back to the provider name.
-      if (!newDesigns()) return results
-      return results.map((option) => ({ ...option, description: option.providerName, category: undefined }))
-    }
+        return false
+      if (recents.some((item) => item.providerID === option.value.providerID && item.modelID === option.value.modelID))
+        return false
+      return true
+    })
 
-    if (!connected()) return prioritizeFavorites(modelOptions, favoritePriority)
+    if (!connected()) return prioritizeFavorites(listed, favoritePriority)
 
     return [
       ...favoriteOptions,
       ...recentOptions,
-      ...modelOptions.filter((option) => option.category !== "Free"),
-      ...modelOptions.filter((option) => option.category === "Free"),
+      ...listed.filter((option) => option.category !== "Free"),
+      ...listed.filter((option) => option.category === "Free"),
     ]
   })
 
-  const provider = createMemo(() => (props.providerID ? providers().get(props.providerID) : undefined))
-
-  const title = createMemo(() => {
-    const value = provider()
-    if (!value) return "Select model"
-    return value.name
-  })
+  const title = createMemo(
+    () =>
+      (props.integrationID &&
+        data.location.integration.list(location.ref)?.find((item) => item.id === props.integrationID)?.name) ||
+      "Select model",
+  )
 
   return (
     <DialogSelect<ReturnType<typeof options>[number]["value"]>
@@ -220,6 +255,13 @@ function DialogConnectedModels(props: {
         },
       ]}
       onFilter={setQuery}
+      emptyView={
+        discovering() ? (
+          <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+            <Spinner>Loading models…</Spinner>
+          </box>
+        ) : undefined
+      }
       flat={true}
       skipFilter={true}
       title={title()}

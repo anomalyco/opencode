@@ -3,9 +3,12 @@ import type { PromptAttachment, SessionInboxInfo } from "@opencode/client/promis
 import type { ComposerDelivery } from "@/composer/adapter"
 import type { ComposerStateTarget } from "@/composer/submission-state"
 import type { ContextItem, ImageAttachmentPart, PathAttachmentPart, Prompt } from "@/composer/state"
+import { extractPromptFromMessage } from "@/composer/prompt"
 import { appendPrompt, clonePrompt, isAttachment, promptLength } from "@/composer/prompt-parts"
+import { deduplicateAttached } from "@opencode/session-ui/message-file"
 import { readPromptPresentation } from "@/composer/comment-note"
-import { type BlobReference, createLegacyBlobReference } from "@/runtime/persistence/drafts"
+import type { NoteComment, QuoteComment } from "@/composer/schema"
+import type { BlobReference } from "@/runtime/persistence/drafts"
 
 export type QueuedPrompt = Extract<SessionInboxInfo, { type: "user" }>
 
@@ -28,9 +31,16 @@ export type ActiveEdit = {
 export type QueueRow = {
   readonly id: string
   readonly text: string
+  // Without text, the row shows the first quote, or else the first note, in its place.
+  readonly preview?: QueuePreview
+  readonly quotes: number
   readonly attachments: number
   readonly pending?: boolean
 }
+
+export type QueuePreview =
+  | { readonly type: "quote"; readonly text: string; readonly comment?: string }
+  | { readonly type: "note"; readonly label: string; readonly icon: string; readonly comment?: string }
 
 // An edit confirmed from the composer. `moved` maps each inbox ID the edit replaces to the ID admitted in its place:
 // the original's replacement and, for a queued edit, the prompts after it, re-admitted to keep their order.
@@ -449,8 +459,8 @@ function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "ed
   const current = editOf(state)
 
   if (current?.id === event.id) return unchanged(state)
-  const text = queuedPromptText(item)
-  const attachments = queuedPromptAttachments(item)
+  const prompt = queuedPrompt(item)
+  const attachments = prompt.filter(isAttachment)
   const edit = { id: item.id, item, pin: state.seq + 1, stash: current?.stash ?? event.draft }
 
   // The edit cancels the original once its replacement is admitted, so the draft takes local copies of the queued
@@ -458,8 +468,8 @@ function startEdit(state: LiveQueueState, event: Extract<QueueEvent, { type: "ed
   const effects: QueueEffect[] = [
     {
       type: "draft.load",
-      prompt: [{ type: "text", content: text, start: 0, end: text.length }, ...attachments],
-      cursor: text.length,
+      prompt,
+      cursor: promptLength(prompt),
     },
     ...(attachments.length ? [{ type: "media.pin" as const, attempt: edit.pin, attachments }] : []),
   ]
@@ -836,7 +846,7 @@ export function queuedPromptRows(
   const listed = new Set(queued.map((item) => item.id))
   const moves = sent.flatMap((edit) => Object.entries(edit.moved))
 
-  return queued.flatMap((item): { id: string; text: string; attachments: number; pending?: boolean }[] => {
+  return queued.flatMap((item): QueueRow[] => {
     // The latest edit of this prompt, on its original row or, once that is gone, on its replacement.
     const edit = sent.findLast((entry) => entry.original === item.id || entry.moved[entry.original] === item.id)
 
@@ -848,29 +858,64 @@ export function queuedPromptRows(
     // Text-only edits preserve the original context suffix. A context-only edit currently loads that suffix as text.
     const comments = !edit || presentation?.displayText.trim() ? (presentation?.comments ?? []) : []
 
+    const text = edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item))
+
+    // File comments already contribute their context file, so they count with the files.
+    const quotes = comments.filter(
+      (comment): comment is NoteComment | QuoteComment => comment.type === "quote" || comment.type === "note",
+    )
+
+    const preview = text ? undefined : queuePreview(quotes)
+
     return [
       {
         id: item.id,
-        text: edit ? edit.text : (presentation?.displayText.trim() ?? queuedPromptText(item)),
-        attachments:
-          (edit ? edit.attachments : (item.payload.files?.length ?? 0) + (presentation?.attachments.length ?? 0)) +
-          // File comments already contribute their context file; quotes and plugin notes have no file.
-          comments.filter((comment) => comment.type === "quote" || comment.type === "note").length,
+        text,
+        ...(preview && { preview }),
+        quotes: quotes.length - (preview ? 1 : 0),
+        attachments: edit
+          ? edit.attachments
+          : deduplicateAttached(queuedPromptFiles(item)).length + (presentation?.attachments.length ?? 0),
         pending: moves.some(([old, next]) => old === item.id || next === item.id) ? true : undefined,
       },
     ]
   })
 }
 
+function queuePreview(comments: readonly (NoteComment | QuoteComment)[]): QueuePreview | undefined {
+  const quote = comments.find((entry): entry is QuoteComment => entry.type === "quote" && !!entry.text.trim())
+
+  if (quote)
+    return { type: "quote", text: quote.text.trim(), ...(quote.comment?.trim() && { comment: quote.comment.trim() }) }
+  const note = comments.find((entry): entry is NoteComment => entry.type === "note")
+
+  if (!note) return undefined
+
+  return {
+    type: "note",
+    label: note.title?.trim() || note.label,
+    icon: note.icon,
+    ...(note.comment.trim() && { comment: note.comment.trim() }),
+  }
+}
+
 // Whether the composer still holds the queued prompt exactly as it was loaded.
 export function isPristine(item: QueuedPrompt, prompt: Prompt) {
+  const loaded = queuedPrompt(item)
   const attachments = prompt.filter(isAttachment)
-  const original = queuedPromptAttachments(item)
+  const originalAttachments = loaded.filter(isAttachment)
+  const pills = prompt.filter((part) => part.type === "attachment")
+  const originalPills = loaded.filter((part) => part.type === "attachment")
 
   return (
     promptText(prompt).trim() === queuedPromptText(item) &&
-    attachments.length === original.length &&
-    attachments.every((attachment, index) => attachment.id === original[index].id)
+    attachments.length === originalAttachments.length &&
+    attachments.every((attachment, index) => attachment.id === originalAttachments[index].id) &&
+    pills.length === originalPills.length &&
+    pills.every(
+      (part, index) =>
+        part.attachmentID === originalPills[index]!.attachmentID && part.content === originalPills[index]!.content,
+    )
   )
 }
 
@@ -893,40 +938,39 @@ export function queuedPromptText(item: QueuedPrompt) {
 }
 
 // Inline attachments are the files the composer added itself, so they return
-// to it as image parts that an edit can remove or extend, and path references
-// return as path parts. Mentions and `file://` context stay in the payload; see
-// editedPromptInput.
-export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+// to it as image parts (with their inline mention pills) that an edit can
+// remove or extend, and path references return as path parts. Non-composer
+// `file://` mentions, agents, and skills stay in the payload; see editedPromptInput.
+export function queuedPromptFiles(item: QueuedPrompt): readonly PromptAttachment[] {
   // Opted-in reads leave stored files as `media:` refs, which the generated inbox type does not describe.
-  const files: readonly PromptAttachment[] = item.payload.files ?? []
-  const inline = files.filter((file) => isComposerAttachment(file))
+  return item.payload.files ?? []
+}
 
-  return [
-    ...inline.map(
-      (file, index): ImageAttachmentPart => ({
-        type: "image",
-        id: `${item.id}:file:${index}`,
-        filename: file.name ?? "attachment",
-        mime: file.mime,
-        blob: createLegacyBlobReference("uri" in file ? file.uri : `data:${file.mime};base64,${file.data}`),
-      }),
-    ),
-    ...(readPromptPresentation(item.payload.metadata)?.attachments ?? []).map(
-      (file, index): PathAttachmentPart => ({
-        type: "path",
-        id: `${item.id}:path:${index}`,
-        filename: file.name,
-        mime: file.mime,
-        path: file.path,
-      }),
-    ),
-  ]
+export function queuedPrompt(item: QueuedPrompt): Prompt {
+  const text = queuedPromptText(item)
+  const presentation = readPromptPresentation(item.payload.metadata)
+
+  return extractPromptFromMessage({
+    id: item.id,
+    text,
+    files: queuedPromptFiles(item).filter(isComposerAttachment),
+    metadata: presentation ? { displayText: text, comments: [], attachments: presentation.attachments } : undefined,
+  })
+}
+
+export function queuedPromptAttachments(item: QueuedPrompt): (ImageAttachmentPart | PathAttachmentPart)[] {
+  return queuedPrompt(item).filter(isAttachment)
 }
 
 export function isComposerAttachment(file: PromptAttachment) {
   const source = file.source
+  const inline = !source || source.type === "inline"
 
-  return !file.mention && (!source || source.type === "inline")
+  if (!inline) return false
+
+  if (!file.mention) return true
+
+  return file.mime.startsWith("image/") || file.mime === "application/pdf"
 }
 
 function promptText(prompt: Prompt) {

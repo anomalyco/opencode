@@ -19,6 +19,7 @@ function serverSchema() {
     hidden: {},
     lastProjectID: {},
     usedProjectIDs: {},
+    closedProjectIDs: {},
     hostnames: {},
     projects: {},
   })
@@ -149,4 +150,24 @@ test("used and last projects follow dynamic server scopes, and migration consume
   expect(store.projects).toEqual({ other: [{ worktree: "/b" }] })
   expect(store.lastProjectID).toEqual({ local: "a", [props.server]: "remote-project" })
   expect(store.usedProjectIDs).toEqual({ local: ["a"], [props.server]: ["remote-project"] })
+  expect(projects.closed()).toEqual(["b"])
+  expect(store.closedProjectIDs).toEqual({ local: ["b"] })
+})
+
+test("closing a project keeps it closed until it is used again", () => {
+  const [store, setStore] = createStore(Schema.decodeUnknownSync(serverSchema())({}))
+
+  const projects = createServerProjects({ store, setStore, scope: () => ServerScope.local })
+
+  projects.touch("a")
+  projects.use(["b"])
+  projects.hide(["a", "b"])
+  projects.hide(["a"])
+  expect(projects.used()).toEqual([])
+  expect(projects.closed()).toEqual(["a", "b"])
+  projects.touch("a")
+  expect(projects.used()).toEqual(["a"])
+  expect(projects.closed()).toEqual(["b"])
+  projects.use(["b"])
+  expect(projects.closed()).toEqual([])
 })

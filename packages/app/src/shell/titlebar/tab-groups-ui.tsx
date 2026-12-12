@@ -46,6 +46,7 @@ import {
   nextManualGroupNumber,
   pruneEmptyManualGroups,
   reconcileManualAssignments,
+  rememberAutoGroups,
   TAB_GROUP_MODES,
   TabGroupsStateSchema,
   type ComputedTabGroup,
@@ -107,7 +108,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     const [drag, setDrag] = createSignal(INITIAL_VERTICAL_DRAG_STATE)
 
     const mode = () => state.mode
-    const serverCount = () => global.servers.list().length
+    const serverCount = () => servers.visible.length
     const effectiveMode = () => (mode() === "server" && serverCount() <= 1 ? "none" : mode())
 
     const connOf = (server: string) => global.servers.list().find((conn) => ServerConnection.key(conn) === server)
@@ -145,7 +146,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     })
 
     const resolvedTabs = createMemo<ResolvedTabMeta[]>(() =>
-      tabs.store.map((tab): ResolvedTabMeta => {
+      tabs.visible.map((tab): ResolvedTabMeta => {
         const key = tabKey(tab)
         const conn = connOf(tab.server)
         const ctx = global.serverCtx(tab.server)
@@ -184,11 +185,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
           server: tab.server,
           serverLabel,
           projectID: project?.id,
-          projectName: project
-            ? displayName(project)
-            : directory
-              ? displayName({ worktree: directory })
-              : undefined,
+          projectName: project ? displayName(project) : directory ? displayName({ worktree: directory }) : undefined,
           directory,
           active: false,
         }
@@ -203,13 +200,26 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
         state,
         mode: mode(),
         serverCount: serverCount(),
-        knownServers: global.servers.list().map(ServerConnection.key),
+        knownServers: servers.visible.map(ServerConnection.key),
         query: local.query,
         labels: {
           other: language.t("sidebar.view.other"),
         },
       }),
     )
+
+    createEffect(() => {
+      if (!tabs.ready() || !stateReady() || !settings.general.tabGroups() || local.query.trim()) return
+      const remembered = rememberAutoGroups(groups(), state)
+
+      if (!remembered) return
+      setState(
+        produce((draft) => {
+          draft.groupOrder = remembered.groupOrder
+          draft.colors = remembered.colors
+        }),
+      )
+    })
 
     // Navigating into a session inside a collapsed group auto-expands that group so the active tab is visible.
     createEffect(
@@ -269,7 +279,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       const color = nextManualGroupColor(state.manualGroups)
       const number = nextManualGroupNumber(state.manualGroups, formatUnnamedGroup)
       const name = customName?.trim() || formatUnnamedGroup(number)
-      const targets = seedTabs ?? (props.currentTab() ? [props.currentTab()!] : tabs.store.slice(0, 1))
+      const targets = seedTabs ?? (props.currentTab() ? [props.currentTab()!] : tabs.visible.slice(0, 1))
 
       setState(
         produce((draft) => {
@@ -377,6 +387,28 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       indices.forEach((idx) => tabs.closeTab(idx))
 
       if (group.kind === "manual" && group.manualId) ungroupManual(group.manualId)
+    }
+
+    // Closing the current tab selects the next visible row, as browsers do. Its neighbour in tab order can sit in another
+    // group, and selecting a tab in a collapsed group expands it.
+    const closeTab = (tab: Tab) => {
+      const key = tabKey(tab)
+      const current = props.currentTab()
+      const visible = groups()?.flatMap((group) => group.visibleTabs) ?? []
+      const index = visible.findIndex((item) => tabKey(item) === key)
+
+      const keep =
+        current && tabKey(current) === key && index !== -1 ? (visible[index + 1] ?? visible[index - 1]) : undefined
+
+      if (keep) {
+        tabs.closeTabs([key], keep)
+
+        return
+      }
+
+      const storeIndex = tabs.store.findIndex((item) => tabKey(item) === key)
+
+      if (storeIndex !== -1) tabs.closeTab(storeIndex)
     }
 
     const groupByKey = createMemo(() => new Map((groups() ?? []).map((group) => [group.key, group])))
@@ -491,10 +523,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
     const measureGeometry = (listEl: HTMLDivElement): VerticalDragGeometry => {
       const listRect = listEl.getBoundingClientRect()
 
-      const slotRects = new Map<
-        string,
-        { top: number; bottom: number; tabTop: number; tabBottom: number }
-      >()
+      const slotRects = new Map<string, { top: number; bottom: number; tabTop: number; tabBottom: number }>()
 
       listEl.querySelectorAll<HTMLElement>("[data-titlebar-tab-slot][data-tab-key]").forEach((el) => {
         const key = el.dataset.tabKey
@@ -841,9 +870,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       tabTransformY: (key: string) => {
         const current = drag()
 
-        return selectDraggingTabKey(current) === key
-          ? selectDraggedOffsetY(current)
-          : selectTabShiftY(current, key)
+        return selectDraggingTabKey(current) === key ? selectDraggedOffsetY(current) : selectTabShiftY(current, key)
       },
       tabLaneShift: (key: string) => {
         const current = drag()
@@ -885,6 +912,7 @@ export const { use: useTabGroups, provider: TabGroupsProvider } = createSimpleCo
       assignTabToManualGroup,
       ungroupManual,
       closeGroup,
+      closeTab,
     }
   },
 })

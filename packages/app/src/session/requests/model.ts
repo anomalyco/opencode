@@ -12,7 +12,12 @@ import { useServerSDK } from "@/runtime/server/client"
 import { useLanguage } from "@/runtime/i18n/language"
 import { projectSettingsKey, useSettings } from "@/settings/model"
 import { useWorkspaceLocation } from "@/workspaces/location"
-import { sessionPermissionRequest, sessionFormRequest, sessionTreeIDs } from "@/session/requests/session-request-tree"
+import {
+  sessionFormRequest,
+  sessionMayHoldRequests,
+  sessionPermissionRequest,
+  sessionTreeIDs,
+} from "@/session/requests/session-request-tree"
 import { createWebSearchRequest } from "./websearch"
 import { createSessionBackground, mergeJobList } from "@/session/requests/background"
 import { createSteerBackground } from "@/session/requests/steer-background"
@@ -51,20 +56,16 @@ export function createSessionRequestModel() {
   })
 
   createEffect(() => {
-    const id = params.id
-
-    if (!id || serverSDK.connection.status() !== "connected") return
-    void Promise.all([data.shell.sync({ directory: sdk().directory }), data.session.permission.sync(id)]).catch(
-      () => undefined,
-    )
+    if (!params.id || serverSDK.connection.status() !== "connected") return
+    void data.shell.sync({ directory: sdk().directory }).catch(() => undefined)
   })
 
-  // Only a running Session can hold a pending form, and events keep loaded forms current. Comparing by value
-  // keeps every session update in a large subagent tree from re-requesting forms.
-  const formSessions = createMemo(
+  // Permissions and forms are per Session, so each one in the tree that may hold a request is read. Comparing by value
+  // keeps every session update in a large subagent tree from re-requesting them.
+  const requestSessions = createMemo(
     () =>
       sessionTreeIDs(data.session.list(), params.id).filter(
-        (id) => id === params.id || data.session.status(id) === "running",
+        (id) => id === params.id || sessionMayHoldRequests(data, id),
       ),
     [],
     { equals: (a, b) => a.join() === b.join() },
@@ -72,7 +73,12 @@ export function createSessionRequestModel() {
 
   createEffect(() => {
     if (serverSDK.connection.status() !== "connected") return
-    void Promise.all(formSessions().map((sessionID) => data.session.form.sync(sessionID))).catch(() => undefined)
+    void Promise.all(
+      requestSessions().flatMap((sessionID) => [
+        data.session.permission.sync(sessionID),
+        data.session.form.sync(sessionID),
+      ]),
+    ).catch(() => undefined)
   })
 
   const formRequest = createMemo((): FormInfo | undefined => {
@@ -121,8 +127,21 @@ export function createSessionRequestModel() {
     return form?.metadata?.kind === "question" ? form : undefined
   })
 
-  const elicitationRequest = createMemo(() => {
+  const secretRequest = createMemo(() => {
     if (websearch.request() || questionRequest()) return
+
+    // Primary-session request_secret calls render inline inside the transcript;
+    // keep the dock fallback only for background subagent secret requests, without masking questions.
+    return sessionFormRequest(
+      data.session.list(),
+      data.session.form.list,
+      params.id,
+      (item) => item.metadata?.kind === "env-secret" && item.sessionID !== params.id,
+    )
+  })
+
+  const elicitationRequest = createMemo(() => {
+    if (websearch.request() || questionRequest() || secretRequest()) return
     const form = formRequest()
 
     if (form?.metadata?.kind === "mcp-elicitation") return form
@@ -134,7 +153,7 @@ export function createSessionRequestModel() {
     return data.session.form.list("global", ref)?.find((item) => item.metadata?.kind === "mcp-elicitation")
   })
 
-  const permissionRequest = createMemo((): PermissionRequest | undefined => {
+  const permissionRequest = createMemo((shown: PermissionRequest | undefined): PermissionRequest | undefined => {
     const id = params.id
 
     const enabled = settings.permissions.autoApproves(
@@ -145,7 +164,10 @@ export function createSessionRequestModel() {
       data.session.list(),
       data.session.permission.list,
       id,
-      (item) => needsUser(autoApprove.state(item.id), enabled) && !isPermissionReplied(replyState(item.id)),
+      (item) =>
+        needsUser(autoApprove.state(item.id), enabled && item.metadata?.required !== true) &&
+        !isPermissionReplied(replyState(item.id)),
+      shown?.id,
     )
   })
 
@@ -154,7 +176,13 @@ export function createSessionRequestModel() {
 
     if (!id) return false
 
-    return !!permissionRequest() || !!questionRequest() || !!elicitationRequest() || !!websearch.request()
+    return (
+      !!permissionRequest() ||
+      !!questionRequest() ||
+      !!secretRequest() ||
+      !!elicitationRequest() ||
+      !!websearch.request()
+    )
   })
 
   const primary = () => {
@@ -313,6 +341,7 @@ export function createSessionRequestModel() {
   return {
     blocked,
     questionRequest,
+    secretRequest,
     elicitationRequest,
     websearch,
     permissionRequest,

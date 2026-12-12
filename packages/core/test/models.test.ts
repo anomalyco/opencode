@@ -1,21 +1,28 @@
-import { describe, expect, test } from "bun:test"
+import { gzipSync } from "node:zlib"
+import { describe, expect, setSystemTime, test } from "bun:test"
+import { gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
+import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { bodyDigest, ModelsDev } from "@opencode/core/models-dev"
+import { compileModelsSnapshot } from "../script/models-snapshot"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v2:catalog"
+const cacheKey = "models-dev:v7:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -192,16 +199,28 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
 
 interface MockCache {
   readonly values: Map<string, KV.Value>
+  readonly reads: string[]
 }
 
-const makeMockKV = (cache: MockCache) =>
+const makeMockKV = (cache: MockCache, failWrite = false) =>
   Layer.mock(KV.Service, {
-    get: (key) => Effect.sync(() => cache.values.get(key)),
-    set: (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
+    get: (key) =>
+      Effect.sync(() => {
+        cache.reads.push(key)
+        return cache.values.get(key)
+      }),
+    set: failWrite
+      ? () => Effect.die(new Error('Failed query: insert into "kv"'))
+      : (key, value) => Effect.sync(() => cache.values.set(key, value)).pipe(Effect.asVoid),
     remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
   })
 
-const buildLayer = (state: Ref.Ref<MockState>, cache: MockCache, options: ModelsDev.Options = { fetch: false }) =>
+const buildLayer = (
+  state: Ref.Ref<MockState>,
+  cache: MockCache,
+  options: ModelsDev.Options = { fetch: false },
+  failWrite = false,
+) =>
   // Layer.fresh is required because the ModelsDev implementation is a module-level Layer constant,
   // and Effect.provide uses a process-global MemoMap by default — without fresh,
   // every test would reuse the cachedInvalidateWithTTL state from the first run.
@@ -209,26 +228,25 @@ const buildLayer = (state: Ref.Ref<MockState>, cache: MockCache, options: Models
     AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
       ModelsDev.node.replace(ModelsDev.configured(options)),
       LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
-      KV.node.replace(makeMockKV(cache)),
+      KV.node.replace(makeMockKV(cache, failWrite)),
     ]),
   )
 
-// Mirrors production KV backends whose writes die as defects (e.g. Durable
-// Object SQLite rejecting values over its 2 MB cap with EffectDrizzleQueryError).
-const makeFailingWriteKV = (cache: MockCache) =>
-  Layer.mock(KV.Service, {
-    get: (key) => Effect.sync(() => cache.values.get(key)),
-    set: () => Effect.die(new Error('Failed query: insert into "kv"')),
-    remove: (key) => Effect.sync(() => cache.values.delete(key)).pipe(Effect.asVoid),
+const makeCache = (): MockCache => ({ values: new Map(), reads: [] })
+
+const gzipBase64 = (value: unknown) => gzipSync(JSON.stringify(value)).toString("base64")
+
+const writeCache = (cache: MockCache, data: object, updatedAt = Date.now()) => {
+  const text = JSON.stringify(data)
+  const { snapshots, dateCosts } = Effect.runSync(ModelsDev.decodeSnapshotForCompile(text))
+  cache.values.set(cacheKey, {
+    updatedAt,
+    digest: bodyDigest(text),
+    version: "unknown",
+    base: gzipBase64(snapshots),
+    dateCosts,
   })
-
-const makeCache = (): MockCache => ({ values: new Map() })
-
-const writeCacheText = (cache: MockCache, text: string, updatedAt = Date.now()) =>
-  cache.values.set(cacheKey, { updatedAt, digest: bodyDigest(text), body: text })
-
-const writeCache = (cache: MockCache, data: object, updatedAt?: number) =>
-  writeCacheText(cache, JSON.stringify(data), updatedAt)
+}
 
 const provided = <A, E>(
   state: Ref.Ref<MockState>,
@@ -278,7 +296,11 @@ describe("ModelsDev Service", () => {
                 responses: {
                   base_url: "https://api.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/openai", opencodeai: "@opencode/ai/providers/openai/responses" },
-                  capabilities: { tools: { freeform: ["text", "future-grammar", "lark"] } },
+                  capabilities: {
+                    tools: { freeform: ["text", "future-grammar", "lark"] },
+                    effort_updates: true,
+                    system_updates: true,
+                  },
                 },
                 "chat-completions": {
                   base_url: "https://other.acme.test/v1",
@@ -292,7 +314,7 @@ describe("ModelsDev Service", () => {
                 messages: {
                   base_url: "https://claude.acme.test/v1",
                   sdk: { aisdk: "@ai-sdk/anthropic" },
-                  capabilities: { tools: { freeform: ["future-grammar"] } },
+                  capabilities: { tools: { freeform: ["future-grammar"] }, effort_updates: false },
                 },
               },
             }),
@@ -332,6 +354,12 @@ describe("ModelsDev Service", () => {
       // Without an opencode package, the AI SDK package maps to the native one as before.
       expect(acmeModel("acme-fallback")?.package).toBe("@opencode/ai/providers/anthropic")
       expect(acmeModel("acme-fallback")?.capabilities.freeform).toEqual([])
+      // Only a yes on the model's API is passed on; false leaves the protocol's own detection.
+      expect(acmeModel("acme-responses")?.compatibility).toMatchObject({
+        supportsEffortUpdates: true,
+        supportsSystemUpdates: true,
+      })
+      expect(acmeModel("acme-fallback")?.compatibility?.supportsEffortUpdates).toBeUndefined()
       expect(acmeModel("acme-fallback")?.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
 
       const azureModel = (id: string) => azure?.models.find((model) => model.id === id)
@@ -453,6 +481,31 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("attaches the OpenAI subscription lists to openai instead of adding them as providers", () =>
+    Effect.gen(function* () {
+      const list = (id: string, models: Record<string, unknown>) => ({
+        id,
+        name: id,
+        env: ["CHATGPT_ACCESS_TOKEN"],
+        models,
+      })
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          openai: { id: "openai", name: "OpenAI", env: ["OPENAI_API_KEY"], models: { "gpt-6": sourceModel("gpt-6") } },
+          "openai-codex": list("openai-codex", {
+            "gpt-6": sourceModel("gpt-6", { experimental: { modes: { fast: {} } } }),
+          }),
+          "openai-chatgpt": list("openai-chatgpt", { "gpt-5.5": sourceModel("gpt-5.5") }),
+        }),
+      )
+      expect(snapshots.map((item) => item.info.id)).toEqual([Provider.ID.openai])
+      expect(snapshots[0]?.subscriptions).toEqual({
+        "openai-codex": ["gpt-6", "gpt-6-fast"],
+        "openai-chatgpt": ["gpt-5.5"],
+      })
+    }),
+  )
+
   it.effect("skips APIs whose opencode entrypoint this build doesn't have", () =>
     Effect.gen(function* () {
       const unknown = (path: string) => ({
@@ -510,6 +563,383 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("prices a speed from its tier's own prices when the tier has no multiplier", () =>
+    Effect.gen(function* () {
+      const flex = { service_tier: { equals: "flex" } }
+      const [acme] = ModelsDev.view(
+        yield* ModelsDev.decodeSnapshot(
+          JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                  cost: {
+                    text: {
+                      input: {
+                        price: 2.5,
+                        cache: { read: 0.25 },
+                        overrides: [
+                          { when: { context: { gt: 272000 } }, price: 5, cache: { read: 0.5 } },
+                          { when: flex, price: 1.25, cache: { read: 0.13 } },
+                          { when: { ...flex, context: { gt: 272000 } }, price: 2.5, cache: { read: 0.25 } },
+                        ],
+                      },
+                      output: {
+                        price: 15,
+                        overrides: [
+                          { when: { context: { gt: 272000 } }, price: 22.5 },
+                          { when: flex, price: 7.5 },
+                          { when: { ...flex, context: { gt: 272000 } }, price: 11.25 },
+                        ],
+                      },
+                    },
+                  },
+                }),
+              },
+            },
+          }),
+        ),
+        true,
+      )
+      const price = Money.USDPerMillionTokens.make
+      const cost = acme?.models.find((item) => item.id === "acme-1-flex")?.cost ?? []
+      // Above 272k tokens the tier's long-context prices apply, not the standard tier's.
+      expect(
+        SessionUsage.calculateCost(cost, { input: 300_000, output: 1_000, reasoning: 0, cache: { read: 0, write: 0 } }),
+      ).toBe(Money.USD.make(0.76125))
+      expect(cost).toEqual([
+        { input: price(1.25), output: price(7.5), cache: { read: price(0.13), write: price(0) } },
+        {
+          tier: { type: "context" as const, size: 272000 },
+          input: price(2.5),
+          output: price(11.25),
+          cache: { read: price(0.25), write: price(0) },
+        },
+      ])
+    }),
+  )
+
+  it.effect("does not price a speed from its tier's prices when the text prices are not per token", () =>
+    Effect.gen(function* () {
+      const [acme] = ModelsDev.view(
+        yield* ModelsDev.decodeSnapshot(
+          JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                  cost: {
+                    text: {
+                      input: {
+                        unit: "character",
+                        price: 2,
+                        overrides: [{ when: { service_tier: { equals: "flex" } }, price: 5 }],
+                      },
+                      output: { unit: "character", price: 10 },
+                    },
+                  },
+                }),
+              },
+            },
+          }),
+        ),
+        true,
+      )
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+      expect(model("acme-1")?.cost).toEqual(zeroCost)
+      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+    }),
+  )
+
+  it.effect("marks a model priced below its regular price for a while as a promotion, at its usual price", () =>
+    Effect.gen(function* () {
+      const priced = (multipliers: readonly unknown[]) =>
+        sourceModel("acme-1", { cost: { text: { input: { price: 2 }, output: { price: 10 } }, multipliers } })
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              half: { ...priced([{ when: { date: { lt: "2999-01-01" } }, factor: 0.5 }]), id: "half" },
+              free: { ...priced([{ when: { date: { lte: "2998-12-31" } }, factor: 0 }]), id: "free" },
+              // A price going up later is no promotion now.
+              rising: { ...priced([{ when: { date: { gte: "2999-01-01" } }, factor: 2 }]), id: "rising" },
+            },
+          },
+        }),
+      )
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+
+      expect(model("half")?.experimental?.promotion).toEqual({ factor: 0.5, until: "2999-01-01" })
+      expect(model("free")?.experimental?.promotion).toEqual({ factor: 0, until: "2999-01-01" })
+      expect(model("rising")?.experimental).toBeUndefined()
+      // The price stays the base price: the promotion only says what models.dev charges against it.
+      expect(model("half")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(2))
+    }),
+  )
+
+  it.effect("ignores promotion dates that aren't days without failing the catalog", () =>
+    Effect.gen(function* () {
+      const priced = (id: string, lte: string) =>
+        sourceModel(id, {
+          cost: {
+            text: { input: { price: 2 }, output: { price: 10 } },
+            multipliers: [{ when: { date: { lte } }, factor: 0.5 }],
+          },
+        })
+      const other = { ...fixture.acme, id: "other", name: "Other" }
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            invalid: priced("invalid", "not-a-date"),
+            // The last day a Date can hold has no next day.
+            overflow: priced("overflow", "+275760-09-13"),
+            free: priced("free", "2998-12-31"),
+          },
+        },
+        other,
+      })
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify({ other }))
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      const compiled = yield* ModelsDev.decodeSnapshotForCompile(catalog)
+      const acme = snapshots.find((snapshot) => snapshot.info.id === "acme")
+
+      expect(acme?.models.map((model) => [String(model.id), model.experimental?.promotion])).toEqual([
+        ["invalid", undefined],
+        ["overflow", undefined],
+        ["free", { factor: 0.5, until: "2999-01-01" }],
+      ])
+      expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+      expect(compiled.snapshots.map((snapshot) => snapshot.info.id)).toEqual(
+        snapshots.map((snapshot) => snapshot.info.id),
+      )
+    }),
+  )
+
+  it.effect("keeps the v2 providers of a catalog that also lists a v1 provider", () =>
+    Effect.gen(function* () {
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify(fixture))
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          ...fixture,
+          legacy: {
+            id: "legacy",
+            name: "Legacy",
+            env: ["LEGACY_API_KEY"],
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://api.legacy.test/v1",
+            models: { "legacy-1": { id: "legacy-1", name: "Legacy One", release_date: "2026-01-01", tool_call: true } },
+          },
+        }),
+      )
+
+      expect(snapshots.find((snapshot) => snapshot.info.id === "acme")).toEqual(baseline)
+      expect(
+        snapshots.find((snapshot) => snapshot.info.id === "legacy")?.models.map((model) => String(model.id)),
+      ).toEqual(["legacy-1"])
+    }),
+  )
+
+  propTest(
+    "decodes any priced dates and factors without affecting other providers",
+    { seed: 20261211, maxRuns: 100 },
+    () =>
+      property(
+        gen.array(
+          gen.record({
+            key: gen.constantFrom("lt", "lte", "gt", "gte"),
+            day: gen.oneOf(
+              gen.constantFrom("not-a-date", "+275760-09-13", "-271821-04-20", "2026-02-30", "9999-12-31", ""),
+              gen.string({ maxLength: 16 }),
+            ),
+            factor: gen.int({ min: -2, max: 4 }),
+            tier: gen.constantFrom(undefined, "flex", "priority"),
+          }),
+          { minLength: 1, maxLength: 4 },
+        ),
+        (rules) => {
+          const other = { ...fixture.acme, id: "other", name: "Other" }
+          const catalog = JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: {
+                    tools: { supported: true },
+                    reasoning: { supported: false },
+                    service_tier: ["flex", "priority"],
+                  },
+                  cost: {
+                    text: { input: { price: 2 }, output: { price: 10 } },
+                    multipliers: rules.map((rule) => ({
+                      when: {
+                        date: { [rule.key]: rule.day },
+                        ...(rule.tier ? { service_tier: { equals: rule.tier } } : {}),
+                      },
+                      factor: rule.factor,
+                    })),
+                  },
+                  experimental: { modes: { flex: {}, priority: {} } },
+                }),
+              },
+            },
+            other,
+          })
+          const [baseline] = Effect.runSync(ModelsDev.decodeSnapshot(JSON.stringify({ other })))
+          const snapshots = Effect.runSync(ModelsDev.decodeSnapshot(catalog))
+          Effect.runSync(ModelsDev.decodeSnapshotForCompile(catalog))
+          expect(snapshots.find((snapshot) => snapshot.info.id === "acme")?.models.length).toBeGreaterThan(0)
+          expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+        },
+      ),
+  )
+  it.effect("keeps the ID of a mode the catalog lists for a service tier", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            oci: sourceModel("oci", {
+              capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["priority"] },
+              api: {
+                converse: {
+                  base_url: "https://api.acme.test/v1",
+                  sdk: { opencodeai: "@opencode/ai/providers/amazon-bedrock" },
+                },
+              },
+              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
+            }),
+          },
+        },
+      })
+      const ids = (speeds: boolean) =>
+        Effect.map(ModelsDev.decodeSnapshot(catalog), (snapshots) =>
+          ModelsDev.view(snapshots, speeds)[0]?.models.map((item) => String(item.id)),
+        )
+
+      // Saved as "oci-priority" before speeds, still "oci-priority" with them.
+      expect(yield* ids(false)).toEqual(["oci", "oci-priority"])
+      expect(yield* ids(true)).toEqual(["oci", "oci-priority"])
+    }),
+  )
+
+  it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
+    Effect.gen(function* () {
+      const api = (protocol: string, opencodeai: string) => ({
+        [protocol]: { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
+      })
+      const tiers = (input: Record<string, unknown>) => ({
+        capabilities: { tools: { supported: true }, reasoning: { supported: false }, ...input },
+      })
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              name: "Acme One",
+              ...tiers({ service_tier: ["ultrafast", "priority", "flex"] }),
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "priority" } }, factor: 2 },
+                  // Only the multiplier whose dates hold today applies.
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2020-01-01" } }, factor: 3 },
+                  { when: { service_tier: { equals: "ultrafast" }, date: { gte: "2020-01-01" } }, factor: 6 },
+                ],
+              },
+              experimental: {
+                modes: {
+                  // Kept in the catalog for versions that don't read the tiers; the tier takes its place.
+                  fast: { service_tier: "priority", body: { service_tier: "priority" }, headers: { "x-old": "1" } },
+                  pro: { body: { reasoning: { mode: "pro" } } },
+                },
+              },
+            }),
+            // A real model already has the ID the tier would take.
+            "acme-2": sourceModel("acme-2", tiers({ service_tier: ["flex"] })),
+            "acme-2-flex": sourceModel("acme-2-flex"),
+            claude: sourceModel("claude", {
+              ...tiers({ service_tier: ["fast"] }),
+              api: api("messages", "@opencode/ai/providers/anthropic"),
+            }),
+            nova: sourceModel("nova", {
+              ...tiers({ service_tier: ["priority", "ultrafast"] }),
+              api: api("converse", "@opencode/ai/providers/amazon-bedrock"),
+            }),
+            // No tier list: its mode still says how to ask for the speed.
+            kimi: sourceModel("kimi", {
+              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
+            }),
+          },
+        },
+      })
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      // Without speeds the catalog reads as before: modes are models of their own and tiers add nothing.
+      expect(ModelsDev.view(snapshots, false)[0]?.models.some((item) => item.experimental?.speed)).toBe(false)
+      const [acme] = ModelsDev.view(snapshots, true)
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+      const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
+
+      // Slowest first, whatever order the catalog lists them in. "priority" is the tier known as fast.
+      expect(acme?.models.map((item) => [item.id, item.name, item.experimental?.speed?.id])).toEqual([
+        ["acme-1", "Acme One", undefined],
+        ["acme-1-flex", "Acme One Flex", "flex"],
+        ["acme-1-fast", "Acme One Fast", "fast"],
+        ["acme-1-ultrafast", "Acme One Ultrafast", "ultrafast"],
+        ["acme-1-pro", "Acme One Pro", undefined],
+        ["acme-2", "acme-2", undefined],
+        ["acme-2-flex", "acme-2-flex", undefined],
+        ["claude", "claude", undefined],
+        ["claude-fast", "claude Fast", "fast"],
+        ["nova", "nova", undefined],
+        ["nova-fast", "nova Fast", "fast"],
+        ["nova-ultrafast", "nova Ultrafast", "ultrafast"],
+        ["kimi", "kimi", undefined],
+        ["kimi-priority", "kimi Priority", "priority"],
+      ])
+      expect(model("acme-1-flex")).toMatchObject({
+        modelID: "acme-1",
+        experimental: speed("acme-1", "flex", false),
+        settings: { serviceTier: "flex" },
+        // A tier without a multiplier keeps the base prices.
+        cost: [{ input: 2, output: 10 }],
+      })
+      expect(model("acme-1-fast")).toMatchObject({
+        experimental: speed("acme-1", "fast"),
+        settings: { serviceTier: "priority" },
+        cost: [{ input: 4, output: 20 }],
+      })
+      expect(model("acme-1-fast")?.body).toBeUndefined()
+      expect(model("acme-1-fast")?.headers).toBeUndefined()
+      expect(model("acme-1-ultrafast")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(12))
+      expect(model("acme-1-pro")).toMatchObject({ body: { reasoning: { mode: "pro" } } })
+      // The Messages API calls its fast tier a speed, and Converse only names Bedrock's own tiers.
+      expect(model("claude-fast")?.settings).toMatchObject({ speed: "fast" })
+      expect(model("nova-fast")?.settings).toMatchObject({ serviceTier: "priority" })
+      expect(model("nova-ultrafast")?.body).toEqual({ additionalModelRequestFields: { service_tier: "ultrafast" } })
+      expect(model("kimi-priority")).toMatchObject({
+        experimental: speed("kimi", "priority"),
+        body: { service_tier: "priority" },
+      })
+
+      // Without speeds only the modes are models, as before, and nothing is marked.
+      const [plain] = yield* ModelsDev.decodeSnapshot(catalog)
+      expect(plain?.models.map((item) => item.id)).toEqual(
+        ["acme-1", "acme-1-fast", "acme-1-pro", "acme-2", "acme-2-flex", "claude", "nova", "kimi", "kimi-priority"].map(
+          (id) => Model.ID.make(id),
+        ),
+      )
+      expect(plain?.models.some((item) => item.experimental)).toBe(false)
+      expect(plain?.models.find((item) => item.id === "acme-1-fast")).toMatchObject({
+        body: { service_tier: "priority" },
+        headers: { "x-old": "1" },
+      })
+    }),
+  )
+
   it.effect("skips non-chat models whose only opencode package serves another type", () =>
     Effect.gen(function* () {
       const api = (opencodeai: string) => ({
@@ -547,6 +977,185 @@ describe("ModelsDev Service", () => {
         [Model.ID.make("chat"), "chat", chatPackage],
         [Model.ID.make("image"), "image", "@opencode/ai/providers/openai-compatible/images"],
         [Model.ID.make("decision"), "decision", "@opencode/ai/providers/openrouter/decisions"],
+      ])
+    }),
+  )
+
+  it.effect("keeps google/images as default while routing explicit or sole interactions-images entries", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          google: {
+            id: "google",
+            name: "Google",
+            doc: "https://ai.google.dev",
+            env: ["GEMINI_API_KEY"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-3": sourceModel("gemini-nano-banana-3", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-explicit": sourceModel("gemini-nano-banana-explicit", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                recommended_api: "interactions",
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+          "google-vertex": {
+            id: "google-vertex",
+            name: "Vertex",
+            doc: "https://cloud.google.com/vertex-ai",
+            env: ["GOOGLE_VERTEX_PROJECT"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url:
+                      "https://${GOOGLE_VERTEX_ENDPOINT}/v1beta1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}",
+                    sdk: { opencodeai: "@opencode/ai/providers/google-vertex/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+      )
+      const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
+      const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
+      expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
+        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
+        [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
+      ])
+      expect(vertex?.models[0]?.package ?? vertex?.info.package).toBe(
+        "@opencode/ai/providers/google-vertex/interactions-images",
+      )
+      expect(vertex?.info.settings?.baseURL).toBeUndefined()
+      expect(vertex?.models[0]?.settings?.baseURL).toBeUndefined()
+    }),
+  )
+
+  it.effect("lists realtime models by type, those that answer in speech and call tools also as voice models", () =>
+    Effect.gen(function* () {
+      const realtime = (id: string, input: Record<string, unknown> = {}) =>
+        sourceModel(id, {
+          type: "realtime",
+          release_date: "2026-09-10",
+          modalities: { input: ["audio/pcm"], output: ["text", "audio/pcm"] },
+          api: { live: { base_url: "https://api.acme.test/v1", sdk: { opencodeai: "none" } } },
+          ...input,
+        })
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              chat: sourceModel("chat"),
+              voice: realtime("voice", { name: "Voice 1" }),
+              translate: realtime("translate", {
+                capabilities: { tools: { supported: false }, reasoning: { supported: false } },
+              }),
+              streaming: realtime("streaming", { modalities: { input: ["audio/pcm"], output: ["text"] } }),
+              retired: realtime("retired", { status: "deprecated" }),
+            },
+          },
+        }),
+      )
+      // A voice session starts through the model's API, so a realtime model has no package of its own.
+      expect(acme?.models.map((item) => [item.id, item.type, item.package, item.settings?.baseURL])).toEqual([
+        ["chat", "chat", undefined, undefined],
+        ["voice", "realtime", undefined, "https://api.acme.test/v1"],
+        ["translate", "realtime", undefined, "https://api.acme.test/v1"],
+        ["streaming", "realtime", undefined, "https://api.acme.test/v1"],
+        ["retired", "realtime", undefined, "https://api.acme.test/v1"],
+      ])
+      expect(acme?.info.package).toBe("@opencode/ai/providers/openai-compatible")
+      expect(acme?.voices).toEqual([{ id: "voice", name: "Voice 1", api: "live", releaseDate: "2026-09-10" }])
+    }),
+  )
+
+  it.effect("keeps embedding and transcription models at their entrypoints and skips ones this build can't load", () =>
+    Effect.gen(function* () {
+      const [acme] = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          acme: {
+            ...fixture.acme,
+            models: {
+              chat: sourceModel("chat"),
+              embed: sourceModel("embed", {
+                type: "embedding",
+                api: {
+                  embeddings: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/embeddings" },
+                  },
+                },
+              }),
+              transcribe: sourceModel("transcribe", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/transcriptions" },
+                  },
+                },
+              }),
+              // A media-only provider module, not a loadable entrypoint.
+              "transcribe-unloadable": sourceModel("transcribe-unloadable", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/elevenlabs" },
+                  },
+                },
+              }),
+              // No OpenCode protocol for this API, so nothing can call it.
+              "transcribe-unknown": sourceModel("transcribe-unknown", {
+                type: "transcription",
+                api: { transcriptions: { base_url: "https://api.acme.test/v1", sdk: {} } },
+              }),
+            },
+          },
+        }),
+      )
+      expect(acme?.models.map((item) => [item.id, item.type, item.package])).toEqual([
+        ["chat", "chat", undefined],
+        ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
+        ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
       ])
     }),
   )
@@ -721,7 +1330,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -758,17 +1367,52 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("serves the bundled catalog and repairs malformed JSON despite fresh metadata", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const digest = bodyDigest(initialState.body)
+      yield* database.db.run(`INSERT INTO kv VALUES ('${cacheKey}', '{"digest":"\\&"}', 0, 0)`)
+      yield* kv.set(metaKey, { updatedAt: Date.now(), digest, version: "unknown", etag: "old" })
+      const state = yield* Ref.make<MockState>({ ...initialState, etag: "new" })
+      const layer = AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+        KV.node.replace(Layer.succeed(KV.Service, kv)),
+        LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+      ])
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const models = yield* ModelsDev.Service
+        const refreshed = yield* bus
+          .subscribe(ModelsDev.Event.Refreshed)
+          .pipe(Stream.runHead, Effect.forkChild({ startImmediately: true }))
+        expect((yield* models.get()).length).toBeGreaterThan(1)
+        yield* Fiber.join(refreshed)
+        expect(yield* models.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(layer))
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(yield* kv.get(cacheKey)).toMatchObject({ digest, base: expect.any(String) })
+      expect(yield* kv.get(metaKey)).toMatchObject({ digest, etag: "new" })
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([KV.node, Database.node])))),
+  )
+
   it.live("get() recovers from a corrupted KV entry by fetching a fresh catalog", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      writeCacheText(cache, "{")
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        version: "unknown",
+        base: "not-valid-gzip!!!",
+        dateCosts: [],
+      })
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
       const context = yield* Layer.build(buildLayer(state, cache, { fetch: true, snapshot: false }))
       const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(context))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -779,14 +1423,9 @@ describe("ModelsDev Service", () => {
     Effect.gen(function* () {
       const cache = makeCache()
       const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
-      const layer = Layer.fresh(
-        AppNodeBuilder.build(ModelsDev.node, [
-          ModelsDev.node.replace(ModelsDev.configured({ fetch: true, snapshot: false })),
-          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
-          KV.node.replace(makeFailingWriteKV(cache)),
-        ]),
+      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false }, true)),
       )
-      const result = yield* ModelsDev.Service.use((s) => s.get()).pipe(Effect.provide(layer))
       expect(result).toEqual(fixture2Snapshot)
       expect(cache.values.has(cacheKey)).toBe(false)
       const final = yield* Ref.get(state)
@@ -802,7 +1441,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
       )
     }),
   )
@@ -862,8 +1501,9 @@ describe("ModelsDev Service", () => {
       expect(result.before).toEqual(fixtureSnapshot)
       expect(result.after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBe(1)
@@ -918,8 +1558,9 @@ describe("ModelsDev Service", () => {
       expect(final.calls.length).toBe(1)
       expect(after).toEqual(fixture2Snapshot)
       expect(cache.values.get(cacheKey)).toMatchObject({
-        body: JSON.stringify(fixture2),
         digest: bodyDigest(JSON.stringify(fixture2)),
+        version: "unknown",
+        base: expect.any(String),
       })
     }),
   )
@@ -1078,10 +1719,39 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.live("frees and ignores catalogs cached under earlier keys", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      for (const old of [
+        "models-dev:catalog",
+        "models-dev:v2:catalog",
+        "models-dev:v3:catalog",
+        "models-dev:v4:catalog",
+      ]) {
+        cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
+        cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })
+      }
+      const state = yield* Ref.make(initialState)
+      const snapshots = yield* provided(
+        state,
+        cache,
+        Effect.flatMap(ModelsDev.Service, (svc) => svc.get()),
+      )
+      expect(snapshots.length).toBeGreaterThan(0)
+      expect([...cache.values.keys()]).toEqual([])
+    }),
+  )
+
   it.live("refresh(false) republishes once for legacy cache entries without a digest", () =>
     Effect.gen(function* () {
       const cache = makeCache()
-      cache.values.set(cacheKey, { updatedAt: Date.now() - 10 * 60 * 1000, body: JSON.stringify(fixture) })
+      const { snapshots, dateCosts } = Effect.runSync(ModelsDev.decodeSnapshotForCompile(JSON.stringify(fixture)))
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now() - 10 * 60 * 1000,
+        version: "unknown",
+        base: gzipBase64(snapshots),
+        dateCosts,
+      })
       const state = yield* Ref.make(initialState)
       yield* provided(
         state,
@@ -1127,6 +1797,290 @@ describe("ModelsDev Service", () => {
       // retryTransient retries 5xx, so calls may be > 1.
       const final = yield* Ref.get(state)
       expect(final.calls.length).toBeGreaterThanOrEqual(1)
+    }),
+  )
+
+  it.effect("refresh() hands its parsed catalog to get() without rereading KV", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture), etag: 'W/"v1"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.get()
+        yield* svc.refresh(true)
+        yield* svc.get()
+
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture2), etag: 'W/"v2"' }))
+        yield* svc.refresh(true)
+        cache.reads.length = 0
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
+
+        // An unchanged 304 poll also clears any unconsumed pending catalog.
+        yield* Ref.update(state, (s) => ({ ...s, body: JSON.stringify(fixture), etag: 'W/"v3"' }))
+        yield* svc.refresh(true)
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
+        yield* svc.refresh(false)
+        cache.reads.length = 0
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+        expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(1)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+
+  it.effect("refresh() serves the new catalog and keeps TTL/ETag in memory when KV writes fail", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"v2"' })
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* svc.get(false)
+        yield* svc.get(true)
+        yield* svc.refresh(true)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
+        expect(cache.values.size).toBe(0)
+
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+
+        yield* TestClock.adjust("6 minutes")
+        yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
+        yield* svc.refresh(false)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
+
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
+    }),
+  )
+
+  it.effect("decodeCompiledSnapshot applies date-scoped multipliers for the requested UTC day", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              capabilities: {
+                tools: { supported: true },
+                reasoning: { supported: false },
+                temperature: true,
+                service_tier: ["priority", "ultrafast"],
+              },
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2027-03-01" } }, factor: { text: 3 } },
+                  {
+                    when: { service_tier: { equals: "ultrafast" }, date: { gte: "2027-03-01", lt: "2027-06-01" } },
+                    factor: { text: 6 },
+                  },
+                ],
+              },
+              experimental: { modes: { ultrafast: { body: { service_tier: "ultrafast" } } } },
+            }),
+          },
+        },
+      })
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(catalog))
+      const priceFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
+        snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
+
+      for (const speeds of [false, true]) {
+        const promo = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28"), speeds)
+        const standard = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-03-01"), speeds)
+        const fallback = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-06-01"), speeds)
+        expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
+        expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
+        expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
+        // The introductory price is a promotion until the regular one is back.
+        const promotionFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
+          snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.experimental?.promotion
+        const offered = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28"), speeds, true)
+        expect(promotionFor(offered)).toEqual({ factor: 0.5, until: "2027-03-01" })
+        // Without the model_promotions flag no model says it's on offer.
+        expect(promotionFor(promo)).toBeUndefined()
+        expect(promotionFor(standard)).toBeUndefined()
+      }
+    }),
+  )
+
+  it.effect("refresh() ignores an empty catalog and skips If-None-Match without a digest", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture, 0)
+      const state = yield* Ref.make<MockState>({ ...initialState, body: "{}" })
+
+      yield* Effect.gen(function* () {
+        const svc = yield* ModelsDev.Service
+        yield* TestClock.adjust("6 minutes")
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls).toHaveLength(1)
+        expect(yield* svc.get()).toEqual(fixtureSnapshot)
+
+        cache.values.set(metaKey, { updatedAt: 0, version: "unknown", etag: 'W/"orphan"' })
+        yield* Ref.update(state, (s) => ({ ...s, calls: [], body: JSON.stringify(fixture2) }))
+        yield* svc.refresh(false)
+        expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+      }).pipe(Effect.provide(buildLayer(state, cache)))
+    }),
+  )
+  it.live("caches gzipped compiled snapshot under v7 without writing v6 keys and is smaller than raw JSON", () =>
+    Effect.gen(function* () {
+      const repeated = {
+        acme: {
+          ...fixture.acme,
+          models: Object.fromEntries(
+            Array.from({ length: 40 }, (_, i) => [`acme-${i}`, sourceModel(`acme-${i}`, { name: `Acme Model ${i}` })]),
+          ),
+        },
+      }
+      const raw = JSON.stringify(repeated)
+      const cache = makeCache()
+      const state = yield* Ref.make({ ...initialState, body: raw })
+      yield* provided(
+        state,
+        cache,
+        ModelsDev.Service.use((svc) => svc.refresh(true)),
+      )
+
+      const entry = cache.values.get(cacheKey) as {
+        version: string
+        digest: string
+        base: string
+        dateCosts: ModelsDev.DateCost[]
+        body?: string
+      }
+      expect(entry.body).toBeUndefined()
+      expect(entry.version).toBe("unknown")
+      expect(entry.digest).toBe(bodyDigest(raw))
+      expect(JSON.stringify(entry).length).toBeLessThan(raw.length / 2)
+      expect(cache.values.has("models-dev:v6:catalog")).toBe(false)
+      expect(cache.values.has("models-dev:v6:catalog:meta")).toBe(false)
+
+      const coldState = yield* Ref.make({ ...initialState, body: "{}" })
+      const cold = yield* provided(
+        coldState,
+        cache,
+        ModelsDev.Service.use((svc) => svc.get()),
+      )
+      expect((yield* Ref.get(coldState)).calls).toEqual([])
+      expect(cold[0]?.models).toHaveLength(40)
+    }),
+  )
+
+  it.live("evicts v7 entries with a mismatched app version and refetches without ETag", () =>
+    Effect.gen(function* () {
+      const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
+      const digest = bodyDigest(JSON.stringify(fixture))
+      const cache = makeCache()
+      cache.values.set(cacheKey, { updatedAt: Date.now(), digest, version: "0.0.1-old", ...compiled })
+      cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+
+      const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"new"' })
+      const result = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          const boot = yield* svc.get()
+          expect(cache.values.has(cacheKey)).toBe(false)
+          expect(cache.values.has(metaKey)).toBe(false)
+          cache.values.set(metaKey, { updatedAt: Date.now(), digest, etag: 'W/"old"', version: "0.0.1-old" })
+          yield* svc.refresh(false)
+          return { boot, refreshed: yield* svc.get() }
+        }),
+      )
+      expect(result.boot.length).toBeGreaterThan(1)
+      expect(result.refreshed).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(cache.values.get(cacheKey)).toMatchObject({ version: "unknown" })
+    }),
+  )
+
+  it.live("evicts valid gzipped JSON with an invalid snapshot shape", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      cache.values.set(cacheKey, {
+        updatedAt: Date.now(),
+        digest: "bad",
+        version: "unknown",
+        base: gzipBase64([{}]),
+        dateCosts: [],
+      })
+      cache.values.set(metaKey, { updatedAt: Date.now(), digest: "bad", version: "unknown" })
+
+      const state = yield* Ref.make({ ...initialState, body: JSON.stringify(fixture2) })
+      const result = yield* ModelsDev.Service.use((svc) => svc.get()).pipe(
+        Effect.provide(buildLayer(state, cache, { fetch: true, snapshot: false })),
+      )
+      expect(result).toEqual(fixture2Snapshot)
+      expect((yield* Ref.get(state)).calls).toHaveLength(1)
+    }),
+  )
+
+  it.live("re-applies dateCosts on UTC day rollover for both pending handoff and cold KV reads", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2027-03-01" } }, factor: { text: 3 } },
+                ],
+              },
+              experimental: { modes: { ultrafast: { body: { service_tier: "ultrafast" } } } },
+            }),
+          },
+        },
+      })
+      const priceOf = (snapshots: readonly ModelsDev.Snapshot[]) =>
+        snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
+
+      const cache = makeCache()
+      const state = yield* Ref.make({ ...initialState, body: catalog })
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => setSystemTime(new Date("2027-02-28T23:59:00Z"))),
+        () =>
+          Effect.gen(function* () {
+            const pendingPrice = yield* provided(
+              state,
+              cache,
+              Effect.gen(function* () {
+                const svc = yield* ModelsDev.Service
+                yield* svc.refresh(true)
+                setSystemTime(new Date("2027-03-01T00:01:00Z"))
+                cache.reads.length = 0
+                const afterRollover = yield* svc.get()
+                expect(cache.reads.filter((key) => key === cacheKey)).toHaveLength(0)
+                return priceOf(afterRollover)
+              }),
+            )
+            expect(pendingPrice).toBe(Money.USDPerMillionTokens.make(2))
+
+            setSystemTime(new Date("2027-02-28T12:00:00Z"))
+            const promoCold = yield* provided(
+              state,
+              cache,
+              ModelsDev.Service.use((svc) => svc.get()),
+            )
+            expect(priceOf(promoCold)).toBe(Money.USDPerMillionTokens.make(6))
+
+            setSystemTime(new Date("2027-03-01T12:00:00Z"))
+            const standardCold = yield* provided(
+              state,
+              cache,
+              ModelsDev.Service.use((svc) => svc.get()),
+            )
+            expect(priceOf(standardCold)).toBe(Money.USDPerMillionTokens.make(2))
+          }),
+        () => Effect.sync(() => setSystemTime()),
+      )
     }),
   )
 })

@@ -1,23 +1,22 @@
 import { Effect, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { Headers } from "effect/http"
-import { Route } from "../route/client.js"
-import { Auth } from "../route/auth.js"
-import { Endpoint } from "../route/endpoint.js"
+import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import { HttpTransport } from "../route/transport/index.js"
-import type { LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type { AIError, LLMRequest, ToolChanges, ToolDefinition, ToolEntry } from "../schema/index.js"
 import { requestTTL } from "../cache-policy.js"
 import { resolveEffortUpdates } from "../effort-updates.js"
-import { addsTools, toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
+import { toolUpdateKinds, type ToolUpdateEncoding } from "../tool-updates.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesOptions } from "./utils/open-responses-options.js"
-import { JsonObject, lenient, optionalArray, optionalNull, ProviderShared } from "./shared.js"
+import { JsonObject, lenient, optionalNull, ProviderShared } from "./shared.js"
 import { ResponsesHostedTools } from "./utils/responses-hosted-tools.js"
 import { OpenResponsesChannel } from "./open-responses-channel.js"
 import { ResponsesCompaction } from "./utils/responses-compaction.js"
 import { ResponsesCheckpoint } from "./utils/responses-checkpoint.js"
 import * as Cache from "./utils/cache.js"
+import { MediaInput } from "./utils/media-input.js"
 import { OpenAIFreeform } from "./openai-freeform.js"
 
 const ADAPTER = "openai-responses"
@@ -66,7 +65,21 @@ const OpenAIResponsesImageGenerationTool = Schema.Struct({
   ),
 })
 
+const OpenAIResponsesVideoReadTool = Schema.Struct({
+  type: Schema.tag("video_read"),
+  execution: Schema.Literal("server"),
+})
+
+const videoReadItem = <Type extends string>(type: Type) =>
+  Schema.StructWithRest(Schema.Struct({ type: Schema.tag(type), id: Schema.String, call_id: Schema.String }), [
+    JsonObject,
+  ])
+
 const OpenAIResponsesHostedToolItem = Schema.Union([
+  videoReadItem("video_metadata_call"),
+  videoReadItem("video_metadata_call_output"),
+  videoReadItem("video_read_call"),
+  videoReadItem("video_read_call_output"),
   Schema.StructWithRest(
     Schema.Struct({
       type: Schema.tag("computer_call"),
@@ -100,73 +113,54 @@ const OpenAIResponsesHostedToolItem = Schema.Union([
   ),
 ])
 
-const OpenAIResponsesNamespace = Schema.Struct({
-  type: Schema.tag("namespace"),
-  name: Schema.String,
-  description: Schema.String,
-  tools: Schema.Array(OpenResponses.Tool),
-})
+type OpenAIResponsesTool =
+  | OpenResponses.Tool
+  | OpenResponses.CustomTool
+  | {
+      readonly type: "namespace"
+      readonly name: string
+      readonly description: string
+      readonly tools: ReadonlyArray<OpenResponses.Tool>
+    }
+  | typeof OpenAIResponsesImageGenerationTool.Type
+  | typeof OpenAIResponsesVideoReadTool.Type
 
-const OpenAIResponsesTools = Schema.Union([
-  OpenResponses.Tool,
-  OpenResponses.CustomTool,
-  OpenAIResponsesNamespace,
-  OpenAIResponsesImageGenerationTool,
-])
-
-const OpenAIResponsesToolChoice = Schema.Union([
-  OpenResponses.ToolChoice,
-  Schema.Struct({ type: Schema.tag("image_generation") }),
-])
-
-const OpenAIResponsesCoreFields = {
-  ...OpenResponses.coreFields,
-  prompt_cache_retention: Schema.optional(Schema.String),
-  prompt_cache_options: Schema.optional(Schema.Struct({ ttl: Schema.optional(Schema.String) })),
-  tools: optionalArray(OpenAIResponsesTools),
-  tool_choice: Schema.optional(OpenAIResponsesToolChoice),
-  reasoning: Schema.optional(
-    Schema.Struct({
-      effort: Schema.optional(OpenResponsesOptions.ReasoningEffort),
-      summary: Schema.optional(Schema.Literals(["auto", "concise", "detailed"])),
-      mode: Schema.optional(ReasoningMode),
-      context: Schema.optional(ReasoningContext),
-    }),
-  ),
-  context_management: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        type: Schema.Literal("compaction"),
-        compact_threshold: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
-      }),
-    ),
-  ),
+export type OpenAIResponsesBody = Omit<OpenResponses.OpenResponsesBody, "tools" | "tool_choice" | "reasoning"> & {
+  readonly prompt_cache_retention?: string
+  readonly prompt_cache_options?: { readonly ttl?: string }
+  readonly tools?: ReadonlyArray<OpenAIResponsesTool>
+  readonly tool_choice?: OpenResponses.ToolChoice | { readonly type: "image_generation" }
+  readonly reasoning?: NonNullable<OpenResponses.OpenResponsesBody["reasoning"]> & {
+    readonly mode?: ReasoningMode
+    readonly context?: ReasoningContext
+  }
+  readonly context_management?: ReadonlyArray<{ readonly type: "compaction"; readonly compact_threshold?: number }>
 }
-
-const OpenAIResponsesBody = Schema.Struct({
-  ...OpenAIResponsesCoreFields,
-  stream: Schema.Literal(true),
-})
-export type OpenAIResponsesBody = Schema.Schema.Type<typeof OpenAIResponsesBody>
-
-/** Request control, never conversation content. */
-export const CompactionTrigger = Schema.Struct({ type: Schema.Literal("compaction_trigger") })
-const CheckpointBody = Schema.Struct({
-  ...OpenAIResponsesBody.fields,
-  input: Schema.Array(Schema.Union([OpenResponses.InputItem, CompactionTrigger])),
-})
 
 const adapter = {
   id: ADAPTER,
   name: NAME,
+  // A video uploaded through the Files API goes as a reference the `video_read` tool reads. Inline audio goes as an
+  // `input_audio` data URL; headerless PCM also needs its sample rate.
+  lowerMedia: ({ part, media, request }) => {
+    const fileID = part.media.kind === "video" ? MediaInput.refID(part.media, request.model.provider) : undefined
+    if (fileID !== undefined) return { type: "input_video_reference", execution: "server", file_id: fileID }
+    if (part.media.kind !== "audio" || !media) return undefined
+    if (media.mediaType !== "audio/pcm") return { type: "input_audio", audio_url: media.dataUrl }
+    return {
+      type: "input_audio",
+      audio_url: media.dataUrl,
+      format: { type: "audio/pcm", sample_rate: part.media.info?.sampleRate },
+    }
+  },
   restoreHostedToolItem: (item: unknown) => (Schema.is(OpenAIResponsesHostedToolItem)(item) ? item : undefined),
 } satisfies OpenResponses.ProviderAdapter
 
 // GPT-6 and later default to `configuration_update` support, except in `reasoning.mode: "pro"`
 // or alongside automatic `context_management` compaction.
 const supportsEffortUpdates = (request: LLMRequest) => {
-  if (request.providerOptions?.contextManagement !== undefined) return false
-  if (request.providerOptions?.reasoningMode === "pro") return false
+  if (request.native?.contextManagement !== undefined) return false
+  if (request.native?.reasoningMode === "pro") return false
   if (Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(request.http?.body?.reasoning)) return false
   const override = request.model.capabilities?.reasoning?.updates
   if (override !== undefined) return override
@@ -188,7 +182,10 @@ const toolUpdates = {
 
 const isHostedTool = (tool: ToolEntry) => tool.type === "tool" && tool.native !== undefined
 
-const declaresInPlace = (request: LLMRequest) => toolUpdateKinds(request).includes("add")
+// Automatic `context_management` compaction drops developer messages, removal notices included, while the tools stay
+// declared, so tool changes fold alongside it.
+const declaresInPlace = (request: LLMRequest) =>
+  request.native?.contextManagement === undefined && toolUpdateKinds(request).includes("add")
 
 const nativeImageToolInput = (tool: ToolDefinition) => {
   const native = tool.native?.openai
@@ -204,6 +201,11 @@ const lowerTool = Effect.fnUntraced(function* (
   tool: ToolDefinition,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) {
+  const video = tool.native?.openai
+  if (ProviderShared.isRecord(video) && video.type === "video_read") {
+    if (Schema.is(OpenAIResponsesVideoReadTool)(video)) return video
+    return yield* ProviderShared.invalidRequest("OpenAI Responses video_read tool supports only server execution")
+  }
   const native = nativeImageToolInput(tool)
   if (native !== undefined) {
     if (Schema.is(OpenAIResponsesImageGenerationTool)(native)) return native
@@ -291,7 +293,7 @@ const lowerToolChoice = (
   tools: ReadonlyArray<ToolEntry>,
   custom: ReadonlyMap<string, OpenAIFreeform.Custom>,
 ) =>
-  ProviderShared.matchToolChoice(NAME, toolChoice, {
+  ProviderShared.matchToolChoice(toolChoice, {
     auto: () => "auto" as const,
     none: () => "none" as const,
     required: () => "required" as const,
@@ -301,12 +303,14 @@ const lowerToolChoice = (
         : OpenResponses.namedTool(name, custom),
   })
 
-const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (
+  request: LLMRequest,
+): Effect.fn.Return<OpenAIResponsesBody, AIError> {
   const management = yield* ProviderShared.validateWith(
     Schema.decodeUnknownEffect(Schema.UndefinedOr(ContextManagement)),
-  )(request.providerOptions?.contextManagement)
+  )(request.native?.contextManagement)
   const options = OpenResponsesOptions.resolve(request)
-  const reasoning = Schema.decodeUnknownSync(ReasoningOptions)(request.providerOptions ?? {})
+  const reasoning = Schema.decodeUnknownSync(ReasoningOptions)(request.native ?? {})
   const updates = resolveEffortUpdates(request, options.reasoningEffort)
   const generation = OpenResponses.lowerGeneration(request, { ...options, reasoningEffort: updates.effort })
   const custom = OpenAIFreeform.tools(request)
@@ -331,16 +335,13 @@ const fromRequest = Effect.fn("OpenAIResponses.fromRequest")(function* (request:
       : {}),
     context_management: management?.map((edit) => ({ type: edit.type, compact_threshold: edit.compactThreshold })),
     tools: layout.tools,
-    tool_choice:
-      request.tools.length === 0 && !addsTools(request)
-        ? undefined
-        : (OpenResponses.allowedToolChoice(options, custom) ??
-          (request.toolChoice ? yield* lowerToolChoice(request.toolChoice, request.tools, custom) : undefined)),
+    tool_choice: OpenResponses.lowerChoice(request, options, custom, (choice) =>
+      lowerToolChoice(choice, request.tools, custom),
+    ),
   }
 })
 
 const checkpointBody = {
-  schema: CheckpointBody,
   from: Effect.fn("OpenAIResponses.checkpointBody")(function* (request: LLMRequest) {
     const overlay = request.http?.body
     // Complete history is required for stateless replay and SSE recovery. Raw input overrides bypass that contract.
@@ -362,9 +363,25 @@ const checkpointBody = {
   }),
 }
 
-const hostedToolResult = Effect.fnUntraced(function* (item: ResponsesHostedTools.Item) {
+const ImageGenerationCallItem = Schema.Struct({
+  result: optionalNull(Schema.String),
+  output_format: optionalNull(Schema.String),
+  error: Schema.optional(Schema.Unknown),
+})
+
+const hostedToolResult = Effect.fnUntraced(function* (raw: ResponsesHostedTools.Item) {
+  const item = yield* Schema.decodeUnknownEffect(ImageGenerationCallItem)(raw).pipe(
+    Effect.mapError((cause) =>
+      ProviderShared.eventError(
+        ADAPTER,
+        "OpenAI Responses returned a malformed image_generation_call item",
+        ProviderShared.encodeJson(raw),
+        cause,
+      ),
+    ),
+  )
   const isError = item.error !== undefined && item.error !== null
-  if (item.type === "image_generation_call" && item.result) {
+  if (item.result) {
     yield* Effect.fromResult(Base64.decode(item.result)).pipe(
       Effect.mapError((cause) =>
         ProviderShared.eventError(ADAPTER, "OpenAI Responses returned invalid image base64", undefined, cause),
@@ -382,22 +399,31 @@ const hostedToolResult = Effect.fnUntraced(function* (item: ResponsesHostedTools
       ],
     }
   }
-  return isError ? { type: "error" as const, value: item.error } : { type: "json" as const, value: item }
+  return isError ? { type: "error" as const, value: item.error } : { type: "json" as const, value: raw }
 })
+
+// The call's request: its call_id, source and, for reads, the interval, modalities and frame options.
+const videoReadCallInput = ({ id: _id, type: _type, ...input }: ResponsesHostedTools.Item) => input
 
 const HOSTED_TOOLS = {
   ...ResponsesHostedTools.common,
   web_search_preview_call: { name: "web_search_preview", input: (item) => item.action ?? {} },
   computer_call: { name: "computer_use", input: (item) => item.action ?? {} },
   image_generation_call: { name: "image_generation", input: () => ({}), result: hostedToolResult },
+  // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and audio included,
+  // because a stateless follow-up must replay them unchanged after the video reference.
+  video_metadata_call: { name: "video_read", input: videoReadCallInput },
+  video_metadata_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
+  video_read_call: { name: "video_read", input: videoReadCallInput },
+  video_read_call_output: { name: "video_read", input: (item) => ({ call_id: item.call_id }) },
 } as const satisfies ResponsesHostedTools.Definitions
 
 export const protocol = Protocol.make({
   id: ADAPTER,
   body: {
-    schema: OpenAIResponsesBody,
     from: fromRequest,
   },
+  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(ReasoningOptions.fields), "contextManagement"],
   stream: ResponsesHostedTools.stream(adapter, HOSTED_TOOLS, (state, event) => {
     if (event.type !== "response.reasoning_text.delta") return undefined
     return event.item_id !== undefined
@@ -406,10 +432,9 @@ export const protocol = Protocol.make({
   }),
   supportsEffortUpdates,
   toolUpdates,
+  namespaces: true,
+  asyncTools: true,
 })
-
-const endpoint = Endpoint.path<OpenAIResponsesBody>(PATH, { baseURL: DEFAULT_BASE_URL })
-const auth = Auth.none
 
 export const httpTransport = HttpTransport.sseJson.with<OpenAIResponsesBody>()
 export const channelTransport = OpenResponsesChannel.transport<OpenAIResponsesBody>
@@ -420,22 +445,22 @@ export const transport = channelTransport({
   headers: (headers) => Headers.set(headers, "openai-beta", headers["openai-beta"] ?? WEBSOCKET_PROTOCOL_HEADER),
 })
 
-export const route = Route.make({
-  compact: {
-    endpoint: ResponsesCompaction.make(adapter, (request) => {
-      const custom = OpenAIFreeform.tools(request)
-      return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
-    }),
-    trigger: ResponsesCheckpoint.make(checkpointBody),
-  },
-  id: ADAPTER,
-  provider: "openai",
-  providerMetadataKey: "openai",
+const compact = {
+  endpoint: ResponsesCompaction.make(adapter, (request) => {
+    const custom = OpenAIFreeform.tools(request)
+    return Effect.forEach(request.tools, (tool) => lowerToolEntry(tool, custom))
+  }),
+  trigger: ResponsesCheckpoint.make(checkpointBody),
+}
+
+/** OpenAI Responses over the reusable WebSocket channel, with `/responses/compact` and in-band compaction. */
+export const api = Api.http({
+  name: "responses",
+  kind: "language",
   protocol,
-  endpoint,
-  auth,
+  path: PATH,
   transport,
-  options: { providerOptions: { store: false, include: ["reasoning.encrypted_content"] } },
+  compact,
 })
 
 export * as OpenAIResponses from "./openai-responses.js"

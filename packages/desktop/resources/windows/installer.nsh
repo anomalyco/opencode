@@ -134,6 +134,9 @@
         System::Call "kernel32::GetTickCount() i .R8"
       ${EndIf}
       DetailPrint "$(appClosing)"
+      !ifmacrodef setInstallStatus
+        !insertmacro setInstallStatus "$(appClosing)"
+      !endif
     ${ElseIf} $1 >= 2000
       ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDCANCEL`
         Quit
@@ -141,6 +144,9 @@
       System::Call "kernel32::GetTickCount() i .R8"
     ${EndIf}
 
+    !ifmacrodef advanceInstallProgress
+      !insertmacro advanceInstallProgress 300 5400
+    !endif
     Sleep 100
   ${Loop}
 !macroend
@@ -175,44 +181,49 @@
     !define STAGED_PACKAGE_SIZE "${APP_64_UNPACKED_SIZE}"
   !endif
 
-  ; Runs first in .onInit, before the single-instance check, and exits 0 only when it staged.
+  ; Runs first in .onInit, before the single-instance check, and exits 0 only when this payload is staged.
   !macro preInit
     ${StdUtils.TestParameter} $R0 "stage"
     ${If} $R0 == "true"
       SetErrorLevel 2
       ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
-      ; Leave room for the staged copy and as much again, in MB.
-      ${DriveSpace} "$R1" "/D=F /S=M" $R2
-      IntOp $R3 ${STAGED_PACKAGE_SIZE} / 512
       ${If} $R1 != ""
       ${AndIf} ${FileExists} "$R1\${APP_EXECUTABLE_FILENAME}"
-      ${AndIf} $R2 > $R3
-        !insertmacro removeStagedUpdates $R1
+        ; Leave room for the staged copy and as much again, in MB.
+        ${DriveSpace} "$R1" "/D=F /S=M" $R2
+        IntOp $R3 ${STAGED_PACKAGE_SIZE} / 512
         ; Stage beside the directory the install will use, which customInit moves out of the shared one.
         ${StdUtils.GetParentPath} $R5 $R1
         ${If} $R1 == "$R5\${APP_FILENAME}"
-          StrCpy $R1 "$R5\${APP_ID}"
           !insertmacro removeStagedUpdates $R1
+          StrCpy $R1 "$R5\${APP_ID}"
         ${EndIf}
-        InitPluginsDir
-        ; Stored like the template's copy, so the installer keeps one copy of the payload.
-        !ifdef COMPRESS
-          SetCompress off
-        !endif
-        File /oname=$PLUGINSDIR\staged.7z "${STAGED_PACKAGE}"
-        !ifdef COMPRESS
-          SetCompress "${COMPRESS}"
-        !endif
-        ClearErrors
-        SetOutPath "$R1.staging"
-        ${IfNot} ${Errors}
-          Nsis7z::Extract "$PLUGINSDIR\staged.7z"
-          SetOutPath $PLUGINSDIR
-          StrCpy $R4 "${STAGED_PACKAGE_HASH}" 16
+        StrCpy $R4 "${STAGED_PACKAGE_HASH}" 16
+        ; The app stages its downloaded update again on every start until it installs. Staging renames the
+        ; directory into place only once it is complete, so a copy of this payload is kept instead of unpacked again.
+        ${If} ${FileExists} "$R1.update-$R4\${APP_EXECUTABLE_FILENAME}"
+          SetErrorLevel 0
+        ${ElseIf} $R2 > $R3
+          !insertmacro removeStagedUpdates $R1
+          InitPluginsDir
+          ; Stored like the template's copy, so the installer keeps one copy of the payload.
+          !ifdef COMPRESS
+            SetCompress off
+          !endif
+          File /oname=$PLUGINSDIR\staged.7z "${STAGED_PACKAGE}"
+          !ifdef COMPRESS
+            SetCompress "${COMPRESS}"
+          !endif
           ClearErrors
-          Rename "$R1.staging" "$R1.update-$R4"
+          SetOutPath "$R1.staging"
           ${IfNot} ${Errors}
-            SetErrorLevel 0
+            Nsis7z::Extract "$PLUGINSDIR\staged.7z"
+            SetOutPath $PLUGINSDIR
+            ClearErrors
+            Rename "$R1.staging" "$R1.update-$R4"
+            ${IfNot} ${Errors}
+              SetErrorLevel 0
+            ${EndIf}
           ${EndIf}
         ${EndIf}
       ${EndIf}
@@ -226,6 +237,9 @@
     StrCpy $R0 ""
     StrCpy $R1 "${STAGED_PACKAGE_HASH}" 16
     ${If} ${FileExists} "$INSTDIR.update-$R1\${APP_EXECUTABLE_FILENAME}"
+      !ifmacrodef setInstallStatus
+        !insertmacro setInstallStatus "$(applyingStaged)"
+      !endif
       SetOutPath $PLUGINSDIR
       ; Removes the directory only while it is empty, so the rename never mixes two versions.
       RMDir $INSTDIR
@@ -233,6 +247,9 @@
       Rename "$INSTDIR.update-$R1" $INSTDIR
       ${IfNot} ${Errors}
         StrCpy $R0 "installed"
+        !ifmacrodef setInstallProgress
+          !insertmacro setInstallProgress 22500
+        !endif
       ${EndIf}
       SetOutPath $INSTDIR
     ${EndIf}

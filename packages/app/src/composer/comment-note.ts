@@ -1,6 +1,7 @@
 import type { SessionMessageUser } from "@opencode/client/promise"
 import { Option, Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
+import { getFilename } from "@opencode/util/path"
 import { uuid } from "@opencode/util/uuid"
 import { FileSelection } from "@/workspaces/files/types"
 import { durableNote, LegacyBrowserNote, NoteComment, QuoteComment, type ContextItem } from "./schema"
@@ -18,11 +19,18 @@ type PromptFileComment = typeof PromptFileComment.Type
 
 export type PromptComment = PromptFileComment | NoteComment | QuoteComment
 
+const PromptAttachmentMention = Persistence.struct({
+  start: Schema.Finite,
+  end: Schema.Finite,
+  text: Schema.String,
+})
+
 /** An attachment the model receives as a path on the server rather than inline bytes. */
 export const PromptAttachmentReference = Persistence.struct({
   name: Schema.String,
   mime: Schema.String,
   path: Schema.String,
+  mentions: Persistence.optional(Persistence.array(PromptAttachmentMention)),
 })
 
 export type PromptAttachmentReference = typeof PromptAttachmentReference.Type
@@ -52,6 +60,12 @@ export function readPromptPresentation(metadata: SessionMessageUser["metadata"])
 }
 
 export function formatAttachmentReference(input: PromptAttachmentReference) {
+  const label = input.mentions?.[0]?.text
+  const name = label?.startsWith("@") ? label.slice(1) : label
+
+  if (name && name !== input.path && name !== getFilename(input.path))
+    return `Attached file (${label}): \`${input.path}\``
+
   return `Attached file: \`${input.path}\``
 }
 
@@ -64,14 +78,11 @@ export function formatNoteComment(input: NoteComment) {
 
 /** Each quoted line is prefixed, so quoted text cannot end the quote early and read as the user's own words. */
 export function formatQuoteComment(input: QuoteComment) {
-  const quote = `The user quoted the following from ${input.source?.subject ?? "earlier in the conversation"}:\n${input.text
-    .split("\n")
-    .map((line) => `> ${line}`)
-    .join("\n")}`
-
-  if (!input.comment) return quote
-
-  return `${quote}\n\nThe user made the following comment regarding this quote: ${input.comment}`
+  return [
+    ...(input.source ? [`From ${input.source.subject}:`] : []),
+    ...input.text.split("\n").map((line) => (line ? `> ${line}` : ">")),
+    ...(input.comment ? ["", input.comment] : []),
+  ].join("\n")
 }
 
 /** Restores a sent comment to the composer, for example after a revert or fork. */

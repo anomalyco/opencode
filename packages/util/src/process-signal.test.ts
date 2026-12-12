@@ -10,14 +10,10 @@ test.skipIf(process.platform === "win32")(
         "-e",
         `
     import { ProcessSignal } from ${JSON.stringify(new URL("./process-signal.ts", import.meta.url).pathname)};
-    const deadline = setTimeout(() => process.exit(2), 10000);
     let ignored = 0;
     ProcessSignal.install("SIGUSR2", () => {
       console.log("ignored");
-      if (++ignored === 2) {
-        clearTimeout(deadline);
-        process.exit(0);
-      }
+      if (++ignored === 2) process.exit(0);
       const remove = ProcessSignal.subscribe("SIGUSR2", () => {
         console.log("captured");
         remove();

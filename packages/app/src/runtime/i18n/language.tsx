@@ -249,7 +249,10 @@ export const { use: useLanguage, provider: LanguageProvider } = createSimpleCont
   gate: false,
   init: (props: { locale?: Locale; onNativeTranslations?: (bundle: DesktopNativeBundle) => void }) => {
     const initial = props.locale ?? readStoredLocale() ?? detectLocale()
-    const [store, setStore, _, ready] = persisted(Persist.global("language"), languageSchema, { locale: initial })
+
+    const [store, setStore, _, ready] = persisted({ ...Persist.global("language"), sync: true }, languageSchema, {
+      locale: initial,
+    })
 
     const stored = untrack(() => store.locale)
 
