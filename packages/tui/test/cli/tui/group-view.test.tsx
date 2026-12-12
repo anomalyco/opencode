@@ -399,7 +399,13 @@ function mount(input: {
                 config: input.config,
                 mutatePending: async () => true,
                 pendingDelivery: () => undefined,
-                find: { pattern: () => undefined, current: () => undefined, counted: () => {}, located: () => {} },
+                find: {
+                  pattern: () => undefined,
+                  current: () => undefined,
+                  matches: () => 0,
+                  counted: () => {},
+                  located: () => {},
+                },
               }}
             >
               <box paddingTop={2}>

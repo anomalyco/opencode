@@ -25,7 +25,15 @@ import { useTuiPaths, useTuiTerminalEnvironment } from "../../context/runtime"
 import { Spinner, SPINNER_FRAMES } from "../../component/spinner"
 import { PatchDiff } from "../../component/patch-diff"
 import { useTheme, useThemes } from "../../context/theme"
-import { BoxRenderable, ScrollBoxRenderable, addDefaultParsers, TextAttributes, RGBA, MouseEvent } from "@opentui/core"
+import {
+  BoxRenderable,
+  ScrollBoxRenderable,
+  addDefaultParsers,
+  TextAttributes,
+  RGBA,
+  MouseEvent,
+  type Renderable,
+} from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
 import {
   mediaHashFromUri,
@@ -91,7 +99,7 @@ import { PermissionPrompt } from "./permission"
 import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
-import { useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
+import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
 import { useRichMedia } from "../../config/flag"
 import { useMedia } from "../../context/media"
 import { serverFileExists } from "../../component/media/file"
@@ -288,10 +296,14 @@ export function Session(props: {
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
   const verbosity = createMemo(() => config.session?.verbosity ?? defaultVerbosity)
-  // High opens exploration and instruction summaries by default; everything else starts collapsed.
-  const groupExpanded = (groupID: string, kind: GroupKind) =>
-    sessionTabs.groupExpanded(sessionID, groupID) ??
-    (verbosity() === "high" && (kind === "exploration" || kind === "instructions"))
+  const foldCompactions = useCompactionFoldExperiment()
+  // The compaction Find opened for its current match.
+  const [foundCompaction, setFoundCompaction] = createSignal<string>()
+  // High opens exploration, instruction and compaction summaries by default; everything else starts collapsed.
+  const groupExpanded = (groupID: string, kind: GroupKind | "compaction") =>
+    (kind === "compaction" && foundCompaction() === groupID) ||
+    (sessionTabs.groupExpanded(sessionID, groupID) ??
+      (verbosity() === "high" && (kind === "exploration" || kind === "instructions" || kind === "compaction")))
   const groupedKind = (kind: GroupKind) =>
     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
 
@@ -1001,6 +1013,8 @@ export function Session(props: {
   // Every row mounts, so each part counts what it shows, even when no source has a match.
   const revealFind = (match: FindMatch | undefined) => {
     findSeek = match
+    const message = match && data.session.message.get(route.sessionID, match.messageID)
+    setFoundCompaction(message?.type === "compaction" ? message.id : undefined)
     if (findActivePattern()) ensureAllRows(() => match && locateFind(match))
   }
   const locateFind = (match: FindMatch) => {
@@ -1057,7 +1071,11 @@ export function Session(props: {
   // The prompt refocuses itself once it is visible again.
   const closeFind = () => {
     findSeek = undefined
+    const found = foundCompaction()
     batch(() => {
+      // The compaction Find opened stays open, so its match stays on screen.
+      if (found) sessionTabs.setGroupExpanded(sessionID, found, true)
+      setFoundCompaction(undefined)
       setFindOpen(false)
       setFindQuery("")
       setFindSelected(undefined)
@@ -1070,6 +1088,38 @@ export function Session(props: {
       if (!ref && findOpen()) closeFind()
     }),
   )
+
+  const setGroupExpanded = (id: string, expanded: boolean, anchor?: Renderable | null) => {
+    // The reader's choice wins over Find's until it comes to another match.
+    if (foundCompaction() === id) setFoundCompaction(undefined)
+    const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
+    const compaction = last?.type === "message" && last.messageID === id
+    // A group that ends the transcript would open off screen while the reader follows the bottom.
+    const following = (compaction || (last?.type === "group" && groupID(last, 0) === id)) && !isAwayFromBottom()
+    // A compaction that opens there reads from its start, and one closed from inside goes back to its line.
+    const top = !!anchor && (anchor.y < scroll.viewport.y || (following && compaction && expanded))
+    if (top) scroll.scrollChildIntoView(anchor, { align: "start" })
+    // Keeps the toggled disclosure's header on its viewport row through the next layout.
+    if (anchor && !top && !following) afterLayout(scroll.anchor(anchor))
+    sessionTabs.setGroupExpanded(sessionID, id, expanded)
+    // The body can leave the bottom below the view without a scroll event.
+    afterLayout(updateAwayFromBottom)
+  }
+  /** The lowest compaction on screen with a summary to fold. */
+  const shownCompaction = () => {
+    if (!foldCompactions() || !scroll || scroll.isDestroyed) return
+    const nodes = scroll.getChildren()
+    return visibleRows()
+      .flatMap((row, index) => {
+        const node = nodes[index]
+        if (row.type !== "message" || !node) return []
+        if (node.y + node.height <= scroll.viewport.y || node.y >= scroll.viewport.y + scroll.viewport.height) return []
+        const message = data.session.message.get(sessionID, row.messageID)
+        if (message?.type !== "compaction" || message.status !== "completed" || !message.summary.trim()) return []
+        return [{ id: message.id, node }]
+      })
+      .at(-1)
+  }
 
   function toBottom() {
     clearMessageNavigation()
@@ -1415,6 +1465,17 @@ export function Session(props: {
       },
     },
     {
+      title: "Toggle compaction summary",
+      id: "session.compaction.toggle",
+      group: "Session",
+      enabled: () => shownCompaction() !== undefined,
+      run: () => {
+        const shown = shownCompaction()
+        if (shown) setGroupExpanded(shown.id, !groupExpanded(shown.id, "compaction"), shown.node)
+        dialog.clear()
+      },
+    },
+    {
       title: "Jump to last user message",
       id: "session.messages_last_user",
       group: "Session",
@@ -1690,15 +1751,7 @@ export function Session(props: {
       value={{
         anchors,
         groupExpanded,
-        setGroupExpanded: (id, expanded, anchor) => {
-          // A group that ends the transcript would open off screen while the reader follows the bottom.
-          const last = rows.findLast((row) => row.type !== "assistant-footer" && row.type !== "turn-usage")
-          const ending = last?.type === "group" && groupID(last, 0) === id
-          // Keeps the toggled disclosure's header on its viewport row through the next layout.
-          if (anchor && !(ending && !isAwayFromBottom())) afterLayout(scroll.anchor(anchor))
-          sessionTabs.setGroupExpanded(sessionID, id, expanded)
-          afterLayout(saveScrollAnchor)
-        },
+        setGroupExpanded,
         get width() {
           return contentWidth()
         },
@@ -1724,6 +1777,7 @@ export function Session(props: {
         find: {
           pattern: findActivePattern,
           current: findCurrent,
+          matches: (messageID) => findList().filter((match) => match.messageID === messageID).length,
           counted: (part, pattern, count) => {
             const key = `${part.messageID}:${part.partID}`
             const shown = findShown[key]
@@ -2430,17 +2484,20 @@ function SessionSkillMessage(props: { message: Extract<SessionMessageInfo, { typ
 function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type: "compaction" }> }) {
   const ctx = use()
   const theme = useTheme()
-  const { currentSyntax: syntax } = useThemes()
-  const plugins = usePlugin()
+  const renderer = useRenderer()
+  const folds = useCompactionFoldExperiment()
+  const [hover, setHover] = createSignal(false)
   const status = () => props.message.status
   const cancelled = () => props.message.status === "failed" && props.message.error.type === "aborted"
   const text = () =>
     props.message.status === "failed" ? (cancelled() ? "" : props.message.error.message) : props.message.summary
   const content = createMemo(() => text().trim())
-  const links = useSessionLinks()
-  const math = useInlineMath()
-  const find = useFindHighlight(() => ({ messageID: props.message.id, partID: "message", text: content() }))
+  // Only a finished summary folds: a running one streams, and a failure shows its error.
+  const foldable = () => folds() && status() === "completed" && content() !== ""
+  const expanded = () => !foldable() || ctx.groupExpanded(props.message.id, "compaction")
+  const matches = () => (expanded() ? 0 : ctx.find.matches(props.message.id))
   const color = () => (status() === "failed" && !cancelled() ? theme.text.feedback.error.base : theme.text.muted)
+  const labelColor = () => (foldable() && hover() ? theme.text.base : color())
   // Usage of the compaction request itself; the resulting context size only shows on the next assistant step.
   const usage = () => {
     if (props.message.status === "running" || !props.message.tokens) return
@@ -2452,10 +2509,22 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
   }
   return (
     <box>
-      <box flexDirection="row" alignItems="center">
+      <box
+        flexDirection="row"
+        alignItems="center"
+        onMouseOver={() => setHover(true)}
+        onMouseOut={() => setHover(false)}
+        onMouseUp={(event) => {
+          if (!foldable() || renderer.getSelection()?.getSelectedText()) return
+          ctx.setGroupExpanded(props.message.id, !expanded(), event.currentTarget)
+        }}
+      >
         <box border={["top"]} borderColor={color()} flexGrow={1} />
         <box flexDirection="row" gap={1} paddingLeft={1} paddingRight={1}>
           <Switch>
+            <Match when={foldable()}>
+              <text fg={labelColor()}>{expanded() ? "−" : "+"}</text>
+            </Match>
             <Match when={status() === "running"}>
               <Show when={ctx.config.animations ?? true} fallback={<text fg={color()}>⋯</text>}>
                 <spinner frames={SPINNER_FRAMES} interval={80} color={color()} />
@@ -2465,7 +2534,7 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
               <text fg={color()}>✗</text>
             </Match>
           </Switch>
-          <text fg={color()}>
+          <text fg={labelColor()}>
             {props.message.status === "completed" && props.message.native?.messages
               ? "Provider compaction"
               : "Compaction"}
@@ -2474,30 +2543,52 @@ function CompactionMessage(props: { message: Extract<SessionMessageInfo, { type:
             <text fg={color()}>· cancelled</text>
           </Show>
           <Show when={usage()}>
-            <text fg={color()}>· {usage()}</text>
+            <text fg={labelColor()}>· {usage()}</text>
+          </Show>
+          <Show when={matches()}>
+            <text fg={labelColor()}>
+              ·{" "}
+              <span style={{ bg: theme.find.background.match }}>
+                {matches()} {matches() === 1 ? "match" : "matches"}
+              </span>
+            </text>
           </Show>
         </box>
         <box border={["top"]} borderColor={color()} flexGrow={1} />
       </box>
-      <Show when={content()}>
-        <box paddingTop={1} paddingLeft={3}>
-          <markdown
-            ref={(renderable) => {
-              links(renderable)
-              math(renderable)
-              find(renderable)
-            }}
-            syntaxStyle={syntax()}
-            renderBlock={plugins.markdown()}
-            streaming={status() === "running"}
-            content={content()}
-            tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
-            conceal={ctx.markdownMode() === "rendered"}
-            fg={theme.markdown.text}
-            bg={theme.background.base}
-          />
-        </box>
+      <Show when={expanded() && content()}>
+        <CompactionBody messageID={props.message.id} content={content()} streaming={status() === "running"} />
       </Show>
+    </box>
+  )
+}
+
+// Links, math and Find paint the markdown they mount with, so they mount again when a summary opens.
+function CompactionBody(props: { messageID: string; content: string; streaming: boolean }) {
+  const ctx = use()
+  const theme = useTheme()
+  const { currentSyntax: syntax } = useThemes()
+  const plugins = usePlugin()
+  const links = useSessionLinks()
+  const math = useInlineMath()
+  const find = useFindHighlight(() => ({ messageID: props.messageID, partID: "message", text: props.content }))
+  return (
+    <box paddingTop={1} paddingLeft={3}>
+      <markdown
+        ref={(renderable) => {
+          links(renderable)
+          math(renderable)
+          find(renderable)
+        }}
+        syntaxStyle={syntax()}
+        renderBlock={plugins.markdown()}
+        streaming={props.streaming}
+        content={props.content}
+        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+        conceal={ctx.markdownMode() === "rendered"}
+        fg={theme.markdown.text}
+        bg={theme.background.base}
+      />
     </box>
   )
 }
