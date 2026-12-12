@@ -129,3 +129,35 @@ test("rotates the HTTP client with the endpoint", async () => {
     },
   ])
 })
+
+test("rebuilds the client when only the saved headers change", async () => {
+  const requests: Headers[] = []
+
+  // SAFETY: the transport only calls fetch with a request and init; `preconnect` and other statics are never read.
+  const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = input instanceof Request ? input : new Request(input, init)
+    requests.push(request.headers)
+
+    return Response.json({
+      version: "2.0.0-test",
+      pid: 1,
+      urls: [request.url],
+      paths: { tmp: "/tmp/opencode" },
+    })
+  }) as typeof globalThis.fetch
+
+  const transport = createServerTransport({ http: { url: "http://127.0.0.1:4100" }, fetch })
+
+  await transport.api.server.info()
+
+  const replacement = transport.update({
+    url: "http://127.0.0.1:4100",
+    headers: [{ name: "X-Api-Key", value: "key" }],
+  })
+
+  await transport.api.server.info()
+
+  expect(replacement).toBe(transport.api)
+  expect(requests[0].get("x-api-key")).toBeNull()
+  expect(requests[1].get("x-api-key")).toBe("key")
+})

@@ -3,8 +3,11 @@ import type { ServerConnectTarget } from "./machine"
 
 const edit = {
   kind: "edit",
-  original: { url: address, displayName: "Build cluster", password: undefined, unauthorized: false },
+  original: { url: address, displayName: "Build cluster", password: undefined, headers: [], unauthorized: false },
 } satisfies ServerConnectTarget
+
+const header = (index: number, part: "name" | "value", value: string) =>
+  ({ type: "header.changed", index, part, value }) as const
 
 export default {
   title: "App/Dialogs/Add Server",
@@ -14,6 +17,20 @@ export default {
 export const PairingLink = serverLab()
 
 export const Password = serverLab({ events: [password] })
+
+export const Headers = serverLab({
+  events: [
+    password,
+    { type: "header.added" },
+    header(0, "name", "X-Api-Key"),
+    header(0, "value", "secret"),
+    { type: "header.added" },
+  ],
+})
+
+export const HeadersInvalid = serverLab({
+  events: [password, { type: "header.added" }, header(0, "name", "Cookie"), header(0, "value", "secret")],
+})
 
 export const ReadyToPair = serverLab({ events: [field("link", link), field("name", "Build cluster")] })
 
