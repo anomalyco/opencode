@@ -658,7 +658,8 @@ describe("AzurePlugin requests", () => {
       const cli = yield* fakeAzureCli()
       yield* connect(cliCredential())
       yield* addPlugin().pipe(cli.provide)
-      yield* (yield* Provider.Service).transform((editor) => {
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) => {
         editor.update(Provider.ID.azure, (provider) => {
           provider.experimental = { identity: "corp" }
         })

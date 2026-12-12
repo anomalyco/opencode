@@ -61,12 +61,20 @@ impl Azure {
     }
 }
 
+#[derive(Clone, Default)]
+enum AzureKey {
+    #[default]
+    Environment,
+    Explicit(Secret),
+    Disabled,
+}
+
 /// Hand-written builder for the Azure provider.
 #[derive(Default)]
 pub struct AzureBuilder {
     resource_name: Option<String>,
     base_url: Option<String>,
-    api_key: Option<Secret>,
+    api_key: AzureKey,
     api_version: Option<String>,
     query_params: BTreeMap<String, String>,
     use_deployment_based_urls: bool,
@@ -92,8 +100,14 @@ impl AzureBuilder {
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
         if !secret.expose().is_empty() {
-            self.api_key = Some(secret);
+            self.api_key = AzureKey::Explicit(secret);
         }
+        self
+    }
+
+    /// Keep caller-provided authorization instead of looking up a key. A request key still wins.
+    pub fn no_auth(mut self) -> Self {
+        self.api_key = AzureKey::Disabled;
         self
     }
 
@@ -290,12 +304,13 @@ impl AzureBuilder {
 
 /// Azure authentication: strips any stale `authorization` header and sets `api-key` (OpenAI)
 /// or `x-api-key` (Anthropic on Foundry), honoring per-request `request.api_key` overrides.
-pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>) -> AuthSource {
+fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
     AuthSource::custom(move |request, override_key| {
-        request.headers.remove("authorization");
         let raw = if let Some(key) = override_key {
             crate::provider::validate_explicit_key("azure", key)?.to_owned()
-        } else if let Some(key) = &configured {
+        } else if matches!(configured, AzureKey::Disabled) {
+            return Ok(());
+        } else if let AzureKey::Explicit(key) = &configured {
             crate::provider::validate_explicit_key("azure", key)?.to_owned()
         } else {
             std::env::var("AZURE_OPENAI_API_KEY")
@@ -307,6 +322,7 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
                     )
                 })?
         };
+        request.headers.remove("authorization");
         request.set_header(header, raw);
         Ok(())
     })
@@ -315,4 +331,31 @@ pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>
 fn missing_azure_key(message: impl Into<String>) -> AiError {
     AiError::new(AiErrorReason::Authentication, message.into())
         .with_code(Some("missing_azure_api_key".into()))
+}
+
+#[test]
+fn caller_authorization_is_replaced_only_by_an_actual_key() {
+    let azure = Azure::resource("demo")
+        .no_auth()
+        .header("authorization", "Bearer identity")
+        .build()
+        .unwrap();
+    for (model, header) in [
+        (azure.responses("gpt-5-mini"), "api-key"),
+        (azure.messages("claude"), "x-api-key"),
+    ] {
+        let request = crate::Request::prompt(model, "Hi");
+        let headers = crate::client::compile_request_standalone(&request)
+            .unwrap()
+            .http_request
+            .headers;
+        assert_eq!(headers["authorization"], "Bearer identity");
+        assert!(!headers.contains_key(header));
+        let headers = crate::client::compile_request_standalone(&request.api_key("override"))
+            .unwrap()
+            .http_request
+            .headers;
+        assert_eq!(headers[header], "override");
+        assert!(!headers.contains_key("authorization"));
+    }
 }
