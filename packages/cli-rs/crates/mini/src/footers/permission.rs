@@ -1,7 +1,7 @@
 //! Always-allow needs confirmation; rejection offers a reason field.
 
 use opencode_api::generated::{PermissionReply, PermissionRequest};
-use opencode_ui::permission::{Presentation, always_lines, presentation};
+use opencode_ui::permission::{ChangedFile, Presentation, always_lines, presentation};
 
 use super::scroll::Scroller;
 use crate::prelude::*;
@@ -151,6 +151,8 @@ pub struct Info {
     pub patch: Option<String>,
     /// The file the diff belongs to, for its highlighting.
     pub file: Option<String>,
+    /// Every file of a multi-file edit with its own diff; empty for a single file.
+    pub files: Vec<ChangedFile>,
 }
 
 /// `permissionInfo`: the presentation, flattened to ASCII lines in mono.
@@ -171,6 +173,7 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
             diff: info.diff,
             patch: info.patch,
             file: info.file,
+            files: info.files,
         };
     }
     Info {
@@ -185,6 +188,7 @@ pub fn info(request: &Request, format_path: &dyn Fn(&str) -> String, mono: bool)
         diff: None,
         patch: None,
         file: None,
+        files: Vec::new(),
     }
 }
 
@@ -341,19 +345,25 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
         if let Some(diff) = &info.diff {
             if width >= 40 {
                 let syntax = body.run.syntax.clone().unwrap_or_default();
-                let filetype = info.file.as_deref().and_then(crate::tools::filetype);
                 let look = crate::tools::diff_look(&body.run.block, theme.text);
-                let diff = opencode_ui::diff::view_with(
-                    app,
-                    &look,
-                    &syntax,
-                    diff,
-                    opentui::widget::DiffView::Unified,
-                    filetype,
-                    WrapMode::Word,
-                    0,
-                );
-                content.add(&diff.shrink(0.0));
+                let single = [ChangedFile { file: info.file.clone().unwrap_or_default(), diff: diff.clone() }];
+                let entries = if info.files.is_empty() { &single[..] } else { &info.files[..] };
+                for entry in entries {
+                    if !info.files.is_empty() {
+                        content.add(&line(entry.file.clone(), theme.muted));
+                    }
+                    let diff = opencode_ui::diff::view_with(
+                        app,
+                        &look,
+                        &syntax,
+                        &entry.diff,
+                        opentui::widget::DiffView::Unified,
+                        crate::tools::filetype(&entry.file),
+                        WrapMode::Word,
+                        0,
+                    );
+                    content.add(&diff.shrink(0.0));
+                }
             } else {
                 content.add(&line(diff.clone(), theme.text));
             }
@@ -470,4 +480,45 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
     }
     root.add(&controls);
     Painted { scroll: Some(scroller), field: None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edit_request(files: Value) -> Request {
+        let info = serde_json::from_value(serde_json::json!({
+            "id": "per_1",
+            "sessionID": "ses_mini",
+            "action": "edit",
+            "resources": ["src/alpha.rs", "src/beta.rs"],
+            "metadata": { "files": files },
+        }))
+        .unwrap();
+        Request { info, input: Value::Null, metadata: Value::Null }
+    }
+
+    #[test]
+    fn a_multi_file_edit_lists_every_file() {
+        let request = edit_request(serde_json::json!([
+            { "file": "src/alpha.rs", "patch": "@@ -1 +1 @@\n-a\n+alpha\n" },
+            { "file": "src/beta.rs", "patch": "@@ -1 +1 @@\n-b\n+beta\n" },
+        ]));
+        let shown = info(&request, &|path| path.to_owned(), false);
+        assert_eq!(shown.title, "Edit 2 files");
+        let files: Vec<_> = shown.files.iter().map(|item| item.file.as_str()).collect();
+        assert_eq!(files, ["src/alpha.rs", "src/beta.rs"]);
+
+        let mono = info(&request, &|path| path.to_owned(), true);
+        assert!(mono.lines.concat().contains("+beta"), "{:?}", mono.lines);
+    }
+
+    #[test]
+    fn a_single_file_edit_keeps_its_path_title() {
+        let request =
+            edit_request(serde_json::json!([{ "file": "src/alpha.rs", "patch": "@@ -1 +1 @@\n-a\n+alpha\n" }]));
+        let shown = info(&request, &|path| path.to_owned(), false);
+        assert_eq!(shown.title, "Edit src/alpha.rs");
+        assert!(shown.files.is_empty());
+    }
 }

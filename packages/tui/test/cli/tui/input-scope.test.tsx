@@ -253,6 +253,32 @@ test("permission layers leave the focused peer's Enter and navigation alone unti
   }
 })
 
+test("multi-file edit permission lists every file with its diff", async () => {
+  await using tmp = await tmpdir()
+  const files = ["alpha", "beta"].map((name) => ({
+    file: `src/${name}.ts`,
+    patch: `--- src/${name}.ts\n+++ src/${name}.ts\n@@ -1,1 +1,1 @@\n-old\n+${name}_changed\n`,
+  }))
+  const panes = await mountPanes(tmp.path, () => (
+    <PermissionPrompt
+      request={{
+        ...request,
+        action: "edit",
+        resources: files.map((item) => item.file),
+        metadata: { diff: files.map((item) => item.patch).join(""), files },
+      }}
+    />
+  ))
+  try {
+    await panes.app.waitForFrame((frame) => frame.includes("Edit 2 files") && frame.includes("src/beta.ts"))
+    const frame = panes.app.captureCharFrame()
+    for (const item of files) expect(frame).toContain(item.file)
+    expect(frame).toContain("alpha_changed")
+  } finally {
+    panes.app.renderer.destroy()
+  }
+})
+
 test("permission rejection text keeps its draft and regains focus when its scope resumes", async () => {
   await using tmp = await tmpdir()
   const panes = await mountPanes(tmp.path, () => <PermissionPrompt request={request} />, "ses_parent")

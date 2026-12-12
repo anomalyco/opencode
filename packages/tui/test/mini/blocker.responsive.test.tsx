@@ -554,6 +554,40 @@ test("long permission paths, diffs and persistent scopes remain keyboard accessi
   }
 })
 
+test("multi-file edit permission shows every file and its diff", async () => {
+  const files = ["alpha", "beta", "gamma"].map((name) => ({
+    file: `src/${name}.ts`,
+    patch: `--- src/${name}.ts\n+++ src/${name}.ts\n@@ -1,1 +1,1 @@\n-old\n+${name.toUpperCase()}_SENTINEL\n`,
+  }))
+  const app = await testRender(
+    () => (
+      <RunPermissionBody
+        request={{
+          ...permission,
+          action: "edit",
+          resources: files.map((item) => item.file),
+          metadata: { diff: files.map((item) => item.patch).join(""), files },
+        }}
+        theme={RUN_THEME_FALLBACK.footer}
+        block={RUN_THEME_FALLBACK.block}
+        onReply={() => {}}
+      />
+    ),
+    { width: 80, height: 60 },
+  )
+  try {
+    await settle(app)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("Edit 3 files")
+    for (const item of files) {
+      expect(frame).toContain(item.file)
+      expect(frame).toContain(`1 + ${item.file.slice(4, -3).toUpperCase()}_SENTINEL`)
+    }
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("scrolling a choice offscreen reveals it before submission and survives resize", async () => {
   const app = await renderForm(form, 24, 8)
   try {

@@ -156,7 +156,6 @@ export function RunPermissionBody(props: {
   const [state, setState] = createSignal(createPermissionBodyState(props.request))
   const stage = createMemo(() => state().stage)
   const info = createMemo(() => permissionInfo(props.request, props.directory?.(), props.mono))
-  const ft = createMemo(() => toolFiletype(info().file))
   let scroll: ScrollBoxRenderable | undefined
   const scrollbar = createMemo(() => ({
     visible: !props.mono,
@@ -462,27 +461,38 @@ export function RunPermissionBody(props: {
                         </text>
                       }
                     >
-                      <PatchDiff
-                        diff={info().diff!}
-                        hunkFg={props.block.diffLineNumber}
-                        view="unified"
-                        filetype={ft()}
-                        syntaxStyle={props.block.syntax}
-                        showLineNumbers={true}
-                        width="100%"
-                        flexShrink={0}
-                        wrapMode="word"
-                        fg={props.theme.text}
-                        addedBg={props.block.diffAddedBg}
-                        removedBg={props.block.diffRemovedBg}
-                        contextBg={props.block.diffContextBg}
-                        addedSignColor={props.block.diffHighlightAdded}
-                        removedSignColor={props.block.diffHighlightRemoved}
-                        lineNumberFg={props.block.diffLineNumber}
-                        lineNumberBg={props.block.diffContextBg}
-                        addedLineNumberBg={props.block.diffAddedLineNumberBg}
-                        removedLineNumberBg={props.block.diffRemovedLineNumberBg}
-                      />
+                      <For each={info().files ?? [{ file: info().file ?? "", diff: info().diff! }]}>
+                        {(entry) => (
+                          <box width="100%" flexDirection="column" flexShrink={0}>
+                            <Show when={info().files}>
+                              <text width="100%" fg={props.theme.muted} wrapMode="word" flexShrink={0}>
+                                {entry.file}
+                              </text>
+                            </Show>
+                            <PatchDiff
+                              diff={entry.diff}
+                              hunkFg={props.block.diffLineNumber}
+                              view="unified"
+                              filetype={toolFiletype(entry.file)}
+                              syntaxStyle={props.block.syntax}
+                              showLineNumbers={true}
+                              width="100%"
+                              flexShrink={0}
+                              wrapMode="word"
+                              fg={props.theme.text}
+                              addedBg={props.block.diffAddedBg}
+                              removedBg={props.block.diffRemovedBg}
+                              contextBg={props.block.diffContextBg}
+                              addedSignColor={props.block.diffHighlightAdded}
+                              removedSignColor={props.block.diffHighlightRemoved}
+                              lineNumberFg={props.block.diffLineNumber}
+                              lineNumberBg={props.block.diffContextBg}
+                              addedLineNumberBg={props.block.diffAddedLineNumberBg}
+                              removedLineNumberBg={props.block.diffRemovedLineNumberBg}
+                            />
+                          </box>
+                        )}
+                      </For>
                     </Show>
                   </Show>
                   <Show when={!info().diff && !info().patch && info().lines.length === 0}>

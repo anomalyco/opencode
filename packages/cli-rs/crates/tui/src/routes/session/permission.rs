@@ -816,10 +816,28 @@ fn edit_body(tui: &Tui, theme: &Theme, current: &Presentation) -> View {
             _ if tui.app.size().0 > 120 => DiffView::Split,
             _ => DiffView::Unified,
         };
-        let file = current.file.as_deref().unwrap_or_default();
-        let filetype = opentui::syntax::filetype_for_path(file);
-        let diff = opencode_ui::diff::view(app, theme, &syntax, diff, view, filetype, WrapMode::Word, 0);
-        return column.child(&scroll().child(&diff));
+        let single = [opencode_ui::permission::ChangedFile {
+            file: current.file.clone().unwrap_or_default(),
+            diff: diff.clone(),
+        }];
+        let entries = if current.files.is_empty() { &single[..] } else { &current.files[..] };
+        let diffs = View::new(app).column().gap(1);
+        for entry in entries {
+            let filetype = opentui::syntax::filetype_for_path(&entry.file);
+            let diff = opencode_ui::diff::view(app, theme, &syntax, &entry.diff, view, filetype, WrapMode::Word, 0);
+            if current.files.is_empty() {
+                diffs.add(&diff);
+                continue;
+            }
+            diffs.add(
+                &View::new(app)
+                    .column()
+                    .gap(1)
+                    .child(&Text::new(app, entry.file.clone()).fg(theme.text.muted))
+                    .child(&diff),
+            );
+        }
+        return column.child(&scroll().child(&diffs));
     }
     if let Some(patch) = &current.patch {
         let code = opencode_ui::code::view(app, theme, &syntax, Some("diff"), patch).fg(theme.text.muted);
