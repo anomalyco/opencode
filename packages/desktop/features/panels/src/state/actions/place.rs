@@ -143,8 +143,9 @@ pub fn open_side_tab(
     target_pane: Option<SessionPane>,
     preview: bool,
     first: bool,
-    _tx: &mut Tx,
+    tx: &mut Tx,
 ) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     open_side_tab_for_session(host, &sid, key, target_pane, preview, first);
+    host.on_side_visibility_changed(tx);
 }

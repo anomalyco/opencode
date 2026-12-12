@@ -169,6 +169,90 @@ pub(super) fn review_sweep_plan(s: &mut App, mode: SweepMode) -> ReviewSweepPlan
     ReviewSweepPlan { check, mode: review_mode }
 }
 
+fn set_closed_review_state(s: &mut App, next: ClosedReviewState) {
+    if let Some(sl) = s.kernel.slots.try_untracked(&super::SWEEP) {
+        if sl.closed_review.get() != next {
+            sl.closed_review.set(next);
+        }
+    } else if next != ClosedReviewState::Open {
+        s.kernel.slots.get_or_default(&super::SWEEP).closed_review.set(next);
+    }
+}
+
+fn is_review_open(s: &App) -> bool {
+    s.kernel
+        .slots
+        .try_untracked(&super::SWEEP)
+        .is_none_or(|sl| sl.closed_review.get() == ClosedReviewState::Open)
+}
+
+/// Updates `SWEEP.closed_review` when a side/bottom panel hides or shows Review so the cooling
+/// clock starts immediately on hide and repeated visibility checks do not re-trigger cold trim.
+pub(super) fn note_review_visibility(s: &mut App, review_visible: bool) {
+    if review_visible {
+        set_closed_review_state(s, ClosedReviewState::Open);
+        return;
+    }
+    let Some((true, seq)) = s
+        .kernel
+        .slots
+        .try_untracked(&crate::review::REVIEW)
+        .map(|r| (r.has_retained_state(), r.activity_seq()))
+    else {
+        return;
+    };
+    if matches!(*Tracked::untracked(&s.source), Source::Live { .. }) && is_review_open(s) {
+        let since = *s.clock;
+        set_closed_review_state(s, ClosedReviewState::Cooling { since, seq });
+    }
+}
+
+/// Immediately releases heavy Review diff buffers for `session_id` when the user explicitly closes
+/// the Review tab on a live server, skipping offline/fixture sessions and any session still shown
+/// in a visible plugin `ui.diffView`.
+pub(super) fn release_closed_review_session(s: &mut App, session_id: &str) -> bool {
+    if !matches!(*Tracked::untracked(&s.source), Source::Live { .. }) {
+        return false;
+    }
+    let (active_session, active_dir, active_server) = active_session_dir_server(s);
+    let visible_diff_sids = crate::plugin_host::native::diff::visible_diff_session_ids(s);
+    let visible_refs: Vec<&str> = visible_diff_sids.iter().map(String::as_str).collect();
+    let ctx = ReviewSweepContext {
+        active_session: active_session.as_deref(),
+        active_dir: active_dir.as_deref(),
+        active_server: active_server.as_deref(),
+        visible_sessions: &visible_refs,
+    };
+    let Some((prunable, seq)) = s
+        .kernel
+        .slots
+        .try_untracked(&crate::review::REVIEW)
+        .filter(|r| r.has_retained_state())
+        .map(|r| (r.has_closed_session_prunable(session_id, ctx), r.activity_seq()))
+    else {
+        return false;
+    };
+    if !prunable {
+        if is_review_open(s) {
+            let since = *s.clock;
+            set_closed_review_state(s, ClosedReviewState::Cooling { since, seq });
+        }
+        return false;
+    }
+    let released = s
+        .kernel
+        .slots
+        .get_mut(&crate::review::REVIEW)
+        .release_closed_session(session_id, ctx);
+    let post_seq = s
+        .kernel
+        .slots
+        .try_untracked(&crate::review::REVIEW)
+        .map_or(seq, crate::review::ReviewPane::activity_seq);
+    set_closed_review_state(s, ClosedReviewState::Cooled { seq: post_seq });
+    released
+}
+
 /// Removes evicted review sessions and runs `review.prune_cache` + `review.trim_maintenance` on
 /// `FullRest`, stale sessions (`!review_gone.is_empty()`), `Maintenance`, or closed-panel 30 s
 /// `Active` sweeps when prunable state exists (checked untracked first so clean windows skip

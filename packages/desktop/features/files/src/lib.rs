@@ -563,6 +563,34 @@ impl FilesPane {
         self.sessions.get(sid).map_or(0, |ws| ws.docs_rev)
     }
 
+    /// Whether any session still holds a loaded code or preview document in [`FilesPane`].
+    pub fn has_open_docs(&self) -> bool {
+        self.sessions.values().any(|ws| !ws.docs.is_empty())
+    }
+
+    /// Whether [`FilesPane`] last observed an actually visible Files or Code View surface
+    /// (a concrete visible file tab, active file tab, or visible workspace file tree).
+    pub fn has_shown_surface(&self) -> bool {
+        !self.shown_visible.is_empty() || self.shown.is_some() || self.shown_tree.is_some()
+    }
+
+    /// Releases per-file buffers, pins, unused image decoder cache, and cached Markdown virtual
+    /// plans immediately when a file side tab closes.
+    pub fn close_file_tab(&mut self, sid: &str, path: &str) {
+        self.reads.clear(sid, path);
+        self.forget_video_auth(sid, path);
+        self.mounted_image_pins.retain(|(s, p)| !(s == sid && p == path));
+        self.mounted_script_pins.borrow_mut().retain(|(s, p)| !(s == sid && p == path));
+        if let Some(ws) = self.sessions.get_mut(sid) {
+            ws.close_file(path);
+        }
+        self.maybe_drop_image_cache();
+        crate::markdown::evict_doc(sid, path);
+        if !self.has_open_docs() && crate::markdown::has_trimmable_cache() {
+            crate::markdown::rest_trim_cache();
+        }
+    }
+
     /// Queues an asynchronous read for an expanded patchless script file row on the next
     /// `poll_files` tick without mutating `Tracked` state during view construction.
     pub fn queue_script_read(&self, sid: &str, path: String) {

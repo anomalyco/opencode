@@ -495,6 +495,11 @@ pub(super) fn poll_windows_post_boot(s: &App, now: f64, input_waiting: bool) {
 }
 
 #[cfg(target_os = "windows")]
+pub(super) fn on_windows_view_closed() {
+    win_optimize::on_view_closed();
+}
+
+#[cfg(target_os = "windows")]
 pub(super) fn on_windows_full_rest() {
     win_optimize::on_full_rest();
 }

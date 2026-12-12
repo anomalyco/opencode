@@ -23,7 +23,7 @@ use rune_kit::syntax::{Highlight, LineStatus, Paint, Syntax, SyntaxSession};
 
 pub use pool::{
     SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES, SYNTAX_POOL_MAX_SESSIONS,
-    sweep_syntax_pool, syntax_pool_overhead_bytes,
+    compact_syntax_pool, sweep_syntax_pool, syntax_pool_overhead_bytes,
 };
 pub use queue::register_syntax_waker;
 #[cfg(target_arch = "wasm32")]

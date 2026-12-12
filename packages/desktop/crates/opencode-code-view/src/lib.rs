@@ -35,8 +35,8 @@ pub use find_bar::{FindBar, find_bar, over};
 pub use highlight::step_wasm_slice;
 pub use highlight::{
     HighlightChunk, SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES,
-    SYNTAX_POOL_MAX_SESSIONS, any_pending_docs, register_syntax_waker, sweep_syntax_pool,
-    syntax_pool_overhead_bytes,
+    SYNTAX_POOL_MAX_SESSIONS, any_pending_docs, compact_syntax_pool, register_syntax_waker,
+    sweep_syntax_pool, syntax_pool_overhead_bytes,
 };
 pub use notes::{Handoff, LineNotes, LineRange, diff_range};
 pub use prepared::{BAND_LINES, Prepared, Prior, band_keys, drop_off_ui, ensure_band_keys, fresh_line_ids};

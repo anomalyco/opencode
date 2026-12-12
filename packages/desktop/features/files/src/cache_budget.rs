@@ -149,6 +149,7 @@ impl FilesPane {
     /// buffers off the UI thread via `bg-drop`.
     pub fn remove_session(&mut self, id: &str) {
         self.clear_script_pins(id);
+        crate::markdown::evict_session(id);
         let Some(mut sess) = self.sessions.remove(id) else { return };
         for (_, mut doc) in sess.docs.drain() {
             doc.release_buffers_off_ui();
@@ -174,6 +175,10 @@ impl FilesPane {
             || !known_dirs.is_empty()
         {
             opencode_code_view::drop_off_ui((tables, html, pdfs, known_files, known_dirs));
+        }
+        self.maybe_drop_image_cache();
+        if !self.has_open_docs() && crate::markdown::has_trimmable_cache() {
+            crate::markdown::rest_trim_cache();
         }
     }
 }

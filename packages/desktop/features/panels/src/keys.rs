@@ -76,7 +76,10 @@ pub(crate) fn run_closing(effects: Vec<Effect>, tx: &mut Tx) -> bool {
     for effect in effects {
         match effect {
             Effect::WakeAfter(after) => tx.wake_after(after),
-            Effect::Redraw => changed = true,
+            Effect::Redraw => {
+                tx.request_cold_trim();
+                changed = true;
+            }
         }
     }
     changed
@@ -126,7 +129,10 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
         let shut = side_region_shut(host, &sid, None);
         let clock = host.clock();
         let effects = host.side_mut().closing.step(Event::Frame { clock, shut });
-        changed |= run_closing(effects, tx);
+        if run_closing(effects, tx) {
+            host.on_side_visibility_changed(tx);
+            changed = true;
+        }
     }
     let (has_session, has_stored_tabs, has_all_tabs) = match host.panel_session_id() {
         Some(sid) => host.side().sessions.get(sid).map_or((true, false, false), |st| {

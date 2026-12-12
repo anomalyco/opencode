@@ -267,6 +267,7 @@ impl PanelsHost for App {
         session_id: &str,
         key: &str,
         pane: crate::panels::SessionPane,
+        tx: &mut Tx,
     ) {
         if let Some(tid) = key
             .strip_prefix("browser:")
@@ -278,15 +279,20 @@ impl PanelsHost for App {
             .strip_prefix("file:")
             .and_then(crate::files::data::file_tab_path)
         {
-            let files = self.kernel.slots.get_mut(&crate::files::FILES);
-            files.reads.clear(session_id, &path);
-            files.forget_video_auth(session_id, &path);
-            if let Some(ws) = files.sessions.get_mut(session_id) {
-                ws.close_file(&path);
-            }
+            self.kernel
+                .slots
+                .get_mut(&crate::files::FILES)
+                .close_file_tab(session_id, &path);
             crate::surfaces::files::pdf::close_preview(self, session_id, &path);
             crate::files::watch::unwatch(self, session_id, &path);
+            crate::shell::memory_reclaim::on_heavy_view_closed(self, tx);
+            return;
         }
+        if key == crate::review::REVIEW_KEY {
+            crate::shell::memory_reclaim::on_review_closed(self, session_id, tx);
+            return;
+        }
+        tx.request_cold_trim();
     }
 
     fn pose_chrome_stamp(&self) -> u64 {
@@ -302,8 +308,9 @@ impl PanelsHost for App {
         crate::surfaces::files::pane_pose_bottom_corners(self, session_id, tab_key, pane_w)
     }
 
-    fn on_side_visibility_changed(&mut self) {
+    fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
         self.sync_visible_browser_tabs();
+        crate::shell::memory_reclaim::on_panel_visibility_changed(self, tx);
     }
 }
 

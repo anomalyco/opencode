@@ -25,7 +25,7 @@ use serde_json::Value;
 
 pub use actions::{file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_rendered};
 pub(crate) use cache::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
-pub use cache::{has_trimmable_cache, rest_trim_cache};
+pub use cache::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
 

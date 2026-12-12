@@ -66,7 +66,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
 
     crate::width::clear_panel_compact(host, &sid, key);
     if let Some(e) = &entry {
-        host.on_side_tab_closing(&view, key, was_pane);
+        host.on_side_tab_closing(&view, key, was_pane, tx);
         e.provider.close(host, &view, &e.tab.id, tx);
     }
 
@@ -108,12 +108,11 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         if let Some(effects) = effects {
             run_closing(effects, tx);
         }
-        host.on_side_visibility_changed();
+        host.on_side_visibility_changed(tx);
         return;
     }
     if was_pane == SessionPane::Bottom {
         finish_show_pane_tab(host, was, tx);
-        host.on_side_visibility_changed();
         return;
     }
     // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
@@ -121,7 +120,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
         focus_panel_tab(host, &view, active);
     }
-    host.on_side_visibility_changed();
+    host.on_side_visibility_changed(tx);
 }
 
 pub fn reopen_closed_side_tab(host: &mut dyn PanelsHost, key: Option<&str>, tx: &mut Tx) -> bool {
@@ -144,8 +143,10 @@ pub fn reopen_closed_side_tab(host: &mut dyn PanelsHost, key: Option<&str>, tx: 
         && let Some(prov) = find_panel(host, plugin)
         && prov.restore(host, &view, tab_id, closed.data.as_deref(), tx)
     {
+        host.on_side_visibility_changed(tx);
         return true;
     }
     open_side_tab_for_session(host, &sid, &closed.key, None, false, false);
+    host.on_side_visibility_changed(tx);
     true
 }

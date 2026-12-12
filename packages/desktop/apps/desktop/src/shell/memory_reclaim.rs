@@ -55,6 +55,8 @@ pub(crate) struct SweepSlot {
     maintenance: MaintenanceState,
     closed_review: std::cell::Cell<trim::ClosedReviewState>,
     last_input: std::cell::Cell<InputActivity>,
+    /// Bit 0: Files visible; Bit 1: Review visible; Bit 2: suppress same-event vis trim; Bit 3: initialized.
+    heavy_surfaces: std::cell::Cell<u8>,
 }
 
 pub(crate) static SWEEP: opencode_kernel::Slot<SweepSlot> = opencode_kernel::Slot::new();
@@ -244,10 +246,126 @@ pub(crate) fn drop_transcripts_now(transcripts: Vec<opencode_kit::model::Transcr
     drop_transcripts_sync(transcripts);
 }
 
+const HEAVY_FILES_BIT: u8 = 0b0001;
+const HEAVY_REVIEW_BIT: u8 = 0b0010;
+const HEAVY_SUPPRESS_NEXT_VIS_BIT: u8 = 0b0100;
+const HEAVY_TRACKED_BIT: u8 = 0b1000;
+
+fn pack_heavy_surfaces(files_vis: bool, review_vis: bool) -> u8 {
+    HEAVY_TRACKED_BIT | u8::from(files_vis) | (u8::from(review_vis) << 1)
+}
+
+fn set_heavy_surfaces(s: &mut App, bits: u8) {
+    if let Some(sl) = s.kernel.slots.try_untracked(&SWEEP) {
+        if sl.heavy_surfaces.get() != bits {
+            sl.heavy_surfaces.set(bits);
+        }
+    } else if bits != 0 {
+        s.kernel.slots.get_or_default(&SWEEP).heavy_surfaces.set(bits);
+    }
+}
+
+fn sweep_code_view_after_close(s: &App, files_vis: bool, review_vis: bool) {
+    if !files_vis && files::markdown::has_trimmable_cache() {
+        files::markdown::rest_trim_cache();
+    }
+    let win_id = &Tracked::untracked(&s.window).id;
+    let single_window = !windows::any_other_live_window(win_id)
+        && !windows::any_other_window_unreported(win_id);
+    let files_has_docs = s
+        .kernel
+        .slots
+        .try_untracked(&files::FILES)
+        .is_some_and(files::FilesPane::has_open_docs);
+    let review_has_heavy = s
+        .kernel
+        .slots
+        .try_untracked(&crate::review::REVIEW)
+        .is_some_and(crate::review::ReviewPane::has_heavy_diffs);
+    if single_window && !files_has_docs && !review_has_heavy && !files_vis && !review_vis {
+        opencode_code_view::sweep_syntax_pool(true);
+    } else {
+        // Closed file/diff docs already cancelled and removed their exact syntax sessions; only
+        // compact scratch off the UI thread so mounted docs across tabs/windows are never evicted.
+        opencode_code_view::compact_syntax_pool();
+    }
+    opencode_code_view::prepared::rest_band_keys();
+}
+
+fn reclaim_heap_on_close() {
+    #[cfg(target_os = "windows")]
+    maintenance::on_windows_view_closed();
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
+    {
+        crate::collect_thread_heap();
+        linux_purge::note_external_purge();
+    }
+}
+
+fn reclaim_after_view_close(s: &mut App, tx: &mut rune::Tx, files_vis: bool, review_vis: bool) {
+    tx.request_cold_trim();
+    sweep_code_view_after_close(s, files_vis, review_vis);
+    reclaim_heap_on_close();
+}
+
+/// Immediate post-close cold-cache trim when a heavy file/code view tab closes.
+pub(crate) fn on_heavy_view_closed(s: &mut App, tx: &mut rune::Tx) {
+    let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
+    set_heavy_surfaces(s, pack_heavy_surfaces(files_vis, review_vis) | HEAVY_SUPPRESS_NEXT_VIS_BIT);
+    reclaim_after_view_close(s, tx, files_vis, review_vis);
+}
+
+/// Immediate post-close reclaim when the Review tab closes: releases live heavy diff payloads
+/// off-UI (when no other diff surface shows `session_id`) and runs cold-cache + heap trim.
+pub(crate) fn on_review_closed(s: &mut App, session_id: &str, tx: &mut rune::Tx) {
+    let _ = trim::release_closed_review_session(s, session_id);
+    on_heavy_view_closed(s, tx);
+}
+
+/// Event-driven cold trim when hiding a side/bottom panel or switching tabs unmounts an actually
+/// visible Files, Code View, or Review surface.
+pub(crate) fn on_panel_visibility_changed(s: &mut App, tx: &mut rune::Tx) {
+    let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
+    let prev = s
+        .kernel
+        .slots
+        .try_untracked(&SWEEP)
+        .map_or(0, |sl| sl.heavy_surfaces.get());
+    let next = pack_heavy_surfaces(files_vis, review_vis);
+    set_heavy_surfaces(s, next);
+    if (prev & HEAVY_SUPPRESS_NEXT_VIS_BIT) != 0 {
+        return;
+    }
+    let (prev_files, prev_review) = if (prev & HEAVY_TRACKED_BIT) != 0 {
+        ((prev & HEAVY_FILES_BIT) != 0, (prev & HEAVY_REVIEW_BIT) != 0)
+    } else {
+        (
+            s.kernel
+                .slots
+                .try_untracked(&files::FILES)
+                .is_some_and(files::FilesPane::has_shown_surface),
+            s.kernel
+                .slots
+                .try_untracked(&crate::review::REVIEW)
+                .is_some_and(crate::review::ReviewPane::has_heavy_diffs),
+        )
+    };
+    trim::note_review_visibility(s, review_vis);
+    if (!files_vis && prev_files) || (!review_vis && prev_review) {
+        reclaim_after_view_close(s, tx, files_vis, review_vis);
+    }
+}
+
 /// Immediate cleanup when closing a session tab: unloads its transcript, page cache, review diffs,
 /// open file previews, turn diffs, context window, and decoded pixels if no other tab, window,
 /// opening hold, or running job still needs it.
-pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown: bool) {
+pub(crate) fn on_tab_closed(
+    s: &mut App,
+    server: &ServerKey,
+    id: &str,
+    was_shown: bool,
+    tx: &mut rune::Tx,
+) {
     let id = id.to_owned();
     let is_active_srv = *server == *crate::servers::runtime::active(s);
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
@@ -346,13 +464,18 @@ pub(crate) fn on_tab_closed(s: &mut App, server: &ServerKey, id: &str, was_shown
             let _ = step_user_retain(&mut s.kernel.slots.get_or_default(&SWEEP).user_retain, UserRetainEvent::ExternalRetained { dropped });
         }
     }
-    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
-    {
-        // Windows skips synchronous tab-close compaction (active off-UI `HeapCompact` runs via
-        // `maintenance::win_optimize` and all-windows-idle compaction runs on `on_rest`);
-        // macOS relies on `libmalloc` auto-scavenging. On Linux this runs `mi_collect(true)`.
-        crate::collect_thread_heap();
-        linux_purge::note_external_purge();
+    if was_shown || !dropped_ids.is_empty() {
+        tx.request_cold_trim();
+    }
+    if !dropped_ids.is_empty() {
+        let (files_vis, review_vis) = (s.files_visible(), s.review_surface_visible());
+        sweep_code_view_after_close(s, files_vis, review_vis);
+    }
+    if was_shown || !dropped_ids.is_empty() {
+        // Windows schedules guarded off-UI `HeapOptimizeResources` via `maintenance::win_optimize`
+        // (and all-windows-idle compaction runs on `on_rest`); macOS relies on `libmalloc`
+        // auto-scavenging. On Linux this runs `mi_collect(true)` on explicit tab close.
+        reclaim_heap_on_close();
     }
 }
 

@@ -386,11 +386,22 @@ pub(in crate::markdown) fn evict_slot_id(slot_id: NonZeroU64) {
     });
 }
 
-/// Evicts any cached slot for `(sid, path)` (for example when toggling Preview -> Source).
-pub(in crate::markdown) fn evict_doc(sid: &str, path: &str) {
+/// Evicts any cached slot for `(sid, path)` (for example when closing a file tab or toggling Preview -> Source).
+pub fn evict_doc(sid: &str, path: &str) {
     with_cache_mut(|cache| {
         let key = (sid.to_owned(), path.to_owned());
         if cache.map.remove(&key).is_some() {
+            cache.settle_after_removal();
+        }
+    });
+}
+
+/// Evicts all cached Markdown plans for `sid` (for example when closing a session tab).
+pub fn evict_session(sid: &str) {
+    with_cache_mut(|cache| {
+        let before = cache.map.len();
+        cache.map.retain(|(s, _), _| s.as_str() != sid);
+        if cache.map.len() < before {
             cache.settle_after_removal();
         }
     });

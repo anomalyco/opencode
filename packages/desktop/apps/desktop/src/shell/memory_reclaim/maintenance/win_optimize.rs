@@ -46,6 +46,8 @@ const COMPACT_COOLDOWN: Duration = Duration::from_secs(90);
 /// Brief floor after an off-UI `HeapOptimizeResources` spawn so simultaneous multi-window sweeps
 /// do not immediately collide with the front-end optimize worker.
 const OPTIMIZE_TO_COMPACT_GAP: Duration = Duration::from_secs(2);
+/// Cooldown coalescing burst view/tab close events into one off-UI `HeapOptimizeResources` pass.
+const VIEW_CLOSE_OPTIMIZE_COOLDOWN: Duration = Duration::from_secs(2);
 
 /// Delay after launch ready before the one-shot post-boot `SegmentHeap` optimize + default-heap
 /// compact baseline pass runs.
@@ -254,6 +256,9 @@ enum Event {
         now: Instant,
         live: Option<u64>,
     },
+    ViewClosed {
+        now: Instant,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,6 +396,44 @@ fn step(state: &mut State, event: Event) -> Effect {
                 optimize_ready_at: now + COMPACT_COOLDOWN,
             };
             Effect::None
+        }
+        (State::Idle, Event::ViewClosed { now }) => {
+            *state = State::Armed {
+                baseline: HeapBaseline::Unprimed,
+                compact_ready_at: now + OPTIMIZE_TO_COMPACT_GAP,
+                optimize_ready_at: now + OPTIMIZE_FIRST_DELAY,
+            };
+            Effect::Optimize
+        }
+        (
+            State::Armed {
+                baseline,
+                compact_ready_at,
+                optimize_ready_at,
+            },
+            Event::ViewClosed { now },
+        ) => {
+            *state = State::Armed {
+                baseline,
+                compact_ready_at: compact_ready_at.max(now + OPTIMIZE_TO_COMPACT_GAP),
+                optimize_ready_at,
+            };
+            Effect::Optimize
+        }
+        (
+            State::DeferredCompact {
+                baseline,
+                kind,
+                optimize_ready_at,
+            },
+            Event::ViewClosed { .. },
+        ) => {
+            *state = State::DeferredCompact {
+                baseline,
+                kind,
+                optimize_ready_at,
+            };
+            Effect::Optimize
         }
         (
             State::Idle,
@@ -532,6 +575,7 @@ thread_local! {
     static GATE: Cell<State> = const { Cell::new(State::Idle) };
     static POST_BOOT: Cell<PostBootState> = const { Cell::new(PostBootState::WaitingReady) };
     static INPUT_QUIET_STATE: Cell<InputQuiet> = const { Cell::new(InputQuiet::Quiet) };
+    static VIEW_CLOSE_READY_AT: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 fn take_compact_done() -> Option<CompactDone> {
@@ -698,6 +742,23 @@ pub(super) fn can_rest_compact() -> bool {
             compact_ready_at, ..
         } => now >= compact_ready_at,
         State::Idle | State::DeferredCompact { .. } => true,
+    }
+}
+
+/// Schedules one guarded off-UI `HeapOptimizeResources` pass on explicit heavy view/tab close,
+/// coalesced across burst closes and skipped whenever a Windows heap worker is already in flight.
+pub(super) fn on_view_closed() {
+    drain_completed();
+    if matches!(GATE.with(Cell::get), State::InFlight { .. }) {
+        return;
+    }
+    let now = rune::time::now();
+    if !VIEW_CLOSE_READY_AT.with(|c| c.get().is_none_or(|due| now >= due)) {
+        return;
+    }
+    if step_gate(Event::ViewClosed { now }) == Effect::Optimize {
+        VIEW_CLOSE_READY_AT.with(|c| c.set(Some(now + VIEW_CLOSE_OPTIMIZE_COOLDOWN)));
+        crate::optimize_windows_heaps_bg();
     }
 }
 

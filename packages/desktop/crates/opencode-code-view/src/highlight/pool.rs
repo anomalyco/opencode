@@ -28,8 +28,6 @@ pub const SYNTAX_POOL_MAX_BYTES: usize = 3 * 1024 * 1024;
 pub const SYNTAX_POOL_ACTIVE_SWEEP_BYTES: usize = 1536 * 1024;
 #[cfg(target_arch = "wasm32")]
 pub const SYNTAX_POOL_ACTIVE_SWEEP_BYTES: usize = 512 * 1024;
-/// Minimum evicted session bytes before offloading `SyntaxSession` drop from the UI thread.
-const OFF_UI_DROP_MIN_BYTES: usize = 64 * 1024;
 
 static POOL: OnceLock<Mutex<PoolState>> = OnceLock::new();
 
@@ -200,6 +198,17 @@ impl PoolState {
         }
     }
 
+    fn compact_scratch_only(&mut self, dropped: &mut Vec<SyntaxSession>) {
+        let mut evicted = Vec::new();
+        for (_, session) in self.pool.iter_mut() {
+            session.shrink_scratch();
+            let _ = session.compact_if_bloated();
+        }
+        self.pool.evict_over_budget_into(&mut evicted);
+        self.sync_evicted(evicted, dropped);
+        self.pool.compact_capacity();
+    }
+
     fn sweep_active(&mut self, dropped: &mut Vec<SyntaxSession>) {
         let mut evicted = Vec::new();
         for (_, session) in self.pool.iter_mut() {
@@ -270,12 +279,52 @@ fn try_lock_pool_drained() -> Option<(MutexGuard<'static, PoolState>, Vec<Syntax
 }
 
 fn release_sessions_off_ui(dropped: Vec<SyntaxSession>) {
-    if dropped.is_empty() {
+    if !dropped.is_empty() {
+        crate::prepared::drop_off_ui(dropped);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn dispatch_bg_sweep(evict_lru: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    const COMPACT_BIT: u8 = 0b001;
+    const ACTIVE_BIT: u8 = 0b010;
+    const QUEUED_BIT: u8 = 0b100;
+    static PENDING: AtomicU8 = AtomicU8::new(0);
+    static SWEEP_QUEUE: OnceLock<rune::task::Queue<()>> = OnceLock::new();
+
+    let bit = if evict_lru { ACTIVE_BIT } else { COMPACT_BIT };
+    let prev = PENDING.fetch_or(bit | QUEUED_BIT, Ordering::AcqRel);
+    if (prev & QUEUED_BIT) != 0 {
         return;
     }
-    let bytes: usize = dropped.iter().map(SyntaxSession::memory_bytes).sum();
-    if bytes >= OFF_UI_DROP_MIN_BYTES {
-        crate::prepared::drop_off_ui(dropped);
+    let queue = SWEEP_QUEUE.get_or_init(|| {
+        rune::task::queue("syntax-sweep", |()| {
+            loop {
+                let flags = PENDING.swap(0, Ordering::AcqRel);
+                let run_active = (flags & ACTIVE_BIT) != 0;
+                let run_compact = (flags & COMPACT_BIT) != 0;
+                if !run_active && !run_compact {
+                    break;
+                }
+                if POOL.get().is_some() {
+                    with_pool_lock(|state, dropped| {
+                        if run_active {
+                            state.sweep_active(dropped);
+                        } else {
+                            state.compact_scratch_only(dropped);
+                        }
+                    });
+                }
+                if PENDING.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+            }
+            std::ops::ControlFlow::Continue(())
+        })
+    });
+    if queue.send(()).is_err() {
+        PENDING.store(0, Ordering::Release);
     }
 }
 
@@ -348,6 +397,19 @@ pub(crate) fn remove_diff_doc(diff_doc_id: u64) { cancel_and_flush(CancelFilter:
 /// Non-blocking removal of an unapplied `Prepared` session lease matching `(key, content_id)`.
 pub(crate) fn remove_if_content(key: SessionKey, content_id: u64) { cancel_and_flush(CancelFilter::Exact(key, content_id)); }
 
+/// Off-UI scratch shrink and bloated-lexer compaction for the shared [`SyntaxSessionPool`]
+/// without LRU-evicting still-mounted documents (used on explicit view/tab close when other
+/// documents or windows remain open).
+pub fn compact_syntax_pool() {
+    if POOL.get().is_none() {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    dispatch_bg_sweep(false);
+    #[cfg(target_arch = "wasm32")]
+    let _ = try_with_pool_off_ui(|state, dropped| state.compact_scratch_only(dropped));
+}
+
 /// Active and rest memory sweep for the shared [`SyntaxSessionPool`].
 ///
 /// On `full_rest` (`App::on_rest`), bumps `SETTLED_EPOCH` whenever jobs or sessions are cleared
@@ -373,6 +435,9 @@ pub fn sweep_syntax_pool(full_rest: bool) {
         return;
     }
     if POOL.get().is_some() {
+        #[cfg(not(target_arch = "wasm32"))]
+        dispatch_bg_sweep(true);
+        #[cfg(target_arch = "wasm32")]
         let _ = try_with_pool_off_ui(|state, dropped| state.sweep_active(dropped));
     }
 }

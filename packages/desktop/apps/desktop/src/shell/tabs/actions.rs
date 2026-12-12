@@ -508,7 +508,7 @@ impl App {
             }
         }
         for (server, id) in closed_sessions {
-            crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown);
+            crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
                 || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
             if !still_open {
