@@ -25,6 +25,35 @@ impl Entry {
     }
 }
 
+/// Exact canonical `scheme://host[:port][/trimmed-path]` identity for transport deduplication:
+/// lowercases scheme & ASCII host and strips default `:80`/`:443` and trailing `/`, while keeping
+/// distinct base paths and distinct ports/hosts strictly separate.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn canonical_endpoint_url(url: &str) -> Option<String> {
+    let norm = opencode_kit::servers::key::normalize_server_url(url)?;
+    let (scheme, rest) = norm.split_once("://")?;
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    let authority_lc = authority.to_ascii_lowercase();
+    let authority_norm = match (scheme, authority_lc.strip_suffix(":80"), authority_lc.strip_suffix(":443")) {
+        ("http", Some(host), _) if !host.contains(':') || host.ends_with(']') => host,
+        ("https", _, Some(host)) if !host.contains(':') || host.ends_with(']') => host,
+        _ => authority_lc.as_str(),
+    };
+    Some(format!("{scheme}://{authority_norm}{path}"))
+}
+
+/// Whether two resolved [`opencode_kit::client::Server`] transports target the exact same
+/// `(canonical_endpoint_url, auth_header)` endpoint (used on `wasm32` to alias duplicate health
+/// probes and SSE streams without dropping logical `servers.json` entries from Settings/tabs).
+#[cfg(target_arch = "wasm32")]
+pub(super) fn same_server_endpoint(a: &opencode_kit::client::Server, b: &opencode_kit::client::Server) -> bool {
+    a.auth_header() == b.auth_header()
+        && canonical_endpoint_url(&a.base).is_some_and(|ca| canonical_endpoint_url(&b.base).as_deref() == Some(ca.as_str()))
+}
+
 /// The registry in Desktop's order (`resolveServerList`): the app's own server first, then the
 /// servers added by address, then the plugins'. A run without a server (a fixture, a story) lists
 /// only its own.

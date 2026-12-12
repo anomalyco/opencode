@@ -1,6 +1,6 @@
 //! The OS (or browser) saying the network changed (or, on Windows, that the machine woke): Darwin
 //! posts a notification when SystemConfiguration's network state changes; Windows calls back; in a
-//! browser (`wasm32`) `window`'s `online` and optional `navigator.connection` `change` events fire.
+//! browser (`wasm32`) `window`'s `online` event fires.
 //! One reader for the process; a closed window doesn't retain its waker.
 use std::sync::{
     Arc,
@@ -22,9 +22,10 @@ pub(super) fn subscribe(_: rune::Waker) -> Option<Arc<Change>> {
     None
 }
 
-/// Browser (`wasm32`): listens to `window` `online` and optional `navigator.connection` `change`
-/// (probed safely via `js_sys::Reflect` so Safari/WebKit without `NetworkInformation` never
-/// throws) so `Link` steps `Event::NetworkChanged`, nudges health, and pumps the outbox.
+/// Browser (`wasm32`): listens to `window`'s `online` event so `Link` steps `Event::NetworkChanged`,
+/// nudges health, and pumps the outbox. Chromium `navigator.connection` `change` events are handled
+/// non-disruptively inside `opencode_kit::client::web::lifecycle` (filtered on `(type, effectiveType)`)
+/// so `NetworkQualityEstimator` jitter never double-fires `/api/info` pairs.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
     use std::cell::RefCell;
@@ -34,8 +35,7 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
 
     struct WebWatch {
         windows: Vec<Weak<Change>>,
-        _on_online: Option<Closure<dyn FnMut()>>,
-        _on_connection_change: Option<Closure<dyn FnMut()>>,
+        _on_online: Closure<dyn FnMut()>,
     }
 
     thread_local! {
@@ -72,40 +72,10 @@ pub(super) fn subscribe(wake: rune::Waker) -> Option<Arc<Change>> {
             return true;
         }
         let online_cb = Closure::<dyn FnMut()>::new(notify);
-        let on_online = window
-            .add_event_listener_with_callback("online", online_cb.as_ref().unchecked_ref())
-            .ok()
-            .map(|()| online_cb);
-        let on_connection_change = js_sys::Reflect::get(&window, &"navigator".into())
-            .ok()
-            .filter(|v| !v.is_null() && !v.is_undefined())
-            .and_then(|nav| js_sys::Reflect::get(&nav, &"connection".into()).ok())
-            .filter(|v| !v.is_null() && !v.is_undefined())
-            .and_then(|conn| conn.dyn_into::<web_sys::EventTarget>().ok())
-            .and_then(|target| {
-                let cb = Closure::<dyn FnMut()>::new(|| {
-                    let online = web_sys::window()
-                        .and_then(|win| js_sys::Reflect::get(&win, &"navigator".into()).ok())
-                        .and_then(|nav| js_sys::Reflect::get(&nav, &"onLine".into()).ok())
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
-                    if online {
-                        notify();
-                    }
-                });
-                target
-                    .add_event_listener_with_callback("change", cb.as_ref().unchecked_ref())
-                    .ok()
-                    .map(|()| cb)
-            });
-        if on_online.is_none() && on_connection_change.is_none() {
+        if window.add_event_listener_with_callback("online", online_cb.as_ref().unchecked_ref()).is_err() {
             return false;
         }
-        *slot = Some(WebWatch {
-            windows: vec![weak],
-            _on_online: on_online,
-            _on_connection_change: on_connection_change,
-        });
+        *slot = Some(WebWatch { windows: vec![weak], _on_online: online_cb });
         true
     });
     subscribed.then_some(w)

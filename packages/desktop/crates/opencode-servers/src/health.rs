@@ -177,10 +177,17 @@ impl State {
         self.get(key).map(Slot::health)
     }
 
-    /// `polling` (`packages/app/src/runtime/server/health-machine.ts:347-349`): any server has an
-    /// endpoint (polled every `SERVER_HEALTH_POLL_MS` = 10 s, matching official).
+    /// Whether `key`'s periodic 10 s `/api/info` poll can stand down because its `/api/event` SSE
+    /// stream is live and its last health probe already settled `Healthy` (`reconnect.rs:304-306`).
+    pub fn stands_down(&self, key: &ServerKey, slot: &Slot) -> bool {
+        self.streaming.contains(key) && matches!(slot, Slot::Settled { result: ProbeResult::Healthy { .. }, .. })
+    }
+
+    /// Whether at least one listed server needs the 10 s periodic `/api/info` poll timer. Servers
+    /// whose `/api/event` SSE stream is live and already settled `Healthy` stand down until the
+    /// stream drops or health becomes unhealthy/unauthorized.
     pub fn polling(&self) -> bool {
-        self.entries.iter().any(|(_, s)| !matches!(s, Slot::Staged { .. }))
+        self.entries.iter().any(|(key, slot)| !matches!(slot, Slot::Staged { .. }) && !self.stands_down(key, slot))
     }
 }
 
@@ -213,6 +220,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
 /// `synced` (`:200-219`).
 fn synced(state: &mut State, inputs: Vec<Input>) -> Effects<Effect> {
     let mut probes = Effects::none();
+    let mut reset_streams = Vec::new();
     let entries: Vec<(ServerKey, Slot)> = inputs
         .into_iter()
         .map(|input| {
@@ -221,12 +229,13 @@ fn synced(state: &mut State, inputs: Vec<Input>) -> Effects<Effect> {
             if let Slot::Checking { endpoint, attempt } = &next
                 && Some(*attempt) != prev.map(Slot::attempt)
             {
+                reset_streams.push(input.key().clone());
                 probes.push(Effect::Probe { key: input.key().clone(), attempt: *attempt, http: endpoint.http.clone() });
             }
             (input.key().clone(), next)
         })
         .collect();
-    settle(state, entries, probes)
+    settle(state, entries, &reset_streams, probes)
 }
 
 /// `listed` (`:221-242`).
@@ -258,11 +267,16 @@ fn listed(slot: Option<&Slot>, input: &Input) -> Slot {
 }
 
 /// A probe still in flight keeps running: a server slower than the poll still answers
-/// (`packages/app/src/runtime/server/health-machine.ts:244-256`).
+/// (`packages/app/src/runtime/server/health-machine.ts:244-256`). Servers whose `/api/event`
+/// stream is live and already settled `Healthy` stand down from periodic polling.
 fn polled(state: &mut State) -> Effects<Effect> {
     let mut fx = Effects::none();
+    let streaming = &state.streaming;
     for (key, slot) in &mut state.entries {
         if let Slot::Settled { endpoint, result, attempt } = slot {
+            if matches!(result, ProbeResult::Healthy { .. }) && streaming.contains(key) {
+                continue;
+            }
             let attempt = Attempt(attempt.0 + 1);
             fx.push(Effect::Probe { key: key.clone(), attempt, http: endpoint.http.clone() });
             *slot = Slot::Refreshing { endpoint: endpoint.clone(), result: result.clone(), attempt };
@@ -303,26 +317,56 @@ fn retried(state: &mut State, id: WaiterId) -> Effects<Effect> {
     fx
 }
 
-/// A probe of server `key` now, superseding one in flight; no caller waits on it, and the poll
-/// keeps its time.
-fn nudged(state: &mut State, key: &ServerKey) -> Effects<Effect> {
-    let Some(slot) = state.entries.iter_mut().find_map(|(k, s)| (k == key).then_some(s)) else { return Effects::none() };
-    bump_probe(key, slot).map_or_else(Effects::none, |(_, probe)| Effects::one(probe))
+fn sync_timer(was: bool, now: bool, fx: &mut Effects<Effect>) {
+    if !was && now {
+        fx.push(Effect::TimerStart { interval_ms: SERVER_HEALTH_POLL_MS });
+    } else if was && !now {
+        fx.push(Effect::TimerStop);
+    }
 }
 
-/// A server's event stream opened or dropped: nudge an immediate probe on drop, or on open when
-/// cached health was not Healthy. The 10 s poll stays active for all endpoints (`health-machine.ts`).
+/// A probe of server `key` now, superseding one in flight; no caller waits on it, and the poll
+/// timer stays synchronized with [`State::polling`].
+fn nudged(state: &mut State, key: &ServerKey) -> Effects<Effect> {
+    let was = state.polling();
+    let Some(slot) = state.entries.iter_mut().find_map(|(k, s)| (k == key).then_some(s)) else { return Effects::none() };
+    let Some((_, probe)) = bump_probe(key, slot) else { return Effects::none() };
+    let mut fx = Effects::one(probe);
+    sync_timer(was, state.polling(), &mut fx);
+    fx
+}
+
+/// A server's event stream opened or dropped: on open, stand down periodic 10 s polling once
+/// health is settled `Healthy` (only nudging an immediate probe when settled unhealthy or
+/// unauthorized with no probe already in flight); on drop, resume periodic polling and nudge an
+/// immediate probe (`reconnect.rs:304-306`).
 fn streaming(state: &mut State, key: ServerKey, up: bool) -> Effects<Effect> {
     if state.streaming.contains(&key) == up {
         return Effects::none();
     }
+    let was = state.polling();
     if up {
         state.streaming.push(key.clone());
     } else {
         state.streaming.retain(|k| *k != key);
     }
-    let stale = !matches!(state.health(&key), Some(Health::Probe(ProbeResult::Healthy { .. })));
-    if up && !stale { Effects::none() } else { nudged(state, &key) }
+    let mut fx = Effects::none();
+    let should_nudge = if up {
+        matches!(
+            state.get(&key),
+            Some(Slot::Settled { result: ProbeResult::Unreachable | ProbeResult::Unauthorized, .. })
+        )
+    } else {
+        true
+    };
+    if should_nudge
+        && let Some(slot) = state.entries.iter_mut().find_map(|(k, s)| (*k == key).then_some(s))
+        && let Some((_, probe)) = bump_probe(&key, slot)
+    {
+        fx.push(probe);
+    }
+    sync_timer(was, state.polling(), &mut fx);
+    fx
 }
 
 /// `answered` (`:291-311`): a superseded, unlisted or disposed probe changes nothing.
@@ -334,17 +378,18 @@ fn answered(state: &mut State, key: ServerKey, attempt: Attempt, result: ProbeRe
     let endpoint = endpoint.clone();
     let probe = Probe { key: key.clone(), auth: endpoint.auth.clone(), result: result.clone() };
     let entries = state.entries.iter().map(|(k, s)| (k.clone(), if *k == key { Slot::Settled { endpoint: endpoint.clone(), result: result.clone(), attempt } } else { s.clone() })).collect();
-    settle(state, entries, Effects::one(Effect::NotifyProbe(probe)))
+    settle(state, entries, &[], Effects::one(Effect::NotifyProbe(probe)))
 }
 
 /// `settle` (`:313-340`): applies new entries, starts or stops the poll, and resolves the `retry`
 /// callers whose probes all answered.
-fn settle(state: &mut State, entries: Vec<(ServerKey, Slot)>, mut fx: Effects<Effect>) -> Effects<Effect> {
+fn settle(state: &mut State, entries: Vec<(ServerKey, Slot)>, reset_streams: &[ServerKey], mut fx: Effects<Effect>) -> Effects<Effect> {
     if entries == state.entries {
         return fx;
     }
     let was = state.polling();
     state.entries = entries;
+    state.streaming.retain(|k| !reset_streams.contains(k) && state.entries.iter().any(|(ek, _)| ek == k));
     let mut done = Vec::new();
     let entries = &state.entries;
     state.waiters.retain_mut(|w| {
@@ -354,13 +399,7 @@ fn settle(state: &mut State, entries: Vec<(ServerKey, Slot)>, mut fx: Effects<Ef
         }
         !w.targets.is_empty()
     });
-    let now = state.polling();
-    if !was && now {
-        fx.push(Effect::TimerStart { interval_ms: SERVER_HEALTH_POLL_MS });
-    }
-    if was && !now {
-        fx.push(Effect::TimerStop);
-    }
+    sync_timer(was, state.polling(), &mut fx);
     resolved(&mut fx, done);
     fx
 }

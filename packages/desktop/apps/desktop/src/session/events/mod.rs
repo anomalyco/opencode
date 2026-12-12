@@ -208,7 +208,13 @@ impl App {
                 })
             }
             Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
-            Incoming::Reconnected => { self.resync_shared(); Heard::Message(Box::new(Incoming::Reconnected)) }
+            // Arm `STREAM_GAPS` before any post-resync delta in the same batch is applied (crucial
+            // when deliberate lifecycle resyncs reopen at 0 ms without emitting `Incoming::StreamDown`).
+            Incoming::Reconnected => {
+                crate::reconnect::arm_stream_gaps(self);
+                self.resync_shared();
+                Heard::Message(Box::new(Incoming::Reconnected))
+            }
             other => Heard::Message(Box::new(other)),
         }
     }

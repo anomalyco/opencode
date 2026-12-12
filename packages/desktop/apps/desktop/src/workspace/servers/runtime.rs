@@ -143,7 +143,16 @@ pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 pub fn version() -> u64 { RUNTIME.with_borrow(|r| r.version) }
 /// Changes whenever the sidecar's endpoint or credentials do, even before `sync` runs.
 pub(crate) fn sidecar_stamp() -> u64 { RUNTIME.with_borrow(|r| r.sidecar_gen) }
-pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> { RUNTIME.with_borrow(|r| r.peers.get(key).cloned()) }
+pub(crate) fn peer(key: &ServerKey) -> Option<Rc<ServerPeer>> {
+    RUNTIME.with_borrow(|r| {
+        if let Some(p) = r.peers.get(key) { return Some(p.clone()); }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(t) = r.listed.iter().find(|l| l.key == *key) {
+            return r.listed.iter().find(|o| o.key != *key && super::registry::same_server_endpoint(&o.server, &t.server)).and_then(|o| r.peers.get(&o.key).cloned());
+        }
+        None
+    })
+}
 
 /// Weak handles to every `Pages` prefetch cache in this window (active and parked servers).
 #[cfg(not(target_arch = "wasm32"))]
@@ -742,6 +751,8 @@ fn refit(s: &mut App) {
     }
     if let Some(l) = listed.iter().find(|l| l.key == key) { s.checkout.slot.meta.listing = Listing::Listed(l.attempt); }
     for l in &listed {
+        #[cfg(target_arch = "wasm32")]
+        if !l.key.is_sidecar() && listed.iter().any(|o| o.key.is_sidecar() && super::registry::same_server_endpoint(&o.server, &l.server)) { continue; }
         if l.key != s.checkout.slot.active && !s.checkout.slot.parked.iter().any(|(k, ..)| *k == l.key) {
             let (meta, mut half) = new_half(s, &l.key, true);
             half.media.park();

@@ -248,12 +248,21 @@ pub enum CatchUp {
     AwaitingActive,
 }
 
+/// Outage duration past which `Incoming::Reconnected` refreshes all picker catalogs (recovering
+/// from server restarts or config changes while keeping brief transient reconnects lean).
+const CATALOG_REFRESH_OUTAGE_SECS: f64 = 30.0;
+
 /// Every server's link (`opencode_kit::servers::link`), many at once, and the catch-up after a
 /// reconnect.
 #[derive(Default)]
 pub struct Links {
     /// Each server's link that isn't online; one not listed is.
     states: HashMap<ServerId, Link>,
+    /// Servers whose `/api/event` SSE stream has genuinely completed a handshake and has not
+    /// dropped, gone unauthorized, or gone unanswered.
+    stream_open: HashSet<ServerId>,
+    /// Last reported server version per server, to detect restarts on reconnect.
+    server_versions: HashMap<ServerId, String>,
     /// What the launch and the health probe last said of each server, as the link last heard it.
     heard: HashMap<ServerId, Probe>,
     catch_up: HashMap<ServerId, CatchUp>,
@@ -272,6 +281,8 @@ impl Links {
     /// A server that leaves this window forgets its link.
     pub fn forget(&mut self, server: &str) {
         self.states.remove(server);
+        self.stream_open.remove(server);
+        self.server_versions.remove(server);
         self.heard.remove(server);
         self.catch_up.remove(server);
         self.refreshing.remove(server);
@@ -288,29 +299,36 @@ fn server_of(s: &App) -> Option<ServerId> {
 pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::Event, tx: &mut Tx) -> bool {
     use opencode_kit::servers::link::Effect;
     let mut state = s.services.server_links.state(server);
-    let was = state.dropped();
+    let was_streaming = state == Link::Online && s.services.server_links.stream_open.contains(server);
     let was_signed_out = matches!(state, Link::SignedOut);
     let opened = matches!(event, Event::StreamUp);
     let stream_down = matches!(event, Event::StreamDown { .. });
+    let stream_closed = matches!(
+        event,
+        Event::StreamDown { .. } | Event::Unanswered { .. } | Event::Unauthorized | Event::Unreachable { .. }
+    );
     let effects = state.step(event);
-    let dropped = state.dropped();
     let signed_out = matches!(state, Link::SignedOut);
-    let up = !dropped && !matches!(state, Link::SignedOut | Link::Incompatible);
+    if opened {
+        s.services.server_links.stream_open.insert(server.to_owned());
+    } else if stream_closed || matches!(state, Link::Connecting | Link::Offline { .. } | Link::SignedOut | Link::Incompatible | Link::Intercepted { .. }) {
+        s.services.server_links.stream_open.remove(server);
+    }
+    let streaming_now = state == Link::Online && s.services.server_links.stream_open.contains(server);
     if state == Link::Online {
         s.services.server_links.states.remove(server);
     } else {
         s.services.server_links.states.insert(server.to_owned(), state);
     }
-    // The stream opening says the server's alive for as long as it stays up (its heartbeat), so
-    // the health poll leaves it be; its dropping is the first word that the server went, and the
-    // poll asks at once and again every 10 s. A 401/403 on the event stream nudges health right
-    // away too, so a managed sidecar re-reads service.json / reconnects and remote servers update
-    // their auth state immediately.
+    // `health::streaming` is strictly true iff a real `/api/event` SSE stream is open AND `Link`
+    // is `Online` (never on `Offline -> Connecting` or probe-only `Healthy`, and always cleared on
+    // `StreamDown`, `Offline`, or `SignedOut`), so periodic `/api/info` polling never stands down
+    // without a live SSE stream.
     let key = opencode_kit::servers::ServerKey::new(server);
-    if opened || was != dropped {
-        crate::servers::health::streaming(s, &key, up, tx);
+    if opened || stream_closed || was_streaming != streaming_now {
+        crate::servers::health::streaming(s, &key, streaming_now, tx);
     }
-    if stream_down && signed_out && !was_signed_out {
+    if stream_down && signed_out && !was_signed_out && !was_streaming {
         crate::servers::health::nudge(s, &key, tx);
     }
     let mut changed = false;
@@ -335,18 +353,57 @@ pub fn link_of(s: &App, server: &str) -> Link {
     s.services.server_links.state(server)
 }
 
+/// Arms the `STREAM_GAPS` barrier for every currently open transcript step so deltas arriving
+/// after an SSE drop or deliberate lifecycle resync wait for whole-text reconciliation before
+/// appending (`transcript.rs:126-150`).
+pub fn arm_stream_gaps(s: &mut App) {
+    if !s.transcripts.is_empty() {
+        let gaps = &mut s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
+        for (sid, t) in s.transcripts.iter() {
+            let open = t.open_steps();
+            if !open.is_empty() {
+                gaps.entry(sid.clone()).or_default().extend(open);
+            }
+        }
+    }
+}
+
+/// Records the server's currently reported version on `Incoming::Opened` so later reconnects can
+/// detect a genuine server restart / version change.
+pub fn note_server_version(s: &mut App, server: &opencode_kit::servers::ServerKey) {
+    if let Some(ver) = opencode_servers::health::version(crate::servers::health::get(server).as_ref()) {
+        s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned());
+    }
+}
+
+/// Whether `Incoming::Reconnected` should run a full `picker_reads::refresh` instead of the lean
+/// `ensure_active` path: true after a prolonged outage, offline/auth/proxy recovery, server
+/// version change, or when loaded models/providers are empty.
+pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::ServerKey) -> bool {
+    let link = link_of(s, server.as_str());
+    let prolonged_or_hard = matches!(
+        link,
+        Link::Offline { .. } | Link::SignedOut | Link::Intercepted { .. } | Link::Incompatible
+    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
+    let version_changed = match opencode_servers::health::version(crate::servers::health::get(server).as_ref()) {
+        Some(ver) => {
+            let prev = s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned());
+            prev.is_some_and(|old| old != ver)
+        }
+        None => false,
+    };
+    let empty_catalog = s.composer_ext.pickers.catalog.models.is_empty()
+        || s.provider_infos(None).is_some_and(<[_]>::is_empty);
+    prolonged_or_hard || version_changed || empty_catalog
+}
+
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.
 pub fn stream_down(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut Tx) {
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
     // What was mid-text when it dropped grows again only from whole text (the barrier).
-    if !s.transcripts.is_empty() {
-        let gaps = &mut s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
-        for (sid, t) in s.transcripts.iter() {
-            gaps.entry(sid.clone()).or_default().extend(t.open_steps());
-        }
-    }
+    arm_stream_gaps(s);
     *s.diag.status = e.to_string();
     step_link(s, &server, Event::StreamDown { now, error: Some(e) }, tx);
 }

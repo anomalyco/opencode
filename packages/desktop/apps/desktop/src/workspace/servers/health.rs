@@ -77,16 +77,44 @@ enum Answer {
     Home { key: ServerKey, home: String },
 }
 
+/// 750 ms `/api/info` response deduplication TTL on native (`packages/app/src/runtime/server/health.ts:32-36,161-178`);
+/// on `wasm32`, deduplication and single-flight coalescing live in `opencode_kit::client::web::probe_info_cached`.
+#[cfg(not(target_arch = "wasm32"))]
+const INFO_CACHE_TTL: std::time::Duration = std::time::Duration::from_millis(750);
+
+#[cfg(target_arch = "wasm32")]
+fn page_hidden() -> bool {
+    web_sys::window()
+        .and_then(|win| js_sys::Reflect::get(&win, &"document".into()).ok())
+        .filter(|v| !v.is_null() && !v.is_undefined())
+        .and_then(|doc| js_sys::Reflect::get(&doc, &"hidden".into()).ok())
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn page_hidden() -> bool {
+    false
+}
+
 struct Runtime {
     state: health::State,
     timer: Timer,
     inputs: Vec<Input>,
     /// The connection each probe uses, by server.
     conns: HashMap<ServerKey, ServerConn>,
+    /// On `wasm32`, saved `servers.json` keys whose exact `(canonical_url, auth)` matches
+    /// `"sidecar"` alias onto `"sidecar"`'s single health poller while keeping Settings rows intact.
+    #[cfg(target_arch = "wasm32")]
+    aliases: HashMap<ServerKey, ServerKey>,
     /// What each server's `/api/info` last called its machine (`store.hostnames`).
     hostnames: HashMap<ServerKey, String>,
     /// Each server's home folder, inferred from where it runs (`loadPathQuery`), for `~`.
     homes: HashMap<ServerKey, String>,
+    /// Native 750 ms response deduplication cache keyed by endpoint credentials (populated only
+    /// on genuine network answers so cache hits never extend TTL).
+    #[cfg(not(target_arch = "wasm32"))]
+    recent: HashMap<String, (ProbeResult, rune::time::Instant)>,
     answers: (Sender<Answer>, Receiver<Answer>),
     has_answers: Arc<AtomicBool>,
     waiters: u64,
@@ -97,6 +125,16 @@ struct Runtime {
     registry_stamp: Option<(u64, u64, u64, u64, u64)>,
 }
 
+impl Runtime {
+    fn resolve<'a>(&'a self, key: &'a ServerKey) -> &'a ServerKey {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(target) = self.aliases.get(key) {
+            return target;
+        }
+        key
+    }
+}
+
 impl Default for Runtime {
     fn default() -> Self {
         Runtime {
@@ -104,8 +142,12 @@ impl Default for Runtime {
             timer: Timer::Stopped,
             inputs: Vec::new(),
             conns: HashMap::new(),
+            #[cfg(target_arch = "wasm32")]
+            aliases: HashMap::new(),
             hostnames: HashMap::new(),
             homes: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            recent: HashMap::new(),
             answers: channel(),
             has_answers: Arc::new(AtomicBool::new(false)),
             waiters: 0,
@@ -122,7 +164,7 @@ thread_local! {
 
 /// Server `key`'s health; None while nothing is known.
 pub fn get(key: &ServerKey) -> Option<Health> {
-    HEALTH.with_borrow(|h| h.state.health(key))
+    HEALTH.with_borrow(|h| h.state.health(h.resolve(key)))
 }
 
 /// The status mark a row shows for server `key` (`selectServerIndicator`).
@@ -130,21 +172,21 @@ pub fn indicator(key: &ServerKey) -> Indicator {
     health::indicator(get(key).as_ref())
 }
 
-/// Whether server `key`'s latest health probe answered HTTP 401 (`isServerUnauthorized`).
+/// Whether server `key`'s latest health probe answered HTTP 401/403 (`isServerUnauthorized`).
 pub fn is_unauthorized(key: &ServerKey) -> bool {
     health::is_unauthorized(get(key).as_ref())
 }
 
 /// The hostname server `key` last reported.
 pub fn hostname(key: &ServerKey) -> Option<String> {
-    HEALTH.with_borrow(|h| h.hostnames.get(key).cloned())
+    HEALTH.with_borrow(|h| h.hostnames.get(h.resolve(key)).cloned())
 }
 
 /// Server `key`'s home folder, as Desktop infers it from where the server runs
 /// (`inferHomeDirectory(location.directory) || inferHomeDirectory(location.project.directory)`);
 /// None until it has answered, or when it runs outside a home.
 pub fn home(key: &ServerKey) -> Option<String> {
-    HEALTH.with_borrow(|h| h.homes.get(key).cloned()).filter(|h| !h.is_empty())
+    HEALTH.with_borrow(|h| h.homes.get(h.resolve(key)).cloned()).filter(|h| !h.is_empty())
 }
 
 /// Changes whenever any server's health does.
@@ -173,7 +215,7 @@ pub fn retry_quiet(s: &App, tx: &mut Tx) {
     if !s.live() {
         return;
     }
-    let keys: Vec<ServerKey> = HEALTH.with_borrow(|h| h.conns.keys().cloned().collect());
+    let keys: Vec<ServerKey> = HEALTH.with_borrow(|h| h.state.entries.iter().map(|(k, _)| k.clone()).collect());
     for key in keys {
         nudge(s, &key, tx);
     }
@@ -185,16 +227,18 @@ pub fn nudge(s: &App, key: &ServerKey, tx: &mut Tx) {
     if !s.live() {
         return;
     }
-    dispatch(s, Event::Nudged(key.clone()), tx);
+    let key = HEALTH.with_borrow(|h| h.resolve(key).clone());
+    dispatch(s, Event::Nudged(key), tx);
 }
 
-/// Server `key`'s event stream opened (`up`) or dropped: nudges an immediate probe on drop (or
-/// on open while health was not yet Healthy); the 10 s poll keeps running per official `health-machine.ts`.
+/// Server `key`'s event stream opened (`up`) or dropped: stands down the 10 s periodic poll once
+/// settled `Healthy`, and resumes polling with an immediate probe on drop (`reconnect.rs:304-306`).
 pub fn streaming(s: &App, key: &ServerKey, up: bool, tx: &mut Tx) {
     if !s.live() {
         return;
     }
-    dispatch(s, Event::Streaming { key: key.clone(), up }, tx);
+    let key = HEALTH.with_borrow(|h| h.resolve(key).clone());
+    dispatch(s, Event::Streaming { key, up }, tx);
 }
 
 /// Whether `retry` caller `id`'s probes have all answered (it's forgotten once asked).
@@ -227,12 +271,26 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         None
     } else {
         let entries = super::registry::list(s);
+        #[cfg(target_arch = "wasm32")]
+        let (aliases, inputs) = {
+            let aliases = sidecar_aliases(&entries);
+            let inputs: Vec<Input> = entries.iter().filter(|e| !aliases.contains_key(&e.key())).map(|e| Input::of(&e.conn)).collect();
+            (aliases, inputs)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let inputs: Vec<Input> = entries.iter().map(|e| Input::of(&e.conn)).collect();
         HEALTH.with_borrow_mut(|h| {
             h.registry_stamp = Some(reg_stamp);
+            #[cfg(target_arch = "wasm32")]
+            if h.inputs == inputs && h.aliases == aliases {
+                return None;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             if h.inputs == inputs {
                 return None;
             }
+            #[cfg(target_arch = "wasm32")]
+            { h.aliases = aliases; }
             h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
             let prev = shown(h);
             h.inputs.clone_from(&inputs);
@@ -302,9 +360,18 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         {
             crate::servers::runtime::set_sidecar(&actual);
             let entries = super::registry::list(s);
+            #[cfg(target_arch = "wasm32")]
+            let (aliases, inputs) = {
+                let aliases = sidecar_aliases(&entries);
+                let inputs: Vec<Input> = entries.iter().filter(|e| !aliases.contains_key(&e.key())).map(|e| Input::of(&e.conn)).collect();
+                (aliases, inputs)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
             let inputs: Vec<Input> = entries.iter().map(|e| Input::of(&e.conn)).collect();
             let (prev, fx) = HEALTH.with_borrow_mut(|h| {
                 let prev = shown(h);
+                #[cfg(target_arch = "wasm32")]
+                { h.aliases = aliases; }
                 h.conns = entries.into_iter().map(|e| (e.key(), e.conn)).collect();
                 h.inputs.clone_from(&inputs);
                 if h.inputs.capacity() > 64 && h.inputs.len() < 16 {
@@ -322,6 +389,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             run(s, prev, fx, tx);
             continue;
         }
+        // Record native 750 ms cache timestamp ONLY on genuine network probe answers (never on
+        // cached replays through `NotifyProbe`) so repeated nudges cannot infinitely extend TTL.
+        #[cfg(not(target_arch = "wasm32"))]
+        HEALTH.with_borrow_mut(|h| {
+            if let Some(auth) = h.conns.get(&key).and_then(|c| c.credentials().auth)
+                && !auth.is_empty()
+            {
+                let now = rune::time::Instant::now();
+                if h.recent.len() > 16 {
+                    h.recent.retain(|_, (_, exp)| now < *exp);
+                }
+                h.recent.insert(auth, (result.clone(), now + INFO_CACHE_TTL));
+            }
+        });
         dispatch(s, Event::ProbeSettled { key, attempt, result }, tx);
     }
     let due = HEALTH.with_borrow(|h| match h.timer {
@@ -329,21 +410,27 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Timer::Stopped => None,
     });
     if let Some(due) = due {
-        if due <= *s.clock {
-            let (prev, fx) = HEALTH.with_borrow_mut(|h| {
-                let prev = shown(h);
-                if let Timer::Every { interval, .. } = h.timer {
-                    h.timer = Timer::Every { due: *s.clock + interval, interval };
-                }
-                (prev, health::step(&mut h.state, Event::PollDue))
+        // Suspend periodic 10 s `/api/info` polling while the browser tab is hidden; resume as
+        // soon as the tab becomes visible again.
+        if page_hidden() {
+            sync_wake(s, None, tx);
+        } else {
+            if due <= *s.clock {
+                let (prev, fx) = HEALTH.with_borrow_mut(|h| {
+                    let prev = shown(h);
+                    if let Timer::Every { interval, .. } = h.timer {
+                        h.timer = Timer::Every { due: *s.clock + interval, interval };
+                    }
+                    (prev, health::step(&mut h.state, Event::PollDue))
+                });
+                run(s, prev, fx, tx);
+            }
+            let next_due = HEALTH.with_borrow(|h| match h.timer {
+                Timer::Every { due, .. } => Some(due),
+                Timer::Stopped => None,
             });
-            run(s, prev, fx, tx);
+            sync_wake(s, next_due, tx);
         }
-        let next_due = HEALTH.with_borrow(|h| match h.timer {
-            Timer::Every { due, .. } => Some(due),
-            Timer::Stopped => None,
-        });
-        sync_wake(s, next_due, tx);
     } else {
         sync_wake(s, None, tx);
     }
@@ -377,13 +464,32 @@ fn run(s: &App, before: Shown, fx: rune::machine::Effects<Effect>, tx: &mut Tx) 
                 if let ProbeResult::Healthy { hostname: Some(name), .. } = &probe.result {
                     HEALTH.with_borrow_mut(|h| h.hostnames.insert(probe.key.clone(), name.clone()));
                 }
+                #[cfg(target_arch = "wasm32")]
+                let mirrored: Vec<opencode_servers::health::Probe> = HEALTH.with_borrow(|h| {
+                    h.aliases
+                        .iter()
+                        .filter(|(_, target)| **target == probe.key)
+                        .filter_map(|(alias_key, _)| {
+                            let auth = h.conns.get(alias_key).and_then(|c| c.credentials().auth)?;
+                            Some(opencode_servers::health::Probe {
+                                key: alias_key.clone(),
+                                auth,
+                                result: probe.result.clone(),
+                            })
+                        })
+                        .collect()
+                });
                 crate::servers::runtime::reported(&probe);
+                #[cfg(target_arch = "wasm32")]
+                for m in &mirrored {
+                    crate::servers::runtime::reported(m);
+                }
             }
             Effect::TimerStart { interval_ms } => {
                 let interval = interval_ms as f64 / 1000.0;
                 let due = *s.clock + interval;
                 HEALTH.with_borrow_mut(|h| h.timer = Timer::Every { due, interval });
-                sync_wake(s, Some(due), tx);
+                sync_wake(s, (!page_hidden()).then_some(due), tx);
             }
             Effect::TimerStop => {
                 HEALTH.with_borrow_mut(|h| h.timer = Timer::Stopped);
@@ -405,6 +511,23 @@ fn run(s: &App, before: Shown, fx: rune::machine::Effects<Effect>, tx: &mut Tx) 
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn sidecar_aliases(entries: &[super::registry::Entry]) -> HashMap<ServerKey, ServerKey> {
+    let mut out = HashMap::new();
+    let Some(sidecar_srv) = entries.iter().find(|e| e.conn.builtin()).and_then(|e| super::registry::server_for(&e.conn)) else {
+        return out;
+    };
+    let sidecar_key = ServerKey::sidecar();
+    for e in entries.iter().filter(|e| !e.conn.builtin()) {
+        if let Some(other) = super::registry::server_for(&e.conn)
+            && super::registry::same_server_endpoint(&sidecar_srv, &other)
+        {
+            out.insert(e.key(), sidecar_key.clone());
+        }
+    }
+    out
+}
+
 /// What rows show of every server's health.
 fn shown(h: &Runtime) -> Shown {
     h.state.entries.iter().map(|(k, slot)| (k.clone(), slot.health(), h.hostnames.get(k).cloned())).collect()
@@ -417,8 +540,9 @@ const HEALTH_PROBE_TIMEOUT: std::time::Duration = opencode_kit::servers::probe::
 #[cfg(target_arch = "wasm32")]
 const HEALTH_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s native / 5 s
-/// `wasm32` timeout, 2 transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
+/// `checkServerHealth` (`packages/app/src/runtime/server/health.ts:26-143`): 30 s native timeout,
+/// 2 transport retries (100 ms, 200 ms), 401 -> Unauthorized, validated `ServerInfo` JSON.
+#[cfg(not(target_arch = "wasm32"))]
 fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (ProbeResult, Option<u32>) {
     if let Some(http) = conn.http().filter(|_| !conn.builtin()) {
         return (
@@ -454,7 +578,7 @@ fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (Prob
                 }
                 None => return (ProbeResult::Unreachable, None),
             },
-            Err(e) if e.status() == Some(401) => return (ProbeResult::Unauthorized, None),
+            Err(e) if matches!(e.status(), Some(401 | 403)) => return (ProbeResult::Unauthorized, None),
             Err(e) if count < opencode_kit::servers::probe::PROBE_RETRIES
                 && matches!(e.kind, opencode_kit::wire_error::WireKind::Unreachable(_) | opencode_kit::wire_error::WireKind::Dropped(_) | opencode_kit::wire_error::WireKind::Tls(_)) =>
             {
@@ -470,8 +594,68 @@ fn probe_http(server: &opencode_kit::client::Server, conn: &ServerConn) -> (Prob
     }
 }
 
+/// On `wasm32`, runs `/api/info` through `opencode_kit::client::web::probe_info_cached` (shared
+/// single-flight + 750 ms cache with `client::web::lifecycle` resume probes, using zero JSPI
+/// fibers) and fetches `/api/location` once on first healthy answer to infer the home folder.
+#[cfg(target_arch = "wasm32")]
+fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
+    if key.is_sidecar() && super::local_server_disabled() {
+        return None;
+    }
+    let conn = HEALTH.with_borrow(|h| h.conns.get(key).cloned())?;
+    let server = super::registry::server_for(&conn)?;
+    let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
+    let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
+    let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
+    let key = key.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (result, pid) = opencode_kit::client::web::probe_info_cached(
+            &server,
+            HEALTH_PROBE_TIMEOUT,
+            opencode_kit::client::web::ProbePolicy::Cached,
+            None,
+        )
+        .await;
+        let healthy = matches!(result, ProbeResult::Healthy { .. });
+        if send
+            .send(Answer::Probe {
+                key: key.clone(),
+                attempt,
+                result,
+                pid,
+                sidecar_gen: 0,
+                notice_gen: 0,
+                discovered: None,
+            })
+            .is_ok()
+        {
+            has_answers.store(true, Ordering::Release);
+        }
+        if let Some(w) = &wake {
+            w();
+        }
+        if ask_home && healthy {
+            crate::plugin_host::tasks::run(move || {
+                let Ok(v) = server.get("/api/location") else { return };
+                let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
+                let home = Some(opencode_kit::path::infer_home(&dir(&v)))
+                    .filter(|h| !h.is_empty())
+                    .unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
+                if send.send(Answer::Home { key, home }).is_ok() {
+                    has_answers.store(true, Ordering::Release);
+                }
+                if let Some(w) = &wake {
+                    w();
+                }
+            });
+        }
+    });
+    None
+}
+
 /// Runs `checkServerHealth` on a worker thread and fetches `/api/location` once on first healthy
 /// answer to infer the server's home folder (`loadPathQuery`).
+#[cfg(not(target_arch = "wasm32"))]
 fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     if key.is_sidecar() && super::local_server_disabled() {
         return None;
@@ -479,16 +663,23 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let conn = HEALTH.with_borrow(|h| h.conns.get(key).cloned())?;
     let server = super::registry::server_for(&conn)?;
     let discover_sidecar = key.is_sidecar() && !super::has_explicit_server() && !super::local_server_disabled();
-    let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let ask_home = HEALTH.with_borrow(|h| !h.homes.contains_key(key));
+    if !discover_sidecar
+        && !ask_home
+        && let Some(cred) = conn.credentials().auth
+        && let Some(cached) = HEALTH.with_borrow(|h| {
+            let now = rune::time::Instant::now();
+            h.recent.get(&cred).and_then(|(res, exp)| (now < *exp).then(|| res.clone()))
+        })
+    {
+        return Some(cached);
+    }
+    let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
     crate::plugin_host::tasks::run(move || {
-        #[cfg(not(target_arch = "wasm32"))]
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
-        #[cfg(target_arch = "wasm32")]
-        let (sidecar_gen, notice_gen) = (0u64, 0u64);
         let current = if discover_sidecar {
             opencode_kit::local_service::discover_local_server(&server)
         } else {
@@ -496,7 +687,6 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         };
         let (result, pid) = probe_http(&current, &conn);
         let (server, result, pid) = (current, result, pid);
-        #[cfg(not(target_arch = "wasm32"))]
         let (server, result, pid) = if matches!(result, ProbeResult::Unreachable | ProbeResult::Unauthorized)
             && discover_sidecar
             && super::sidecar::managed()

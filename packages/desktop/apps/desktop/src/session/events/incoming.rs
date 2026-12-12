@@ -92,10 +92,25 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     match m {
         Incoming::Reconnected => {
             tx.animated();
-            crate::connect::picker_reads::refresh(s);
+            let active_server = crate::servers::runtime::active(s).clone();
+            // Match official `case "server.connected"` (`packages/client/src/solid/data.ts:706-745`):
+            // keep brief transient reconnects lean via `ensure_active` (retrying only missing/failed
+            // catalogs including Integrations), while running a full `refresh` after prolonged
+            // outages, offline/auth recovery, server version changes, or empty loaded catalogs.
+            if reconnect::should_refresh_catalogs(s, &active_server) {
+                crate::connect::picker_reads::refresh(s);
+            } else {
+                const RECONNECT_LISTS: [crate::connect::PickerList; 5] = [
+                    crate::connect::PickerList::Providers,
+                    crate::connect::PickerList::Config,
+                    crate::connect::PickerList::Models,
+                    crate::connect::PickerList::Agents,
+                    crate::connect::PickerList::Integrations,
+                ];
+                crate::connect::picker_reads::ensure_active(s, &RECONNECT_LISTS, true, tx);
+            }
             s.windows_forgotten();
             crate::location_missing::reconnected(s, tx);
-            let active_server = crate::servers::runtime::active(s).clone();
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
             s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&active_server, None);
@@ -125,6 +140,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::back(s);
             crate::inbox_model::retry_failed_archived(s);
             let active_server = crate::servers::runtime::active(s).clone();
+            reconnect::note_server_version(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             crate::start_location::ask(s);
             s.reconnected_starts(tx);
@@ -483,6 +499,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         // Only the stream sends this in the app (`windows::peer::heard`); a test's or the fuzz
         // link's inbox gets the same resync.
         Incoming::Reconnected => {
+            reconnect::arm_stream_gaps(s);
             s.resync_shared();
             return message(s, Incoming::Reconnected, tx);
         }

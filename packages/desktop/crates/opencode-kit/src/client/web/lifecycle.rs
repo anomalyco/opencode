@@ -12,7 +12,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 use super::machine::{ClockSample, PageEffect, PageEvent, PageState, Visibility, page_step};
-use super::{ClearTimeout, with_idle};
+use super::{ClearTimeout, ProbePolicy};
 use crate::client::Server;
 use crate::client::worker::CONNECT_TIMEOUT;
 
@@ -170,6 +170,16 @@ struct ProbeLaunch {
     abort: web_sys::AbortController,
 }
 
+/// Whether `PageControl` deliberately aborted a stream token for a lifecycle resync or browser
+/// freeze/pagehide suspension (as opposed to an offline drop or transport error), so `events()`
+/// can reopen at 0 ms without emitting a false `Incoming::StreamDown`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum LastAbort {
+    #[default]
+    None,
+    Resync { token: u64 },
+}
+
 pub(super) struct PageControl {
     id: u64,
     closed: Arc<AtomicBool>,
@@ -177,6 +187,7 @@ pub(super) struct PageControl {
     loopback: bool,
     state: PageState,
     active: Option<ActiveStream>,
+    last_abort: LastAbort,
     probe: ProbeState,
     retry_wake: Option<js_sys::Function>,
     next_token: u64,
@@ -208,6 +219,7 @@ impl PageControl {
             loopback,
             state: initial_page,
             active: None,
+            last_abort: LastAbort::None,
             probe: ProbeState::Idle,
             retry_wake: None,
             next_token: 0,
@@ -217,6 +229,12 @@ impl PageControl {
         }));
         register_control(&control);
         control
+    }
+
+    fn abort_active(&mut self, mark_resync: bool) -> Option<web_sys::AbortController> {
+        let active = self.active.take()?;
+        self.last_abort = if mark_resync { LastAbort::Resync { token: active.token() } } else { LastAbort::None };
+        Some(active.into_abort())
     }
 }
 
@@ -244,7 +262,10 @@ fn apply_page_event_inner(control: &Rc<RefCell<PageControl>>, event: PageEvent, 
             }
             PageEffect::Suspend | PageEffect::Close => {
                 ctrl.revision = ctrl.revision.wrapping_add(1);
-                let stream_abort = ctrl.active.take().map(ActiveStream::into_abort);
+                // Freeze/pagehide suspension is a deliberate lifecycle pause, not a transport
+                // failure; `Offline` still reports `StreamDown` so the UI reflects offline state.
+                let mark_resync = matches!(effect, PageEffect::Suspend) && !ctrl.state.is_offline();
+                let stream_abort = ctrl.abort_active(mark_resync);
                 let probe_abort = cancel_probe(&mut ctrl.probe);
                 let retry_wake = ctrl.retry_wake.take();
                 (false, stream_abort, probe_abort, retry_wake, parked_wake, None)
@@ -253,21 +274,19 @@ fn apply_page_event_inner(control: &Rc<RefCell<PageControl>>, event: PageEvent, 
                 ctrl.revision = ctrl.revision.wrapping_add(1);
                 let now = ClockSample::now();
                 let connect_ms = CONNECT_TIMEOUT.as_millis() as u64;
-                let stream_abort = match ctrl.active.take() {
-                    Some(ActiveStream::Connected { abort, .. }) => Some(abort),
-                    Some(ActiveStream::Connecting { abort, started, .. }) if now.elapsed_ms_since(started) >= connect_ms => Some(abort),
-                    other => {
-                        ctrl.active = other;
-                        None
-                    }
+                let should_abort = match &ctrl.active {
+                    Some(ActiveStream::Connected { .. }) => true,
+                    Some(ActiveStream::Connecting { started, .. }) => now.elapsed_ms_since(*started) >= connect_ms,
+                    None => false,
                 };
+                let stream_abort = if should_abort { ctrl.abort_active(true) } else { None };
                 let probe_abort = cancel_probe(&mut ctrl.probe);
                 let retry_wake = ctrl.retry_wake.take();
                 (true, stream_abort, probe_abort, retry_wake, parked_wake, None)
             }
             PageEffect::ResyncAll => {
                 ctrl.revision = ctrl.revision.wrapping_add(1);
-                let stream_abort = ctrl.active.take().map(ActiveStream::into_abort);
+                let stream_abort = ctrl.abort_active(true);
                 let probe_abort = cancel_probe(&mut ctrl.probe);
                 let retry_wake = ctrl.retry_wake.take();
                 (true, stream_abort, probe_abort, retry_wake, parked_wake, None)
@@ -299,7 +318,7 @@ fn apply_page_event_inner(control: &Rc<RefCell<PageControl>>, event: PageEvent, 
                     }
                     Some(ActiveStream::Connecting { started, .. }) if now.elapsed_ms_since(*started) >= connect_ms => {
                         ctrl.revision = ctrl.revision.wrapping_add(1);
-                        let stream_abort = ctrl.active.take().map(ActiveStream::into_abort);
+                        let stream_abort = ctrl.abort_active(true);
                         let probe_abort = cancel_probe(&mut ctrl.probe);
                         let retry_wake = ctrl.retry_wake.take();
                         (true, stream_abort, probe_abort, retry_wake, parked_wake, None)
@@ -332,77 +351,75 @@ fn apply_page_event_inner(control: &Rc<RefCell<PageControl>>, event: PageEvent, 
     if let Some(launch) = probe_launch {
         let c = Rc::clone(control);
         wasm_bindgen_futures::spawn_local(async move {
-            run_probe(c, launch).await;
+            run_probe(c, launch, ProbePolicy::Cached).await;
         });
     }
 }
 
-async fn run_probe(control: Rc<RefCell<PageControl>>, launch: ProbeLaunch) {
-    let ok = probe_info(&launch.server, &launch.abort).await;
+async fn run_probe(control: Rc<RefCell<PageControl>>, mut launch: ProbeLaunch, mut policy: ProbePolicy) {
+    loop {
+        let ok = super::probe_info_ok(&launch.server, PROBE_TIMEOUT, policy, &launch.abort).await;
 
-    let (stream_abort, retry_wake) = {
-        let mut ctrl = control.borrow_mut();
-        let active_probe = matches!(
-            ctrl.probe,
-            ProbeState::InFlight { probe_id, .. } if probe_id == launch.probe_id
-        );
-        if !active_probe {
-            return;
-        }
-        ctrl.probe = ProbeState::Idle;
+        let next_step = {
+            let mut ctrl = control.borrow_mut();
+            let active_probe = matches!(
+                ctrl.probe,
+                ProbeState::InFlight { probe_id, .. } if probe_id == launch.probe_id
+            );
+            if !active_probe {
+                return;
+            }
+            ctrl.probe = ProbeState::Idle;
 
-        if !ctrl.active.as_ref().is_some_and(|a| a.token() == launch.stream_token) {
-            return;
+            if !ctrl.active.as_ref().is_some_and(|a| a.token() == launch.stream_token) {
+                return;
+            }
+            let sse_spoke = ctrl.activity_seq != launch.start_activity_seq;
+            let net_changed = ctrl.network_epoch != launch.start_network_epoch;
+            if sse_spoke || (ok && !net_changed) {
+                return;
+            }
+            if ok && net_changed {
+                // A newer network-tier change arrived while this probe was in flight and succeeded:
+                // reprobe freshly against the latest network epoch instead of aborting a healthy stream.
+                let Ok(abort) = web_sys::AbortController::new() else {
+                    return;
+                };
+                ctrl.next_token = ctrl.next_token.wrapping_add(1);
+                let probe_id = ctrl.next_token;
+                ctrl.probe = ProbeState::InFlight { probe_id, stream_token: launch.stream_token, abort: abort.clone() };
+                Ok(ProbeLaunch {
+                    probe_id,
+                    server: ctrl.server.clone(),
+                    stream_token: launch.stream_token,
+                    start_activity_seq: ctrl.activity_seq,
+                    start_network_epoch: ctrl.network_epoch,
+                    abort,
+                })
+            } else {
+                ctrl.revision = ctrl.revision.wrapping_add(1);
+                let stream_abort = ctrl.abort_active(true);
+                let retry_wake = ctrl.retry_wake.take();
+                Err((stream_abort, retry_wake))
+            }
+        };
+        match next_step {
+            Ok(next) => {
+                launch = next;
+                policy = ProbePolicy::Fresh;
+            }
+            Err((stream_abort, retry_wake)) => {
+                wake_reconnects();
+                if let Some(abort) = stream_abort {
+                    abort.abort();
+                }
+                if let Some(wake) = retry_wake {
+                    wake.call0(&JsValue::NULL).ok();
+                }
+                return;
+            }
         }
-        let sse_spoke = ctrl.activity_seq != launch.start_activity_seq;
-        let net_changed = ctrl.network_epoch != launch.start_network_epoch;
-        if sse_spoke || (ok && !net_changed) {
-            return;
-        }
-        ctrl.revision = ctrl.revision.wrapping_add(1);
-        let stream_abort = ctrl.active.take().map(ActiveStream::into_abort);
-        let retry_wake = ctrl.retry_wake.take();
-        (stream_abort, retry_wake)
-    };
-    wake_reconnects();
-    if let Some(abort) = stream_abort {
-        abort.abort();
     }
-    if let Some(wake) = retry_wake {
-        wake.call0(&JsValue::NULL).ok();
-    }
-}
-
-async fn probe_info(server: &Server, abort: &web_sys::AbortController) -> bool {
-    let Some(window) = web_sys::window() else { return false };
-    let init = web_sys::RequestInit::new();
-    init.set_method("GET");
-    init.set_signal(Some(&abort.signal()));
-    init.set_cache(web_sys::RequestCache::NoStore);
-    let Ok(headers) = web_sys::Headers::new() else { return false };
-    if let Some(auth) = &server.auth {
-        headers.set("Authorization", auth).ok();
-    }
-    init.set_headers(&headers);
-    let Ok(request) = web_sys::Request::new_with_str_and_init(&format!("{}/api/info", server.base), &init) else {
-        return false;
-    };
-    let Ok(resp) = with_idle(window.fetch_with_request(&request), PROBE_TIMEOUT, abort).await else {
-        return false;
-    };
-    let Ok(resp) = resp.dyn_into::<web_sys::Response>() else {
-        return false;
-    };
-    // Require a JSON content-type so a captive-portal `200 OK` HTML login page does not pass.
-    let content_type = resp.headers().get("content-type").ok().flatten().unwrap_or_default();
-    let ok = resp.ok() && content_type.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"json"));
-    if let Some(body) = resp.body() {
-        let cancel = body.cancel();
-        wasm_bindgen_futures::spawn_local(async move {
-            JsFuture::from(cancel).await.ok();
-        });
-    }
-    ok
 }
 
 pub(super) fn is_parked(control: &Rc<RefCell<PageControl>>) -> bool {
@@ -519,6 +536,8 @@ impl PageListeners {
 
         // `navigator.connection` (Network Information API) is absent on Safari/WebKit; probe via
         // `js_sys::Reflect` and downcast to `EventTarget` so unsupported engines never throw.
+        // Snapshot `(online, type, effectiveType)` so Chromium's periodic `rtt`/`downlink`
+        // `NetworkQualityEstimator` jitter over Tailscale never fires spurious probes or drops.
         let connection = js_sys::Reflect::get(&window.navigator(), &"connection".into())
             .ok()
             .filter(|v| !v.is_null() && !v.is_undefined())
@@ -526,14 +545,16 @@ impl PageListeners {
             .and_then(|target| {
                 let c = Rc::clone(control);
                 let win = window.clone();
+                let tgt = target.clone();
+                let mut last = ConnectionSnapshot::read(&tgt, &win, loopback);
                 let cb = Closure::<dyn FnMut()>::new(move || {
-                    apply_page_event(
-                        &c,
-                        PageEvent::NetworkChange {
-                            online: is_window_online(&win, loopback),
-                            now: ClockSample::now(),
-                        },
-                    );
+                    let next = ConnectionSnapshot::read(&tgt, &win, loopback);
+                    if next == last {
+                        return;
+                    }
+                    let online = next.online;
+                    last = next;
+                    apply_page_event(&c, PageEvent::NetworkChange { online, now: ClockSample::now() });
                 });
                 target.add_event_listener_with_callback("change", cb.as_ref().unchecked_ref()).ok().map(|()| (target, cb))
             });
@@ -571,12 +592,33 @@ pub(super) struct StreamGuard {
     token: u64,
 }
 
+/// Snapshot of `navigator.connection` fields indicating an interface or quality-tier transition,
+/// ignoring pure `rtt`/`downlink` jitter from Chromium's `NetworkQualityEstimator`.
+#[derive(Clone, PartialEq, Eq)]
+struct ConnectionSnapshot {
+    online: bool,
+    kind: Option<String>,
+    effective_type: Option<String>,
+}
+
+impl ConnectionSnapshot {
+    fn read(target: &web_sys::EventTarget, window: &web_sys::Window, loopback: bool) -> Self {
+        let prop = |key: &str| js_sys::Reflect::get(target, &JsValue::from_str(key)).ok().and_then(|v| v.as_string());
+        Self {
+            online: is_window_online(window, loopback),
+            kind: prop("type"),
+            effective_type: prop("effectiveType"),
+        }
+    }
+}
+
 impl StreamGuard {
     pub(super) fn new(abort: web_sys::AbortController, control: &Rc<RefCell<PageControl>>) -> Self {
         let token = {
             let mut ctrl = control.borrow_mut();
             ctrl.next_token = ctrl.next_token.wrapping_add(1);
             let token = ctrl.next_token;
+            ctrl.last_abort = LastAbort::None;
             ctrl.active = Some(ActiveStream::Connecting { token, abort: abort.clone(), started: ClockSample::now() });
             token
         };
@@ -592,6 +634,10 @@ impl StreamGuard {
         if matches!(ctrl.active.as_ref(), Some(ActiveStream::Connecting { token, .. }) if *token == self.token) {
             ctrl.active = Some(ActiveStream::Connected { token: self.token, abort: self.abort.clone() });
         }
+    }
+
+    pub(super) fn was_resync_aborted(&self) -> bool {
+        matches!(self.control.borrow().last_abort, LastAbort::Resync { token } if token == self.token)
     }
 
     pub(super) fn abort(&self) -> &web_sys::AbortController {

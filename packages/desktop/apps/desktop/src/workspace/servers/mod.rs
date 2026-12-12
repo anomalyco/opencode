@@ -298,7 +298,7 @@ pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout:
     }
     match res {
         Ok(_) => Health::Healthy,
-        Err(RequestError::Status(401)) => Health::Unauthorized,
+        Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
 }
