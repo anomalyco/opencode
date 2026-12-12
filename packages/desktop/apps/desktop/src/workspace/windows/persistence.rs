@@ -52,7 +52,7 @@ mod native {
     use std::cell::RefCell;
 
     use super::super::placement::{PLACEMENT_SAVE_WAKE_KEY, PlacementSaveEffect, PlacementSaveEvent};
-    use super::super::{OPEN, close_settings_window, handle, host_window_count, life, saved_ids, set_focused, store};
+    use super::super::{OPEN, close_settings_window, close_torn, handle, host_window_count, is_torn, life, saved_ids, set_focused, store};
     use crate::App;
 
     thread_local! {
@@ -254,6 +254,15 @@ mod native {
                 self.run_placement_save(PlacementSaveEvent::Close, None);
                 return;
             }
+            // An unpromoted torn-tab preview window (`Life::Torn`) was never a standalone host
+            // window: skip `keep_closed_window` (no bogus Undo toast / `rune.closedWindows` entry)
+            // and `on_host_window_closed`, and unconditionally forget its rows so closing before
+            // `on_created` never strands `opencode.window.<id>.dat` on disk.
+            if is_torn(&id, rune::Tracked::untracked(&self.window).life) {
+                close_torn(&id);
+                self.run_placement_save(PlacementSaveEvent::Close, None);
+                return;
+            }
             let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()));
             // A window closed while others stay is kept, to open again (`reopen`).
             if !last && !rune::quitting() {
@@ -283,6 +292,17 @@ mod native {
                 return;
             }
             let id = rune::Tracked::untracked(&self.window).id.clone();
+            // Programmatic quit runs `on_quit` without `on_close`: forget any unpromoted torn
+            // preview's rows and cancel placement persistence (while leaving `OPEN` intact so
+            // `quit_saved` still completes the quit flush) so next-launch orphan recovery never
+            // archives a ghost window.
+            if !rune::Tracked::untracked(&self.window).is_settings()
+                && is_torn(&id, rune::Tracked::untracked(&self.window).life)
+            {
+                store::forget(&id);
+                self.run_placement_save(PlacementSaveEvent::Close, None);
+                return;
+            }
             if !rune::Tracked::untracked(&self.window).is_settings() {
                 let mut ids = saved_ids();
                 super::super::reopen::include_pending_for_quit(&mut ids);

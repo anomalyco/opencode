@@ -195,18 +195,107 @@ struct Open {
     pages: Vec<crate::session_pages::CacheRef>,
 }
 
+/// Maximum number of closed torn-preview tombstones retained in `PRE_REG` to reject late
+/// promotions after a preview closed before registration.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_CLOSED_TORN_TOMBSTONES: usize = 16;
+
+/// Explicit pre-registration lifecycle for torn-tab preview windows created via `tear_open`.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreReg {
+    /// `tear_release` promoted this live preview before `on_created` called `register`.
+    PendingKept,
+    /// This torn preview already closed; late promotions must be rejected.
+    Closed,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum PreRegEvent {
+    Promote { handle_closed: bool },
+    Registered { life: life::Life },
+    Closed,
+    ClearPending,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreRegEffect {
+    AcceptPending,
+    Reject,
+    PromoteOnRegister,
+    None,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn step_pre_reg(state: Option<PreReg>, event: PreRegEvent) -> (Option<PreReg>, PreRegEffect) {
+    match (state, event) {
+        (None | Some(PreReg::PendingKept), PreRegEvent::Promote { handle_closed: false }) => {
+            (Some(PreReg::PendingKept), PreRegEffect::AcceptPending)
+        }
+        (_, PreRegEvent::Promote { .. }) => (None, PreRegEffect::Reject),
+        (Some(PreReg::PendingKept), PreRegEvent::Registered { life: life::Life::Torn }) => {
+            (None, PreRegEffect::PromoteOnRegister)
+        }
+        (_, PreRegEvent::Registered { .. }) => (None, PreRegEffect::None),
+        (Some(PreReg::PendingKept), PreRegEvent::Closed) => (None, PreRegEffect::None),
+        (None | Some(PreReg::Closed), PreRegEvent::Closed) => (Some(PreReg::Closed), PreRegEffect::None),
+        (Some(PreReg::PendingKept), PreRegEvent::ClearPending) => (None, PreRegEffect::None),
+        (cur, PreRegEvent::ClearPending) => (cur, PreRegEffect::None),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     /// Every open window, in the order they opened (the UI thread's, which all windows share),
     /// and a window kept at its close while the app ends.
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+    /// Explicit pre-registration / closed-preview states keyed by torn window id.
+    static PRE_REG: RefCell<Vec<(String, PreReg)>> = const { RefCell::new(Vec::new()) };
     /// Counts windows coming to the front.
     static FOCUSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn step_pre_reg_id(id: &str, event: PreRegEvent) -> PreRegEffect {
+    PRE_REG.with(|p| {
+        let mut p = p.borrow_mut();
+        let pos = p.iter().position(|(k, _)| k == id);
+        let cur = pos.map(|i| p[i].1);
+        let (next, effect) = step_pre_reg(cur, event);
+        match (pos, next) {
+            (Some(i), Some(s)) => p[i].1 = s,
+            (Some(i), None) => {
+                p.remove(i);
+            }
+            (None, Some(s)) => {
+                p.push((id.to_owned(), s));
+                if s == PreReg::Closed {
+                    let mut closed = p.iter().filter(|(_, st)| *st == PreReg::Closed).count();
+                    while closed > MAX_CLOSED_TORN_TOMBSTONES {
+                        if let Some(old) = p.iter().position(|(_, st)| *st == PreReg::Closed) {
+                            p.remove(old);
+                            closed -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            (None, None) => {}
+        }
+        effect
+    })
+}
+
 /// Window `id` is on screen: other windows can reach it from now on.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, life: life::Life) {
+pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: life::Life) {
+    let promoted = step_pre_reg_id(id, PreRegEvent::Registered { life }) == PreRegEffect::PromoteOnRegister;
+    if promoted {
+        life = life::Life::Open;
+    }
+    let promoted_app = promoted.then(|| app.clone());
     OPEN.with(|o| {
         let mut o = o.borrow_mut();
         o.retain(|w| w.id != id);
@@ -227,6 +316,13 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, life: life:
         });
     });
     focused(id);
+    if let Some(app) = promoted_app {
+        store::save_ids(&saved_ids());
+        app.update_if(|s, _| {
+            s.window.life = life::Life::Open;
+            false
+        });
+    }
 }
 
 /// Records the `(server, session_id)` entries this window holds in its open tabs and active route
@@ -429,20 +525,99 @@ pub(crate) fn app_focused(s: &App) -> bool {
     }
 }
 
+/// Whether window `id` is still an unpromoted torn-tab preview window (`Life::Torn`),
+/// checking `OPEN` first and falling back to `local_life` (`self.window.life`) when closing or
+/// quitting before `on_created` has registered it.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_torn(id: &str, local_life: life::Life) -> bool {
+    let open_life = OPEN.with(|o| o.borrow().iter().find(|w| w.id == id).map(|w| w.life));
+    match open_life {
+        Some(l) => l == life::Life::Torn,
+        None => {
+            local_life == life::Life::Torn
+                && !PRE_REG.with(|p| p.borrow().iter().any(|(k, st)| k == id && *st == PreReg::PendingKept))
+        }
+    }
+}
+
+/// Promotes torn-tab preview window `id` into a standalone `Life::Open` window when `handle` is
+/// still live. Updates both `OPEN` and the window's own `self.window.life` via its `AppHandle`
+/// (or records `PreReg::PendingKept` until `on_created` calls `register`). Returns `false`
+/// without modifying `PRE_REG` to `PendingKept` if the preview is already closed or failed before
+/// registration, so the source window keeps its tab intact.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn keep_torn(id: &str, handle: &WindowHandle) -> bool {
+    if handle.is_closed() {
+        step_pre_reg_id(id, PreRegEvent::Promote { handle_closed: true });
+        return false;
+    }
+    let open_step = OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        let w = o.iter_mut().find(|w| w.id == id)?;
+        if w.life != life::Life::Torn {
+            return Some(None);
+        }
+        let (next, effect) = w.life.step(life::LifeEvent::Kept);
+        w.life = next;
+        Some(Some((effect, w.app.clone())))
+    });
+    match open_step {
+        Some(Some((effect, app))) => {
+            step_pre_reg_id(id, PreRegEvent::ClearPending);
+            if effect == life::LifeEffect::SaveIds {
+                store::save_ids(&saved_ids());
+            }
+            app.update_if(|s, _| {
+                s.window.life = life::Life::Open;
+                false
+            });
+            true
+        }
+        Some(None) => {
+            step_pre_reg_id(id, PreRegEvent::ClearPending);
+            false
+        }
+        None => step_pre_reg_id(id, PreRegEvent::Promote { handle_closed: false }) == PreRegEffect::AcceptPending,
+    }
+}
+
+/// Finalizes a closing unpromoted torn-tab preview window `id`, recording `PreReg::Closed` so a
+/// late `keep_torn` rejects it and unconditionally forgetting its storage rows.
+#[cfg(not(target_arch = "wasm32"))]
+fn close_torn(id: &str) {
+    let effect = life(id, life::LifeEvent::Closing { keep: false });
+    life(id, life::LifeEvent::Closed);
+    step_pre_reg_id(id, PreRegEvent::Closed);
+    if effect != life::LifeEffect::Forget {
+        store::forget(id);
+    }
+}
+
 /// Steps window `id`'s life (`life::Life`); the list saved for the next launch follows.
 /// Returns what the window does itself (keeping its frame).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn life(id: &str, event: life::LifeEvent) -> life::LifeEffect {
-    let effect = OPEN
-        .with(|o| {
-            let mut o = o.borrow_mut();
-            let w = o.iter_mut().find(|w| w.id == id)?;
-            let (next, effect) = w.life.step(event);
-            w.life = next;
-            o.retain(|w| w.life != life::Life::Closed);
-            Some(effect)
-        })
-        .unwrap_or(life::LifeEffect::None);
+    let found = OPEN.with(|o| {
+        let mut o = o.borrow_mut();
+        let w = o.iter_mut().find(|w| w.id == id)?;
+        let (next, effect) = w.life.step(event);
+        w.life = next;
+        let kept_app = (event == life::LifeEvent::Kept && next == life::Life::Open).then(|| w.app.clone());
+        o.retain(|w| w.life != life::Life::Closed);
+        Some((effect, kept_app))
+    });
+    let Some((effect, kept_app)) = found else {
+        if matches!(event, life::LifeEvent::Closing { .. } | life::LifeEvent::Closed) {
+            step_pre_reg_id(id, PreRegEvent::ClearPending);
+        }
+        return life::LifeEffect::None;
+    };
+    if let Some(app) = kept_app {
+        app.update_if(|s, _| {
+            s.window.life = life::Life::Open;
+            false
+        });
+    }
     match effect {
         life::LifeEffect::SaveIds => store::save_ids(&saved_ids()),
         life::LifeEffect::Forget => {

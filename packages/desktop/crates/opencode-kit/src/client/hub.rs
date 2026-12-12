@@ -101,10 +101,19 @@ impl Wakes {
 
 struct SubQueue {
     items: VecDeque<Incoming>,
-    /// Earliest index in `items` eligible for coalescing; bumped to `items.len()` whenever a
-    /// filtered-out barrier message passes this subscription so snapshots on opposite sides of a
-    /// barrier never collapse together.
-    coalesce_floor: usize,
+    /// Barrier generation of each queued item (strictly parallel to `items`), so multiple
+    /// barriers inside `items` (`P1 -> barrier -> P2 -> barrier -> P3`) are preserved exactly.
+    item_gens: VecDeque<u64>,
+    /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
+    /// whether `items` is empty or non-empty.
+    barrier_gen: u64,
+    /// Earliest index in `items` whose generation equals `barrier_gen` (O(1) coalescing floor
+    /// for enqueued items in the current generation).
+    current_gen_floor: usize,
+    /// Latest drained `(barrier_gen, dst_floor)` segment in the caller's `dst` buffer for
+    /// `drain_coalesced_into`, ensuring bounded drains never coalesce across a barrier into
+    /// pre-barrier `dst` entries.
+    dst_segment: Option<(u64, usize)>,
     /// Set by `EventReceiver::drop` so `EventHub` prunes dead subscribers on the next send.
     rx_closed: bool,
     /// Set by `Sub::drop` (when `EventHub` closes) so `try_recv` returns `Disconnected`.
@@ -118,6 +127,36 @@ impl SubQueue {
             bits |= QUEUE_TX_CLOSED;
         }
         bits
+    }
+
+    fn record_barrier(&mut self) {
+        self.barrier_gen = self.barrier_gen.wrapping_add(1);
+        self.current_gen_floor = self.items.len();
+    }
+
+    fn push_coalesced(&mut self, m: Incoming, retired: &mut Vec<Incoming>) {
+        let floor = self.current_gen_floor;
+        match try_coalesce_stream_event_from(&mut self.items, m, floor) {
+            CoalesceOutcome::Coalesced(old) => retired.push(old),
+            CoalesceOutcome::Unchanged(m) => {
+                self.items.push_back(m);
+                self.item_gens.push_back(self.barrier_gen);
+            }
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<(u64, Incoming)> {
+        let m = self.items.pop_front()?;
+        let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
+        self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
+        Some((item_gen, m))
+    }
+
+    fn shrink_if_oversized(&mut self) {
+        if self.items.is_empty() && self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+            self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        }
     }
 }
 
@@ -163,12 +202,11 @@ impl EventReceiver {
             });
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let item = q.items.pop_front();
-        q.coalesce_floor = q.coalesce_floor.saturating_sub(1);
-        let empty = q.items.is_empty();
-        if empty && q.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            q.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        let item = q.pop_front().map(|(_, m)| m);
+        if item.is_some() {
+            q.dst_segment = None;
         }
+        q.shrink_if_oversized();
         let tx_closed = q.tx_closed;
         self.state.store(q.state_bits(), Ordering::Release);
         match item {
@@ -197,25 +235,25 @@ impl EventReceiver {
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         let mut drained = 0usize;
-        let mut dst_floor = 0usize;
         while drained < limit
-            && let Some(m) = q.items.pop_front()
+            && let Some((item_gen, m)) = q.pop_front()
         {
-            let floor_before = q.coalesce_floor;
-            q.coalesce_floor = floor_before.saturating_sub(1);
+            let dst_floor = match q.dst_segment {
+                Some((seg_gen, floor)) if seg_gen == item_gen && floor <= dst.len() => floor,
+                _ => {
+                    let floor = dst.len();
+                    q.dst_segment = Some((item_gen, floor));
+                    floor
+                }
+            };
             drained += 1;
             match try_coalesce_stream_event_from(dst, m, dst_floor) {
                 CoalesceOutcome::Coalesced(old) => dropped.push(old),
                 CoalesceOutcome::Unchanged(m) => dst.push_back(m),
             }
-            if floor_before == 1 {
-                dst_floor = dst.len();
-            }
         }
         let more = !q.items.is_empty();
-        if !more && q.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            q.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
-        }
+        q.shrink_if_oversized();
         self.state.store(q.state_bits(), Ordering::Release);
         (drained, more)
     }
@@ -228,6 +266,7 @@ impl EventReceiver {
         q.items
             .capacity()
             .saturating_mul(std::mem::size_of::<Incoming>())
+            .saturating_add(q.item_gens.capacity().saturating_mul(std::mem::size_of::<u64>()))
             .saturating_add(q.items.iter().fold(0usize, |acc, m| acc.saturating_add(m.heap_bytes_dedup(seen))))
     }
 }
@@ -237,7 +276,9 @@ impl Drop for EventReceiver {
         let drained = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             q.rx_closed = true;
-            q.coalesce_floor = 0;
+            q.current_gen_floor = 0;
+            q.dst_segment = None;
+            q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             self.state.store(q.state_bits(), Ordering::Release);
             items
@@ -276,19 +317,15 @@ impl Sub {
     /// lifecycle/completion/delete message passes by so unread snapshots on opposite sides of the
     /// barrier never collapse together.
     fn note_barrier(&self) {
-        if (self.state.load(Ordering::Acquire) & QUEUE_NON_EMPTY) == 0 {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.rx_closed {
             return;
         }
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        q.coalesce_floor = q.items.len();
+        q.record_barrier();
     }
 
     fn push_locked(q: &mut SubQueue, state: &AtomicU8, m: Incoming, retired: &mut Vec<Incoming>) {
-        let floor = q.coalesce_floor;
-        match try_coalesce_stream_event_from(&mut q.items, m, floor) {
-            CoalesceOutcome::Coalesced(old) => retired.push(old),
-            CoalesceOutcome::Unchanged(m) => q.items.push_back(m),
-        }
+        q.push_coalesced(m, retired);
         state.store(q.state_bits(), Ordering::Release);
     }
 
@@ -366,7 +403,7 @@ impl Sub {
         for step in steps {
             match step {
                 Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
-                None => q.coalesce_floor = q.items.len(),
+                None => q.record_barrier(),
             }
         }
         SendOutcome::Sent
@@ -386,7 +423,7 @@ impl Sub {
                 sent = true;
             } else {
                 if self.only.is_some() && is_coalesce_barrier(&m) {
-                    q.coalesce_floor = q.items.len();
+                    q.record_barrier();
                 }
                 retired.push(m);
             }
@@ -447,7 +484,10 @@ impl EventHub {
     fn add(&self, wake: Waker, only: Option<&'static str>) -> EventReceiver {
         let queue = Arc::new(Mutex::new(SubQueue {
             items: VecDeque::new(),
-            coalesce_floor: 0,
+            item_gens: VecDeque::new(),
+            barrier_gen: 0,
+            current_gen_floor: 0,
+            dst_segment: None,
             rx_closed: false,
             tx_closed: false,
         }));

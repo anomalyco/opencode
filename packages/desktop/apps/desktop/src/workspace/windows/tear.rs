@@ -33,6 +33,7 @@ impl crate::App {
 mod native {
     use rune::{AppHandle, Tx, WindowHandle};
     use rune_kit::shell::{TabTearMove, TabTearOut};
+    use session_view::composer::mode::{Event as ModeEvent, Mode as ComposerMode};
 
     use super::super::open::{Seed, open};
     use super::super::store::{self, Frame};
@@ -165,10 +166,13 @@ mod native {
                 }
                 None => {
                     close_gap(out.over);
-                    super::super::life(&out.id, super::super::life::LifeEvent::Kept);
-                    out.handle.show();
-                    out.handle.focus();
-                    self.tab_moved_out(&out.tab.uid(), tx);
+                    // Promote only while the preview window is still alive; if it failed or closed
+                    // before release, keep the source tab intact.
+                    if super::super::keep_torn(&out.id, &out.handle) {
+                        out.handle.show();
+                        out.handle.focus();
+                        self.tab_moved_out(&out.tab.uid(), tx);
+                    }
                 }
             }
         }
@@ -232,10 +236,10 @@ mod native {
         /// Sends `tab` to the window under the pointer, where it joins the strip, and drops it here.
         fn move_tab_to(&mut self, tab: Tab, target: Target, tx: &mut Tx) {
             self.leave_session_queue_edit(&tab.id);
-            let draft = (self.draft_text(&tab.id), self.draft_parked(&tab.id));
+            let draft = (self.draft_text(&tab.id), self.draft_parked(&tab.id), self.draft_mode(&tab.id));
             let id = tab.uid();
             let at = target.at;
-            target.app.update(move |a, tx| a.receive_tab(tab, draft, at, tx));
+            target.app.update(move |a, tx| a.receive_tab_with_mode(tab, draft, at, tx));
             target.handle.focus();
             self.tab_left(&id, tx);
         }
@@ -266,13 +270,39 @@ mod native {
         /// the gap the strip opened for it, found from its own tabs, or where `at` falls when the strip
         /// never opened one (a drop with no window following the pointer); anywhere else, at the end.
         pub(crate) fn receive_tab(&mut self, tab: Tab, draft: (Option<String>, Option<crate::restore::Parked>), at: Option<[f32; 2]>, tx: &mut Tx) {
-            let (text, parked) = draft;
-            if let Some(text) = text {
-                self.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_text(tab.id.clone(), text);
+            self.receive_tab_with_mode(tab, (draft.0, draft.1, ComposerMode::Normal), at, tx);
+        }
+
+        fn receive_tab_with_mode(
+            &mut self,
+            tab: Tab,
+            draft: (Option<String>, Option<crate::restore::Parked>, ComposerMode),
+            at: Option<[f32; 2]>,
+            tx: &mut Tx,
+        ) {
+            let (text, parked, mode) = draft;
+            let already_shown = self.kernel.slots.get(&crate::restore::RESTORE).shown.as_deref() == Some(tab.id.as_str());
+            if already_shown {
+                // Drop the currently shown composer draft (`shown = None`, clearing stale text,
+                // attachments, and quotes) so `select_tab` -> `show_draft()` hydrates the incoming
+                // draft and mode cleanly even when the target window already displays this tab.
+                self.leave_session_queue_edit(&tab.id);
+                self.drop_shown_draft();
             }
-            if let Some(parked) = parked {
-                self.kernel.slots.get_mut(&crate::restore::RESTORE).parked.insert(tab.id.clone(), parked);
+            {
+                let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+                r.clear_draft_memory(&tab.id);
+                if let Some(text) = text {
+                    r.set_draft_text(tab.id.clone(), text);
+                }
+                if let Some(parked) = parked {
+                    r.parked.insert(tab.id.clone(), parked);
+                }
             }
+            // Restore composer mode (`Mode::Normal` or `Mode::Shell`) before `select_tab` swaps
+            // the draft in, matching `App::plant` (`open.rs`), so dropping a shell-mode tab onto
+            // another window never turns a shell command into an AI prompt (and vice versa).
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(tab.id.clone(), mode);
             let slot = self.gestures.tab_drag.incoming_slot();
             self.gestures.tab_drag.set_incoming(None);
             if !self.tabs.iter().any(|t| t.uid() == tab.uid()) {
@@ -280,6 +310,12 @@ mod native {
                 self.tabs.insert(index, tab.clone());
             }
             self.select_tab(&tab.uid(), tx);
+            if already_shown {
+                let _ = self.show_draft();
+                if self.kernel.slots.get(&crate::add_menu::ADD_MENU).mode != mode {
+                    self.composer_mode(ModeEvent::Synced(mode));
+                }
+            }
             self.save_tabs();
         }
 
