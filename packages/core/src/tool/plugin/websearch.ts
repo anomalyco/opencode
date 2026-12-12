@@ -178,14 +178,9 @@ export const Plugin = {
                     message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
                     error,
                   })
-                if (Schema.is(WebSearch.ProviderNotFoundError)(error))
-                  return new ToolFailure({
-                    message: `Web search provider "${error.providerID}" is not available. Choose an available provider or update websearch.provider.`,
-                    error,
-                  })
                 if (Schema.is(WebSearch.DisabledError)(error))
                   return new ToolFailure({
-                    message: "Web search is disabled in configuration. Set websearch.provider to enable it.",
+                    message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
                     error,
                   })
                 const fallback = `Unable to search the web for ${input.query}`

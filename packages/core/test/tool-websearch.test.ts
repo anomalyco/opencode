@@ -453,7 +453,7 @@ describe("WebSearchTool registration", () => {
         .pipe(Effect.flip)
       expect(toSessionError(disabled)).toEqual({
         type: "tool.execution",
-        message: "Web search is disabled in configuration. Set websearch.provider to enable it.",
+        message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
       })
     }),
   )
