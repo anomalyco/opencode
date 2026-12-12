@@ -28,11 +28,12 @@ pub use session_view::composer::attachments::{
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };
-pub use transfer::{attach_path, cancel_upload, poll_uploads};
+pub use transfer::{attach_path, cancel_upload, poll_uploads, stage_incompatible_audio, upload_clipboard};
 
 /// Active metadata for one in-flight remote upload, scoped to the [`ServerKey`] it started on so
 /// a server switch never lands Server A's upload path into Server B's composer.
 pub(crate) struct UploadRun {
+    source: Arc<transfer::UploadSource>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) tag: String,
     pub(crate) server: ServerKey,
@@ -160,6 +161,13 @@ impl AttachMut<'_> {
 }
 
 impl<C> Attach<C> {
+    /// An inline recording being staged already has a chip. The upload toast tracks its progress.
+    pub fn upload_cards(&self) -> impl Iterator<Item = &uploads::Upload> {
+        self.uploads.list().iter().filter(|u| {
+            !self.runner.runs.get(&u.attempt).is_some_and(|r| matches!(&*r.source, transfer::UploadSource::Inline(_)))
+        })
+    }
+
     /// Something to send besides text.
     pub fn any(&self) -> bool {
         !self.files.is_empty() || !self.paths.is_empty()
@@ -289,12 +297,14 @@ pub trait AttachmentsHost: opencode_kernel::AppFeedback {
         None
     }
 
-    /// What the selected model reads natively besides text (images, PDFs; `attachments.ts:75`).
+    /// What the selected model reads natively besides text (images, PDFs, audio; `attachments.ts:75`).
     fn attachment_input(&self) -> session_view::pickers::AttachmentInput {
-        session_view::pickers::AttachmentInput { image: true, pdf: true }
+        session_view::pickers::AttachmentInput { image: true, pdf: true, audio: false }
     }
     /// Notifies the host that the draft changed (for example, ending prompt-history recall).
     fn on_draft_edited(&mut self) {}
+    /// Retarget any mentions when the same attachment moves from inline bytes to a path.
+    fn on_attachment_replaced(&mut self, _file: &Attachment, _path: &str) {}
     /// Ensures the persistent upload progress toast is visible in the toast stack.
     fn on_uploads_shown(&mut self) {}
     /// Notifies the host that an upload to `server` hit an auth (`401`/`403`) or SSO redirect.

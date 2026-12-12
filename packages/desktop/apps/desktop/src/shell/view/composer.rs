@@ -315,7 +315,7 @@ impl ComposerHost for App {
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        self.composer_ext.attach.uploads.list().iter().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
+        self.composer_ext.attach.upload_cards().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
     }
     fn composer_cancel_upload(&mut self, id: &str) {
         self.cancel_upload(id);

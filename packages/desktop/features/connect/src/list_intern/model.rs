@@ -1,10 +1,9 @@
 use std::borrow::Cow;
 
+use opencode_kit::model::ModelInputs;
 use serde_json::{Number, Value};
 
 use super::{ArrWriter, JsonResult, ObjWriter, non_empty, write_arr, write_obj};
-
-pub(crate) const INPUT_KINDS: [&str; 5] = ["text", "image", "pdf", "audio", "video"];
 
 /// Shared slim-model cost tier entry written identically from `&Value` and zero-DOM streams.
 #[derive(Default)]
@@ -48,7 +47,8 @@ pub(crate) struct RawModel<'a> {
     pub(crate) released: Option<Number>,
     pub(crate) cost: Option<RawCost>,
     pub(crate) tools: bool,
-    pub(crate) input_mask: u8,
+    pub(crate) inputs: ModelInputs,
+    pub(crate) package: Option<Cow<'a, str>>,
     pub(crate) variants: Vec<Cow<'a, str>>,
     pub(crate) speed: Option<RawSpeed<'a>>,
     pub(crate) promotion: Option<RawPromotion<'a>>,
@@ -59,7 +59,7 @@ impl Default for RawModel<'_> {
         Self {
             enabled: true, deprecated: false, id: None, provider_id: None, provider: None,
             name: None, family: None, context: None, released: None, cost: None,
-            tools: false, input_mask: 0, variants: Vec::new(), speed: None, promotion: None,
+            tools: false, inputs: ModelInputs::EMPTY, package: None, variants: Vec::new(), speed: None, promotion: None,
         }
     }
 }
@@ -84,21 +84,6 @@ fn cost_from_value(v: &Value) -> Option<RawCost> {
         Value::Object(_) => Some(RawCost::Object(cost_entry_from_value(v))),
         _ => None,
     }
-}
-
-fn input_mask_from_value(caps: &Value) -> u8 {
-    let input = &caps["input"];
-    let has = |kind: &str| {
-        input.as_array().map_or_else(
-            || input[kind].as_bool().unwrap_or(false),
-            |list| list.iter().any(|v| v == kind),
-        )
-    };
-    INPUT_KINDS
-        .iter()
-        .enumerate()
-        .filter(|&(_, &kind)| has(kind))
-        .fold(0u8, |acc, (bit, _)| acc | (1 << bit))
 }
 
 fn write_raw_provider(m: &mut ObjWriter<'_>, raw: &RawModel<'_>) -> JsonResult {
@@ -193,20 +178,15 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
                 m.obj("time", |tm| tm.number("released", rel))?;
             }
             write_raw_limit_cost(m, raw.context, raw.cost.as_ref())?;
-            if raw.tools || raw.input_mask != 0 {
+            if raw.tools || !raw.inputs.is_empty() {
                 m.obj("capabilities", |cm| {
                     if raw.tools { cm.bool("tools", true); }
-                    if raw.input_mask == 0 { return Ok(()); }
-                    cm.field("input", |ibuf| {
-                        write_arr(ibuf, |ia| {
-                            INPUT_KINDS
-                                .iter()
-                                .enumerate()
-                                .filter(|&(bit, _)| (raw.input_mask & (1 << bit)) != 0)
-                                .try_for_each(|(_, &kind)| ia.str(kind))
-                        })
-                    })
+                    if raw.inputs.is_empty() { return Ok(()); }
+                    cm.field("input", |ibuf| write_arr(ibuf, |ia| raw.inputs.iter().try_for_each(|kind| ia.str(kind))))
                 })?;
+            }
+            if raw.inputs.supports_audio() {
+                m.opt_str("package", raw.package.as_deref())?;
             }
             if !raw.variants.is_empty() {
                 m.field("variants", |vbuf| write_arr(vbuf, |va| raw.variants.iter().try_for_each(|s| va.str(s))))?;
@@ -232,7 +212,8 @@ fn promotion_from_value(v: &Value) -> Option<RawPromotion<'_>> {
 
 /// Keeps only the fields read by `parse_model_list`, `accumulate_limits`, `accumulate_extras`,
 /// `shown_models`, `is_free`, and `inputs` in `crates/session-view/src/pickers/` (fixed key
-/// order). Drops per-variant option blobs, headers, API metadata, descriptions, and unused limits.
+/// order). Only audio inputs need the package to identify the route. Drops per-variant option
+/// blobs, headers, other API metadata, descriptions, and unused limits.
 pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     let items = raw.as_array().map_or(&[][..], Vec::as_slice);
     let mut arr = ArrWriter::start(out);
@@ -256,7 +237,8 @@ pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
             released: v["time"]["released"].as_number().cloned(),
             cost: cost_from_value(&v["cost"]),
             tools: caps["tools"].as_bool().unwrap_or(false),
-            input_mask: input_mask_from_value(caps),
+            inputs: ModelInputs::from_input(&caps["input"]),
+            package: v["package"].as_str().map(Cow::Borrowed),
             variants,
             speed: speed_from_value(v),
             promotion: promotion_from_value(v),

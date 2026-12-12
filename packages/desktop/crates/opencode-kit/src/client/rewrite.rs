@@ -350,7 +350,7 @@ pub fn is_composer_file(file: &Value) -> bool {
     if file.get("mention").is_none_or(Value::is_null) {
         return true;
     }
-    file["mime"].as_str().is_some_and(|m| m.starts_with("image/") || m == "application/pdf")
+    file["mime"].as_str().is_some_and(crate::model::Attachment::is_inline_media)
 }
 
 /// The text the queue shows and an edit loads (`queuedPromptText`).

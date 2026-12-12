@@ -13,6 +13,51 @@ const FLAG_PAID: u8 = 1 << 3;
 const FLAG_TOOLS: u8 = 1 << 4;
 const FLAG_IS_SPEED: u8 = 1 << 5;
 
+/// Which server protocol transports audio (`packages/core/src/session/model-request.ts`
+/// `AUDIO_APIS`). Chat Completions rejects it even on models that advertise audio.
+#[derive(Clone, Copy, Debug, Default)]
+enum AudioRoute {
+    #[default]
+    Unsupported,
+    Gemini,
+    Responses,
+}
+
+impl AudioRoute {
+    /// `packages/core/src/provider-packages.generated.ts` and the aliases in
+    /// `provider-packages.ts` / `aisdk-native.ts`. Unknown providers fall back to a file.
+    fn from_package(package: &str) -> Self {
+        let provider = package.strip_prefix("@opencode/ai/providers/")
+            .or_else(|| package.strip_prefix("@opencode-ai/ai/providers/"));
+        match provider {
+            Some("google" | "google/interactions" | "google-vertex" | "google-vertex/gemini"
+                | "google-vertex/interactions" | "google-vertex-interactions") => Self::Gemini,
+            Some("openai" | "openai/responses" | "openai-compatible/responses" | "openai-compatible-responses"
+                | "azure" | "azure/responses" | "google-vertex/responses" | "google-vertex-responses"
+                | "alibaba/responses" | "amazon-bedrock/mantle" | "amazon-bedrock/mantle/responses"
+                | "digitalocean/responses" | "meta" | "meta/responses" | "minimax/responses"
+                | "moonshot/responses" | "openrouter/responses" | "venice/responses"
+                | "vercel-ai-gateway/responses" | "xai" | "zai-coding-plan/responses") => Self::Responses,
+            _ => Self::Unsupported,
+        }
+    }
+
+    /// Same minimums as mobile: Gemini shipped first, then Responses (opencode#70188).
+    fn supported_by(self, version: &str) -> bool {
+        let patch = match self {
+            Self::Unsupported => return false,
+            Self::Gemini => 1,
+            Self::Responses => 2,
+        };
+        if let Some(build) = version.strip_prefix("0.0.0-dev-") {
+            return build.parse::<u32>().is_ok_and(|n| n >= 1437);
+        }
+        let mut parts = version.split('.').map(str::parse::<u32>);
+        matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+            (Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), None) if (a, b, c) >= (2, 5, patch))
+    }
+}
+
 /// Compact `u8` bitmask of a model's native input modalities in Desktop's order
 /// (`text`, `image`, `pdf`, `audio`, `video`; `details.tsx:13`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -46,8 +91,28 @@ impl ModelInputs {
             "pdf" => Self::PDF,
             "audio" => Self::AUDIO,
             "video" => Self::VIDEO,
+            s if s.starts_with("audio/") => Self::AUDIO,
             _ => 0,
         }
+    }
+
+    /// Both live catalogs and fixtures carry an array of names or a map of input flags.
+    pub fn from_input(input: &serde_json::Value) -> Self {
+        let mut inputs = Self::EMPTY;
+        if let Some(list) = input.as_array() {
+            for kind in list.iter().filter_map(serde_json::Value::as_str) {
+                inputs.insert(kind);
+            }
+        } else if let Some(map) = input.as_object() {
+            for (kind, enabled) in map {
+                inputs.set(kind, enabled.as_bool().unwrap_or(false));
+            }
+        }
+        inputs
+    }
+
+    pub fn set(&mut self, kind: &str, enabled: bool) {
+        self.0 = set_bit(self.0, Self::bit(kind), enabled);
     }
 
     /// Sets the bit for `kind` when it names one of the five supported modalities.
@@ -69,6 +134,11 @@ impl ModelInputs {
     #[inline]
     pub const fn supports_pdf(self) -> bool {
         self.0 & Self::PDF != 0
+    }
+
+    #[inline]
+    pub const fn supports_audio(self) -> bool {
+        self.0 & Self::AUDIO != 0
     }
 
     /// Returns whether `kind` is enabled in this bitmask.
@@ -269,6 +339,7 @@ pub struct Model {
     /// What it reads, in Desktop's order (text, image, pdf, audio, video), packed into a `u8`
     /// bitmask: the flyout's summary under its efforts (`details.tsx:32-43`).
     pub inputs: ModelInputs,
+    audio_route: AudioRoute,
     flags: u8,
 }
 
@@ -312,6 +383,7 @@ impl Model {
             released: 0,
             colon,
             inputs: ModelInputs::EMPTY,
+            audio_route: AudioRoute::Unsupported,
             flags: 0,
         }
     }
@@ -403,6 +475,19 @@ impl Model {
         self
     }
 
+    pub fn with_audio_package(mut self, package: Option<&str>) -> Self {
+        self.audio_route = package.map_or(AudioRoute::Unsupported, AudioRoute::from_package);
+        self
+    }
+
+    /// The catalog advertises the modality separately from the API that actually carries it.
+    pub fn supports_audio_on(&self, version: Option<&str>) -> bool {
+        self.inputs.supports_audio() && match version {
+            Some(version) => self.audio_route.supported_by(version),
+            None => !matches!(self.audio_route, AudioRoute::Unsupported),
+        }
+    }
+
     #[inline]
     fn set_flag(&mut self, bit: u8, v: bool) {
         self.flags = set_bit(self.flags, bit, v);
@@ -447,6 +532,7 @@ const _: () = {
 pub struct AttachmentInput {
     pub image: bool,
     pub pdf: bool,
+    pub audio: bool,
 }
 
 /// The free models' group key when paid OpenCode models are listed too, so the two keep their own

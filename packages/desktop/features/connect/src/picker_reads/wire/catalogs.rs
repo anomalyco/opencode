@@ -3,11 +3,12 @@
 use std::borrow::Cow;
 
 use opencode_kit::integration::Integration;
+use opencode_kit::model::ModelInputs;
 use serde_json::Value;
 
 use super::{JsonScanner, PickerList, PreparsedCatalog, PreparsedPickerPayload, json_err};
 use crate::list_intern::{
-    ArrWriter, INPUT_KINDS, PLUGIN_KEYS, RawAgent, RawConfigObj, RawCost, RawCostEntry, RawModel,
+    ArrWriter, PLUGIN_KEYS, RawAgent, RawConfigObj, RawCost, RawCostEntry, RawModel,
     RawPromotion, RawSpeed, StoredList, write_slim_agent_item, write_slim_config_item,
     write_slim_model_item,
 };
@@ -129,27 +130,21 @@ impl<'a> JsonScanner<'a> {
         }
     }
 
-    fn read_capabilities(&mut self, depth: usize) -> Result<(bool, u8), String> {
-        let (mut tools, mut mask) = (false, 0u8);
+    fn read_capabilities(&mut self, depth: usize) -> Result<(bool, ModelInputs), String> {
+        let (mut tools, mut inputs) = (false, ModelInputs::EMPTY);
         self.read_opt_object(depth, |sc, k, d| {
             match k {
                 "tools" => tools = sc.read_opt_bool(d)?.unwrap_or(false),
                 "input" => {
                     sc.skip_ws();
-                    mask = 0;
+                    inputs = ModelInputs::EMPTY;
                     match sc.peek() {
                         Some(b'[') => sc.read_array(d, |sc, id| {
-                            if let Some(s) = sc.read_opt_string(id)? && let Some(bit) = INPUT_KINDS.iter().position(|&kind| kind == s.as_ref()) {
-                                mask |= 1 << bit;
-                            }
+                            if let Some(s) = sc.read_opt_string(id)? { inputs.insert(&s); }
                             Ok(())
                         })?,
                         Some(b'{') => sc.read_object(d, |sc, ik, id| {
-                            if let Some(bit) = INPUT_KINDS.iter().position(|&kind| kind == ik) {
-                                if sc.read_opt_bool(id)?.unwrap_or(false) { mask |= 1 << bit; } else { mask &= !(1 << bit); }
-                            } else {
-                                sc.skip_value(id)?;
-                            }
+                            inputs.set(ik, sc.read_opt_bool(id)?.unwrap_or(false));
                             Ok(())
                         })?,
                         _ => sc.skip_value(d)?,
@@ -159,7 +154,7 @@ impl<'a> JsonScanner<'a> {
             }
             Ok(())
         })?;
-        Ok((tools, mask))
+        Ok((tools, inputs))
     }
 
     fn read_opt_speed(&mut self, depth: usize) -> Result<Option<Option<RawSpeed<'a>>>, String> {
@@ -227,7 +222,8 @@ impl<'a> JsonScanner<'a> {
                         })?;
                     }
                     "cost" => m.cost = sc.read_opt_cost(fd)?,
-                    "capabilities" => { (m.tools, m.input_mask) = sc.read_capabilities(fd)?; }
+                    "capabilities" => { (m.tools, m.inputs) = sc.read_capabilities(fd)?; }
+                    "package" => m.package = sc.read_opt_string(fd)?,
                     "variants" => {
                         m.variants.clear();
                         sc.read_opt_array(fd, |sc, vd| {

@@ -110,6 +110,13 @@ pub fn overlay(s: &App, p: &Pal, size: (f32, f32)) -> El {
 impl App {
     /// What the selected model reads natively besides text.
     pub fn attachment_input(&self) -> AttachmentInput {
-        self.composer_ext.pickers.attachment_input(&self.selection().model)
+        let model = self.selection().model;
+        let pickers = &self.composer_ext.pickers;
+        if !self.live() {
+            return pickers.attachment_input(&model);
+        }
+        let health = crate::servers::health::get(crate::servers::runtime::active(self));
+        let version = opencode_servers::health::version(health.as_ref()).unwrap_or_default();
+        pickers.attachment_input_for_server(&model, Some(version))
     }
 }

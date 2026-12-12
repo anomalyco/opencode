@@ -29,7 +29,7 @@ use serde_json::{Number, Value};
 use crate::picker_reads::PickerList;
 
 pub(crate) use model::{
-    INPUT_KINDS, RawCost, RawCostEntry, RawModel, RawPromotion, RawSpeed, write_slim_model_item,
+    RawCost, RawCostEntry, RawModel, RawPromotion, RawSpeed, write_slim_model_item,
 };
 
 type JsonResult = serde_json::Result<()>;

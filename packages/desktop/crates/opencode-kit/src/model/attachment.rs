@@ -28,6 +28,12 @@ impl Attachment {
         self.mime.starts_with("image/")
     }
 
+    /// Inline media stays attached even when mentioned, unlike a text `@file` reference
+    /// (`packages/session-ui/src/components/message-file.ts` `attached`, extended to audio).
+    pub(crate) fn is_inline_media(mime: &str) -> bool {
+        mime.starts_with("image/") || mime.starts_with("audio/") || mime == "application/pdf"
+    }
+
     /// The server's `[media unavailable: <name> (<mime>)]`, which stands in for a ref whose
     /// stored bytes are gone.
     pub fn unavailable(&self) -> Option<&str> {
@@ -67,13 +73,8 @@ pub fn parse_attachment(f: &Value) -> Option<Attachment> {
     if f["source"]["uri"].as_str().is_some_and(|u| u.starts_with("file:")) {
         return None;
     }
-    // A mentioned file is only a user attachment when it is inline media (image or PDF), not an
-    // `@file` text mention (`attached`, `opencode#68157`).
-    if !f["mention"].is_null() {
-        let mime = f["mime"].as_str().unwrap_or("");
-        if !mime.starts_with("image/") && mime != "application/pdf" {
-            return None;
-        }
+    if !f["mention"].is_null() && !f["mime"].as_str().is_some_and(Attachment::is_inline_media) {
+        return None;
     }
     if let Some(hash) = f["uri"].as_str().and_then(media_hash) {
         return Some(Attachment { mime: s(&f["mime"]), name: s(&f["name"]), media: Some(hash.to_owned()), ..Default::default() });

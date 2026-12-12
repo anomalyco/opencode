@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use opencode_kit::client::{PathAttachment, UploadError};
+use opencode_kit::client::{PathAttachment, Server, UploadError};
 use rune::Tx;
 use rune::machine::Effects;
+use session_view::composer::attachments::audio;
 
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, UploadRun, from_path, head, mime_for,
@@ -76,14 +77,19 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     let size = meta.len() as usize;
     if native_mime_for(path, host.attachment_input()).is_some() && size <= MAX_BYTES {
         match from_path(path) {
+            // A mislabeled recording is still a file, not audio input for the model.
+            Ok(a) if a.mime.starts_with("audio/") && !audio::has_magic(&a.mime, &a.bytes) => {}
             Ok(a) => {
                 if !host.attach_mut().add(a) {
                     host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
                 }
+                return;
             }
-            Err(e) => host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_ui::toast::plain(&e)),
+            Err(e) => {
+                host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_ui::toast::plain(&e));
+                return;
+            }
         }
-        return;
     }
     let mime = match head(path) {
         Ok(h) => mime_for(path, &h).to_owned(),
@@ -104,10 +110,53 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
         );
         return;
     };
+    upload(host, server, name, mime, size as u64, UploadSource::File(path.to_owned()));
+}
+
+/// A pasteboard payload has no source path even with a local server. Stage it exactly like
+/// a remote file (`packages/app/src/composer/attachments/attachments.ts` `add` / `stage`).
+pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str, bytes: Vec<u8>) {
+    let Some(server) = host.live_server() else {
+        host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_i18n::t!("common.requestFailed").into());
+        return;
+    };
+    host.on_draft_edited();
+    upload(host, server, name, mime.to_owned(), bytes.len() as u64, UploadSource::Clipboard(bytes));
+}
+
+/// A picker change can leave native audio in a draft whose new model cannot read it.
+/// Keep the original through cancellation/failure. Submission checks again for restored drafts.
+pub fn stage_incompatible_audio(host: &mut dyn AttachmentsHost) -> bool {
+    let a = host.attach_ref();
+    let mut clips = a.files.iter().filter(|f| f.mime.starts_with("audio/") && f.media.is_none() && !f.bytes.is_empty()).peekable();
+    if clips.peek().is_none() || host.attachment_input().audio {
+        return false;
+    }
+    let Some(server) = host.live_server() else { return false };
+    let pending: Vec<_> = clips.filter(|f| {
+        !a.runner.runs.values().any(|run| matches!(&*run.source, UploadSource::Inline(bytes) if Arc::ptr_eq(bytes, &f.bytes)))
+    }).cloned().collect();
+    for clip in pending {
+        // A restored attachment may have a display name supplied by the server, not a basename.
+        let name = match clip.name.rsplit(['/', '\\']).next() {
+            Some("" | "." | "..") | None => "recording",
+            Some(name) => name,
+        };
+        upload(host, server.clone(), name.to_owned(), clip.mime, clip.bytes.len() as u64, UploadSource::Inline(clip.bytes));
+    }
+    true
+}
+
+pub(super) enum UploadSource {
+    File(PathBuf),
+    Clipboard(Vec<u8>),
+    Inline(Arc<[u8]>),
+}
+
+fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
     // Each upload is its own (`attachments.ts:132`, a fresh id), so the same file twice
     // copies twice and lands once (`add_path` keeps one per path).
     let id = opencode_kit::client::message_id();
-    let size = size as u64;
     let attempt = {
         let a = host.attach_mut();
         uploads::step(
@@ -131,12 +180,12 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
     let directory = host.composer_directory();
     let stop = Arc::new(AtomicBool::new(false));
     let tag = format!("upload:{id}");
+    let source = Arc::new(source);
     let (out, wake) = {
         let a = host.attach_mut();
-        a.runner.runs.insert(attempt, UploadRun { stop: stop.clone(), tag: tag.clone(), server: server_key, draft });
+        a.runner.runs.insert(attempt, UploadRun { source: source.clone(), stop: stop.clone(), tag: tag.clone(), server: server_key, draft });
         (a.runner.uploads_tx.clone(), a.store.waker.clone())
     };
-    let path = path.to_owned();
     let spawn_name = name.clone();
     let spawned = rune::task::spawn("attachment-upload", move || {
         let woke = || {
@@ -155,9 +204,14 @@ pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
             }
             !stop.load(Ordering::Relaxed)
         };
-        let copied = std::fs::File::open(&path)
-            .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-            .and_then(|mut file| server.upload_tagged(&tag, &directory, &name, &mut file, size, &mut sent));
+        let mut send = |body: &mut dyn std::io::Read| server.upload_tagged(&tag, &directory, &name, body, size, &mut sent);
+        let copied = match &*source {
+            UploadSource::File(path) => std::fs::File::open(path)
+                .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                .and_then(|mut file| send(&mut file)),
+            UploadSource::Clipboard(bytes) => send(&mut bytes.as_slice()),
+            UploadSource::Inline(bytes) => send(&mut bytes.as_ref()),
+        };
         let done = match copied {
             Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
             Err(UploadError::Aborted) => Err(None),
@@ -256,6 +310,15 @@ fn upload_effects(
             uploads::Effect::Resolve(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
                 if let (Some(run), Some(Ok(r))) = (run, done.take()) {
+                    if let UploadSource::Inline(bytes) = &*run.source {
+                        // A switch back, removal or tab change wins over the outstanding copy.
+                        if host.active_server() != run.server || host.draft_key() != run.draft || host.attachment_input().audio {
+                            continue;
+                        }
+                        let Some(i) = host.attach_ref().files.iter().position(|f| Arc::ptr_eq(&f.bytes, bytes)) else { continue };
+                        let file = host.attach_mut().files.remove(i);
+                        host.on_attachment_replaced(&file, &r.path);
+                    }
                     host.land_upload(&run.server, run.draft.as_deref(), r);
                 }
                 // The upload card gives way to the landed chip: only this commit, not the

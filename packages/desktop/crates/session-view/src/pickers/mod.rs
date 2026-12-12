@@ -37,7 +37,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 pub use opencode_kit::model::{AttachmentInput, Model};
-use opencode_kit::model::ModelRef;
+use opencode_kit::model::{ModelInputs, ModelRef};
 use rune::{TextEdit, Tracked};
 use serde_json::Value;
 
@@ -310,7 +310,7 @@ impl Pickers {
             let mut variant_pool = Vec::new();
             let parsed: Vec<Model> = fixture["models"].as_array().into_iter().flatten().map(|v| {
                 let id = v["id"].as_str().unwrap_or("");
-                let provider = v["provider"].as_str().unwrap_or("");
+                let provider = v["provider"].as_str().or_else(|| v["providerID"].as_str()).unwrap_or("");
                 let raw_group = v["group"].as_str().unwrap_or("");
                 let group = intern_group(&mut groups, raw_group);
                 let variants = Model::intern_variants(
@@ -318,11 +318,11 @@ impl Pickers {
                     v["variants"].as_array().into_iter().flatten().filter_map(Value::as_str).map(tight_string).collect(),
                 );
                 let input = &v["capabilities"]["input"];
-                let has = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
                 Model::new(provider, id, group, v["name"].as_str().unwrap_or(""))
                     .with_variants(variants)
                     .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
-                    .with_inputs(Model::inputs_from_flags(has("text"), has("image"), has("pdf"), has("audio"), has("video")))
+                    .with_inputs(ModelInputs::from_input(input))
+                    .with_audio_package(v["package"].as_str())
                     .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
             }).collect();
             cat.set_models_arc(Arc::new(shared::ParsedModels::from_models_with_limits(parsed, &fixture["models"], 0)));
@@ -462,20 +462,25 @@ impl Pickers {
         !m.is_speed() && m.hidden() && self.prefs.visibility(&m.key).is_none()
     }
 
-    /// Whether the model reads images and PDFs itself (`capabilities.input`), as Desktop's composer
-    /// asks the selected model (`destination.ts:25`, `session/composer/controller.ts:79`); neither
-    /// for a model the server doesn't list.
+    /// What the selected model reads itself (Desktop's `composer/attachments/destination.ts`).
     pub fn attachment_input(&self, m: &ModelRef) -> AttachmentInput {
+        self.attachment_input_for_server(m, None)
+    }
+
+    /// A live server must also support the provider's audio protocol.
+    pub fn attachment_input_for_server(&self, m: &ModelRef, version: Option<&str>) -> AttachmentInput {
         let models = &self.catalog.models;
         let mut image = false;
         let mut pdf = false;
+        let mut audio = false;
         for x in models {
             if x.id() == m.id && x.provider() == m.provider {
                 image |= x.inputs.supports_image();
                 pdf |= x.inputs.supports_pdf();
+                audio |= x.supports_audio_on(version);
             }
         }
-        AttachmentInput { image, pdf }
+        AttachmentInput { image, pdf, audio }
     }
 
     /// The standard catalog key (`provider:base_id`) standing in for `key` when `key` is a speed variant.
@@ -635,7 +640,6 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
         let group_label = names.get(provider).map_or(provider, String::as_str);
         let group = intern_group(&mut groups, group_label);
         let input = &v["capabilities"]["input"];
-        let has_in = |kind: &str| input.as_array().map_or_else(|| input[kind].as_bool().unwrap_or(false), |list| list.iter().any(|x| x == kind));
         let variants = Model::intern_variants(
             &mut variant_pool,
             v["variants"].as_array().into_iter().flatten()
@@ -649,7 +653,8 @@ fn parse_model_list(models: &Value, names: &HashMap<String, String>, now: i64) -
             .with_free(is_free(v))
             .with_latest(latest)
             .with_released(v["time"]["released"].as_f64().map_or(0, |r| r as i64))
-            .with_inputs(Model::inputs_from_flags(has_in("text"), has_in("image"), has_in("pdf"), has_in("audio"), has_in("video")))
+            .with_inputs(ModelInputs::from_input(input))
+            .with_audio_package(v["package"].as_str())
             .with_tools(v["capabilities"]["tools"].as_bool().unwrap_or(false))
     }).collect()
 }
