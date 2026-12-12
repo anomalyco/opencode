@@ -1148,7 +1148,7 @@ export const dict = {
   "session.goLimit.title": "Go ལག་ལེན་ཚད་ལུ་ལྷོད་ཡོདཔ།",
   "session.goLimit.titleNamed": "Go {{name}} ལག་ལེན་ཚད་ལུ་ལྷོད་ཡོདཔ།",
   "session.goLimit.reset": "དེ་ {{time}} ལུ་སླར་སྒྲིག་འབདཝ་ཨིན།",
-  "session.goLimit.extraUsage": "Extra Usage ཁ་ཕྱེ།",
+  "session.goLimit.extraUsage": "Use balance ཁ་ཕྱེ།",
   "session.goLimit.switchFree": "རིན་མེད་དཔེ་ཚད་ཅིག་ལུ་སོར།",
   "session.goLimit.titleWindow": "{{product}} {{name}} ལག་ལེན་ཚད་ལུ་ལྷོད་ཡོདཔ།",
   "session.goLimit.window.fiveHour": "ཆུ་ཚོད་ 5",

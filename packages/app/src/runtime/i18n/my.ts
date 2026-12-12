@@ -1134,7 +1134,7 @@ export const dict = {
   "session.goLimit.title": "Go အသုံးပြုမှု ကန့်သတ်ချက် ပြည့်သွားပါပြီ။",
   "session.goLimit.titleNamed": "Go {{name}} အသုံးပြုမှု ကန့်သတ်ချက် ပြည့်သွားပါပြီ။",
   "session.goLimit.reset": "{{time}} တွင် ပြန်စမည်။",
-  "session.goLimit.extraUsage": "Extra Usage ကို ဖွင့်ရန်",
+  "session.goLimit.extraUsage": "Use balance ကို ဖွင့်ရန်",
   "session.goLimit.switchFree": "အခမဲ့မော်ဒယ်သို့ ပြောင်းရန်",
   "session.goLimit.titleWindow": "{{product}} {{name}} အသုံးပြုမှု ကန့်သတ်ချက် ပြည့်သွားပါပြီ။",
   "session.goLimit.window.fiveHour": "5 နာရီ",

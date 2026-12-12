@@ -300,7 +300,7 @@ fn limit_notice(
                 title,
                 body: format!("{resets}Switch to a free model with"),
                 key,
-                links: vec![("Or turn on Extra Usage on your Go page to keep going now:".to_owned(), link)],
+                links: vec![("Or turn on Use balance on your Go page to keep going now:".to_owned(), link)],
             })
         }
         "provider.model-budget-limit" => Some(LimitNotice {

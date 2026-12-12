@@ -119,7 +119,7 @@ function goLimit(locale: string, event: StepFailure): GoLimit {
       event.data.error.type === "provider.go-limit"
         ? formatLimitReset(locale, event.created, event.data.error.retryAfterMs)
         : undefined,
-    // The Go page is where the workspace turns on Extra Usage to keep going on its balance.
+    // The Go page is where the workspace turns on Use balance to keep going on its balance.
     link: workspace ? goURL({ workspaceID: workspace }) : CONSOLE_URL,
   }
 }

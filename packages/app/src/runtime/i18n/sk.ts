@@ -1155,7 +1155,7 @@ export const dict = {
   "session.goLimit.title": "Dosiahnutý limit využitia Go.",
   "session.goLimit.titleNamed": "Dosiahnutý limit využitia Go {{name}}.",
   "session.goLimit.reset": "Obnoví sa o {{time}}.",
-  "session.goLimit.extraUsage": "Zapnúť Extra Usage",
+  "session.goLimit.extraUsage": "Zapnúť Use balance",
   "session.goLimit.switchFree": "Prepnúť na bezplatný model",
   "session.goLimit.titleWindow": "Dosiahnutý limit využitia {{product}} {{name}}.",
   "session.goLimit.window.fiveHour": "5-hodinový",

@@ -7902,7 +7902,7 @@ describe("SessionRunnerLLM", () => {
           error: {
             type: "provider.go-limit",
             message:
-              "OpenCode Go 5 hour usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.",
+              "OpenCode Go 5 hour usage limit reached. Switch to a free model, or turn on Use balance on the Go page in OpenCode Console to keep going.",
             status: 429,
             response: { body },
             retryAfterMs: 3_600_000,
