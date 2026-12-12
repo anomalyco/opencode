@@ -1,13 +1,13 @@
 {
-  "generated_at": "2026-12-12",
+  "generated_at": "2026-12-13",
   "upstream_repo": "anomalyco/opencode",
   "upstream_reference_base": "f6e0c2d0833ffe772035f221fed923e1cd5fb408",
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "04d8d2b849",
-  "post_1114_commit_count": 1868,
-  "post_1114_in_ledger": 569,
+  "rune_desktop_head": "84e4cba058",
+  "post_1114_commit_count": 1870,
+  "post_1114_in_ledger": 571,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 590,
+  "total_ledger_rows": 592,
   "status_counts": {
     "have it": 412,
-    "not applicable": 171,
+    "not applicable": 173,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16319,6 +16319,66 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3853"
+    },
+    {
+      "id": "UP-570",
+      "window": "post-1120",
+      "pr": 70437,
+      "sha": "0ed5ab5c8f",
+      "title": "feat(app): add Go onboarding state machine",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/onboarding/go-machine.ts",
+        "packages/app/src/providers/console-url.ts",
+        "packages/app/src/providers/models/free.ts",
+        "packages/app/src/providers/connect/dialog.tsx",
+        "packages/app/src/providers/models/models.tsx",
+        "packages/app/src/session/composer/go-limit-tray.tsx",
+        "packages/app/src/settings/providers/console-extensions.ts"
+      ],
+      "summary": "Adds the pure TypeScript Go onboarding state machine (createGoMachine, transitionGoMachine, goPollDelay, selectGoModel) and unit tests without wiring any UI callers yet, and extracts CONSOLE_URL/goURL into console-url.ts and isFreeModel into free.ts across existing callers.",
+      "size": "M",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Preparatory unwired TypeScript state machine and internal module extraction only with zero user-visible desktop UI or runtime change: packages/app/src/onboarding/go-machine.ts is imported exclusively by its own unit test (go-machine.test.ts) with zero dialog, route, controller, or deep-link callers in packages/app/src/; packages/app/src/providers/console-url.ts and packages/app/src/providers/models/free.ts only deduplicate CONSOLE_URL and re-export isFreeModel across connect/dialog.tsx, settings/providers/console-extensions.ts, session/composer/go-limit-tray.tsx (calling goURL({ workspaceID }) with identical URL output), and providers/models/models.tsx. Rune desktop already has pure Rust helpers for CONSOLE_URL (crates/opencode-kit/src/model/console_extensions.rs:15, features/connect/src/steps/mod.rs:31), legacy Go console links (legacy_go_link in crates/opencode-kit/src/model/go_refusal.rs:212-216), and free-model classification (crates/opencode-kit/src/model/catalog.rs:419, crates/session-view/src/pickers/mod.rs:692); the Go onboarding Rust state machine and UI will be ported together once upstream lands the wired Go onboarding UI PRs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-571",
+      "window": "post-1120",
+      "pr": 70435,
+      "sha": "ee7857ea7c",
+      "title": "feat(schema): add go_onboarding flag",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema",
+        "server"
+      ],
+      "main_files": [
+        "packages/schema/src/config/flag.ts",
+        "packages/app/src/runtime/server/flag.ts",
+        "packages/app/src/secrets/enabled.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Registers the experimental go_onboarding UI flag in packages/schema/src/config/flag.ts (exposed via GET /api/experimental/flag), regenerates OpenAPI, TypeScript client, and cli-rs flag types, and extracts a SolidJS createServerFlag/useServerFlag helper reused by createEnvSecretsEnabled.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server/schema/generated flag registration and SolidJS helper refactor only with zero desktop UI consumers: packages/schema/src/config/flag.ts adds go_onboarding to registry and ui (plus UiKey), regenerating packages/protocol/openapi.json, packages/client/src/promise/generated/types.ts, and packages/cli-rs flag bindings (+ core/server flag tests), while packages/app/src/runtime/server/flag.ts and packages/app/src/secrets/enabled.ts extract createServerFlag/useServerFlag from createEnvSecretsEnabled with no runtime behavior change and zero UI readers of go_onboarding (only flag.test.ts reads it). Rune desktop already stores GET /api/experimental/flag responses dynamically in a BTreeMap<String, bool> and already exposes generic flag readers (flag, server_flag_state, any_server_flag) in apps/desktop/src/session/meta/flags.rs.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
     }
   ],
   "browser_security_review": {
