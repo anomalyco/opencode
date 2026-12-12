@@ -141,6 +141,9 @@ This section is the single source for what may move or restyle the session timel
 
 - A native scroll write (`scrollTo`, `scrollTop =`) forces a layout when anything is dirty. TanStack corrects the scroll position once for each row it resizes above the view, so a batch of measured rows forced one layout for each row.
 - `scrollToFn` in `src/session/timeline/virtualizer.tsx` holds the corrections made while a batch of sizes is applied and writes the last one once. Keep scroll writes for size changes on that path, and call `flushHeldScroll` before code inside the batch reads the native offset.
+- The timeline tells the reader's scroll from its own by geometry, not by input device: `readScroll` counts the offset movement that `syncScroll` did not make, and an upward move stops following. Wrap every scroll write the timeline makes between them.
+- A component in a row that scrolls to hold a control in place writes through `holdScroll` (`@opencode/ui/hold-scroll`). The virtualizer owns the scroll element (`ownScroll`) and runs the write between `readScroll` and `syncScroll`, so the timeline does not take it for the reader leaving.
+- This covers the scrollbar, middle-click autoscroll, Ctrl+Home and PageUp on a control in a row, which have no handler of their own.
 - Keeper: "corrects the scroll position once for each batch of rows an older page measures" in `e2e/regression/timeline-history.spec.ts`.
 
 ### Scroll events
