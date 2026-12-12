@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "74f3bf4d5b",
-  "post_1114_commit_count": 1866,
-  "post_1114_in_ledger": 567,
+  "rune_desktop_head": "04d8d2b849",
+  "post_1114_commit_count": 1868,
+  "post_1114_in_ledger": 569,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 588,
+  "total_ledger_rows": 590,
   "status_counts": {
-    "have it": 410,
+    "have it": 412,
     "not applicable": 171,
     "differs on purpose": 1,
     "partly": 2,
@@ -16266,6 +16266,59 @@
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
+    },
+    {
+      "id": "UP-568",
+      "window": "post-1120",
+      "pr": 69952,
+      "sha": "58b0844b53",
+      "title": "fix(app): show the environment hint only for env-connected providers",
+      "merged": "2026-12-12",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/settings/providers/providers.tsx"
+      ],
+      "summary": "Guards the Settings > Providers 'Connected from your environment variables' fallback hint with source(item) === 'env' so config-provided or unlinked providers that cannot be disconnected do not display the environment hint.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "features/settings/src/pages/providers.rs"
+      ],
+      "status_evidence": "Ported in #3853 (04d8d2b849): checks env_connected (integration.is_some_and(|i| i.connections.iter().any(|c| !c.credential))) in connected_row (features/settings/src/pages/providers.rs) before rendering settings-provider-env-hint, and omits trailing content via .children(trailing) for non-env providers that cannot be disconnected.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3853"
+    },
+    {
+      "id": "UP-569",
+      "window": "post-1120",
+      "pr": 69978,
+      "sha": "32088b80f8",
+      "title": "fix(app): show the sidebar spinner only on the busy subagent row",
+      "merged": "2026-12-12",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/shell/titlebar/project-session-row.tsx"
+      ],
+      "summary": "Passes () => !props.session.parentID as the root flag to useSessionTabAvatarState in ProjectSessionRow so subagent rows spin only for their own active work while root sessions continue to aggregate busy descendants.",
+      "size": "XS",
+      "status": "have it",
+      "rune_files": [
+        "apps/desktop/src/session/meta/status.rs",
+        "apps/desktop/src/shell/tabs/actions.rs",
+        "apps/desktop/src/shell/view/sidebar/rows.rs",
+        "apps/desktop/src/shell/view/sidebar/customized.rs"
+      ],
+      "status_evidence": "Ported in #3853 (04d8d2b849): adds marks_scoped, own_busy, and subtree_requests in apps/desktop/src/session/meta/status.rs plus session_row_status and status_from_marks in apps/desktop/src/shell/tabs/actions.rs, and wires apps/desktop/src/shell/view/sidebar/rows.rs and apps/desktop/src/shell/view/sidebar/customized.rs so root sessions continue to aggregate family status while subagent rows spin only for their own active work and check pending requests in their own subtree.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3853"
     }
   ],
   "browser_security_review": {
