@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "1d4220b091",
-  "post_1114_commit_count": 1877,
-  "post_1114_in_ledger": 578,
+  "rune_desktop_head": "fe70bd9483",
+  "post_1114_commit_count": 1878,
+  "post_1114_in_ledger": 579,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 599,
+  "total_ledger_rows": 600,
   "status_counts": {
-    "have it": 420,
+    "have it": 421,
     "not applicable": 172,
     "differs on purpose": 1,
     "partly": 2,
@@ -16628,6 +16628,31 @@
       "risks": "none",
       "workstream": "N/A",
       "rune_pr": "#3964"
+    },
+    {
+      "id": "UP-579",
+      "window": "post-1120",
+      "pr": 70465,
+      "sha": "1537876b9f",
+      "title": "feat(app): translate Go usage meters",
+      "merged": "2026-12-13",
+      "packages": [
+        "app"
+      ],
+      "main_files": [
+        "packages/app/src/runtime/i18n/*.ts"
+      ],
+      "summary": "Translates all 6 OpenCode Go usage meter window labels, meter aria label, reset copy, and View all usage action strings across all 62 non-English desktop locale catalogs.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "crates/opencode-i18n/locales/official/*.json"
+      ],
+      "status_evidence": "Ported in #3963 (ff5a1e7742): adds all 6 translated keys (usage.go.window.rolling, usage.go.window.weekly, usage.go.window.monthly, usage.go.meter.label, usage.go.meter.resets, and usage.go.viewAll) in sorted order across all 62 non-English crates/opencode-i18n/locales/official/*.json catalogs (consumed by crates/opencode-ui/src/go_meter.rs), preserving every {{status}} and {{time}} placeholder.",
+      "depends_on": "UP-351",
+      "risks": "none",
+      "workstream": "N/A",
+      "rune_pr": "#3963"
     }
   ],
   "browser_security_review": {
