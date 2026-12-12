@@ -5,14 +5,11 @@ import { useTheme } from "@opencode/ui/theme/context"
 import {
   monoDefault,
   monoFontFamily,
-  monoInput,
   sansDefault,
   sansFontFamily,
-  sansInput,
   type ReduceMotion,
   terminalDefault,
   terminalFontFamily,
-  terminalInput,
   useSettings,
 } from "@/settings/model"
 import { usePlatform } from "@/runtime/platform/platform"
@@ -151,6 +148,32 @@ export function createServerShellController(server: Accessor<ServerConnection.An
   }
 }
 
+/** One selectable font family: the platform default, or a concrete installed family name. */
+export type FontOption = { readonly kind: "default" } | { readonly kind: "font"; readonly name: string }
+
+// A selection key no font family can carry, so the default entry never collides with a real family name.
+const DEFAULT_FONT_KEY = "\u0000default"
+
+export function fontOptionKey(option: FontOption) {
+  return option.kind === "default" ? DEFAULT_FONT_KEY : option.name
+}
+
+/** The installed families plus the current value (kept when no longer installed), Default leading. */
+export function fontOptions(installed: readonly string[], current: string): FontOption[] {
+  const names = new Set(installed)
+
+  if (current) names.add(current)
+
+  return [
+    { kind: "default" },
+    ...[...names].sort((a, b) => a.localeCompare(b)).map((name): FontOption => ({ kind: "font", name })),
+  ]
+}
+
+export function currentFontOption(current: string): FontOption {
+  return current ? { kind: "font", name: current } : { kind: "default" }
+}
+
 export function createAppearanceSettingsController() {
   const settings = useSettings()
   const platform = usePlatform()
@@ -159,6 +182,14 @@ export function createAppearanceSettingsController() {
   const themes = createMemo(() => theme.ids().map((id) => ({ id, name: theme.name(id) })))
 
   onMount(() => void theme.loadThemes())
+
+  // Installed fonts feed the desktop appearance pickers; the list stays empty on web, which keeps the text input.
+  const [installedFonts, setInstalledFonts] = createSignal<readonly string[]>([])
+  onMount(() => {
+    if (platform.platform !== "desktop") return
+
+    void platform.listFonts?.().then(setInstalledFonts, () => setInstalledFonts([]))
+  })
 
   return {
     scheme: {
@@ -190,26 +221,56 @@ export function createAppearanceSettingsController() {
       select: (value: ReduceMotion) => settings.appearance.setReduceMotion(value),
     },
     fonts: {
-      ui: createMemo(() => ({
-        value: sansInput(settings.appearance.uiFont()),
-        family: sansFontFamily(settings.appearance.uiFont()),
-        placeholder: sansDefault,
-      })),
-      code: createMemo(() => ({
-        value: monoInput(settings.appearance.font()),
-        family: monoFontFamily(settings.appearance.font()),
-        placeholder: monoDefault,
-      })),
-      terminal: createMemo(() => ({
-        value: terminalInput(settings.appearance.terminalFont()),
-        family: terminalFontFamily(settings.appearance.terminalFont()),
-        placeholder: terminalDefault,
-      })),
+      ui: createFontSetting(
+        () => settings.appearance.uiFont(),
+        sansDefault,
+        (font) => sansFontFamily(font),
+        installedFonts,
+        language,
+      ),
+      code: createFontSetting(
+        () => settings.appearance.font(),
+        monoDefault,
+        (font) => monoFontFamily(font),
+        installedFonts,
+        language,
+      ),
+      terminal: createFontSetting(
+        () => settings.appearance.terminalFont(),
+        terminalDefault,
+        (font) => terminalFontFamily(font),
+        installedFonts,
+        language,
+      ),
       setUI: (value: string) => settings.appearance.setUIFont(value),
       setCode: (value: string) => settings.appearance.setFont(value),
       setTerminal: (value: string) => settings.appearance.setTerminalFont(value),
     },
   }
+}
+
+/** One font role's value and its picker options, for the desktop combobox and the web text input alike. */
+function createFontSetting(
+  current: () => string,
+  placeholder: string,
+  family: (font: string | undefined) => string,
+  installed: () => readonly string[],
+  language: ReturnType<typeof useLanguage>,
+) {
+  return createMemo(() => {
+    const value = current()
+
+    return {
+      value,
+      family: family(value || undefined),
+      placeholder,
+      options: fontOptions(installed(), value),
+      current: currentFontOption(value),
+      key: (option: FontOption) => fontOptionKey(option),
+      label: (option: FontOption) =>
+        option.kind === "default" ? language.t("settings.appearance.font.default", { font: placeholder }) : option.name,
+    }
+  })
 }
 
 const noneSound = { id: "none", label: "sound.option.none" } as const

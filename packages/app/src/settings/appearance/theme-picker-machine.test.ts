@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test"
+import { filterList } from "./picker-list"
 import {
   HOVER_SETTLE_MS,
   HOVER_WARMUP_MS,
   createThemePickerState,
-  filterThemeIds,
-  selectActiveThemeId,
+  selectActiveKey,
   selectNavSource,
   selectPopoverOpen,
   selectPreviewThemeId,
@@ -36,13 +36,13 @@ function run(state: ThemePickerState, ...events: ThemePickerEvent[]) {
   return steps
 }
 
-const open = (committedId = "oc-2"): ThemePickerEvent => ({ type: "popover.opened", committedId })
+const open = (currentKey = "oc-2"): ThemePickerEvent => ({ type: "popover.opened", currentKey })
 
-describe("filterThemeIds", () => {
+describe("filterList", () => {
   const match = (id: string, query: string) => id.toLowerCase().includes(query.toLowerCase())
 
   test("preserves the theme list order when query is empty or whitespace", () => {
-    expect(filterThemeIds(["oc-2", "aurora", "gruvbox", "nord"], "   ", match)).toEqual([
+    expect(filterList(["oc-2", "aurora", "gruvbox", "nord"], "   ", match)).toEqual([
       "oc-2",
       "aurora",
       "gruvbox",
@@ -51,7 +51,7 @@ describe("filterThemeIds", () => {
   })
 
   test("filters themes with a trimmed query", () => {
-    expect(filterThemeIds(ALL_THEMES, "  ro  ", match)).toEqual(["aurora", "rosepine"])
+    expect(filterList(ALL_THEMES, "  ro  ", match)).toEqual(["aurora", "rosepine"])
   })
 })
 
@@ -61,16 +61,16 @@ describe("theme picker state machine", () => {
 
     expect(selectPopoverOpen(closed)).toBe(false)
     expect(selectQuery(closed)).toBe("")
-    expect(selectActiveThemeId(closed)).toBe("")
+    expect(selectActiveKey(closed)).toBe("")
     expect(selectNavSource(closed)).toBe("init")
     expect(selectPreviewThemeId(closed)).toBeUndefined()
 
     const ignored: ThemePickerEvent[] = [
       { type: "popover.closed", restoreFocus: true },
       { type: "disposed" },
-      { type: "query.changed", query: "no", filteredIds: ["nord"] },
-      { type: "keyboard.nav", direction: "next", filteredIds: ["nord"] },
-      { type: "pointer.moved", id: "nord" },
+      { type: "query.changed", query: "no", filteredKeys: ["nord"] },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["nord"] },
+      { type: "pointer.moved", key: "nord" },
       { type: "warmup.elapsed", attempt: 1 },
     ]
 
@@ -87,42 +87,42 @@ describe("theme picker state machine", () => {
     expect(next.state).toEqual({
       status: "open",
       query: "",
-      activeId: "gruvbox",
+      activeKey: "gruvbox",
       navSource: "init",
       preview: { kind: "idle" },
     })
     expect(next.effects).toEqual([{ type: "focus.input" }])
     expect(selectPopoverOpen(next.state)).toBe(true)
-    expect(selectActiveThemeId(next.state)).toBe("gruvbox")
+    expect(selectActiveKey(next.state)).toBe("gruvbox")
     expect(selectNavSource(next.state)).toBe("init")
     expect(selectPreviewThemeId(next.state)).toBeUndefined()
   })
 
   test("keyboard.nav handles 0 filtered items as a safe no-op", () => {
     const opened = transitionThemePicker(createThemePickerState(), open("oc-2")).state
-    const next = transitionThemePicker(opened, { type: "keyboard.nav", direction: "next", filteredIds: [] })
+    const next = transitionThemePicker(opened, { type: "keyboard.nav", direction: "next", filteredKeys: [] })
 
     expect(next.state).toBe(opened)
     expect(next.effects).toEqual([])
-    expect(selectActiveThemeId(next.state)).toBe("oc-2")
+    expect(selectActiveKey(next.state)).toBe("oc-2")
   })
 
   test("keyboard.nav ArrowUp with 1 filtered item stays on that item and never produces -1 or undefined", () => {
     const steps = run(
       createThemePickerState(),
       open("nord"),
-      { type: "keyboard.nav", direction: "prev", filteredIds: ["nord"] },
-      { type: "keyboard.nav", direction: "prev", filteredIds: ["nord"] },
+      { type: "keyboard.nav", direction: "prev", filteredKeys: ["nord"] },
+      { type: "keyboard.nav", direction: "prev", filteredKeys: ["nord"] },
     )
 
     expect(steps[1]!.state).toEqual({
       status: "open",
       query: "",
-      activeId: "nord",
+      activeKey: "nord",
       navSource: "keyboard",
-      preview: { kind: "active", id: "nord" },
+      preview: { kind: "active", key: "nord" },
     })
-    expect(steps[1]!.effects).toEqual([{ type: "preview.apply", id: "nord" }])
+    expect(steps[1]!.effects).toEqual([{ type: "preview.apply", key: "nord" }])
     expect(steps[2]!.state).toBe(steps[1]!.state)
     expect(steps[2]!.effects).toEqual([])
   })
@@ -133,39 +133,39 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "pointer.moved", id: "poimandres" },
-      { type: "keyboard.nav", direction: "next", filteredIds: ids },
-      { type: "keyboard.nav", direction: "next", filteredIds: ids },
-      { type: "keyboard.nav", direction: "prev", filteredIds: ids },
-      { type: "keyboard.nav", direction: "first", filteredIds: ids },
-      { type: "keyboard.nav", direction: "last", filteredIds: ids },
+      { type: "pointer.moved", key: "poimandres" },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ids },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ids },
+      { type: "keyboard.nav", direction: "prev", filteredKeys: ids },
+      { type: "keyboard.nav", direction: "first", filteredKeys: ids },
+      { type: "keyboard.nav", direction: "last", filteredKeys: ids },
     )
 
-    expect(steps[2]!.effects).toEqual([{ type: "timer.cancel" }, { type: "preview.apply", id: "gruvbox" }])
-    expect(selectActiveThemeId(steps[2]!.state)).toBe("gruvbox")
+    expect(steps[2]!.effects).toEqual([{ type: "timer.cancel" }, { type: "preview.apply", key: "gruvbox" }])
+    expect(selectActiveKey(steps[2]!.state)).toBe("gruvbox")
     expect(selectNavSource(steps[2]!.state)).toBe("keyboard")
     expect(selectPreviewThemeId(steps[2]!.state)).toBe("gruvbox")
 
-    expect(selectActiveThemeId(steps[3]!.state)).toBe("oc-2")
-    expect(selectActiveThemeId(steps[4]!.state)).toBe("gruvbox")
-    expect(selectActiveThemeId(steps[5]!.state)).toBe("oc-2")
-    expect(selectActiveThemeId(steps[6]!.state)).toBe("gruvbox")
+    expect(selectActiveKey(steps[3]!.state)).toBe("oc-2")
+    expect(selectActiveKey(steps[4]!.state)).toBe("gruvbox")
+    expect(selectActiveKey(steps[5]!.state)).toBe("oc-2")
+    expect(selectActiveKey(steps[6]!.state)).toBe("gruvbox")
   })
 
   test("pointer.moved on same id does not restart warmup and prevents warmup starvation", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "pointer.moved", id: "poimandres" },
-      { type: "pointer.moved", id: "poimandres" },
+      { type: "pointer.moved", key: "poimandres" },
+      { type: "pointer.moved", key: "poimandres" },
     )
 
     expect(steps[1]!.state).toEqual({
       status: "open",
       query: "",
-      activeId: "poimandres",
+      activeKey: "poimandres",
       navSource: "pointer",
-      preview: { kind: "warming", id: "poimandres", attempt: 1 },
+      preview: { kind: "warming", key: "poimandres", attempt: 1 },
     })
     expect(steps[1]!.effects).toEqual([{ type: "timer.start", attempt: 1, delayMs: HOVER_WARMUP_MS }])
     expect(selectPreviewThemeId(steps[1]!.state)).toBeUndefined()
@@ -178,8 +178,8 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "pointer.moved", id: "poimandres" },
-      { type: "pointer.moved", id: "gruvbox" },
+      { type: "pointer.moved", key: "poimandres" },
+      { type: "pointer.moved", key: "gruvbox" },
       { type: "warmup.elapsed", attempt: 1 },
       { type: "warmup.elapsed", attempt: 2 },
     )
@@ -194,11 +194,11 @@ describe("theme picker state machine", () => {
     expect(steps[4]!.state).toEqual({
       status: "open",
       query: "",
-      activeId: "gruvbox",
+      activeKey: "gruvbox",
       navSource: "pointer",
-      preview: { kind: "active", id: "gruvbox" },
+      preview: { kind: "active", key: "gruvbox" },
     })
-    expect(steps[4]!.effects).toEqual([{ type: "preview.apply", id: "gruvbox" }])
+    expect(steps[4]!.effects).toEqual([{ type: "preview.apply", key: "gruvbox" }])
     expect(selectPreviewThemeId(steps[4]!.state)).toBe("gruvbox")
   })
 
@@ -206,21 +206,21 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "poimandres", "gruvbox", "nord"] },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "poimandres", "gruvbox", "nord"] },
       // Moving pointer onto the already-active theme updates navSource without redundant preview.apply.
-      { type: "pointer.moved", id: "poimandres" },
+      { type: "pointer.moved", key: "poimandres" },
       // Moving to a different theme while warm starts settling timer.
-      { type: "pointer.moved", id: "gruvbox" },
+      { type: "pointer.moved", key: "gruvbox" },
       // Repeating pointer.moved on the same settling id does not restart the timer.
-      { type: "pointer.moved", id: "gruvbox" },
+      { type: "pointer.moved", key: "gruvbox" },
       // Sweeping to a third theme increments settle attempt.
-      { type: "pointer.moved", id: "nord" },
+      { type: "pointer.moved", key: "nord" },
       // Stale settle attempt is ignored.
       { type: "warmup.elapsed", attempt: 1 },
       // Moving back to currently active preview cancels the pending settle without redundant apply.
-      { type: "pointer.moved", id: "poimandres" },
+      { type: "pointer.moved", key: "poimandres" },
       // Moving to nord again and letting settle elapse applies nord.
-      { type: "pointer.moved", id: "nord" },
+      { type: "pointer.moved", key: "nord" },
       { type: "warmup.elapsed", attempt: 1 },
     )
 
@@ -245,7 +245,7 @@ describe("theme picker state machine", () => {
     expect(selectPreviewThemeId(steps[7]!.state)).toBe("poimandres")
 
     expect(steps[8]!.effects).toEqual([{ type: "timer.start", attempt: 1, delayMs: HOVER_SETTLE_MS }])
-    expect(steps[9]!.effects).toEqual([{ type: "preview.apply", id: "nord" }])
+    expect(steps[9]!.effects).toEqual([{ type: "preview.apply", key: "nord" }])
     expect(selectPreviewThemeId(steps[9]!.state)).toBe("nord")
   })
 
@@ -253,21 +253,21 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "gruvbox", "nord"] },
-      { type: "pointer.moved", id: "nord" },
-      { type: "query.changed", query: "zzzz", filteredIds: [] },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "gruvbox", "nord"] },
+      { type: "pointer.moved", key: "nord" },
+      { type: "query.changed", query: "zzzz", filteredKeys: [] },
     )
 
     expect(steps[3]!.state).toEqual({
       status: "open",
       query: "zzzz",
-      activeId: "",
+      activeKey: "",
       navSource: "pointer",
       preview: { kind: "idle" },
     })
     expect(steps[3]!.effects).toEqual([{ type: "timer.cancel" }, { type: "preview.cancel" }])
     expect(selectQuery(steps[3]!.state)).toBe("zzzz")
-    expect(selectActiveThemeId(steps[3]!.state)).toBe("")
+    expect(selectActiveKey(steps[3]!.state)).toBe("")
     expect(selectPreviewThemeId(steps[3]!.state)).toBeUndefined()
   })
 
@@ -275,32 +275,32 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "poimandres", "nord", "monokai"] },
-      { type: "query.changed", query: "no", filteredIds: ["nord", "monokai"] },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "poimandres", "nord", "monokai"] },
+      { type: "query.changed", query: "no", filteredKeys: ["nord", "monokai"] },
     )
 
     expect(steps[2]!.state).toEqual({
       status: "open",
       query: "no",
-      activeId: "nord",
+      activeKey: "nord",
       navSource: "keyboard",
-      preview: { kind: "active", id: "nord" },
+      preview: { kind: "active", key: "nord" },
     })
-    expect(steps[2]!.effects).toEqual([{ type: "preview.apply", id: "nord" }])
+    expect(steps[2]!.effects).toEqual([{ type: "preview.apply", key: "nord" }])
   })
 
   test("query.changed cancels warming timer when the warming theme is filtered out", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "pointer.moved", id: "gruvbox" },
-      { type: "query.changed", query: "no", filteredIds: ["nord"] },
+      { type: "pointer.moved", key: "gruvbox" },
+      { type: "query.changed", query: "no", filteredKeys: ["nord"] },
     )
 
     expect(steps[2]!.state).toEqual({
       status: "open",
       query: "no",
-      activeId: "nord",
+      activeKey: "nord",
       navSource: "pointer",
       preview: { kind: "idle" },
     })
@@ -311,8 +311,8 @@ describe("theme picker state machine", () => {
     const withFocus = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "gruvbox", "nord"] },
-      { type: "pointer.moved", id: "nord" },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "gruvbox", "nord"] },
+      { type: "pointer.moved", key: "nord" },
       { type: "popover.closed", restoreFocus: true },
     )
 
@@ -326,7 +326,7 @@ describe("theme picker state machine", () => {
     const withoutFocus = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "gruvbox"] },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "gruvbox"] },
       { type: "popover.closed" },
     )
 
@@ -338,8 +338,8 @@ describe("theme picker state machine", () => {
     const steps = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "keyboard.nav", direction: "next", filteredIds: ["oc-2", "gruvbox", "nord"] },
-      { type: "pointer.moved", id: "nord" },
+      { type: "keyboard.nav", direction: "next", filteredKeys: ["oc-2", "gruvbox", "nord"] },
+      { type: "pointer.moved", key: "nord" },
       { type: "disposed" },
     )
 
@@ -347,27 +347,27 @@ describe("theme picker state machine", () => {
     expect(steps[3]!.effects).toEqual([{ type: "timer.cancel" }, { type: "preview.cancel" }])
   })
 
-  test("theme.committed closes popover, cancels timers, selects theme, and restores trigger focus when open", () => {
+  test("option.selected closes popover, cancels timers, selects theme, and restores trigger focus when open", () => {
     const fromPopover = run(
       createThemePickerState(),
       open("oc-2"),
-      { type: "pointer.moved", id: "gruvbox" },
-      { type: "theme.committed", id: "gruvbox" },
+      { type: "pointer.moved", key: "gruvbox" },
+      { type: "option.selected", key: "gruvbox" },
     )
 
     expect(fromPopover[2]!.state).toEqual({ status: "closed" })
     expect(fromPopover[2]!.effects).toEqual([
       { type: "timer.cancel" },
-      { type: "theme.select", id: "gruvbox" },
+      { type: "theme.select", key: "gruvbox" },
       { type: "focus.trigger" },
     ])
 
     const whileClosed = transitionThemePicker(createThemePickerState(), {
-      type: "theme.committed",
-      id: "rosepine",
+      type: "option.selected",
+      key: "rosepine",
     })
 
     expect(whileClosed.state).toEqual({ status: "closed" })
-    expect(whileClosed.effects).toEqual([{ type: "theme.select", id: "rosepine" }])
+    expect(whileClosed.effects).toEqual([{ type: "theme.select", key: "rosepine" }])
   })
 })

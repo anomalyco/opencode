@@ -173,6 +173,9 @@ type PlatformBase = {
   /** Record a fatal renderer error in platform logs (desktop only) */
   recordFatalRendererError?(error: FatalRendererErrorLog): Promise<void>
 
+  /** The sorted, de-duplicated family names of the fonts installed on this system (desktop only). */
+  listFonts?(): Promise<readonly string[]>
+
   /** Whether this window is a dedicated popped-out Settings window. */
   settingsWindow?: boolean
 
