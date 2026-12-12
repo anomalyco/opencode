@@ -78,6 +78,11 @@ impl FindList {
         (index < self.0[at].1).then_some(index)
     }
 
+    /// How many matches `key`'s part has.
+    pub fn count(&self, key: &FindPartKey) -> usize {
+        self.0.iter().position(|(part, _)| part == key).map_or(0, |at| self.0[at].1 - self.start(at))
+    }
+
     fn start(&self, at: usize) -> usize {
         at.checked_sub(1).map_or(0, |before| self.0[before].1)
     }

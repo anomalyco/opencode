@@ -88,6 +88,11 @@ impl FindSnapshot {
         }
     }
 
+    /// How many matches `key`'s part has, for a row that folds them away.
+    pub fn matches(&self, key: &FindPartKey) -> usize {
+        self.handle.upgrade().map_or(0, |inner| inner.list.borrow().count(key))
+    }
+
     /// Reports how many matches a rendered part shows for the current pattern.
     pub fn counted(&self, key: FindPartKey, text: &str, conceal: bool, links: bool, has_claimed: bool, count: usize) {
         if let Some(inner) = self.handle.upgrade() {
@@ -473,7 +478,8 @@ impl FindInner {
         }
         self.root.visible(false);
         self.transcript.clear_find_pinned(tui);
-        self.transcript.refresh_find(tui);
+        self.transcript.keep_found(tui);
+        self.transcript.refresh_find(tui, None);
         crate::features::release::freed(&tui.app);
         if restore_prompt {
             (self.on_visibility)(tui, false);
@@ -563,8 +569,9 @@ impl FindInner {
         self.recompute(tui);
         self.paint_counter(tui);
         if !same {
-            self.transcript.refresh_find(tui);
-            self.reveal(tui, self.current());
+            let current = self.current();
+            self.transcript.refresh_find(tui, current.as_ref());
+            self.reveal(tui, current);
         }
     }
 
@@ -579,7 +586,7 @@ impl FindInner {
         self.index.set(next_index);
         *self.spot.borrow_mut() = None;
         self.paint_counter(tui);
-        self.transcript.refresh_find(tui);
+        self.transcript.refresh_find(tui, Some(&next));
         self.reveal(tui, Some(next));
     }
 
@@ -797,7 +804,7 @@ impl FindInner {
         self.paint_counter(tui);
         let next = self.current();
         if next != previous {
-            self.transcript.refresh_find(tui);
+            self.transcript.refresh_find(tui, next.as_ref());
             if *self.seek.borrow() != next {
                 self.reveal(tui, next);
             }

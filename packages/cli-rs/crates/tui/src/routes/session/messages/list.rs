@@ -29,7 +29,7 @@ use opentui::input::MouseEventKind;
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::{ScrollCause, ScrollEdge};
 
-use super::super::find::{self, FindPart, FindPartId, FindPartKey};
+use super::super::find::{self, FindMatch, FindPart, FindPartId, FindPartKey};
 use super::super::find_view::{FindHandle, FindSnapshot};
 use super::super::tools;
 use super::{assistant, background, compaction, errors, footer, reasoning, revert, shell, skill, user};
@@ -94,7 +94,7 @@ struct Inner {
     hint_row: View,
     background: background::Hint,
     revert: revert::Banner,
-    /// The open group's header over the first line, while the real one is above the view.
+    /// The open group's or compaction's header over the first line, while the real one is above the view.
     stuck: grouping::Stuck,
     limits: errors::LimitWatch,
     tui: Weak<Tui>,
@@ -174,6 +174,9 @@ struct Model {
     end: Option<End>,
     /// Set when rows mount above the window, so the reader's rows stay in place.
     pin: Option<Pin>,
+    /// The top of a compaction that opens at the end of the transcript, and the frame number then. It goes to the first
+    /// line as its summary is laid out, or as near as the content's end lets it.
+    opening: Option<(f64, u64)>,
     /// Set when the terminal resizes away from the bottom, holding the reader's top row through layout and refit.
     resize: Option<ResizePin>,
     /// Monotonic counter identifying the active [`ResizePin`] across `after_layout` callbacks.
@@ -472,6 +475,7 @@ impl Transcript {
         if self.0.model.borrow().session.as_ref() != Some(session) {
             self.0.model.borrow_mut().session = Some(session.clone());
             *self.0.groups.expanded.borrow_mut() = tui.tabs.expanded_groups(&session.0);
+            self.0.groups.found.take();
             self.0.toggles.0.borrow_mut().clear();
             self.clear_find_pinned(tui);
         }
@@ -585,9 +589,26 @@ impl Transcript {
         tui.data.read(|state| find::find_parts(&specs, Visible::of(state, &session).lookup))
     }
 
-    /// Refreshes Find highlights on mounted searchable rows (`User`, `TextPart`, `Compaction`).
-    pub fn refresh_find(&self, tui: &Tui) {
+    /// Refreshes Find highlights on mounted searchable rows (`User`, `TextPart`, `Compaction`), and opens the compaction
+    /// that holds the `current` match. The one it opened for an earlier match folds again.
+    pub fn refresh_find(&self, tui: &Tui, current: Option<&FindMatch>) {
+        let found = current.zip(self.session()).and_then(|(current, session)| {
+            tui.data.read(|state| {
+                let lookup = Visible::of(state, &session).lookup;
+                let key = lookup.key(&current.key.message_id)?;
+                matches!(lookup.get(key)?, SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(_)))
+                    .then(|| grouping::GroupId::compaction(key).name(&lookup))
+            })
+        });
+        *self.0.groups.found.borrow_mut() = found;
         self.0.each_row(tui, Row::update_find, false);
+    }
+
+    /// Leaves the compaction Find opened as if the reader had, so its match stays on screen once Find closes.
+    pub fn keep_found(&self, tui: &Tui) {
+        let (Some(found), Some(session)) = (self.0.groups.found.take(), self.session()) else { return };
+        self.0.groups.expanded.borrow_mut().insert(found, true);
+        tui.tabs.set_expanded_groups(&session.0, self.0.groups.expanded.borrow().clone());
     }
 
     /// Mounts `BACKFILL_CHUNK` rows on each side of the row owning `key`, unless already mounted.
@@ -835,6 +856,20 @@ impl Transcript {
 
     pub fn at_end(&self) -> bool {
         self.0.model.borrow().at_end()
+    }
+
+    /// Whether a compaction [`Self::toggle_compaction`] opens or closes is on screen.
+    pub fn shows_compaction(&self) -> bool {
+        self.0.compaction().is_some()
+    }
+
+    /// Opens or closes the lowest compaction on screen, as a click on its line does, or on its copy on the first line.
+    pub fn toggle_compaction(&self, tui: &Tui) {
+        let Some((group, fold)) = self.0.compaction() else { return };
+        if self.0.stuck.group() == Some(group) {
+            return self.0.unstick(tui);
+        }
+        fold.toggle(true);
     }
 
     /// Whether the first line shows an open group's header, which [`Self::collapse_group`] closes.
@@ -1129,7 +1164,7 @@ impl Inner {
                 // The closed body leaves in this render, which may also mount rows above as the group's weight falls.
                 self.dropped(&tui, closed);
                 if let Some(group) = held {
-                    self.keep_header(&tui, group);
+                    self.keep_header(&tui, group, closed == 0.0);
                 }
                 self.render(&tui, |_| true);
             }
@@ -1141,15 +1176,18 @@ impl Inner {
     /// view stops following the bottom, so the body opens below the header, and the window stops following the tail,
     /// whose start moves with the group's weight and would drop the rows above. Once that is laid out, a view left at
     /// the bottom follows it again, as the anchor's release does. A group that ends the transcript, while the reader
-    /// follows the bottom, opens there instead, followed.
-    fn keep_header(&self, tui: &Tui, group: grouping::GroupId) {
-        let model = self.model.borrow();
+    /// follows the bottom, opens there instead, followed. A compaction that does shows its summary from the start.
+    fn keep_header(&self, tui: &Tui, group: grouping::GroupId, opens: bool) {
+        let mut model = self.model.borrow_mut();
         let last = model.specs.iter().rfind(|spec| !matches!(spec, Spec::Footer(_) | Spec::TurnUsage { .. }));
-        let ending = last.is_some_and(|spec| spec.key() == RowKey::Group(group));
+        let ending = last.is_some_and(|spec| spec.key() == RowKey::of(group));
         let (_, top) = self.scroll.scroll_position();
         let bottom = f64::from((self.scroll.content_view().rect().height - self.scroll.rect().height).max(0.0));
         if ending && top >= bottom.floor() && model.at_end() && !model.navigating {
-            return;
+            if group.kind != grouping::Kind::Compaction || !opens {
+                return;
+            }
+            model.opening = self.row_y(&RowKey::of(group)).map(|y| (y, tui.app.frame_number()));
         }
         drop(model);
         self.stop_following(tui);
@@ -1185,14 +1223,13 @@ impl Inner {
         let origin = self.scroll.content_view().rect().screen_y;
         let rows = self.rows.borrow();
         let model = self.model.borrow();
-        let groups = model.mounted.iter().filter(|key| matches!(key, RowKey::Group(_))).filter_map(|key| rows.get(key));
+        let folds = model.mounted.iter().filter(|key| matches!(key, RowKey::Group(_) | RowKey::Message(_)));
         let mut stuck = None;
-        for row in groups {
+        for row in folds.filter_map(|key| rows.get(key)) {
             if row.wrapper.rect().screen_y - origin > top {
                 break;
             }
-            let Body::Group(view) = &row.body else { continue };
-            if let Some(open) = view.open().filter(|open| open.top - origin < top && open.end - origin > top) {
+            if let Some(open) = row.open().filter(|open| open.top - origin < top && open.end - origin > top) {
                 stuck = Some(open);
                 break;
             }
@@ -1208,14 +1245,38 @@ impl Inner {
     /// body goes, so it clamps only when too little follows the header to fill the view.
     fn unstick(&self, tui: &Tui) {
         let Some(group) = self.stuck.group() else { return };
-        let view = match self.rows.borrow().get(&RowKey::Group(group)).map(|row| &row.body) {
-            Some(Body::Group(view)) => view.clone(),
+        let rows = self.rows.borrow();
+        let Some(row) = rows.get(&RowKey::of(group)) else { return };
+        let Some(open) = row.open() else { return };
+        let close: Box<dyn FnOnce()> = match &row.body {
+            Body::Group(view) => {
+                let view = view.clone();
+                Box::new(move || view.close())
+            }
+            Body::Compaction(view) => {
+                let fold = view.fold().clone();
+                Box::new(move || fold.toggle(false))
+            }
             _ => return,
         };
-        let Some(open) = view.open() else { return };
+        drop(rows);
         self.stop_following(tui);
         self.scroll.scroll_to(0.0, open.top - self.scroll.content_view().rect().screen_y);
-        view.close();
+        close();
+    }
+
+    /// The lowest compaction on screen with a summary to fold.
+    fn compaction(&self) -> Option<(grouping::GroupId, Rc<compaction::Fold>)> {
+        let (_, top) = self.scroll.scroll_position();
+        let bottom = top + f64::from(self.scroll.rect().height);
+        let (model, rows) = (self.model.borrow(), self.rows.borrow());
+        model.mounted.iter().rev().find_map(|key| {
+            let row = rows.get(key)?;
+            let Body::Compaction(view) = &row.body else { return None };
+            let (group, y) = (view.fold().group()?, self.row_y(key)?);
+            let shows = y < bottom && y + f64::from(row.wrapper.rect().height) > top;
+            shows.then(|| (group, view.fold().clone()))
+        })
     }
 
     /// The row `saveScrollAnchor` keeps and its distance below the view's top.
@@ -1441,14 +1502,20 @@ impl Inner {
         self.hooks.borrow_mut().resize = Some(resize);
         let weak = self.this.clone();
         self.scroll.content_view().on_resize(bind!(weak, |inner, cx, rect| {
+            let frame = cx.app().frame_number();
             let mut model = inner.model.borrow_mut();
-            let Some(pin) = model.pin.take() else { return };
             // Only the frames that lay the new rows out move the view.
-            if !pin.live(cx.app().frame_number()) {
-                return;
-            }
+            let pin = model.pin.take().filter(|pin| pin.live(frame));
+            // Kept until those frames pass: a later round can lay out more of the summary.
+            let opening = model.opening.filter(|(_, at)| frame <= at + 1);
+            model.opening = opening;
             drop(model);
-            inner.release(&pin, rect.height);
+            if let Some(pin) = pin {
+                inner.release(&pin, rect.height);
+            }
+            if let Some((top, _)) = opening {
+                inner.scroll.scroll_to(0.0, top);
+            }
         }));
         // The pinned header follows what the view shows: after a frame's layout changed (rows mounted, opened, closed or
         // grown, the view followed new rows, the terminal resized), on a scroll below, and when a group's body is laid
@@ -2555,6 +2622,14 @@ pub enum RowKey {
 }
 
 impl RowKey {
+    /// The row that shows `group`: a compaction's is its message's.
+    fn of(group: grouping::GroupId) -> Self {
+        match group.kind {
+            grouping::Kind::Compaction => Self::Message(group.message),
+            _ => Self::Group(group),
+        }
+    }
+
     /// The message the row shows, or starts with.
     fn message(self) -> Option<MessageKey> {
         match self {
@@ -2745,6 +2820,15 @@ impl Row {
         Self { wrapper, body }
     }
 
+    /// The header of the open group or compaction the row shows, and where it is.
+    fn open(&self) -> Option<grouping::Open> {
+        match &self.body {
+            Body::Group(view) => view.open(),
+            Body::Compaction(view) => view.open(),
+            _ => None,
+        }
+    }
+
     fn restyle(&self, cx: &Context<'_>, spec: &Spec) {
         self.restyle_body(cx);
         self.update(cx, spec);
@@ -2788,7 +2872,7 @@ impl Row {
             }
             (Body::Compaction(view), Spec::Message(id)) => {
                 if let Some(info @ SessionMessageInfo::Compaction(message)) = cx.message(*id) {
-                    view.update(cx, info.id(), message);
+                    view.update(cx, *id, info.id(), message);
                 }
             }
             (Body::Error(view), Spec::Message(id)) => {
@@ -2837,11 +2921,8 @@ impl Row {
                     view.update_find(cx, message);
                 }
             }
-            (Body::Compaction(view), Spec::Message(id)) => {
-                if let Some(info @ SessionMessageInfo::Compaction(_)) = cx.message(*id) {
-                    view.update_find(cx, info.id());
-                }
-            }
+            // Find also opens and folds it.
+            (Body::Compaction(_), Spec::Message(_)) => self.update(cx, spec),
             (Body::Text(view), Spec::Part { message, part }) => {
                 if let Part::Text(ordinal) = *part
                     && let Some(assistant) = cx.assistant(*message)

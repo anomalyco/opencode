@@ -333,6 +333,15 @@ impl Inner {
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
                 }),
+            // Rust-only and without a key, as above. Listed while a compaction with a summary is on screen.
+            command("session.compaction.toggle", "Toggle compaction summary", |inner, tui| {
+                inner.transcript.toggle_compaction(tui)
+            })
+            .palette()
+            .enabled({
+                let this = self.this.clone();
+                Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.shows_compaction()))
+            }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
