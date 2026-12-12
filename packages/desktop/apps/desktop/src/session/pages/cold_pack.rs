@@ -201,13 +201,24 @@ impl App {
             > 0
     }
 
-    /// Unpacks cold chunks for `id` if a staged/committed revert `boundary` is not in the hot
-    /// tail of `Transcript::messages` (IDs do not sort in transcript order, `opencode#68219`).
+    /// Unpacks only the cold suffix down to the chunk containing a staged/committed revert
+    /// `boundary` (or one chunk earlier when `boundary` sits at that chunk's start) using
+    /// `ColdChunks`'s `O(1)` directory, instead of unpacking every cold chunk back to turn 0
+    /// (IDs do not sort in transcript order, `opencode#68219`).
     pub(crate) fn unpack_cold_for_revert(&mut self, id: &str, boundary: &str) -> bool {
         let needs = Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| {
-            t.has_cold() && !t.messages.iter().any(|m| m.id() == boundary)
+            t.has_cold() && !t.contains_hot_id(boundary) && t.cold.contains_id(boundary)
         });
-        needs && self.unpack_all_cold(id)
+        if !needs {
+            return false;
+        }
+        self.transcript_edits
+            .edit(&mut self.transcripts, id, |t| {
+                let n = t.unpack_to_id_for_revert(boundary);
+                ((n > 0).then_some(0), n)
+            })
+            .unwrap_or(0)
+            > 0
     }
 
     /// A place coming back whose row is older than what's loaded (`session_view::returning`)

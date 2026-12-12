@@ -134,7 +134,9 @@ pub(super) fn math_row_version_tracked(key: &str) -> u64 {
 /// `timeline-fade` region to extra cells (`media_store`, `speech`, etc.). Covers every
 /// non-`Tracked` / session-wide input read inside `.virtual_row_heights(...)`,
 /// `Marks::height_for`, `layout`, and `shape` so steady-state commits (composer keystrokes,
-/// `plugin:perf` ticks, warm tab returns) skip scanning `0..specs.len()`.
+/// `plugin:perf` ticks, live scrolling, warm tab returns) skip scanning `0..specs.len()`.
+/// `marks.resting_stamp()` is decoupled from live layout rect updates, new mark insertions,
+/// and LRU evictions so scrolling never triggers `invalidate_generation()` storms.
 ///
 /// Tail content and appended row count deliberately do not enter the stamp: the newest span
 /// of a busy turn has no supplied known heights, so Rune measures it while keeping the prefix. Edits
@@ -357,7 +359,7 @@ pub(super) fn estimate<S: TimelineHost>(
     if !col_w.is_finite() || col_w < MIN_ESTIMATE_COL_W { return None; }
     match &r.content {
         RowContent::User { message, .. } => match t.messages.get(*message)? {
-            Message::User { id, text, .. } => text.with_str(|t_str| estimate_user(id, t_str, col_w, fold_user)),
+            Message::User { id, text, .. } => summary::cached_user_estimate(id, text, col_w, fold_user),
             _ => None,
         },
         RowContent::TurnText { message, part, live: false, .. } => {

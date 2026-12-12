@@ -9,13 +9,20 @@
 //! fallback and rest-trim reclamation.
 
 use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroU64;
+
+use rustc_hash::FxHasher;
 
 use super::super::lru::ensure_rest_hook;
 use super::{
     CODE_LINE_H, ESTIMATE_MAX_BYTES, MIN_ROW_ESTIMATE, MarkdownSink, PROSE_LINE_H, TABLE_ROW_H,
-    code_line_tenths, estimate_markdown, finalize_estimate, scan_markdown, wrapped_lines,
+    code_line_tenths, estimate_markdown, estimate_user, finalize_estimate, scan_markdown,
+    wrapped_lines,
 };
+
+/// Direct-mapped slot count for unmeasured `User` prompt height estimates (`(msg_id, len, width_px)`).
+const USER_EST_SLOTS: usize = 1024;
 
 /// Direct-mapped slot count for settled `TurnText` height estimates and summaries.
 const EST_CACHE_SLOTS: usize = 2048;
@@ -311,6 +318,157 @@ pub(super) fn cached_markdown_estimate(
     est
 }
 
+const _: () = assert!(USER_EST_SLOTS.is_power_of_two());
+
+#[derive(Default)]
+struct UserEstSlot {
+    id: Box<str>,
+    len: usize,
+    content_sig: u64,
+    mentions_sig: u64,
+    width_px: u32,
+    bubble_max_px: u32,
+    extras_gen: u64,
+    flags: u8,
+    populated: bool,
+    height: f32,
+}
+
+#[derive(Clone, Copy)]
+struct UserEstKey {
+    len: usize,
+    content_sig: u64,
+    mentions_sig: u64,
+    width_px: u32,
+    bubble_max_px: u32,
+    extras_gen: u64,
+    flags: u8,
+}
+
+struct UserEstCache {
+    slots: Vec<UserEstSlot>,
+}
+
+impl UserEstCache {
+    const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    fn lookup(&self, idx: usize, id: &str, key: UserEstKey) -> Option<Option<f32>> {
+        let slot = self.slots.get(idx)?;
+        if !slot.populated
+            || slot.len != key.len
+            || slot.width_px != key.width_px
+            || slot.bubble_max_px != key.bubble_max_px
+            || slot.flags != key.flags
+            || slot.extras_gen != key.extras_gen
+            || slot.mentions_sig != key.mentions_sig
+            || slot.content_sig != key.content_sig
+            || &*slot.id != id
+        {
+            return None;
+        }
+        Some((slot.height >= MIN_ROW_ESTIMATE).then_some(slot.height))
+    }
+
+    fn insert(&mut self, idx: usize, id: &str, key: UserEstKey, height: f32) -> bool {
+        let need_hook = self.slots.is_empty();
+        if need_hook {
+            self.slots.resize_with(USER_EST_SLOTS, UserEstSlot::default);
+        }
+        self.slots[idx] = UserEstSlot {
+            id: Box::from(id),
+            len: key.len,
+            content_sig: key.content_sig,
+            mentions_sig: key.mentions_sig,
+            width_px: key.width_px,
+            bubble_max_px: key.bubble_max_px,
+            extras_gen: key.extras_gen,
+            flags: key.flags,
+            populated: true,
+            height,
+        };
+        need_hook
+    }
+
+    fn clear(&mut self) {
+        self.slots.clear();
+        self.slots.shrink_to_fit();
+    }
+
+    fn cache_bytes(&self) -> usize {
+        let table = self.slots.capacity().saturating_mul(std::mem::size_of::<UserEstSlot>());
+        let ids: usize = self.slots.iter().map(|s| s.id.len()).sum();
+        table.saturating_add(ids)
+    }
+}
+
+thread_local! {
+    static USER_EST_CACHE: RefCell<UserEstCache> = const { RefCell::new(UserEstCache::new()) };
+}
+
+fn user_content_sig(text: &opencode_kit::model::ProseText) -> u64 {
+    if text.is_settled() {
+        return text.content_hash();
+    }
+    let Some(s) = text.as_live_str() else { return 0 };
+    let mut h = FxHasher::default();
+    s.as_bytes().hash(&mut h);
+    h.finish()
+}
+
+fn user_mentions_sig(mentions: &[opencode_kit::mention::UserMention]) -> u64 {
+    if mentions.is_empty() {
+        return 0;
+    }
+    let mut h = FxHasher::default();
+    mentions.len().hash(&mut h);
+    for m in mentions {
+        (m.range.start, m.range.end, m.kind).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Cached conservative lower-bound height estimate for unmeasured `User` prompts, keyed on
+/// `(msg_id, len, full content hash, mentions, width_px, bubble_max, flags, prompt_extras_gen)`
+/// so unmeasured prompts are neither decompressed nor char-wrap re-scanned on row appends.
+pub(super) fn cached_user_estimate(
+    id: &str,
+    text: &opencode_kit::model::ProseText,
+    col_w: f32,
+    fold_user: bool,
+) -> Option<f32> {
+    let len = text.len();
+    if len == 0 {
+        return None;
+    }
+    let mentions = opencode_kit::mention::user_mentions(id);
+    if !mentions.is_empty() {
+        return None;
+    }
+    let key = UserEstKey {
+        len,
+        content_sig: user_content_sig(text),
+        mentions_sig: user_mentions_sig(&mentions),
+        width_px: col_w.to_bits(),
+        bubble_max_px: crate::style::bubble_max().to_bits(),
+        extras_gen: opencode_kit::model::prompt_extras_generation(),
+        flags: u8::from(fold_user) | (u8::from(crate::user_markdown::enabled()) << 1),
+    };
+    let mut h = FxHasher::default();
+    (id, key.len, key.width_px, key.bubble_max_px, key.flags, key.mentions_sig).hash(&mut h);
+    let idx = (h.finish() as usize) & (USER_EST_SLOTS - 1);
+    if let Some(hit) = USER_EST_CACHE.with_borrow(|c| c.lookup(idx, id, key)) {
+        return hit;
+    }
+    let est = text.with_str(|t_str| estimate_user(id, t_str, col_w, fold_user));
+    let need_hook = USER_EST_CACHE.with_borrow_mut(|c| c.insert(idx, id, key, est.unwrap_or(0.0)));
+    if need_hook {
+        ensure_rest_hook();
+    }
+    est
+}
+
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
     EST_CACHE.with(|c| {
         if let Ok(mut cache) = c.try_borrow_mut() {
@@ -321,8 +479,17 @@ pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
             }
         }
     });
+    if full_rest || !has_active {
+        USER_EST_CACHE.with(|c| {
+            if let Ok(mut cache) = c.try_borrow_mut() {
+                cache.clear();
+            }
+        });
+    }
 }
 
 pub(super) fn cache_bytes() -> usize {
-    EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()))
+    let md = EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
+    let user = USER_EST_CACHE.with(|c| c.try_borrow().map_or(0, |cache| cache.cache_bytes()));
+    md.saturating_add(user)
 }

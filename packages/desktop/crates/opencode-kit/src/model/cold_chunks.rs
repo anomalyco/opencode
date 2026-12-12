@@ -27,6 +27,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use rustc_hash::FxHashMap;
+
 pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
     write_notice_core,
@@ -150,6 +152,15 @@ impl ColdChunk {
         false
     }
 
+    fn for_each_id(&self, mut f: impl FnMut(&str)) {
+        let mut r = R::new(&self.0.ids_packed);
+        while let Some(raw) = r.raw() {
+            if let Ok(id) = std::str::from_utf8(raw) {
+                f(id);
+            }
+        }
+    }
+
     fn decode(&self) -> Option<Vec<Message>> {
         match &self.0.payload {
             ChunkPayload::Raw(bytes) => decode_messages(bytes),
@@ -201,7 +212,14 @@ impl PreparedColdPack {
 pub enum Packing {
     #[default]
     Hot,
-    Tiered { cold: Vec<ColdChunk> },
+    Tiered {
+        cold: Vec<ColdChunk>,
+        /// `O(1)` `message_id -> chunk_idx` directory (highest chunk index wins, matching `rposition`).
+        id_index: FxHashMap<Box<str>, usize>,
+        /// True if any ID appeared in more than one cold chunk so removals rebuild safely instead
+        /// of dropping an earlier chunk's surviving duplicate.
+        has_duplicates: bool,
+    },
 }
 
 /// Events accepted by [`Packing::step`].
@@ -210,50 +228,110 @@ pub enum PackEvent { PushChunk(ColdChunk), PopLatest, TakeFrom(usize), TakeAll, 
 /// Effects returned by [`Packing::step`].
 pub enum PackEffect { None, Released(Vec<ColdChunk>) }
 
+fn index_cold_chunk(id_index: &mut FxHashMap<Box<str>, usize>, chunk: &ColdChunk, idx: usize) -> bool {
+    let mut dup = false;
+    chunk.for_each_id(|id| {
+        if let Some(slot) = id_index.get_mut(id) {
+            *slot = idx;
+            dup = true;
+        } else {
+            id_index.insert(Box::from(id), idx);
+        }
+    });
+    dup
+}
+
+fn rebuild_cold_index(cold: &[ColdChunk], id_index: &mut FxHashMap<Box<str>, usize>) -> bool {
+    id_index.clear();
+    let mut dup = false;
+    for (ci, c) in cold.iter().enumerate() {
+        dup |= index_cold_chunk(id_index, c, ci);
+    }
+    dup
+}
+
+fn shrink_cold_index(id_index: &mut FxHashMap<Box<str>, usize>) {
+    if id_index.capacity() > id_index.len().saturating_mul(2).saturating_add(64) {
+        id_index.shrink_to_fit();
+    }
+}
+
 impl Packing {
-    /// Pure state transition maintaining the non-empty invariant of [`Packing::Tiered`].
+    /// Pure state transition maintaining the non-empty invariant of [`Packing::Tiered`] and its
+    /// `O(1)` `id_index` directory.
     pub fn step(&mut self, event: PackEvent) -> PackEffect {
         match event {
             PackEvent::PushChunk(chunk) => {
                 match self {
-                    Self::Hot => *self = Self::Tiered { cold: vec![chunk] },
-                    Self::Tiered { cold } => cold.push(chunk),
+                    Self::Hot => {
+                        let mut id_index = FxHashMap::with_capacity_and_hasher(chunk.msg_count(), Default::default());
+                        let has_duplicates = index_cold_chunk(&mut id_index, &chunk, 0);
+                        *self = Self::Tiered { cold: vec![chunk], id_index, has_duplicates };
+                    }
+                    Self::Tiered { cold, id_index, has_duplicates } => {
+                        let idx = cold.len();
+                        *has_duplicates |= index_cold_chunk(id_index, &chunk, idx);
+                        cold.push(chunk);
+                    }
                 }
                 PackEffect::None
             }
             PackEvent::PopLatest => match self {
                 Self::Hot => PackEffect::None,
-                Self::Tiered { cold } => {
+                Self::Tiered { cold, id_index, has_duplicates } => {
                     let Some(chunk) = cold.pop() else { *self = Self::Hot; return PackEffect::None; };
+                    let popped_idx = cold.len();
                     if cold.is_empty() {
                         *self = Self::Hot;
-                    } else if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
-                        cold.shrink_to(cold.len().saturating_add(4));
+                    } else {
+                        if *has_duplicates {
+                            *has_duplicates = rebuild_cold_index(cold, id_index);
+                        } else {
+                            chunk.for_each_id(|id| {
+                                if id_index.get(id) == Some(&popped_idx) { id_index.remove(id); }
+                            });
+                        }
+                        shrink_cold_index(id_index);
+                        if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
+                            cold.shrink_to(cold.len().saturating_add(4));
+                        }
                     }
                     PackEffect::Released(vec![chunk])
                 }
             },
             PackEvent::TakeFrom(idx) => match self {
                 Self::Hot => PackEffect::None,
-                Self::Tiered { cold } if idx >= cold.len() => PackEffect::None,
-                Self::Tiered { cold } if idx == 0 => {
+                Self::Tiered { cold, .. } if idx >= cold.len() => PackEffect::None,
+                Self::Tiered { cold, .. } if idx == 0 => {
                     let taken = std::mem::take(cold);
                     *self = Self::Hot;
                     PackEffect::Released(taken)
                 }
-                Self::Tiered { cold } => {
+                Self::Tiered { cold, id_index, has_duplicates } => {
                     let taken: Vec<ColdChunk> = cold.drain(idx..).collect();
                     if cold.is_empty() {
                         *self = Self::Hot;
-                    } else if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
-                        cold.shrink_to(cold.len().saturating_add(4));
+                    } else {
+                        if *has_duplicates || taken.len() >= cold.len() {
+                            *has_duplicates = rebuild_cold_index(cold, id_index);
+                        } else {
+                            for c in &taken {
+                                c.for_each_id(|id| {
+                                    if id_index.get(id).is_some_and(|&v| v >= idx) { id_index.remove(id); }
+                                });
+                            }
+                        }
+                        shrink_cold_index(id_index);
+                        if cold.capacity() > cold.len().saturating_mul(2).saturating_add(8) {
+                            cold.shrink_to(cold.len().saturating_add(4));
+                        }
                     }
                     PackEffect::Released(taken)
                 }
             },
             PackEvent::TakeAll => match std::mem::take(self) {
                 Self::Hot => PackEffect::None,
-                Self::Tiered { cold } => PackEffect::Released(cold),
+                Self::Tiered { cold, .. } => PackEffect::Released(cold),
             },
             PackEvent::Clear => { *self = Self::Hot; PackEffect::None }
         }
@@ -261,22 +339,62 @@ impl Packing {
 
     #[inline]
     pub fn chunks(&self) -> &[ColdChunk] {
-        match self { Self::Hot => &[], Self::Tiered { cold } => cold }
+        match self { Self::Hot => &[], Self::Tiered { cold, .. } => cold }
     }
 
     #[inline] pub fn is_tiered(&self) -> bool { matches!(self, Self::Tiered { .. }) }
-    pub fn chunk_index_of(&self, id: &str) -> Option<usize> { self.chunks().iter().rposition(|c| c.contains_id(id)) }
-    pub fn contains_id(&self, id: &str) -> bool { self.chunk_index_of(id).is_some() }
+    #[inline]
+    pub fn chunk_index_of(&self, id: &str) -> Option<usize> {
+        match self { Self::Hot => None, Self::Tiered { id_index, .. } => id_index.get(id).copied() }
+    }
+    #[inline] pub fn contains_id(&self, id: &str) -> bool { self.chunk_index_of(id).is_some() }
+
+    /// Owned heap bytes held by the `O(1)` `message_id -> chunk_idx` directory (`0` when `Hot`).
+    pub fn id_index_bytes(&self) -> usize {
+        match self {
+            Self::Hot => 0,
+            Self::Tiered { id_index, .. } => id_index
+                .capacity()
+                .saturating_mul(size_of::<Box<str>>() + size_of::<usize>() + 1)
+                .saturating_add(id_index.keys().fold(0usize, |a, k| a.saturating_add(k.len()))),
+        }
+    }
+
+    /// Total owned heap bytes retained by cold chunks plus the `id_index` directory (`0` when `Hot`).
+    pub fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Hot => 0,
+            Self::Tiered { cold, .. } => {
+                let vec_bytes = cold.capacity().saturating_mul(size_of::<ColdChunk>());
+                let chunks: usize = cold.iter().fold(0usize, |acc, c| {
+                    acc.saturating_add(size_of::<ColdChunkInner>())
+                        .saturating_add(c.stored_bytes())
+                        .saturating_add(c.0.ids_packed.len())
+                        .saturating_add(c.0.first_id.len())
+                        .saturating_add(c.0.last_id.len())
+                        .saturating_add(c.0.min_id.len())
+                        .saturating_add(c.0.max_id.len())
+                        .saturating_add(c.0.user_ids.len().saturating_mul(size_of::<Box<str>>()))
+                        .saturating_add(c.0.user_ids.iter().fold(0usize, |a, u| a.saturating_add(u.len())))
+                });
+                vec_bytes.saturating_add(chunks).saturating_add(self.id_index_bytes())
+            }
+        }
+    }
 }
 
 impl Transcript {
     /// Creates a hot transcript with no cold chunks.
     pub fn new(session: String, messages: Vec<Message>) -> Self {
-        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty, structural_rev: super::transcript::next_transcript_rev() }
+        let structural_rev = super::transcript::next_transcript_rev();
+        let index = super::turn::IndexCell::new_for(&messages, structural_rev);
+        Self { session, messages, cold: Packing::Hot, append_proofs: super::transcript::TextAppendTracker::Empty, structural_rev, index }
     }
     #[inline] pub fn has_cold(&self) -> bool { self.cold.is_tiered() }
     #[inline] pub fn cold_chunks(&self) -> &[ColdChunk] { self.cold.chunks() }
     pub fn cold_bytes(&self) -> usize { self.cold.chunks().iter().map(ColdChunk::stored_bytes).sum() }
+    /// Owned heap bytes held by the cold-chunk `O(1)` ID directory (`0` when hot).
+    pub fn cold_index_bytes(&self) -> usize { self.cold.id_index_bytes() }
     pub fn cold_message_count(&self) -> usize { self.cold.chunks().iter().map(ColdChunk::msg_count).sum() }
     pub fn total_message_count(&self) -> usize { self.cold_message_count().saturating_add(self.messages.len()) }
 
@@ -284,24 +402,25 @@ impl Transcript {
         self.cold.chunks().first().map(ColdChunk::first_id).or_else(|| self.messages.first().map(Message::id))
     }
 
-    /// Exact ID membership across hot `self.messages` and all cold chunks (zero decompression).
+    /// Exact `O(1)` ID membership across hot `self.messages` and all cold chunks (zero decompression).
     pub fn contains_id(&self, id: &str) -> bool {
-        self.messages.iter().any(|m| m.id() == id) || self.cold.contains_id(id)
+        self.contains_hot_id(id) || self.cold.contains_id(id)
     }
 
     /// Whether this transcript holds at least one `Message::User` (hot or cold, zero decompression).
     pub fn has_user_message(&self) -> bool {
-        self.messages.iter().any(|m| matches!(m, Message::User { .. }))
-            || self.cold.chunks().iter().any(|c| !c.user_ids().is_empty())
+        self.has_hot_user_message() || self.cold.chunks().iter().any(|c| !c.user_ids().is_empty())
     }
 
     /// All `Message::User` IDs across cold chunks and hot `self.messages` (oldest first).
     pub fn user_message_ids(&self) -> Vec<&str> {
         let mut out = Vec::new();
         for c in self.cold.chunks() { out.extend(c.user_ids().iter().map(Box::as_ref)); }
-        for m in &self.messages {
-            if let Message::User { id, .. } = m { out.push(id.as_str()); }
-        }
+        self.index.with_synced(&self.messages, self.structural_rev, |idx| {
+            for &mi in idx.user_indices() {
+                if let Some(Message::User { id, .. }) = self.messages.get(mi) { out.push(id.as_str()); }
+            }
+        });
         out
     }
 
@@ -310,18 +429,22 @@ impl Transcript {
     /// when `boundary` is not currently loaded (`opencode#68219`).
     pub fn visible_user_message_ids(&self, boundary: Option<&str>) -> Vec<&str> {
         let Some(b) = boundary else { return self.user_message_ids() };
-        if let Some(pos) = self.messages.iter().position(|m| m.id() == b) {
+        if let Some(pos) = self.hot_index_of(b) {
             let mut out = Vec::new();
             for c in self.cold.chunks() { out.extend(c.user_ids().iter().map(Box::as_ref)); }
-            for m in &self.messages[..pos] {
-                if let Message::User { id, .. } = m { out.push(id.as_str()); }
-            }
+            self.index.with_synced(&self.messages, self.structural_rev, |idx| {
+                for &mi in idx.user_indices() {
+                    if mi >= pos { break; }
+                    if let Some(Message::User { id, .. }) = self.messages.get(mi) { out.push(id.as_str()); }
+                }
+            });
             return out;
         }
         let mut out = Vec::new();
-        let in_cold = self.cold.contains_id(b);
-        for c in self.cold.chunks() {
-            let hit = in_cold && c.contains_id(b);
+        let cold_hit = self.cold.chunk_index_of(b);
+        let in_cold = cold_hit.is_some();
+        for (ci, c) in self.cold.chunks().iter().enumerate() {
+            let hit = cold_hit == Some(ci);
             for id in c.user_ids() {
                 if id.as_ref() == b { return out; }
                 if !in_cold && id.as_ref() >= b { continue; }
@@ -330,9 +453,13 @@ impl Transcript {
             if hit { return out; }
         }
         if in_cold { return out; }
-        for m in &self.messages[..self.visible_len(Some(b))] {
-            if let Message::User { id, .. } = m { out.push(id.as_str()); }
-        }
+        let vis = self.visible_len(Some(b));
+        self.index.with_synced(&self.messages, self.structural_rev, |idx| {
+            for &mi in idx.user_indices() {
+                if mi >= vis { break; }
+                if let Some(Message::User { id, .. }) = self.messages.get(mi) { out.push(id.as_str()); }
+            }
+        });
         out
     }
 
@@ -414,11 +541,13 @@ impl Transcript {
         {
             return false;
         }
+        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
         self.cold.step(PackEvent::PushChunk(chunk));
         self.append_proofs.step(super::transcript::AppendEvent::InvalidateMessages(&self.messages[..count]));
         self.messages.drain(..count);
-        self.bump_structural_rev();
+        self.advance_structural_rev();
         super::transcript::shrink_messages_slack(&mut self.messages, cushion);
+        self.index.get_mut().on_drain_prefix(was_synced, count, &self.messages, self.structural_rev);
         true
     }
 
@@ -457,6 +586,15 @@ impl Transcript {
         self.unpack_from(idx)
     }
 
+    /// Targeted cold unpack for a staged or committed revert at `id`: unpacks only from the chunk
+    /// containing `id` (or one chunk earlier when `id` sits at that chunk's start so preceding
+    /// turns remain visible immediately) through the newest cold chunk, keeping older chunks cold.
+    pub fn unpack_to_id_for_revert(&mut self, id: &str) -> usize {
+        let Some(idx) = self.cold.chunk_index_of(id) else { return 0; };
+        let from = if idx > 0 && self.cold.chunks()[idx].first_id() == id { idx - 1 } else { idx };
+        self.unpack_from(from)
+    }
+
     /// Unpacks chunks `idx..` back into `self.messages`. Leaves `self.cold` intact on decode error.
     pub fn unpack_from(&mut self, idx: usize) -> usize {
         self.unpack_suffix(idx, PackEvent::TakeFrom(idx))
@@ -468,7 +606,12 @@ impl Transcript {
     }
 
     /// Drops all cold chunks (used when a bridge replacement discards strictly older history).
-    pub fn clear_cold(&mut self) { self.cold.step(PackEvent::Clear); self.bump_structural_rev(); }
+    pub fn clear_cold(&mut self) {
+        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
+        self.cold.step(PackEvent::Clear);
+        self.advance_structural_rev();
+        self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
+    }
 
     /// Handles `session.compaction.*` against cold chunks:
     /// - For `.started`, reports `(skip = true, unpacked = false)` when already present in cold.
@@ -505,7 +648,7 @@ impl Transcript {
         let mut earliest: Option<usize> = None;
         for m in fresh {
             let id = m.id();
-            if let Some(idx) = chunks.iter().rposition(|c| c.contains_id(id)) {
+            if let Some(idx) = self.cold.chunk_index_of(id) {
                 earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
             } else if first_hot.is_none_or(|h| id < h) {
                 let idx = chunks.iter().position(|c| id <= c.max_id()).unwrap_or(chunks.len() - 1);
@@ -529,9 +672,11 @@ impl Transcript {
         }
         let added = restored.len();
         if added == 0 { return 0; }
+        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
         restored.append(&mut self.messages);
         self.messages = restored;
-        self.bump_structural_rev();
+        self.advance_structural_rev();
+        self.index.get_mut().on_prepend(was_synced, added, &self.messages, self.structural_rev);
         // Release chunks AFTER `self.messages` holds the restored `Message::User` entries.
         let released = self.cold.step(event);
         drop(released);

@@ -30,6 +30,8 @@ pub(crate) type CopyKey = (String, u64, usize);
 
 /// Rows copied a frame (`find_shape`): ~4 ms at 100,000 messages.
 pub(crate) const COPY_BUDGET: usize = 16_384;
+/// Maximum UTF-8 bytes copied per UI frame in [`copy_rows`] so giant prose/code turns never stall a frame.
+pub(crate) const COPY_BYTE_BUDGET: usize = 256 * 1024;
 
 /// Find's copy of the open transcript's rows: none under way; under way, `done` messages read
 /// and hashed as it goes; or done.
@@ -37,7 +39,16 @@ pub(crate) const COPY_BUDGET: usize = 16_384;
 pub(crate) enum Copying {
     #[default]
     Idle,
-    Running { next: Source, done: usize, hash: DefaultHasher },
+    Running {
+        session: String,
+        flags: u8,
+        structural_rev: u64,
+        first_id: Option<String>,
+        last_copied_id: Option<String>,
+        next: Source,
+        done: usize,
+        hash: DefaultHasher,
+    },
     Done(Source),
 }
 
@@ -86,7 +97,7 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
     let (Target::Message(message), Some(id)) = (&open.target, s.active_session_id()) else {
         return false;
     };
-    let loaded = s.transcript(id).is_some_and(|t| t.messages.iter().any(|m| m.id() == message));
+    let loaded = s.transcript(id).is_some_and(|t| t.contains_hot_id(message));
     !loaded && s.has_unloaded_older_messages(id)
 }
 
@@ -116,6 +127,12 @@ fn sync_session(s: &mut dyn FindHost) -> Option<String> {
     if s.find().open().is_some_and(|o| o.session != id) {
         let f = s.find_mut();
         f.matcher.cancel();
+        if let Some(open) = f.open_mut() {
+            let prev_copy = std::mem::take(&mut open.copying);
+            if !matches!(prev_copy, Copying::Idle) {
+                retire(prev_copy);
+            }
+        }
         for effect in f.state.step(Event::SessionChanged { session: &id }) {
             match effect {
                 Effect::RetireAnswer(answer) => retire(answer),
@@ -322,25 +339,49 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
         return Copying::Idle;
     };
     let shown = key.2.min(t.messages.len());
+    let cur_flags = u8::from(live) << 2 | u8::from(outlines) << 1 | u8::from(user_md);
+    let cur_rev = t.structural_rev();
+    let cur_first = t.messages.first().map(Message::id);
     let (mut next, mut done, mut hash) = match copying {
-        Copying::Running { next, done, hash } => (next, done, hash),
-        _ => {
+        Copying::Running {
+            session,
+            flags,
+            structural_rev,
+            first_id,
+            last_copied_id,
+            next,
+            done,
+            hash,
+        } if session == current
+            && flags == cur_flags
+            && structural_rev == cur_rev
+            && done <= shown
+            && first_id.as_deref() == cur_first
+            && (done == 0 || last_copied_id.as_deref() == t.messages.get(done - 1).map(Message::id)) =>
+        {
+            (next, done, hash)
+        }
+        other => {
+            if !matches!(other, Copying::Idle) {
+                retire(other);
+            }
             let mut hash = DefaultHasher::new();
             (live, outlines, user_md).hash(&mut hash);
             (Source::new(0), 0, hash)
         }
     };
     let last_reply = live
-        .then(|| t.messages[..shown].iter().rposition(|m| matches!(m, Message::Assistant(_))))
-        .flatten()
-        .filter(|&i| t.messages[i + 1..shown].iter().all(|m| matches!(m, Message::Assistant(_))));
-    let push = |next: &mut Source, hash: &mut DefaultHasher, id: &str, n: u32, kind: Kind, body: &str| {
+        .then(|| shown.checked_sub(1).filter(|&i| matches!(t.messages[i], Message::Assistant(_))))
+        .flatten();
+    let mut copied_bytes = 0usize;
+    let push = |next: &mut Source, hash: &mut DefaultHasher, bytes: &mut usize, id: &str, n: u32, kind: Kind, body: &str| {
         let sig = str_sig(body);
         (id, n, kind as u8, sig).hash(hash);
+        *bytes = bytes.saturating_add(body.len());
         next.push(id, n, kind, body, sig);
     };
     let budget = next.len() + COPY_BUDGET;
-    while done < shown && next.len() < budget {
+    while done < shown && next.len() < budget && copied_bytes < COPY_BYTE_BUDGET {
         match &t.messages[done] {
             Message::Assistant(a) => {
                 let mut texts = 0u32;
@@ -353,16 +394,16 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
                     }
                     let text_cow = text.as_cow();
                     let kind = if outlines && text.may_have_fence() && (text_cow.contains("```ui") || text_cow.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
-                    push(&mut next, &mut hash, &a.id, n, kind, &text_cow);
+                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow);
                 }
             }
             Message::User { id, text } if !text.is_blank() || !opencode_kit::model::user_comments(id).is_empty() => {
                 let text_cow = text.as_cow();
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
-                    push(&mut next, &mut hash, id, 0, Kind::UserMarkdown, &text_cow);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow);
                 } else {
                     let shown = s.bubble_text(id, &text_cow);
-                    push(&mut next, &mut hash, id, 0, Kind::Bubble, &shown);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown);
                 }
             }
             _ => {}
@@ -370,7 +411,17 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
         done += 1;
     }
     if done < shown {
-        return Copying::Running { next, done, hash };
+        let last_copied_id = done.checked_sub(1).and_then(|i| t.messages.get(i)).map(|m| m.id().to_owned());
+        return Copying::Running {
+            session: current.to_owned(),
+            flags: cur_flags,
+            structural_rev: cur_rev,
+            first_id: cur_first.map(str::to_owned),
+            last_copied_id,
+            next,
+            done,
+            hash,
+        };
     }
     next.len().hash(&mut hash);
     next.shape = hash.finish().max(1);

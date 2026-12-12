@@ -115,10 +115,11 @@ pub struct Marks {
     /// Open sticky disclosure headers (outer and nested) paired with their natural-top anchors.
     sticky: RefCell<FxHashMap<String, StickyMark>>,
     touched: Cell<u64>,
-    /// Monotonic counter bumped whenever any shaped row mark is rotated/cleared, changes target
-    /// width/height, or is evicted from the LRU. Paired with `id` so `forget`/`retain` followed
-    /// by recreation produces a distinct stamp.
-    resting_gen: Rc<Cell<u64>>,
+    /// Monotonic counter bumped only when an already-seeded row mark's shape rotates. Live layout
+    /// rect updates, new mark insertions, and LRU evictions deliberately do NOT bump this counter
+    /// so scrolling never triggers `VirtualList::invalidate_generation()` storms; cold/restored
+    /// lists still seed from `Marks::height_for` on mount.
+    resting_gen: Cell<u64>,
     visible: RefCell<Vec<String>>,
     /// The scrollport's direct root facts from its last build ([`ScrollFacts`]).
     facts: Cell<ScrollFacts>,
@@ -223,7 +224,7 @@ impl Recall {
             rows: RefCell::default(),
             sticky: RefCell::default(),
             touched: Cell::new(0),
-            resting_gen: Rc::new(Cell::new(0)),
+            resting_gen: Cell::new(0),
             visible: RefCell::default(),
             facts: Cell::new(ScrollFacts::default()),
             probe_top: Cell::new(f32::NAN),
@@ -563,16 +564,16 @@ impl Marks {
         if let Some(mark) = rows.get_mut(key) {
             mark.touched = at;
             if mark.shape != shape {
+                let had_seed = mark.shape.is_some();
                 mark.target.set([0.0; 4]);
                 mark.shape = shape;
-                self.bump_resting();
+                if had_seed {
+                    self.bump_resting();
+                }
             }
             return mark.id;
         }
         let id = NEXT_MARK_ID.fetch_add(1, Ordering::Relaxed);
-        if shape.is_some() {
-            self.bump_resting();
-        }
         rows.insert(key.to_owned(), RowMark {
             id,
             drawn: Live::new([0.0; 4]),
@@ -583,7 +584,8 @@ impl Marks {
         id
     }
 
-    /// Unique identity and monotonic resting-height mark generation for this session's `Marks`.
+    /// Unique identity and shape-rotation generation for this session's `Marks` (decoupled from
+    /// live layout rect updates, new mark insertions, and LRU evictions during scrolling).
     #[inline]
     pub fn resting_stamp(&self) -> (u64, u64) {
         (self.id, self.resting_gen.get())
@@ -602,14 +604,8 @@ impl Marks {
         let el = el.drawn_rect_into(&mark.drawn);
         if !shaped { return el; }
         let target = mark.target.clone();
-        let resting = self.resting_gen.clone();
         el.on_layout_any(move |rect, tx| {
-            let prev = target.get();
-            if target.set(rect)
-                && (prev[2].to_bits() != rect[2].to_bits() || prev[3].to_bits() != rect[3].to_bits())
-            {
-                resting.set(resting.get().wrapping_add(1));
-            }
+            target.set(rect);
             tx.live_only();
         })
     }
@@ -652,17 +648,7 @@ impl Marks {
             let cut = whens.len() - ROWS_KEPT;
             let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
             let oldest_kept = *oldest_kept;
-            let mut dropped_shaped = false;
-            rows.retain(|_, mark| {
-                let keep = mark.touched >= oldest_kept;
-                if !keep && mark.shape.is_some() {
-                    dropped_shaped = true;
-                }
-                keep
-            });
-            if dropped_shaped {
-                self.bump_resting();
-            }
+            rows.retain(|_, mark| mark.touched >= oldest_kept);
         }
     }
 }

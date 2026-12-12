@@ -131,6 +131,8 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             if open.session != next {
                 next.clone_into(&mut open.session);
                 open.active = 0;
+                open.checked = None;
+                open.copying = Copying::Idle;
                 open.target = Target::First;
                 open.reveal_on_land = false;
                 open.matching = Matching::Idle;

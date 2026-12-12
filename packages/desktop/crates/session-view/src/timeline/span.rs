@@ -12,8 +12,8 @@ use std::rc::Rc;
 use opencode_kit::model::{self, InboxItem, Message, Transcript};
 
 use super::{
-    RowContent, RowSpec, TurnMeta, UserShells, delivery, dividers, entries_in, interrupted,
-    prompt_images_in, prompts_join, rhythm, turn_cache,
+    RowContent, RowSpec, TurnMeta, delivery, dividers, echoes_user_shell_in, entries_for,
+    interrupted, prompt_images_in, prompts_join, rhythm, turn_cache,
 };
 use crate::TimelineHost;
 use crate::compaction::Run;
@@ -393,7 +393,10 @@ impl<'a> Inputs<'a> {
         let last_assistant = last_turn.filter(|&i| matches!(t.messages[i], Message::Assistant(_)));
         // A steer the transcript already has is a prompt, not Pending, however late the inbox
         // learns it was delivered: it shows once, under its key, as the turn it starts runs.
-        let delivered = |id: &str| t.messages[..shown].iter().rev().take(DELIVERED).any(|m| matches!(m, Message::User { id: u, .. } if u == id));
+        let delivered = |id: &str| {
+            t.hot_index_of(id)
+                .is_some_and(|i| i < shown && shown - i <= DELIVERED && matches!(t.messages[i], Message::User { .. }))
+        };
         let pending: Box<[&'a InboxItem]> = if revert.is_some() { Box::default() } else { s.inbox_for(&t.session).map(|i| i.steering().filter(|i| !delivered(&i.id)).collect()).unwrap_or_default() };
         // Working, or a compaction waiting to start, sits between the last prompt and the steers.
         let queued = if revert.is_none() { s.queued_compaction(&t.session) } else { None };
@@ -444,28 +447,31 @@ pub(super) fn boundary(messages: &[Message], c: usize) -> bool {
 
 /// The run under way where message `c` starts (`execution`): its first prompt since the last run
 /// ended, and the files its steps changed since.
-pub(super) fn run_at(messages: &[Message], c: usize) -> Option<(String, BTreeSet<String>)> {
-    let first = run_start(messages, c)?;
-    let Message::User { id, .. } = &messages[first] else { return None };
-    let files = messages[first..c].iter().filter_map(|m| match m {
+pub(super) fn run_at(t: &Transcript, c: usize) -> Option<(String, BTreeSet<String>)> {
+    let first = run_start(t, c)?;
+    let Message::User { id, .. } = t.messages.get(first)? else { return None };
+    let files = t.messages[first..c].iter().filter_map(|m| match m {
         Message::Assistant(a) => Some(a.changed().iter().cloned()),
         _ => None,
     }).flatten().collect();
     Some((id.clone(), files))
 }
 
-/// Where the run under way at message `c` started: its first prompt since the last run ended.
-fn run_start(messages: &[Message], c: usize) -> Option<usize> {
-    let from = messages[..c].iter().rposition(|m| matches!(m, Message::Notice(n) if n.kind == model::NoticeKind::Idle)).map_or(0, |i| i + 1);
-    (from..c).find(|&i| matches!(messages[i], Message::User { .. }))
+/// Where the run under way at message `c` started: its first prompt since the last run ended
+/// (`O(log T)` via `Transcript`'s idle and user indices).
+fn run_start(t: &Transcript, c: usize) -> Option<usize> {
+    let from = t.prev_idle_before(c).map_or(0, |i| i + 1);
+    t.first_user_in(from..c)
 }
 
 /// What keys the run's tail's fades (`RowContent::TurnTail`): the first prompt of the run turn
 /// `turn` belongs to, so a steer delivered mid-run (a new turn, the same run) keeps Working
 /// fading on its tracks, while a new run lands at once. A shell command's turn is its own.
-fn run_key(messages: &[Message], turn: &str) -> String {
-    let at = messages.iter().rposition(|m| matches!(m, Message::User { id, .. } if id == turn));
-    match at.and_then(|at| run_start(messages, at + 1)).map(|i| &messages[i]) {
+fn run_key(t: &Transcript, shown: usize, turn: &str) -> String {
+    let at = t
+        .hot_index_of(turn)
+        .filter(|&i| i < shown && matches!(t.messages.get(i), Some(Message::User { .. })));
+    match at.and_then(|at| run_start(t, at + 1)).and_then(|i| t.messages.get(i)) {
         Some(Message::User { id, .. }) => id.clone(),
         _ => turn.to_owned(),
     }
@@ -500,14 +506,13 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     let mut out = SpanBuilder::new(inp.timeline_tiles(), older);
     let shown = inp.shown;
     let messages = &t.messages[..shown];
-    let mut user_shells = UserShells::new(messages);
     let detail = &inp.detail;
     let script_diffs = inp.full_codemode();
     let flatten_cm = inp.flatten_code_mode();
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
     // The run under way (`execution`): its first prompt and the files its steps changed.
-    let mut run = if base { run_at(messages, range.start) } else { None };
+    let mut run = if base { run_at(t, range.start) } else { None };
     let mut open = Open {
         turn: messages.get(range.start).map_or_else(Box::<str>::default, |m| Box::from(m.id())),
         first: 0,
@@ -585,7 +590,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                 }
                 None => turn_build.push_if_open(Entry::Idle),
             },
-            Message::Notice(n) if user_shells.echoes(n) => {
+            Message::Notice(n) if echoes_user_shell_in(t, shown, n) => {
                 turn_build.push_if_open(Entry::Skip);
             }
             Message::Notice(n) if turn_build.is_open() || crate::detail::notice_folds(n, detail) => {
@@ -610,7 +615,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
             Message::User { id, .. } => {
                 run.get_or_insert_with(|| (id.clone(), Default::default()));
                 let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, mi, detail);
-                let extra = if turn_build.is_open() { entries_in(messages, &messages[mi..end], detail) } else { Vec::new() };
+                let extra = if turn_build.is_open() { entries_for(t, shown, &messages[mi..end], detail) } else { Vec::new() };
                 turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
                 seal(s, t, &mut out, &open);
                 let has_prior = out.has_prior();
@@ -642,7 +647,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     if !last {
         // The next span's first prompt ends this span's turn, as it would mid-transcript.
         let end = delivery::end(turn_build.prefix_range(), turn_build.steps(), messages, range.end, detail);
-        let extra = if turn_build.is_open() { entries_in(messages, &messages[range.end..end], detail) } else { Vec::new() };
+        let extra = if turn_build.is_open() { entries_for(t, shown, &messages[range.end..end], detail) } else { Vec::new() };
         turn_build.flush_extended(s, t, &mut out, extra, end, false, detail, script_diffs, flatten_cm, turn_diffs);
         seal(s, t, &mut out, &open);
         return out.finish(t);
@@ -656,7 +661,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
     // each lands as it is delivered, under the same key.
     let notices: Vec<RowSpec> = match s.inbox_for(&t.session) {
         Some(i) if inp.revert.is_none() => i.waiting_notices()
-            .filter(|n| !user_shells.echoes(n) && notice_placement(n, detail) != Placement::Hidden)
+            .filter(|n| !echoes_user_shell_in(t, shown, n) && notice_placement(n, detail) != Placement::Hidden)
             .map(|n| {
                 let subagent = matches!(n.kind, opencode_kit::model::NoticeKind::Finished(ref f) if f.subagent);
                 RowSpec { key: turns::notice_row_key(n, detail), content: RowContent::PendingNotice(Box::from(n.id.as_str()), subagent, rhythm::NOTICE_PT), streaming: false }
@@ -692,7 +697,7 @@ pub(super) fn project<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, rang
                     reply: open.reply.map(MsgIx::get_u32),
                     anchor: last_ix.get_u32(),
                     detail: Box::new(super::TurnTailDetail {
-                        run: run_key(messages, &open.turn).into_boxed_str(),
+                        run: run_key(t, shown, &open.turn).into_boxed_str(),
                         tail,
                         busy: tail_busy,
                     }),
