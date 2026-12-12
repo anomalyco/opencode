@@ -182,31 +182,20 @@ fn restart_later(app: &mut App, id: &str) {
     let at = *app.clock + RESTART_AFTER;
     let restarts = &mut app.plugins.restarts;
     let n = restarts.count.entry(id.to_owned()).or_insert(0);
-    if *n >= RESTARTS {
-        return;
-    }
+    if *n >= RESTARTS { return; }
     *n += 1;
     restarts.due.push((id.to_owned(), at));
     console::push(id, LogLevel::Warn, "its start ran out of time; starting it again");
-    // A frame soon, whose poll sets the wake for the restart.
-    if let Some(w) = app.plugins.waker.clone() {
-        w();
-    }
+    if let Some(w) = app.plugins.waker.clone() { w(); }
 }
 
 /// Starts again one plugin whose restart came due ([`restart_later`]) and wakes for the next. One a
 /// frame: plugins that timed out together in a busy boot don't all start again in one frame.
 fn poll_restarts(app: &mut App, tx: &mut Tx) -> bool {
     let now = *app.clock;
-    // Read first: a `&mut` borrow of the host is a write, after which every region showing a
-    // plugin surface (the sidebar, titlebar and session header) builds again.
     let id = app.plugins.restarts.due.iter().position(|(_, at)| *at <= now).map(|k| app.plugins.restarts.due.remove(k).0);
-    if let Some(next) = app.plugins.restarts.due.iter().map(|(_, at)| *at).min_by(f64::total_cmp) {
-        tx.wake_at(next.max(now));
-    }
-    let Some(i) = id.and_then(|id| app.plugins.find(&id)).filter(|&i| matches!(app.plugins.list[i].life, Life::Errored { .. })) else {
-        return false;
-    };
+    if let Some(next) = app.plugins.restarts.due.iter().map(|(_, at)| *at).min_by(f64::total_cmp) { tx.wake_at(next.max(now)); }
+    let Some(i) = id.and_then(|id| app.plugins.find(&id)).filter(|&i| matches!(app.plugins.list[i].life, Life::Errored { .. })) else { return false };
     drive(app, i, LifeEvent::Load);
     true
 }
@@ -214,11 +203,7 @@ fn poll_restarts(app: &mut App, tx: &mut Tx) -> bool {
 /// Explicit per-window disposal state machine so `ctx.Disposing` fires at most once per window.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WindowDisposePhase {
-    #[default]
-    Running,
-    Disposed,
-}
+pub enum WindowDisposePhase { #[default] Running, Disposed }
 
 /// Registered in `PluginHostFeature::register`.
 #[cfg(not(target_arch = "wasm32"))]
@@ -236,25 +221,16 @@ fn fire_disposing(app: &App, half: &plugin::Half, script: &Script, reason: openc
 #[cfg(not(target_arch = "wasm32"))]
 pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason) {
     let slot = app.kernel.slots.get_mut(&WINDOW_DISPOSE);
-    if *slot == WindowDisposePhase::Disposed {
-        return;
-    }
+    if *slot == WindowDisposePhase::Disposed { return; }
     *slot = WindowDisposePhase::Disposed;
     #[cfg(target_os = "macos")]
-    if reason == opencode_plugin_spec::DisposeReason::WindowClose && !app.any_other_live_window() {
-        app_half::ensure_menubar_halves(app);
-    }
+    if reason == opencode_plugin_spec::DisposeReason::WindowClose && !app.any_other_live_window() { app_half::ensure_menubar_halves(app); }
     for i in 0..app.plugins.list.len() {
         let half = app.plugins.list[i].half.clone();
         let vm = app.plugins.list[i].script().and_then(|s| s.vm_id()).or_else(|| half.adopted_vm.get());
-        if let Some(script) = app.plugins.list[i].script() {
-            fire_disposing(app, &half, script, reason);
-            script.close_completions();
-        }
+        if let Some(script) = app.plugins.list[i].script() { fire_disposing(app, &half, script, reason); script.close_completions(); }
         services::reap(&half, None);
-        if let Some(vm) = vm {
-            services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm);
-        }
+        if let Some(vm) = vm { services::store::withdraw_vm(&half.id, plugin::Kind::Window, vm); }
         services::browser_contract::revoke_half(&half.token, None);
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -314,10 +290,7 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
                 let prepared = hot::prepare(&origin, &manifest);
                 deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                     let Some(i) = app.plugins.find(&id) else { return };
-                    match prepared {
-                        Ok(prep) => reload(app, i, Some(prep)),
-                        Err(e) => console::push(&id, LogLevel::Error, &e),
-                    }
+                    match prepared { Ok(prep) => reload(app, i, Some(prep)), Err(e) => console::push(&id, LogLevel::Error, &e) }
                     tx.instant();
                 }));
             });
@@ -446,35 +419,57 @@ struct BadgeScopeKey {
     checkout: (u64, u64),
 }
 
-/// Per-window untracked badge-scope stamp (registered in `PluginHostFeature::register`).
+/// Per-window untracked badge-scope & running-VM count cache (registered in `PluginHostFeature::register`).
 #[derive(Default)]
-pub(crate) struct BadgeScopeStamp(std::cell::Cell<Option<BadgeScopeKey>>);
+pub(crate) struct BadgeScopeStamp {
+    badge: std::cell::Cell<Option<BadgeScopeKey>>,
+    /// Cached `(plugins_id, plugins_ver, contrib_epoch, running_vm_count)`.
+    running_vms: std::cell::Cell<(u64, u64, u64, u32)>,
+}
 
 pub(crate) static BADGE_SCOPE_STAMP: opencode_kernel::Slot<BadgeScopeStamp> = opencode_kernel::Slot::new();
 
-fn maybe_mark_metrics(app: &App, now: f64) {
+/// O(1) cached count of running window-half plugin VMs for this window.
+#[inline]
+pub(crate) fn running_vm_count(app: &App) -> u32 {
+    let (id, ver, cep) = (rune::Tracked::id(&app.plugins), rune::Tracked::version(&app.plugins), crate::plugin_host::contrib::epoch());
+    if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) {
+        let (cid, cver, ccep, count) = slot.running_vms.get();
+        if cid == id && cver == ver && ccep == cep { return count; }
+        let count = rune::Tracked::untracked(&app.plugins).list.iter()
+            .filter(|p| p.half.adopted_vm.get().is_some() || p.script().and_then(Script::vm_id).is_some())
+            .count() as u32;
+        slot.running_vms.set((id, ver, cep, count));
+        return count;
+    }
+    rune::Tracked::untracked(&app.plugins).list.iter()
+        .filter(|p| p.half.adopted_vm.get().is_some() || p.script().and_then(Script::vm_id).is_some())
+        .count() as u32
+}
+
+#[inline]
+pub(super) fn metrics_flag_enabled() -> bool {
     static HAS_FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *HAS_FLAG.get_or_init(|| crate::arg("--plugin-metrics-from").is_some()) { mark(&app.plugins, now); }
+    *HAS_FLAG.get_or_init(|| crate::arg("--plugin-metrics-from").is_some())
 }
 
 /// Runs what is due in every plugin: finished work, timers, process output, server events,
 /// store and contract changes, saved files, and steps their servers' sign-ins. At rest it enters
-/// no VM.
-/// `fresh`: the app's state may have moved since the last poll (`App::poll_panels`); only then
-/// are the plugins' watched signals compared again.
-pub fn poll(
-    app: &mut App,
-    fresh: bool,
-    transcript_fresh: bool,
-    watched_stamp: u64,
-    transcript_stamp: (u64, u64),
-    tx: &mut Tx,
-) -> bool {
-    let entry_epoch = epoch();
-    let entry_store_gen = services::store::generation();
+/// no VM. `fresh`: app state may have moved since last poll (`App::poll_panels`).
+pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u64, transcript_stamp: (u64, u64), tx: &mut Tx) -> bool {
+    let now = *app.clock;
+    // True zero-VM O(1) fast exit via `PluginPollState::ZeroVmQuiescent` before
+    // `servers::poll_actions`, `dormant::readiness`, `host_queues_clean`, `app_half::probe_idle`,
+    // and `tooltip::poll`.
+    if !fresh && poll_state::check_zero_vm_quiescent(app, now, tx) {
+        app.plugins.clock.set(now);
+        return false;
+    }
+    let (entry_epoch, entry_store_gen) = (epoch(), services::store::generation());
     let entry_wake_seq = rune::Tracked::untracked(&app.plugins).wake_seq.load(Ordering::Acquire);
+    let poll_snap = poll_state::PollSnap { now, watched_stamp, transcript_stamp, entry_epoch, entry_store_gen, entry_wake_seq };
     if fresh {
-        if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) { slot.0.set(None); }
+        if let Some(slot) = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP) { slot.badge.set(None); }
         dormant::prune_mismatched_badges(app);
     } else if !rune::Tracked::untracked(&app.plugins).dormant.active.badge_scopes.borrow().is_empty() {
         let scope = BadgeScopeKey {
@@ -486,15 +481,11 @@ pub fn poll(
             checkout: (rune::Tracked::id(app.checkout.tracked()), app.checkout.version()),
         };
         let changed = app.kernel.slots.try_untracked(&BADGE_SCOPE_STAMP)
-            .is_none_or(|slot| slot.0.replace(Some(scope)) != Some(scope));
+            .is_none_or(|slot| slot.badge.replace(Some(scope)) != Some(scope));
         if changed { dormant::prune_mismatched_badges(app); }
     }
     servers::poll_actions(app, tx);
-    let now = *app.clock;
-    maybe_mark_metrics(app, now);
-    // Set and taken through a cell: a hover or visible-rows entry that asked for nothing writes
-    // no host state, so the regions showing plugin surfaces keep (the poll that carries out what
-    // it asked writes what that changes).
+    if metrics_flag_enabled() { mark(&app.plugins, now); }
     let asked = app.plugins.asked.replace(false);
     let mut changed = false;
     let focused_pill = tx.focused().and_then(|k| k.strip_prefix("plugin-titlebar-"));
@@ -502,14 +493,6 @@ pub fn poll(
         app.plugins.titlebar_focus = focused_pill.map(str::to_owned);
         changed = true;
     }
-    let poll_snap = poll_state::PollSnap {
-        now,
-        watched_stamp,
-        transcript_stamp,
-        entry_epoch,
-        entry_store_gen,
-        entry_wake_seq,
-    };
     if !changed && !asked && !fresh && poll_state::check_quiescent(app, poll_snap, tx) {
         let ui_changed = crate::plugin_host::ui::tooltip::poll(app, tx)
             | crate::plugin_host::services::composer_state::poll_route(app);
@@ -713,13 +696,7 @@ pub fn poll(
     changed || asked
 }
 
-fn fire_signal_on(
-    app: &App,
-    half: &plugin::Half,
-    script: &Script,
-    signal: JsVal,
-    push: impl FnOnce(&mut HostCtx<'_>, &mut Vec<Val>),
-) -> bool {
+fn fire_signal_on(app: &App, half: &plugin::Half, script: &Script, signal: JsVal, push: impl FnOnce(&mut HostCtx<'_>, &mut Vec<Val>)) -> bool {
     let Some(vm) = script.vm_id() else { return false };
     let Some(fire) = half.fire.borrow().get(&vm).cloned() else { return false };
     poll_state::mark_dirty(app);
@@ -771,26 +748,16 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
         }
         // Deferred after "Not now" (switch OFF): the first click re-opens the trust prompt.
         Life::AwaitingTrust => {
-            if matches!(p.trust, Trust::Granting { .. }) {
-                return;
-            }
+            if matches!(p.trust, Trust::Granting { .. }) { return; }
             let allows = p.trust.allows();
             app.plugins.disabled.remove(id);
-            if allows {
-                drive(app, i, LifeEvent::Load);
-            } else {
-                step_trust(app, i, TrustEvent::Ask);
-            }
+            if allows { drive(app, i, LifeEvent::Load); } else { step_trust(app, i, TrustEvent::Ask); }
         }
         Life::Disabled => {
             let allows = p.trust.allows();
             app.plugins.disabled.remove(id);
-            if allows {
-                drive(app, i, LifeEvent::Load);
-            } else {
-                step_trust(app, i, TrustEvent::Ask);
-                drive(app, i, LifeEvent::NeedTrust);
-            }
+            if allows { drive(app, i, LifeEvent::Load); }
+            else { step_trust(app, i, TrustEvent::Ask); drive(app, i, LifeEvent::NeedTrust); }
         }
         Life::Discovered | Life::Loading | Life::Refused(_) => return,
     }

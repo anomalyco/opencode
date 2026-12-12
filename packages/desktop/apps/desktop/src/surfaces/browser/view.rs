@@ -160,7 +160,15 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                         tx.live_only();
                     }
                 })
-                .child(s.workspace_panes.browser.host.surface_el("browser-surface", tab.id, scale / zoom, zoom, |app: &mut App| &mut app.workspace_panes.browser.host, App::focus_browser_page))
+                .child(s.workspace_panes.browser.host.surface_el_with_read(
+                    "browser-surface",
+                    tab.id,
+                    scale / zoom,
+                    zoom,
+                    |app: &App| &rune::Tracked::untracked(&app.workspace_panes.browser).host,
+                    |app: &mut App| &mut app.workspace_panes.browser.host,
+                    App::focus_browser_page,
+                ))
                 .children(ext_popup)
                 .children(comment_overlay)
                 .children(modal);

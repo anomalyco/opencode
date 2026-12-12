@@ -112,14 +112,30 @@ impl App {
     }
 
     fn builtin_review_visible(&self) -> bool {
-        (!self.narrow() && (self.side_tab_visible(REVIEW_KEY) || (self.side_open() && self.is_review_active())))
-            || (self.narrow()
-                && (self.narrow_view().starts_with("review")
-                    || rune::Tracked::untracked(&self.layout)
-                        .narrow
-                        .more
-                        .drawn_view()
-                        .is_some_and(|v| v.starts_with("review"))))
+        if !self.narrow() {
+            if self.side_tab_visible(REVIEW_KEY) {
+                return true;
+            }
+            // In normal wide mode with an initialized `SessionSideState`, `side_tab_visible` is
+            // already authoritative; only fall back to `is_review_active()` -> `resolve_side_region()`
+            // for fixture runs or sessions whose side state has not been materialized yet.
+            let needs_fallback = self.fixture_run.stage.is_some()
+                || self.panel_session_id().is_some_and(|sid| {
+                    !self
+                        .kernel
+                        .slots
+                        .untracked(&crate::panels::SIDE)
+                        .sessions
+                        .contains_key(sid)
+                });
+            return needs_fallback && self.side_open() && self.is_review_active();
+        }
+        self.narrow_view().starts_with("review")
+            || rune::Tracked::untracked(&self.layout)
+                .narrow
+                .more
+                .drawn_view()
+                .is_some_and(|v| v.starts_with("review"))
     }
 
     /// Review-specific visibility: true when the built-in Review tab is open in a wide pane,
@@ -211,6 +227,59 @@ impl App {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RehydrateCheckStamp {
+    side: (u64, u64),
+    review: (u64, u64),
+    route: (u64, u64),
+    layout: (u64, u64),
+    plugins: (u64, u64),
+    popup: (u64, u64),
+    sessions: (u64, u64),
+    source: (u64, u64),
+    settings_pages: (u64, u64),
+    plugin_renders: u64,
+    plugin_epoch: u64,
+    contrib_epoch: u64,
+    flags: u8,
+}
+
+#[derive(Default)]
+struct RehydrateCheckCache(std::cell::Cell<Option<RehydrateCheckStamp>>);
+
+static REVIEW_REHYDRATE_STAMP: Slot<RehydrateCheckCache> = Slot::new();
+
+#[inline]
+fn rehydrate_check_stamp(s: &App) -> RehydrateCheckStamp {
+    use rune::Tracked;
+    let slots = &s.kernel.slots;
+    let active_has_dir = s
+        .active_session_id()
+        .is_some_and(|sid| s.session_untracked(sid).is_some_and(|i| !i.directory.is_empty()));
+    let flags = u8::from(s.narrow())
+        | (u8::from(s.settings_open()) << 1)
+        | (u8::from(s.fixture_run.stage.is_some()) << 2)
+        | (u8::from(active_has_dir) << 3);
+    RehydrateCheckStamp {
+        side: crate::panels::structural_version(s),
+        review: (slots.cell_id(&REVIEW), slots.version(&REVIEW)),
+        route: (Tracked::id(&s.route), Tracked::version(&s.route)),
+        layout: (Tracked::id(&s.layout), Tracked::version(&s.layout)),
+        plugins: (Tracked::id(&s.plugins), Tracked::version(&s.plugins)),
+        popup: (Tracked::id(&s.popup), Tracked::version(&s.popup)),
+        sessions: crate::session_cost::sessions_structural_version(s),
+        source: (Tracked::id(&s.source), Tracked::version(&s.source)),
+        settings_pages: slots
+            .try_tracked(&crate::settings::SETTINGS_PAGES)
+            .map_or((0, 0), |t| (Tracked::id(t), Tracked::version(t))),
+        // `plugin_host::ui::surfaces` bumps `plugins.renders` whenever a render updates `half.reads`.
+        plugin_renders: Tracked::untracked(&s.plugins).renders.get(),
+        plugin_epoch: crate::plugin_host::epoch(),
+        contrib_epoch: crate::plugin_host::contrib::epoch(),
+        flags,
+    }
+}
+
 /// Kernel feature registration for the Review changes engine.
 pub struct ReviewFeature;
 
@@ -221,6 +290,7 @@ impl Feature<App> for ReviewFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&REVIEW);
+        builder.register_slot(&REVIEW_REHYDRATE_STAMP);
         builder.add_setup("review.waker", |s, w| {
             opencode_code_view::register_syntax_waker(w.clone());
             s.kernel.slots.get_mut(&REVIEW).set_waker(w);
@@ -235,14 +305,30 @@ impl Feature<App> for ReviewFeature {
                     .try_untracked(&REVIEW)
                     .is_some_and(ReviewPane::needs_rehydrate_check);
                 if needs_rehydrate {
-                    for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
-                        changed |= rehydrate_if_reclaimed(s, &sid, tx);
+                    let stamp = rehydrate_check_stamp(s);
+                    let skip = s
+                        .kernel
+                        .slots
+                        .try_untracked(&REVIEW_REHYDRATE_STAMP)
+                        .is_some_and(|c| c.0.get() == Some(stamp));
+                    if !skip {
+                        for sid in crate::plugin_host::native::diff::visible_diff_session_ids(s) {
+                            changed |= rehydrate_if_reclaimed(s, &sid, tx);
+                        }
+                        if s.builtin_review_visible()
+                            && let Some(sid) = s.active_session_id().map(str::to_owned)
+                        {
+                            changed |= rehydrate_if_reclaimed(s, &sid, tx);
+                        }
+                        let post = rehydrate_check_stamp(s);
+                        if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP) {
+                            c.0.set(Some(post));
+                        }
                     }
-                    if s.builtin_review_visible()
-                        && let Some(sid) = s.active_session_id().map(str::to_owned)
-                    {
-                        changed |= rehydrate_if_reclaimed(s, &sid, tx);
-                    }
+                } else if let Some(c) = s.kernel.slots.try_untracked(&REVIEW_REHYDRATE_STAMP)
+                    && c.0.get().is_some()
+                {
+                    c.0.set(None);
                 }
                 changed
             })

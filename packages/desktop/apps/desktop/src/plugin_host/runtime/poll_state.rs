@@ -8,7 +8,9 @@
 
 mod quiescence;
 
-pub(crate) use quiescence::{check_quiescent, settle};
+pub(crate) use quiescence::{
+    ZeroVmStamp, check_quiescent, check_zero_vm_quiescent, is_zero_vm_quiescent, settle,
+};
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -199,6 +201,14 @@ pub(crate) enum PluginPollState {
     /// At least one input, timer, waker, or host signal may have work; run a full `lifecycle::poll`.
     #[default]
     Dirty,
+    /// Zero window-half VMs and zero app-half VMs were running and clean at `armed_at`; skip
+    /// `servers::poll_actions`, `dormant::readiness`, `host_queues_clean`, `app_half::probe_idle`,
+    /// and `tooltip::poll` until `stamp` moves, a queue fills, or `due` arrives.
+    ZeroVmQuiescent {
+        armed_at: f64,
+        due: f64,
+        stamp: ZeroVmStamp,
+    },
     /// All running window and app-half VMs were clean at `armed_at`; skip `script.poll` FFI,
     /// media polls, and sleep sweeps until any watermark moves or a deadline arrives.
     Quiescent {
@@ -241,7 +251,18 @@ pub(crate) struct QuiescentProbe {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PollEvent {
     Check(QuiescentProbe),
+    CheckZeroVm {
+        now: f64,
+        stamp: ZeroVmStamp,
+        queues_clean: bool,
+    },
     MarkDirty,
+    SettledZeroVm {
+        now: f64,
+        next_dormant_at: Option<f64>,
+        stamp: ZeroVmStamp,
+        can_arm: bool,
+    },
     Settled {
         now: f64,
         next_vm_timer_at: Option<f64>,
@@ -353,7 +374,42 @@ pub(crate) fn step(state: &mut PluginPollState, event: PollEvent) -> PollEffect 
                 PollEffect::RunFullPoll
             }
         }
-        (PluginPollState::Dirty, PollEvent::Check(_)) => PollEffect::RunFullPoll,
+        (PluginPollState::Dirty | PluginPollState::ZeroVmQuiescent { .. }, PollEvent::Check(_)) => {
+            *state = PluginPollState::Dirty;
+            PollEffect::RunFullPoll
+        }
+        (
+            PluginPollState::ZeroVmQuiescent { armed_at, due, stamp },
+            PollEvent::CheckZeroVm { now, stamp: cur, queues_clean },
+        ) => {
+            if queues_clean
+                && now.is_finite()
+                && now >= armed_at
+                && now + 1e-6 < due
+                && cur == stamp
+            {
+                PollEffect::SkipQuiescent
+            } else {
+                *state = PluginPollState::Dirty;
+                PollEffect::RunFullPoll
+            }
+        }
+        (_, PollEvent::CheckZeroVm { .. }) => {
+            *state = PluginPollState::Dirty;
+            PollEffect::RunFullPoll
+        }
+        (_, PollEvent::SettledZeroVm { now, next_dormant_at, stamp, can_arm }) => {
+            if can_arm && now.is_finite() && next_dormant_at.is_none_or(|d| now + 1e-6 < d) {
+                *state = PluginPollState::ZeroVmQuiescent {
+                    armed_at: now,
+                    due: next_dormant_at.unwrap_or(f64::INFINITY),
+                    stamp,
+                };
+            } else {
+                *state = PluginPollState::Dirty;
+            }
+            PollEffect::RunFullPoll
+        }
         (
             _,
             PollEvent::Settled {

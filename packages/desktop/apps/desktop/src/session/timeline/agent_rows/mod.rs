@@ -37,6 +37,14 @@ impl AgentRowsHost for App {
     fn session_view_visible(&self) -> bool {
         !self.settings_open()
     }
+
+    fn poll_stamp(&self) -> Option<[(u64, u64); 3]> {
+        Some([
+            (rune::Tracked::id(&self.running), rune::Tracked::version(&self.running)),
+            (rune::Tracked::id(&self.route), rune::Tracked::version(&self.route)),
+            crate::session_cost::sessions_structural_version(self),
+        ])
+    }
 }
 
 impl App {

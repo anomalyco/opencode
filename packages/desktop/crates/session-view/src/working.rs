@@ -147,6 +147,9 @@ struct TurnInfoCache {
     session: String,
     version: u64,
     revert: Option<String>,
+    vis_len: usize,
+    last_user_idx: usize,
+    reply_idx: Option<usize>,
     info: Option<TurnInfo>,
 }
 
@@ -272,45 +275,128 @@ pub fn on_growth_settled<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx) {
     }
 }
 
-/// Active turn's `(run_key, reply_id)` for synchronizing `Handoff` in `working::sync`.
-fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> Option<TurnInfo> {
-    use opencode_kit::model::{Message, NoticeKind, Part};
+#[inline]
+fn assistant_has_prose(a: &opencode_kit::model::Assistant) -> bool {
+    use opencode_kit::model::Part;
+    a.parts
+        .iter()
+        .rev()
+        .any(|p| matches!(p, Part::Text { text } if !text.is_blank()))
+}
+
+#[derive(Default)]
+struct ActiveTurnScan { vis_len: usize, last_user_idx: usize, reply_idx: Option<usize>, info: Option<TurnInfo> }
+
+fn find_last_prose_reply(slice: &[opencode_kit::model::Message], base: usize) -> Option<(usize, &str)> {
+    slice.iter().enumerate().rev().find_map(|(off, m)| match m {
+        opencode_kit::model::Message::Assistant(a) if assistant_has_prose(a) => Some((base + off, a.id.as_str())),
+        _ => None,
+    })
+}
+
+/// Active turn's `(vis_len, last_user_idx, reply_idx, (run_key, reply_id))` for `Handoff`.
+fn active_turn_info<S: TimelineHost>(s: &S, session: &str) -> ActiveTurnScan {
+    use opencode_kit::model::{Message, NoticeKind};
     let revert = s.session_revert(session);
     s.with_transcript(session, |t| {
         let vis = &t.messages[..t.visible_len(revert)];
-        let last_user = vis.iter().rposition(|m| matches!(m, Message::User { .. }))?;
-        let idle = vis[..last_user]
-            .iter()
-            .rposition(|m| matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle))
-            .map_or(0, |i| i + 1);
+        let Some(last_user) = vis.iter().rposition(|m| matches!(m, Message::User { .. })) else {
+            return ActiveTurnScan { vis_len: vis.len(), ..Default::default() };
+        };
+        let idle = vis[..last_user].iter().rposition(|m| matches!(m, Message::Notice(n) if n.kind == NoticeKind::Idle)).map_or(0, |i| i + 1);
         let run_start = (idle..=last_user).find(|&i| matches!(vis[i], Message::User { .. })).unwrap_or(last_user);
-        let reply_id = vis[last_user + 1..].iter().rev().find_map(|m| match m {
-            Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Text { text } if !text.is_blank())) => Some(a.id.clone()),
-            _ => None,
-        });
-        Some((vis[run_start].id().to_owned(), reply_id))
+        let (reply_idx, reply_id) = match find_last_prose_reply(&vis[last_user + 1..], last_user + 1) {
+            Some((idx, id)) => (Some(idx), Some(id.to_owned())),
+            None => (None, None),
+        };
+        ActiveTurnScan { vis_len: vis.len(), last_user_idx: last_user, reply_idx, info: Some((vis[run_start].id().to_owned(), reply_id)) }
     })
-    .flatten()
+    .unwrap_or_default()
+}
+
+/// Updates `TurnInfoCache` in place on append-only streaming deltas after `last_user_idx`, avoiding
+/// per-token O(turn) message rescans and `String` clones.
+fn try_update_turn_cache_incremental<S: TimelineHost>(
+    s: &S, session: &str, version: u64, revert: Option<&str>, c: &mut TurnInfoCache,
+) -> bool {
+    use opencode_kit::model::Message;
+    if c.info.is_none() { return false; }
+    let Some(changed_from) = s.transcript_changed_from(session, c.version) else { return false; };
+    if changed_from <= c.last_user_idx { return false; }
+    s.with_transcript(session, |t| {
+        let vis = &t.messages[..t.visible_len(revert)];
+        if vis.len() < c.vis_len
+            || !matches!(vis.get(c.last_user_idx), Some(Message::User { .. }))
+        {
+            return false;
+        }
+        let tail_start = changed_from.min(vis.len());
+        // Steered user prompts (or Idle notices) can be inserted inside `changed_from..c.vis_len`
+        // between prose and a trailing tool message, not only appended after `c.vis_len`.
+        if vis[tail_start..].iter().any(|m| {
+            matches!(m, Message::User { .. })
+                || matches!(m, Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle)
+        }) {
+            return false;
+        }
+        let next_reply = match (find_last_prose_reply(&vis[tail_start..], tail_start), c.reply_idx) {
+            (Some((idx, id)), _) => Some((idx, Some(id))),
+            (None, Some(prev_idx)) if prev_idx < changed_from => Some((prev_idx, None)),
+            (None, Some(_)) => find_last_prose_reply(&vis[c.last_user_idx + 1..tail_start], c.last_user_idx + 1)
+                .map(|(idx, id)| (idx, Some(id))),
+            (None, None) => None,
+        };
+        c.vis_len = vis.len();
+        c.version = version;
+        match next_reply {
+            Some((idx, Some(id))) => {
+                c.reply_idx = Some(idx);
+                if let Some((_, ref mut slot)) = c.info && slot.as_deref() != Some(id) { *slot = Some(id.to_owned()); }
+            }
+            Some((idx, None)) => c.reply_idx = Some(idx),
+            None => {
+                c.reply_idx = None;
+                if let Some((_, ref mut slot)) = c.info { *slot = None; }
+            }
+        }
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// Reads `active_turn_info` from `Working::turn_cache` when `(source_id, session, version, revert)`
-/// matches, avoiding per-frame O(turn) scans and `String` clones. Unversioned hosts scan directly.
+/// matches, updating incrementally on append-only streaming deltas to avoid per-token O(turn)
+/// scans and `String` clones. Unversioned hosts scan directly.
 fn read_turn_info<S: TimelineHost, R>(s: &S, session: &str, f: impl FnOnce(Option<(&str, Option<&str>)>) -> R) -> R {
     let (source_id, revert) = (s.transcript_source_id(), s.session_revert(session));
     if let Some(version) = s.transcript_version(session) {
         let cache = &s.working_state().turn_cache;
-        let hit = cache.borrow().as_ref().is_some_and(|c| {
-            c.source_id == source_id && c.version == version && c.session == session && c.revert.as_deref() == revert
-        });
-        if !hit {
-            let info = active_turn_info(s, session);
-            *cache.borrow_mut() = Some(TurnInfoCache { source_id, session: session.to_owned(), version, revert: revert.map(str::to_owned), info });
+        let mut guard = cache.borrow_mut();
+        let needs_full = match guard.as_mut() {
+            Some(c) if c.source_id == source_id && c.session == session && c.revert.as_deref() == revert => {
+                c.version != version && !try_update_turn_cache_incremental(s, session, version, revert, c)
+            }
+            _ => true,
+        };
+        if needs_full {
+            let scan = active_turn_info(s, session);
+            *guard = Some(TurnInfoCache {
+                source_id,
+                session: session.to_owned(),
+                version,
+                revert: revert.map(str::to_owned),
+                vis_len: scan.vis_len,
+                last_user_idx: scan.last_user_idx,
+                reply_idx: scan.reply_idx,
+                info: scan.info,
+            });
         }
+        drop(guard);
         let guard = cache.borrow();
         return f(guard.as_ref().and_then(|c| c.info.as_ref()).map(|(rk, r)| (rk.as_str(), r.as_deref())));
     }
-    let info = active_turn_info(s, session);
-    f(info.as_ref().map(|(rk, r)| (rk.as_str(), r.as_deref())))
+    let scan = active_turn_info(s, session);
+    f(scan.info.as_ref().map(|(rk, r)| (rk.as_str(), r.as_deref())))
 }
 
 enum HandoffNext<'a> { Keep, Idle, Active(&'a str, &'a str, bool), Settling(&'a str, &'a str, f64), Settled(&'a str, &'a str) }
@@ -322,6 +408,8 @@ struct SyncUpdate {
     shown: Option<Option<(String, &'static str)>>,
     relabel: Option<Relabel>,
     next_activity: Option<Option<(String, LiveActivity)>>,
+    ended_sessions: Vec<String>,
+    started_sessions: Vec<String>,
 }
 
 fn eval_sync<S: TimelineHost>(
@@ -373,18 +461,30 @@ fn eval_sync<S: TimelineHost>(
     let words = raw;
     let same_words = w.shown.as_ref().map(|(a, x)| (a.as_str(), *x)) == words;
     let clear_relabel = quiet && w.relabeled != Relabel::Steady;
-    let mut unchanged = !steady_changed && !clear_relabel && same_words && same_activity && matches!(handoff_next, HandoffNext::Keep)
-        && !w.fades.due(clock) && pass_end(s, w).is_none_or(|end| clock < end);
-    if unchanged && check_tracked {
-        unchanged = w.since.keys().all(|id| session_live(s, active_sid, active_live, id));
-        if unchanged {
-            s.for_each_tracked_session(|id| {
-                if unchanged {
-                    unchanged = w.since.contains_key(id) || !session_live(s, active_sid, active_live, id);
-                }
-            });
+    // Collect newly ended and started tracked sessions in a single pass so `sync_with` applies
+    // the exact delta without running a second `for_each_tracked_session` + `subtree_busy` scan.
+    let (mut ended_sessions, mut started_sessions) = (Vec::new(), Vec::new());
+    if check_tracked {
+        for id in w.since.keys() {
+            if !session_live(s, active_sid, active_live, id) {
+                ended_sessions.push(id.clone());
+            }
         }
+        s.for_each_tracked_session(|id| {
+            if !w.since.contains_key(id) && session_live(s, active_sid, active_live, id) {
+                started_sessions.push(id.to_owned());
+            }
+        });
     }
+    let unchanged = !steady_changed
+        && !clear_relabel
+        && same_words
+        && same_activity
+        && matches!(handoff_next, HandoffNext::Keep)
+        && !w.fades.due(clock)
+        && pass_end(s, w).is_none_or(|end| clock < end)
+        && ended_sessions.is_empty()
+        && started_sessions.is_empty();
     if unchanged { return None; }
     // New words on the same run: the pass under way carries on from where it was rather than
     // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
@@ -410,6 +510,8 @@ fn eval_sync<S: TimelineHost>(
         shown: (!same_words).then(|| words.map(|(id, words)| (id.to_owned(), words))),
         relabel,
         next_activity: (!same_activity).then(|| next_activity.map(|(sid, act)| (sid.to_owned(), act))),
+        ended_sessions,
+        started_sessions,
     })
 }
 
@@ -495,19 +597,15 @@ fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, check_tracked: bool)
         working.relabeled = next;
     }
     let prev_active_since = active_sid.as_deref().and_then(|id| working.since.get(id).copied());
-    if check_tracked {
-        let runs = working.since.len();
-        working.since.retain(|id, _| session_live(s, active_sid.as_deref(), active_live, id));
-        let runs_changed = working.since.len() != runs;
-        changed |= runs_changed;
-        may_start_fade |= runs_changed;
-        s.for_each_tracked_session(|id| {
-            if !working.since.contains_key(id) && session_live(s, active_sid.as_deref(), active_live, id) {
-                working.since.insert(id.to_owned(), clock);
-                changed = true;
-                may_start_fade = true;
-            }
-        });
+    if !update.ended_sessions.is_empty() || !update.started_sessions.is_empty() {
+        for id in &update.ended_sessions {
+            working.since.remove(id);
+        }
+        for id in update.started_sessions {
+            working.since.entry(id).or_insert(clock);
+        }
+        changed = true;
+        may_start_fade = true;
     }
     if let Some(end) = pass_end(s, &working).filter(|&end| clock >= end) {
         // Anchor the new steady passes to `clock` once the finishing pass clears, so switching

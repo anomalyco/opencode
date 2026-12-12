@@ -38,17 +38,36 @@ pub(crate) struct CoreBrowserStamp {
     checkout: (u64, u64),
 }
 
-/// Exact O(1) input snapshot for unambiguous `sync_visible_browser_tabs_inner` fast exits.
+/// Exact O(1) input snapshot for unambiguous `sync_visible_browser_tabs_inner` fast exits,
+/// including O(1) versions covering sibling `CachedInstanceNonBrowser` panel deps (`files`,
+/// `terminal`, stores, console, updater, locale, server source).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BrowserVisStamp {
     core: CoreBrowserStamp,
     panel_surfaces_gen: u64,
     settings_screen: (u64, u64),
     plugins: (u64, u64),
+    terminal: (u64, u64),
+    files: (u64, u64),
+    source: (u64, u64),
     plugin_epoch: u64,
     contrib_epoch: u64,
+    store_gen: u64,
+    console_ver: u64,
+    updater_rev: u64,
+    locale: usize,
     flags: u8,
 }
+
+/// One sibling `CachedInstanceNonBrowser` `(plugin_idx, surface_version)` guard so `vis_stamp`
+/// stays cacheable without per-frame `panel_listed` / `RefCell` lookups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SiblingListedGuard {
+    pub(crate) plugin_idx: usize,
+    pub(crate) surface_ver: (Option<u64>, u64, u64),
+}
+
+pub(crate) type SiblingListedGuards = [Option<SiblingListedGuard>; 3];
 
 /// Exact O(1) input snapshot for `App::sync_browser_openers`.
 pub(crate) type OpenersStamp = CoreBrowserStamp;
@@ -105,6 +124,10 @@ pub(crate) struct BrowserPollCache {
     /// Last settled unambiguous visibility stamp (valid only when `CloseSlide::Idle`,
     /// `!side.closing`, and `EMBEDS.entries.is_empty()`).
     pub(crate) vis_stamp: Cell<Option<BrowserVisStamp>>,
+    /// Sibling `CachedInstanceNonBrowser` `(plugin_idx, surface_version)` guards paired with `vis_stamp`.
+    pub(crate) vis_sibling_guards: Cell<SiblingListedGuards>,
+    /// Cached `(global_store_gen, site_permissions_version)` avoiding per-frame TLS `HashMap` string lookups.
+    pub(crate) site_perms_store_gen: Cell<Option<(u64, u64)>>,
     /// Last settled `sync_browser_openers` stamp.
     pub(crate) openers_stamp: Cell<Option<OpenersStamp>>,
     /// Last settled `prune_browser_unseen` stamp (used only when `hard_hidden` and `!unseen.is_empty()`).
@@ -122,7 +145,55 @@ impl BrowserPollCache {
     pub(crate) fn bump_panel_surfaces(&self) {
         self.panel_surfaces_gen.set(self.panel_surfaces_gen.get().wrapping_add(1));
         self.vis_stamp.set(None);
+        self.vis_sibling_guards.set([None; 3]);
     }
+
+    #[inline]
+    pub(crate) fn set_vis_stamp(&self, stamp: Option<BrowserVisStamp>, guards: SiblingListedGuards) {
+        self.vis_stamp.set(stamp);
+        self.vis_sibling_guards.set(if stamp.is_some() { guards } else { [None; 3] });
+    }
+
+    #[inline]
+    pub(crate) fn vis_stamp_matches(&self, app: &App, stamp: BrowserVisStamp) -> bool {
+        if self.vis_stamp.get() != Some(stamp) {
+            return false;
+        }
+        let guards = self.vis_sibling_guards.get();
+        if guards[0].is_none() {
+            return true;
+        }
+        let plugins = Tracked::untracked(&app.plugins);
+        for guard in guards.into_iter().flatten() {
+            let ok = plugins.list.get(guard.plugin_idx).is_some_and(|p| {
+                p.running()
+                    && p.adopted_script()
+                        .is_some_and(|sc| p.half.surface_version(Some(sc)) == guard.surface_ver)
+            });
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// O(1) cached `store_version("browser", "rune.sitePermissions")` gated on global `store::generation()`.
+#[inline]
+pub(crate) fn site_permissions_version(app: &App) -> u64 {
+    let cache = &Tracked::untracked(&app.workspace_panes.browser)
+        .visibility
+        .cache
+        .site_perms_store_gen;
+    let store_gen = crate::plugin_host::services::store::generation();
+    if let Some((cached_gen, cached_ver)) = cache.get()
+        && cached_gen == store_gen
+    {
+        return cached_ver;
+    }
+    let ver = crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions");
+    cache.set(Some((store_gen, ver)));
+    ver
 }
 
 /// Effective `(cell_id, version)` for `app.workspace_panes.browser`, absorbing pure CDP
@@ -171,6 +242,7 @@ fn core_stamp(app: &App) -> CoreBrowserStamp {
 pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
     let browser = Tracked::untracked(&app.workspace_panes.browser);
     let plugins = Tracked::untracked(&app.plugins);
+    let slots = &app.kernel.slots;
     let flags = u8::from(app.window.hidden)
         | (u8::from(app.narrow()) << 1)
         | (u8::from(Tracked::untracked(&app.settings).shared_side_panel) << 2)
@@ -180,8 +252,17 @@ pub(crate) fn vis_stamp(app: &App) -> BrowserVisStamp {
         panel_surfaces_gen: browser.visibility.cache.panel_surfaces_gen.get(),
         settings_screen: slot(app, &crate::settings::SETTINGS_SCREEN),
         plugins: cell(&app.plugins),
+        terminal: slots
+            .try_tracked(&crate::terminal::TERMINAL)
+            .map_or((0, 0), cell),
+        files: slots.try_tracked(&crate::files::FILES).map_or((0, 0), cell),
+        source: cell(&app.source),
         plugin_epoch: crate::plugin_host::epoch(),
         contrib_epoch: crate::plugin_host::contrib::epoch(),
+        store_gen: crate::plugin_host::services::store::generation(),
+        console_ver: crate::plugin_host::console::version(),
+        updater_rev: crate::updater::revision_untracked(app),
+        locale: opencode_i18n::I18N.locale_untracked(),
         flags,
     }
 }
@@ -323,9 +404,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
     {
         return false;
     }
-    if b.site_permissions_version
-        != crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions")
-    {
+    if b.site_permissions_version != site_permissions_version(app) {
         return false;
     }
     if app.kernel.slots.untracked(&super::extensions::BROWSER_EXTENSIONS).has_pending_apply()
@@ -342,7 +421,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
         return false;
     }
     let vis = vis_stamp(app);
-    if b.visibility.cache.vis_stamp.get() != Some(vis)
+    if !b.visibility.cache.vis_stamp_matches(app, vis)
         || b.visibility.cache.openers_stamp.get() != Some(vis.core)
     {
         return false;

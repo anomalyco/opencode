@@ -111,8 +111,12 @@ impl BrowserHost {
                     ScrollCursorEffect::None => None,
                 }
             };
-            let cursor_changed = next_cursor.is_some_and(|c| std::mem::replace(&mut t.cursor, c) != c);
-            let changed = non_cursor_changed || cursor_changed;
+            if let Some(c) = next_cursor {
+                t.cursor = c;
+            }
+            // Cursor-only updates push directly to Rune via `BrowserHost::sync_hovered_cursor`
+            // (`Tx::set_cursor`) without setting `POLL_UI_CHANGED` or rebuilding `plugin:browser`.
+            let changed = non_cursor_changed;
             if clear_refusal {
                 t.refusal = None;
             }

@@ -535,15 +535,8 @@ impl App {
     }
 
     pub(crate) fn poll_plugins(&mut self, tx: &mut Tx) -> bool {
-        let has_running_vm = rune::Tracked::untracked(&self.plugins)
-            .list
-            .iter()
-            .any(|p| {
-                p.half.adopted_vm.get().is_some()
-                    || p.script()
-                        .and_then(rune_psychoscript::Script::vm_id)
-                        .is_some()
-            });
+        let has_running_vm =
+            crate::plugin_host::runtime::lifecycle::running_vm_count(self) > 0;
         let transcript = fast_keys::tracked_stamp(&self.transcripts);
         let (watched_stamp, transcript_stamp, watched_changed, transcript_changed) =
             if has_running_vm {
@@ -576,11 +569,14 @@ impl App {
                     (base, transcript, w_ch, t_ch)
                 }
             } else {
-                self.kernel
+                let seen = &self
+                    .kernel
                     .slots
                     .untracked(&fast_keys::PLUGIN_WATCHED_STAMP)
-                    .0
-                    .set(None);
+                    .0;
+                if seen.get().is_some() {
+                    seen.set(None);
+                }
                 (0, transcript, false, false)
             };
         crate::plugin_host::poll(

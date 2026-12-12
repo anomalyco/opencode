@@ -490,7 +490,7 @@ impl App {
             let vis = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility;
             if matches!(vis.slide, CloseSlide::Idle) {
                 let s = super::poll_fast::vis_stamp(self);
-                if vis.cache.vis_stamp.get() == Some(s) { return; }
+                if vis.cache.vis_stamp_matches(self, s) { return; }
                 Some(s)
             } else { None }
         } else { None };
@@ -500,39 +500,33 @@ impl App {
             && rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window == WindowVisState::Occluded
             && !self.settings_open()
             && !self.narrow();
-        let (occluded_cacheable, next_occluded): (bool, Vec<u64>) = if occluded_only && (side_open || bottom_open) && !rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty() {
-            if embeds_empty
-                && let Some(f) = super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open)
-            {
-                (f.cacheable, f.iter().map(|(_, id)| id).collect())
+        let (occluded_cacheable, occluded_guards, next_occluded): (bool, super::poll_fast::SiblingListedGuards, Vec<u64>) = if occluded_only && (side_open || bottom_open) && !rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty() {
+            if embeds_empty && let Some(f) = super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open) {
+                (f.cacheable, f.sibling_guards, f.iter().map(|(_, id)| id).collect())
             } else {
-                (false, self.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
+                (false, [None; 3], self.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
             }
-        } else {
-            (true, Vec::new())
-        };
+        } else { (true, [None; 3], Vec::new()) };
         let fast = if embeds_empty {
             let no_tabs = rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty();
-            if no_tabs || hard_hidden || (!side_open && !bottom_open) {
-                Some(None)
-            } else {
-                super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open).map(Some)
-            }
+            if no_tabs || hard_hidden || (!side_open && !bottom_open) { Some(None) }
+            else { super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open).map(Some) }
         } else { None };
-        let (cacheable, current_with_pane) = if let Some(f) = fast {
+        let (cacheable, sibling_guards, current_with_pane) = if let Some(f) = fast {
             let can_cache = occluded_cacheable && f.as_ref().is_none_or(|v| v.cacheable);
+            let guards = f.as_ref().map_or(occluded_guards, |v| v.sibling_guards);
             if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
-                rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.vis_stamp.set(if can_cache { stamp } else { None });
+                rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.set_vis_stamp(if can_cache { stamp } else { None }, guards);
                 return;
             }
-            (can_cache, f.map_or_else(Vec::new, super::poll_fast::FastVisibleTabs::into_vec))
+            (can_cache, guards, f.map_or_else(Vec::new, super::poll_fast::FastVisibleTabs::into_vec))
         } else {
             let vec = self.visible_browser_tabs_with_pane(false);
             if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, vec.iter().copied()) {
-                rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.vis_stamp.set(None);
+                rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.set_vis_stamp(None, [None; 3]);
                 return;
             }
-            (false, vec)
+            (false, [None; 3], vec)
         };
 
         let session_id = self.panel_session_id().map(str::to_owned);
@@ -610,7 +604,7 @@ impl App {
         }
         let vis = &b.visibility;
         let can_stamp = cacheable && embeds_empty && !side_closing && matches!(vis.slide, CloseSlide::Idle);
-        vis.cache.vis_stamp.set(can_stamp.then(|| super::poll_fast::vis_stamp(self)));
+        vis.cache.set_vis_stamp(can_stamp.then(|| super::poll_fast::vis_stamp(self)), sibling_guards);
     }
 
     pub(crate) fn browser_visibility_wake_at(&self, now: Instant, connected: bool) -> Option<Instant> {
@@ -646,7 +640,14 @@ impl App {
     /// The engine's messages and the page the engine paints: the
     /// routed session's selected one. True when what the pane shows changed.
     pub fn poll_browser(&mut self) -> bool {
-        self.poll_browser_at(Instant::now()).0
+        let changed = self.poll_browser_at(Instant::now()).0;
+        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
+        if b.host.has_pending_hovered_cursor_update()
+            && let Some(w) = rune::Tracked::untracked(&self.waker).as_ref()
+        {
+            w();
+        }
+        changed
     }
 
     /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
@@ -725,7 +726,7 @@ impl App {
         changed |= self.close_download_only_tabs();
         self.copy_browser_clipboard();
         // Reload persisted site permissions when Settings > Browser edits `rune.sitePermissions`.
-        let perm_ver = crate::plugin_host::services::store::store_version("browser", "rune.sitePermissions");
+        let perm_ver = super::poll_fast::site_permissions_version(self);
         if perm_ver != self.workspace_panes.browser.site_permissions_version {
             self.workspace_panes.browser.site_permissions_version = perm_ver;
             if self.persists() {

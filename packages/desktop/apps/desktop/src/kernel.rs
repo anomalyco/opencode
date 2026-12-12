@@ -706,9 +706,16 @@ fn poll_working(s: &mut App, tx: &mut rune::Tx) -> bool {
             Some(edited) => {
                 let active_sid = s.active_session_id();
                 let working = rune::Tracked::untracked(&s.timeline_fx.working);
+                let running = rune::Tracked::untracked(&s.running);
+                let stops = rune::Tracked::untracked(&s.stops);
                 let (mut flipped, mut active_edited) = (false, false);
                 for id in edited {
                     active_edited |= active_sid == Some(id);
+                    // While `id` is already tracked live, present in `s.running`, and not
+                    // stopping, `subtree_busy(id)` is guaranteed `true`: skip the scan.
+                    if working.since(id).is_some() && running.contains(id) && !stops.pending(id) {
+                        continue;
+                    }
                     if working.since(id).is_some() != s.subtree_busy(id) {
                         flipped = true;
                         break;

@@ -507,9 +507,10 @@ pub fn version(app: &App) -> u64 {
             t.rejected,
         )
             .hash(&mut h);
+        // `t.cursor` is intentionally omitted: `plugins/browser/panel.js` never reads it, and
+        // `browser-surface` pushes engine cursor changes straight to Rune via `Tx::set_cursor`.
         (
             browser.openers.is_unnamed(t.id),
-            t.cursor as u8,
             host.surface_ime_stamp("browser-surface", t.id),
             t.preview.map(|p| p as u8),
         )
@@ -636,12 +637,27 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 #[cfg(not(target_arch = "wasm32"))]
 const BROWSER_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6272_7773_706f_6c6c);
 
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_browser_hovered_cursor(app: &App, tx: &mut Tx) {
+    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+    let cursor_occluded = !matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
+        || browser.host.popup_tab_id().is_some();
+    browser.host.sync_hovered_cursor(tx, cursor_occluded, |tid| {
+        browser.host.visible_tabs().contains(&tid)
+            || (super::embeds::is_embed_tab(app, tid)
+                && super::embeds::active_mounted_tab_ids(app).contains(&tid))
+            || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
+                && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+    });
+}
+
 /// The engine's messages, DevTools answers and picks.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let now_clock = tx.clock();
     if crate::surfaces::browser::poll_fast::is_browser_poll_quiet(app, now, now_clock) {
+        sync_browser_hovered_cursor(app, tx);
         return false;
     }
     let (mut changed, connected, ready) = app.poll_browser_at(now);
@@ -651,6 +667,7 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         | crate::surfaces::browser::context_menu::poll(app, tx)
         | crate::surfaces::browser::comment::poll(app, tx)
         | crate::surfaces::browser::extensions::poll_popup_focus(app, tx);
+    sync_browser_hovered_cursor(app, tx);
     let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
     let earliest = [
         prompts_wake,
