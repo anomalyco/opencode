@@ -84,6 +84,31 @@ impl Server {
         }
     }
 
+    /// Approximate Rust-heap bytes retained by this server's lazily initialized HTTP agent
+    /// metadata (`0` if already visited via `seen`).
+    ///
+    /// Reports only the live `OnceLock`, cached base-URL string, and `ureq::config::Config`
+    /// allocations without charging flat per-connection guesses; live TLS transport buffers are
+    /// tracked separately in `net_trust::estimated_pool_bytes()`.
+    pub fn estimated_agent_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        if !seen.insert(std::sync::Arc::as_ptr(&self.agent) as usize) {
+            return 0;
+        }
+        let base_cell = std::mem::size_of::<std::sync::OnceLock<(String, ureq::Agent)>>();
+        let Some((cached_base, _agent)) = self.agent.get() else {
+            return base_cell;
+        };
+        let base = base_cell.saturating_add(cached_base.capacity());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            base.saturating_add(std::mem::size_of::<ureq::config::Config>())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            base
+        }
+    }
+
     /// One request: `body` sent as JSON when there is one, `timeout` for the whole exchange.
     pub(crate) fn exchange(&self, method: &'static str, path: &str, body: Option<&[u8]>, timeout: Option<Duration>, headers: &[(&str, &str)]) -> Result<Answer, WireError> {
         self.exchange_with_limit(method, path, body, timeout, headers, inline_limit(path))

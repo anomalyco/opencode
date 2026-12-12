@@ -7,7 +7,7 @@
 //! - Stored per-window in [`PERF`] (`opencode_kernel::StateSlots`), adding zero fields to `App`.
 //! - Zero idle overhead invariant: every window starts closed with zero `SamplingLease`s, a
 //!   disabled `FrameGate`, zero timers, zero wakes, zero mutex locks, and zero allocations.
-//! - Retains app-specific [`spans`] (15 `HOST_SPAN_NAMES`), export-only `breakdown` (21 `app.*`
+//! - Retains app-specific [`spans`] (16 `HOST_SPAN_NAMES`), export-only `breakdown` (`app.*`
 //!   keys), conditional Linux `mimalloc` arena gauges via `PerfAttribution`, `rune.perf.v1` JSON
 //!   trace export, and `ui.perfChart` / `Diagnostics.Perf*` compatibility for third-party plugins.
 
@@ -44,7 +44,7 @@ use rune_perf_monitor::{CacheCounts, HostSpanHandle, MonitorConfig};
 pub use self::export::start_export;
 pub use self::lifecycle::{apply_control, on_close, on_rest, on_visibility, poll, toggle};
 pub(crate) use self::panel::{PluginLiveChart, live_chart_source};
-pub use self::panel::{dep_version, perf_theme, pub_version, render_edge, snapshot_for_window};
+pub use self::panel::{dep_version, outer_extent, perf_theme, pub_version, render_edge, snapshot_for_window};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::pose::on_frame_drawn;
 use self::process::AllocatorStats;
@@ -117,7 +117,8 @@ pub(super) enum CapturedMaintenance {
 }
 
 /// Per-window slot holding this window's isolated native performance monitor state.
-pub static PERF: Slot<WindowPerf> = Slot::new();
+/// Uses a split tracked cell so steady-state live polls mutate without bumping reactive epochs.
+pub static PERF: Slot<WindowPerf> = Slot::new_untracked_mut();
 
 fn new_panel_state() -> PerfPanelState {
     let config = MonitorConfig::default();
@@ -247,6 +248,9 @@ pub struct WindowPerf {
     right_region: RetainedRegion,
     /// Forces one full root rebuild on the next tick when a root-overlay toast was pushed.
     needs_root_rebuild: Cell<bool>,
+    /// Per-window accessibility state latched in root `view::app()` for multi-window retained
+    /// palette sync without calling `cx.a11y_active()` inside `RetainedRegion` builders.
+    pub(crate) a11y_active: Cell<bool>,
     /// Live per-window residency snapshot cached per `proc_rev` (`1 Hz`, or `pub_rev` during warmup/freeze).
     cached_residency: RefCell<residency::ResidencyCache>,
     /// Live per-window allocator stats cached per shared process-feed revision `(feed_rev, stats)`.
@@ -300,6 +304,7 @@ impl Default for WindowPerf {
             bottom_region: RetainedRegion::default(),
             right_region: RetainedRegion::default(),
             needs_root_rebuild: Cell::new(false),
+            a11y_active: Cell::new(false),
             cached_residency: RefCell::new(residency::ResidencyCache::default()),
             cached_allocator: Cell::new(None),
             timeline_hits: Cell::new(0),

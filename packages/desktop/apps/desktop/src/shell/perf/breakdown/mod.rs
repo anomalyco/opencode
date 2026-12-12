@@ -29,7 +29,7 @@
 //! - **Frozen captures:** `app.*` and `native.*` entries are sampled live at export time even when
 //!   exporting a frozen capture, whereas `rune.*` procwatch gauges retain their freeze-time values.
 //! - **Scope mix:** `app.media.*`, `app.session_view.tls`, `app.session_view.timeline_tls`, `app.storage.cache`,
-//!   `native.storage.sqlite`, `app.net_trust`, `app.plugins.vm_app`, `app.plugins.boot_image`,
+//!   `native.storage.sqlite`, `app.net_trust`, `app.net_trust.pools`, `app.plugins.vm_app`, `app.plugins.boot_image`,
 //!   `app.plugins.key_pool`, `app.model.interners`, `app.model.user_files`, `app.kit.stores`,
 //!   `app.i18n`, `app.ui.themes`, and `PickerReads`'s `GLOBAL_INTERN` pool are process-wide (or
 //!   UI-thread-wide); `app.plugins.host_tables` combines window and process-wide app-half scripts;
@@ -450,7 +450,7 @@ fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) 
     total
 }
 
-fn attachment_heap_bytes(att: &Attachment, seen_bytes: &mut HashSet<usize>) -> usize {
+pub(super) fn attachment_heap_bytes(att: &Attachment, seen_bytes: &mut HashSet<usize>) -> usize {
     let raw = if !att.bytes.is_empty() && seen_bytes.insert(Arc::as_ptr(&att.bytes).cast::<()>() as usize) {
         att.bytes.len()
     } else {

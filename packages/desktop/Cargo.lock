@@ -2553,6 +2553,7 @@ dependencies = [
  "ureq",
  "ureq-web",
  "webpki-root-certs",
+ "webpki-roots 1.0.11",
 ]
 
 [[package]]

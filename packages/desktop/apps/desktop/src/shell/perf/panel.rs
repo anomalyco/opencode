@@ -13,7 +13,7 @@ use rune_perf_monitor::ui::{
 
 mod render;
 
-pub use render::render_edge;
+pub use render::{outer_extent, render_edge};
 
 use super::snapshot::PerfSnapshot;
 use super::{PERF, PanelMode, SlotEdge, apply_control, export, hide_panel};
@@ -255,6 +255,16 @@ pub fn perf_theme(p: &Pal) -> PerfTheme {
 }
 
 fn handle_action(app: &mut App, action: PerfAction, tx: &mut Tx) {
+    let perf_spans = super::active_span_handle(app);
+    super::spans::record_opt(
+        perf_spans.as_ref(),
+        super::spans::INPUT_ACTION,
+        Some("perf.handle_action"),
+        || handle_action_inner(app, action, tx),
+    );
+}
+
+fn handle_action_inner(app: &mut App, action: PerfAction, tx: &mut Tx) {
     match action {
         PerfAction::SetLayout(layout) => {
             let seeded = {

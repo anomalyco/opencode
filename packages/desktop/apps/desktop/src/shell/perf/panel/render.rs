@@ -4,7 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rune::{Cx, El, col, el, row};
-use rune_perf_monitor::ui::{PerfAttribution, PerfLayout, PerfPanel, ProcessStatus};
+use rune_perf_monitor::ui::{
+    BOTTOM_TAPE_HEIGHT, PerfAttribution, PerfLayout, PerfPanel, ProcessStatus, RIGHT_TAPE_WIDTH,
+    bottom_full_height, right_full_width,
+};
 
 use super::super::{WindowPerf, process};
 use super::{PANEL_TITLE, PERF, PanelMode, SlotEdge, handle_action, perf_theme, residency};
@@ -45,6 +48,47 @@ fn cached_allocator(
     }
 }
 
+/// Resolves the exact outer docked dimension of the visible native [`PerfPanel`] on `edge`
+/// (height including the `8 pt` bottom inset for [`SlotEdge::Bottom`]; width including the `8 pt`
+/// trailing inset for [`SlotEdge::Right`]) so its `RetainedRegion` host container carries definite
+/// outer bounds for Rune's isolated subtree Taffy solve.
+pub fn outer_extent(
+    app: &App,
+    edge: SlotEdge,
+    dims: Option<[f32; 2]>,
+    zoom_sz: Option<[f32; 2]>,
+    cx: &Cx<App>,
+) -> Option<f32> {
+    if app.fixture_run.stage.is_some() {
+        return None;
+    }
+    let slot = app.kernel.slots.try_untracked(&PERF)?;
+    if !slot.state.is_visible() {
+        return None;
+    }
+    let layout = slot.state.layout();
+    let matches_edge = match edge {
+        SlotEdge::Bottom => layout.is_bottom(),
+        SlotEdge::Right => layout.is_right(),
+    };
+    if !matches_edge {
+        return None;
+    }
+    let [vw, vh] = dims.or(zoom_sz).unwrap_or_else(|| {
+        let (w, h) = cx.window_size();
+        [w, h]
+    });
+    let vw = if vw.is_finite() && vw > 0.0 { vw } else { 1280.0 };
+    let vh = if vh.is_finite() && vh > 0.0 { vh } else { 760.0 };
+    let extent = match layout.effective_for_viewport(vw, vh) {
+        PerfLayout::BottomTape => BOTTOM_TAPE_HEIGHT + 8.0,
+        PerfLayout::BottomFull => bottom_full_height(Some(vh)) + 8.0,
+        PerfLayout::RightTape => RIGHT_TAPE_WIDTH + 8.0,
+        PerfLayout::RightFull => right_full_width(vw.max(240.0)) + 8.0,
+    };
+    Some(extent)
+}
+
 /// Mounts the native [`PerfPanel`] for `edge` inside its dedicated `RetainedRegion` on `host`,
 /// returning `None` immediately when closed, on a fixture stage, or docked to the opposite edge.
 pub fn render_edge(
@@ -74,7 +118,7 @@ pub fn render_edge(
         SlotEdge::Right => &slot.right_region,
     };
     Some(host.retained(region, move |s: &App, cx: &mut Cx<App>| {
-        let p = &crate::view::sync_window_palette(s, cx);
+        let p = &crate::view::WindowPalette::sync_retained(s, cx);
         render_edge_inner(s, p, cx, edge, dims, zoom_sz)
     }))
 }

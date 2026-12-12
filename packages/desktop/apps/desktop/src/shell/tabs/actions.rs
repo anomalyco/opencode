@@ -373,7 +373,13 @@ impl App {
     /// Shows tab `key` (`tab_at`): a session tab opens its session, a draft tab its new-session
     /// page.
     pub fn select_tab(&mut self, key: &str, tx: &mut Tx) {
-        self.select_tab_mode(key, crate::session::meta::open::OpenMode::Immediate, tx);
+        let perf_spans = crate::shell::perf::active_span_handle(self);
+        crate::shell::perf::spans::record_opt(
+            perf_spans.as_ref(),
+            crate::shell::perf::spans::INPUT_ACTION,
+            Some("tabs.select"),
+            || self.select_tab_mode(key, crate::session::meta::open::OpenMode::Immediate, tx),
+        );
     }
 
     pub(crate) fn select_tab_mode(&mut self, key: &str, mode: crate::session::meta::open::OpenMode, tx: &mut Tx) {

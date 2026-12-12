@@ -1,7 +1,8 @@
 //! Per-window tracked state slots so features store their own state without adding fields to the
 //! host application struct.
 //!
-//! Every slot wraps its value in [`rune::Tracked`], so reading a slot inside a `rune::region` or
+//! Every slot wraps its value in [`rune::Tracked`] (or a split `(T, Tracked<()>)` pair for slots
+//! declared with [`Slot::new_untracked_mut`]), so reading a slot inside a `rune::region` or
 //! `rune::tracked_reads` subscribes to that slot's cell and mutating it invalidates only regions
 //! that read it.
 //!
@@ -28,12 +29,15 @@ static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 /// static MY_STATE: Slot<MyState> = Slot::new();
 /// ```
 ///
-/// Seed it once in `Feature::register` via `builder.register_slot(&MY_STATE)` (or
-/// `builder.register_slot_with(&MY_STATE, ...)`). Its dense index is resolved once per process
-/// and cached in an atomic `usize`, so reads and writes index directly into a `Vec` with zero
-/// hashing and work inside plain `fn(&mut App) -> &mut T` lenses.
+/// Seed it once in `Feature::register` via `builder.register_slot(&MY_STATE)`. Its dense index is
+/// resolved once per process and cached in an atomic `usize`, so reads and writes index directly
+/// into a `Vec` with zero hashing and work inside plain `fn(&mut App) -> &mut T` lenses.
 pub struct Slot<T: 'static> {
     index: AtomicUsize,
+    /// When true, [`StateSlots`] stores `(Box<T>, Tracked<()>)` so callers can mutate `T` without
+    /// bumping the reactive version via [`StateSlots::try_get_mut_untracked`] /
+    /// [`StateSlots::get_or_default_mut_untracked`], while tracked writes still bump the cell.
+    untracked_mut: bool,
     // `fn(T) -> T` is invariant in `T` and unconditionally `Send + Sync`, even when `T` is not
     // `Send` or `Sync` (for example UI states holding `Rc` or `RefCell`).
     _marker: PhantomData<fn(T) -> T>,
@@ -43,7 +47,16 @@ impl<T: 'static> Slot<T> {
     /// Creates a new slot handle. Store in a `static` item so `&'static Slot<T>` can be passed to
     /// [`StateSlots`] and [`crate::KernelBuilder`].
     pub const fn new() -> Self {
-        Self { index: AtomicUsize::new(UNASSIGNED), _marker: PhantomData }
+        Self { index: AtomicUsize::new(UNASSIGNED), untracked_mut: false, _marker: PhantomData }
+    }
+
+    /// Creates a slot handle whose backing entry separates its value from its [`Tracked`] cell so
+    /// steady-state polls can borrow `&mut T` without bumping reactive epochs via
+    /// [`StateSlots::try_get_mut_untracked`] / [`StateSlots::get_or_default_mut_untracked`], while
+    /// tracked methods (`get_mut`, `try_get_mut`, `get_or_default`, `touch`) still invalidate
+    /// subscribers normally.
+    pub const fn new_untracked_mut() -> Self {
+        Self { index: AtomicUsize::new(UNASSIGNED), untracked_mut: true, _marker: PhantomData }
     }
 
     /// Returns this handle's dense slot index, assigning one once on first use.
@@ -87,12 +100,37 @@ impl<T: 'static> fmt::Debug for Slot<T> {
     }
 }
 
+enum SlotEntry {
+    Tracked(Box<dyn Any>),
+    Split { value: Box<dyn Any>, track: Tracked<()> },
+}
+
 #[cold]
 #[inline(never)]
 #[track_caller]
 fn missing_slot<T>(idx: usize) -> ! {
     panic!(
         "StateSlots: slot `{}` (index {idx}) is not registered; register it in Feature::register via builder.register_slot(&SLOT)",
+        type_name::<T>()
+    )
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn split_slot_required<T>() -> ! {
+    panic!(
+        "StateSlots: untracked mutable access on slot `{}` requires Slot::new_untracked_mut()",
+        type_name::<T>()
+    )
+}
+
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn tracked_cell_unavailable<T>() -> ! {
+    panic!(
+        "StateSlots: slot `{}` uses Slot::new_untracked_mut() and cannot borrow &Tracked<T>",
         type_name::<T>()
     )
 }
@@ -113,9 +151,64 @@ fn downcast_tracked_mut<T: 'static>(entry: &mut dyn Any) -> &mut Tracked<T> {
     }
 }
 
+#[inline]
+fn downcast_plain<T: 'static>(entry: &dyn Any) -> &T {
+    match entry.downcast_ref::<T>() {
+        Some(val) => val,
+        None => unreachable!("Slot<{}> split index always maps to T", type_name::<T>()),
+    }
+}
+
+#[inline]
+fn downcast_plain_mut<T: 'static>(entry: &mut dyn Any) -> &mut T {
+    match entry.downcast_mut::<T>() {
+        Some(val) => val,
+        None => unreachable!("Slot<{}> split index always maps to T", type_name::<T>()),
+    }
+}
+
+#[inline]
+fn entry_get<T: 'static>(entry: &SlotEntry) -> &T {
+    match entry {
+        SlotEntry::Tracked(raw) => &**downcast_tracked::<T>(raw.as_ref()),
+        SlotEntry::Split { value, track } => {
+            let _unit: &() = track;
+            downcast_plain::<T>(value.as_ref())
+        }
+    }
+}
+
+#[inline]
+fn entry_get_mut<T: 'static>(entry: &mut SlotEntry) -> &mut T {
+    match entry {
+        SlotEntry::Tracked(raw) => &mut **downcast_tracked_mut::<T>(raw.as_mut()),
+        SlotEntry::Split { value, track } => {
+            Tracked::touch(track);
+            downcast_plain_mut::<T>(value.as_mut())
+        }
+    }
+}
+
+#[inline]
+fn entry_untracked<T: 'static>(entry: &SlotEntry) -> &T {
+    match entry {
+        SlotEntry::Tracked(raw) => Tracked::untracked(downcast_tracked::<T>(raw.as_ref())),
+        SlotEntry::Split { value, .. } => downcast_plain::<T>(value.as_ref()),
+    }
+}
+
+#[inline]
+fn new_entry<T: 'static>(slot: &'static Slot<T>, value: T) -> SlotEntry {
+    if slot.untracked_mut {
+        SlotEntry::Split { value: Box::new(value), track: Tracked::new(()) }
+    } else {
+        SlotEntry::Tracked(Box::new(Tracked::new(value)))
+    }
+}
+
 #[track_caller]
 fn borrow_ordered<'a, Lo: 'static, Hi: 'static>(
-    entries: &'a mut [Option<Box<dyn Any>>],
+    entries: &'a mut [Option<SlotEntry>],
     ilo: usize,
     ihi: usize,
 ) -> (&'a mut Lo, &'a mut Hi) {
@@ -123,12 +216,12 @@ fn borrow_ordered<'a, Lo: 'static, Hi: 'static>(
         missing_slot::<Hi>(ihi);
     }
     let (left, right) = entries.split_at_mut(ihi);
-    let rlo = match left.get_mut(ilo).and_then(Option::as_deref_mut) {
-        Some(entry) => &mut **downcast_tracked_mut::<Lo>(entry),
+    let rlo = match left.get_mut(ilo).and_then(Option::as_mut) {
+        Some(entry) => entry_get_mut::<Lo>(entry),
         None => missing_slot::<Lo>(ilo),
     };
-    let rhi = match right[0].as_deref_mut() {
-        Some(entry) => &mut **downcast_tracked_mut::<Hi>(entry),
+    let rhi = match right[0].as_mut() {
+        Some(entry) => entry_get_mut::<Hi>(entry),
         None => missing_slot::<Hi>(ihi),
     };
     (rlo, rhi)
@@ -137,11 +230,11 @@ fn borrow_ordered<'a, Lo: 'static, Hi: 'static>(
 /// Per-window heterogeneous store of [`rune::Tracked`] feature states indexed by static
 /// [`Slot<T>`] handles.
 ///
-/// Every stored value lives inside a `rune::Tracked<T>` cell so `rune::region` and
-/// `rune::tracked_reads` subscribe on read and invalidate on write identically to a `Tracked<T>`
-/// field on the host application struct.
+/// Every stored value lives inside a `rune::Tracked<T>` cell (or a split `(T, Tracked<()>)` pair
+/// for [`Slot::new_untracked_mut`]) so `rune::region` and `rune::tracked_reads` subscribe on read
+/// and invalidate on write identically to a `Tracked<T>` field on the host application struct.
 pub struct StateSlots {
-    entries: Vec<Option<Box<dyn Any>>>,
+    entries: Vec<Option<SlotEntry>>,
     count: usize,
     /// Tracks absent <-> present slot transitions so even a `try_get` on an unregistered lazy slot
     /// inside a `rune::region` invalidates once that slot is inserted.
@@ -170,10 +263,10 @@ impl StateSlots {
         if idx >= self.entries.len() {
             self.entries.resize_with(idx + 1, || None);
         }
-        if let Some(existing) = self.entries[idx].as_deref_mut() {
-            **downcast_tracked_mut::<T>(existing) = value;
+        if let Some(existing) = self.entries[idx].as_mut() {
+            *entry_get_mut::<T>(existing) = value;
         } else {
-            self.entries[idx] = Some(Box::new(Tracked::new(value)));
+            self.entries[idx] = Some(new_entry(slot, value));
             self.count += 1;
             Tracked::touch(&self.presence);
         }
@@ -186,7 +279,11 @@ impl StateSlots {
     #[inline]
     #[track_caller]
     pub fn get<T: 'static>(&self, slot: &'static Slot<T>) -> &T {
-        self.tracked(slot)
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(entry) => entry_get::<T>(entry),
+            None => missing_slot::<T>(idx),
+        }
     }
 
     /// Returns a mutable reference to the value in `slot`, bumping its [`Tracked`] cell version.
@@ -196,8 +293,8 @@ impl StateSlots {
     #[track_caller]
     pub fn get_mut<T: 'static>(&mut self, slot: &'static Slot<T>) -> &mut T {
         let idx = slot.index();
-        match self.entries.get_mut(idx).and_then(Option::as_deref_mut) {
-            Some(entry) => downcast_tracked_mut::<T>(entry),
+        match self.entries.get_mut(idx).and_then(Option::as_mut) {
+            Some(entry) => entry_get_mut::<T>(entry),
             None => missing_slot::<T>(idx),
         }
     }
@@ -206,8 +303,9 @@ impl StateSlots {
     /// if absent (subscribing to slot presence so a later insert still invalidates the region).
     #[inline]
     pub fn try_get<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&T> {
-        match self.try_tracked(slot) {
-            Some(cell) => Some(&**cell),
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(entry) => Some(entry_get::<T>(entry)),
             None => {
                 let _ = &*self.presence;
                 None
@@ -219,20 +317,34 @@ impl StateSlots {
     #[inline]
     pub fn try_get_mut<T: 'static>(&mut self, slot: &'static Slot<T>) -> Option<&mut T> {
         let idx = slot.index();
-        self.entries
-            .get_mut(idx)
-            .and_then(Option::as_deref_mut)
-            .map(|entry| &mut **downcast_tracked_mut::<T>(entry))
+        self.entries.get_mut(idx).and_then(Option::as_mut).map(entry_get_mut::<T>)
+    }
+
+    /// Returns a mutable reference to `slot` if present without bumping its [`Tracked`] cell
+    /// version or the global mutation epoch.
+    ///
+    /// Panics if `slot` was not constructed with [`Slot::new_untracked_mut`].
+    #[inline]
+    #[track_caller]
+    pub fn try_get_mut_untracked<T: 'static>(&mut self, slot: &'static Slot<T>) -> Option<&mut T> {
+        if !slot.untracked_mut {
+            split_slot_required::<T>();
+        }
+        let idx = slot.index();
+        self.entries.get_mut(idx).and_then(Option::as_mut).map(|entry| match entry {
+            SlotEntry::Split { value, .. } => downcast_plain_mut::<T>(value.as_mut()),
+            SlotEntry::Tracked(_) => split_slot_required::<T>(),
+        })
     }
 
     #[cold]
     #[inline(never)]
-    fn insert_default<T: Default + 'static>(&mut self, idx: usize) {
+    fn insert_default<T: Default + 'static>(&mut self, slot: &'static Slot<T>, idx: usize) {
         if idx >= self.entries.len() {
             self.entries.resize_with(idx + 1, || None);
         }
         if self.entries[idx].is_none() {
-            self.entries[idx] = Some(Box::new(Tracked::new(T::default())));
+            self.entries[idx] = Some(new_entry(slot, T::default()));
             self.count += 1;
             Tracked::touch(&self.presence);
         }
@@ -244,10 +356,34 @@ impl StateSlots {
     pub fn get_or_default<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &mut T {
         let idx = slot.index();
         if self.entries.get(idx).is_none_or(Option::is_none) {
-            self.insert_default::<T>(idx);
+            self.insert_default::<T>(slot, idx);
         }
-        match self.entries[idx].as_deref_mut() {
-            Some(entry) => downcast_tracked_mut::<T>(entry),
+        match self.entries[idx].as_mut() {
+            Some(entry) => entry_get_mut::<T>(entry),
+            None => unreachable!("slot populated immediately above"),
+        }
+    }
+
+    /// Returns an untracked mutable reference to `slot`, inserting `T::default()` if absent
+    /// without bumping `slot`'s [`Tracked`] version when already populated.
+    ///
+    /// Panics if `slot` was not constructed with [`Slot::new_untracked_mut`].
+    #[inline]
+    #[track_caller]
+    pub fn get_or_default_mut_untracked<T: Default + 'static>(
+        &mut self,
+        slot: &'static Slot<T>,
+    ) -> &mut T {
+        if !slot.untracked_mut {
+            split_slot_required::<T>();
+        }
+        let idx = slot.index();
+        if self.entries.get(idx).is_none_or(Option::is_none) {
+            self.insert_default::<T>(slot, idx);
+        }
+        match self.entries[idx].as_mut() {
+            Some(SlotEntry::Split { value, .. }) => downcast_plain_mut::<T>(value.as_mut()),
+            Some(SlotEntry::Tracked(_)) => split_slot_required::<T>(),
             None => unreachable!("slot populated immediately above"),
         }
     }
@@ -258,10 +394,10 @@ impl StateSlots {
     pub fn get_or_default_untracked<T: Default + 'static>(&mut self, slot: &'static Slot<T>) -> &T {
         let idx = slot.index();
         if self.entries.get(idx).is_none_or(Option::is_none) {
-            self.insert_default::<T>(idx);
+            self.insert_default::<T>(slot, idx);
         }
-        match self.entries[idx].as_deref() {
-            Some(entry) => Tracked::untracked(downcast_tracked::<T>(entry)),
+        match self.entries[idx].as_ref() {
+            Some(entry) => entry_untracked::<T>(entry),
             None => unreachable!("slot populated immediately above"),
         }
     }
@@ -273,22 +409,33 @@ impl StateSlots {
     #[inline]
     #[track_caller]
     pub fn untracked<T: 'static>(&self, slot: &'static Slot<T>) -> &T {
-        Tracked::untracked(self.tracked(slot))
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(entry) => entry_untracked::<T>(entry),
+            None => missing_slot::<T>(idx),
+        }
     }
 
     /// Non-panicking [`Self::untracked`]: returns `None` without recording any read when absent.
     #[inline]
     pub fn try_untracked<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&T> {
-        self.try_tracked(slot).map(Tracked::untracked)
+        let idx = slot.index();
+        self.entries.get(idx).and_then(Option::as_ref).map(entry_untracked::<T>)
     }
 
     /// Swaps the underlying [`Tracked`] cell of `slot` with `other` without bumping either cell's
     /// reactive version (used by per-server checkout swaps).
     #[inline]
+    #[track_caller]
     pub fn swap_tracked<T: 'static>(&mut self, slot: &'static Slot<T>, other: &mut Tracked<T>) {
         let idx = slot.index();
-        if let Some(entry) = self.entries.get_mut(idx).and_then(Option::as_deref_mut) {
-            std::mem::swap(downcast_tracked_mut::<T>(entry), other);
+        if let Some(entry) = self.entries.get_mut(idx).and_then(Option::as_mut) {
+            match entry {
+                SlotEntry::Tracked(raw) => {
+                    std::mem::swap(downcast_tracked_mut::<T>(raw.as_mut()), other);
+                }
+                SlotEntry::Split { .. } => tracked_cell_unavailable::<T>(),
+            }
         }
     }
 
@@ -299,7 +446,12 @@ impl StateSlots {
     #[inline]
     #[track_caller]
     pub fn touch<T: 'static>(&self, slot: &'static Slot<T>) {
-        Tracked::touch(self.tracked(slot));
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(SlotEntry::Tracked(raw)) => Tracked::touch(downcast_tracked::<T>(raw.as_ref())),
+            Some(SlotEntry::Split { track, .. }) => Tracked::touch(track),
+            None => missing_slot::<T>(idx),
+        }
     }
 
     /// Returns the write count of `slot`'s [`Tracked`] cell (matches [`Tracked::version`]).
@@ -308,7 +460,12 @@ impl StateSlots {
     #[inline]
     #[track_caller]
     pub fn version<T: 'static>(&self, slot: &'static Slot<T>) -> u64 {
-        Tracked::version(self.tracked(slot))
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(SlotEntry::Tracked(raw)) => Tracked::version(downcast_tracked::<T>(raw.as_ref())),
+            Some(SlotEntry::Split { track, .. }) => Tracked::version(track),
+            None => missing_slot::<T>(idx),
+        }
     }
 
     /// Returns the cell id of `slot`'s [`Tracked`] cell (matches [`Tracked::id`]).
@@ -317,27 +474,36 @@ impl StateSlots {
     #[inline]
     #[track_caller]
     pub fn cell_id<T: 'static>(&self, slot: &'static Slot<T>) -> u64 {
-        Tracked::id(self.tracked(slot))
-    }
-
-    /// Returns the underlying [`Tracked`] cell for `slot`.
-    ///
-    /// Panics if `slot` has not been registered.
-    #[inline]
-    #[track_caller]
-    pub fn tracked<T: 'static>(&self, slot: &'static Slot<T>) -> &Tracked<T> {
         let idx = slot.index();
-        match self.entries.get(idx).and_then(Option::as_deref) {
-            Some(entry) => downcast_tracked::<T>(entry),
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(SlotEntry::Tracked(raw)) => Tracked::id(downcast_tracked::<T>(raw.as_ref())),
+            Some(SlotEntry::Split { track, .. }) => Tracked::id(track),
             None => missing_slot::<T>(idx),
         }
     }
 
-    /// Returns the underlying [`Tracked`] cell for `slot`, if present.
+    /// Returns the underlying [`Tracked`] cell for `slot`.
+    ///
+    /// Panics if `slot` has not been registered or uses [`Slot::new_untracked_mut`].
+    #[inline]
+    #[track_caller]
+    pub fn tracked<T: 'static>(&self, slot: &'static Slot<T>) -> &Tracked<T> {
+        let idx = slot.index();
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(SlotEntry::Tracked(raw)) => downcast_tracked::<T>(raw.as_ref()),
+            Some(SlotEntry::Split { .. }) => tracked_cell_unavailable::<T>(),
+            None => missing_slot::<T>(idx),
+        }
+    }
+
+    /// Returns the underlying [`Tracked`] cell for `slot`, if present and backed by `Tracked<T>`.
     #[inline]
     pub fn try_tracked<T: 'static>(&self, slot: &'static Slot<T>) -> Option<&Tracked<T>> {
         let idx = slot.index();
-        self.entries.get(idx).and_then(Option::as_deref).map(downcast_tracked::<T>)
+        match self.entries.get(idx).and_then(Option::as_ref) {
+            Some(SlotEntry::Tracked(raw)) => Some(downcast_tracked::<T>(raw.as_ref())),
+            Some(SlotEntry::Split { .. }) | None => None,
+        }
     }
 
     /// Borrows two distinct registered slots mutably at the same time, bumping both cells'

@@ -39,6 +39,7 @@ define_host_spans!(
     POLL_PERSIST_TAIL = "poll.persist_tail" => 12,
     VIEW_PLUGIN_SURFACE = "view.plugin_surface" => 13,
     INPUT_ON_KEY = "input.on_key" => 14,
+    INPUT_ACTION = "input.action" => 15,
 );
 
 /// Returns the validated static [`HostSpanTable`] for `WindowMonitor::with_host_span_table`.

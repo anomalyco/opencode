@@ -31,9 +31,9 @@ pub fn resolve_window_slots(
         .then_some(zoom_sz)
         .flatten()
         .map(|[w, h]| [w.round(), (h - titlebar_h - right_top - right_foot).max(0.0).round()]);
+    let body_layout_sz = want_right.then(|| cx.layout_size("window-body")).flatten();
     let right_dims = if want_right {
-        let body_sz = cx
-            .layout_size("window-body")
+        let body_sz = body_layout_sz
             .or_else(|| zoom_sz.map(|[w, h]| [w, (h - titlebar_h).max(0.0)]));
         body_sz.map(|[w, h]| [w.round(), (h - right_top - right_foot).max(0.0).round()])
     } else {
@@ -57,29 +57,41 @@ pub fn resolve_window_slots(
         right_dims,
         right_host,
     );
-    if perf_edge == Some(SlotEdge::Bottom)
-        && let Some(el) = crate::shell::perf::render_edge(
-            s,
-            SlotEdge::Bottom,
-            bottom_dims,
-            zoom_sz,
-            col().key("native-perf-bottom").w_full(),
-        )
-    {
-        bottom.elements.push(el);
-        bottom.visible = true;
+    if perf_edge == Some(SlotEdge::Bottom) {
+        let bottom_h =
+            crate::shell::perf::outer_extent(s, SlotEdge::Bottom, bottom_dims, zoom_sz, cx);
+        let mut host = col().key("native-perf-bottom").shrink_by(0.0);
+        host = match cx.layout_size("window-column").or(zoom_sz) {
+            Some([w, _]) if w.is_finite() && w > 0.0 => host.w(w),
+            _ => host.w_full(),
+        };
+        if let Some(h) = bottom_h {
+            host = host.h(h);
+        }
+        if let Some(el) =
+            crate::shell::perf::render_edge(s, SlotEdge::Bottom, bottom_dims, zoom_sz, host)
+        {
+            bottom.elements.push(el);
+            bottom.visible = true;
+        }
     }
-    if perf_edge == Some(SlotEdge::Right)
-        && let Some(el) = crate::shell::perf::render_edge(
-            s,
-            SlotEdge::Right,
-            right_dims,
-            zoom_sz,
-            row().key("native-perf-right").h_full().pt(right_top).pb(right_foot),
-        )
-    {
-        right.elements.push(el);
-        right.visible = true;
+    if perf_edge == Some(SlotEdge::Right) {
+        let right_w =
+            crate::shell::perf::outer_extent(s, SlotEdge::Right, right_dims, zoom_sz, cx);
+        let mut host = row().key("native-perf-right").shrink_by(0.0).pt(right_top).pb(right_foot);
+        if let Some(w) = right_w {
+            host = host.w(w);
+        }
+        host = match body_layout_sz {
+            Some([_, h]) if h.is_finite() && h > 0.0 => host.h(h),
+            _ => host.h_full(),
+        };
+        if let Some(el) =
+            crate::shell::perf::render_edge(s, SlotEdge::Right, right_dims, zoom_sz, host)
+        {
+            right.elements.push(el);
+            right.visible = true;
+        }
     }
     (bottom, right)
 }
