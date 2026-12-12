@@ -158,6 +158,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
   // The I/O handles the machine's effects drive. They are never read as state.
   const drives = new Map<string, Drive>()
   const registrations = new Map<string, Binding>()
+  const followedLinks = new WeakSet<Browser.Action>()
   const registerTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   const revealTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -187,6 +188,9 @@ export function createModel(ctx: SetupContext<typeof definition>) {
     // and never holds an object of the machine's.
     if (next.state !== previous) setState("machine", reconcile(structuredClone(next.state)))
     next.effects.forEach(run)
+
+    if (event.type === "command.failed" && followedLinks.delete(event.action) && !ctx.signal.aborted)
+      ctx.toast.show({ title: ctx.t("link.unavailable"), variant: "error" })
   }
 
   const run = (effect: MachineEffect) => {
@@ -768,6 +772,12 @@ export function createModel(ctx: SetupContext<typeof definition>) {
 
   const openURL = (session: Session, url: string) => command(session, { type: "tabs.open", url })
 
+  const openLink = (session: Session, url: string) => {
+    const action = { type: "tabs.open", url } as const
+    followedLinks.add(action)
+    command(session, action)
+  }
+
   // Only the routed session has a file model to resolve workspace paths with: the session screen's.
   const files = (session: Session) => {
     const screen = ctx.screen.current()
@@ -847,6 +857,7 @@ export function createModel(ctx: SetupContext<typeof definition>) {
     canOpen,
     openFile,
     openURL,
+    openLink,
     async createTab(sessionKey: string, owner: string, url: string) {
       if (sessions.current()?.key !== sessionKey) throw new Error("browser.pane.notOnScreen")
       const ref = sessions.list().find(item => item.key === sessionKey)
