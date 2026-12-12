@@ -10,6 +10,8 @@ import { Npm } from "@opencode/util/npm"
 import { Deferred, Effect, FiberSet, PubSub, Schema, Stream } from "effect"
 import path from "path"
 import { readFile, stat } from "node:fs/promises"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { fileURLToPath, pathToFileURL } from "url"
 import type { ConfigPluginSource } from "../config/plugin/source.js"
 import type { Generation } from "../plugin.js"
@@ -26,18 +28,35 @@ export const make = Effect.fn("PluginModule.make")(function* () {
   const runPromise = yield* FiberSet.makeRuntimePromise()
   const changes = yield* PubSub.unbounded<void>()
   const watched = new Set<string>()
+  const follow = (file: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>()
+      const target = yield* Effect.promise(() => watchTarget(file))
+      const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
+      yield* updates.pipe(
+        // A missing path can be created in steps: once part of it appears, move the watch to the new nearest target
+        // before reporting the change, so creating the rest is still seen.
+        Stream.mapEffect(() =>
+          Effect.promise(() => watchTarget(file)).pipe(
+            Effect.flatMap((next) =>
+              JSON.stringify(next) === JSON.stringify(target)
+                ? Effect.succeed(false)
+                : follow(file).pipe(Effect.as(true)),
+            ),
+          ),
+        ),
+        Stream.tap(() => PubSub.publish(changes, undefined)),
+        Stream.takeUntil((moved) => moved),
+        Stream.runDrain,
+        Effect.ensuring(Deferred.succeed(ready, undefined)),
+        Effect.forkIn(scope, { startImmediately: true }),
+      )
+      yield* Deferred.await(ready)
+    })
   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
     if (watched.has(file)) return
     watched.add(file)
-    const ready = yield* Deferred.make<void>()
-    const target = yield* Effect.promise(() => watchTarget(file))
-    const updates = yield* watcher.subscribe(target, Deferred.succeed(ready, undefined))
-    yield* updates.pipe(
-      Stream.runForEach(() => PubSub.publish(changes, undefined)),
-      Effect.ensuring(Deferred.succeed(ready, undefined)),
-      Effect.forkIn(scope, { startImmediately: true }),
-    )
-    yield* Deferred.await(ready)
+    yield* follow(file)
   })
   const sources = yield* Effect.acquireRelease(
     Effect.sync(() => createPluginSources((file) => runPromise(watch(file)))),
@@ -82,12 +101,22 @@ export function source(target: string, version?: string): Source {
 
 // A missing dependency may have missing parents too. Watch the nearest existing
 // ancestor recursively so creating the rest of the path can trigger recovery.
-function watchTarget(file: string): Promise<Watcher.WatchInput> {
+// At the home directory or filesystem root, watch only the missing child instead:
+// a recursive watch there would cover the whole tree. Recursive watches skip the
+// standard ignored directories, except one the missing path itself goes through.
+export function watchTarget(file: string, missing = file): Promise<Watcher.WatchInput> {
   return stat(file).then(
-    (info) => ({ path: file, type: info.isDirectory() ? "directory" : "file" }),
+    (info): Watcher.WatchInput => {
+      if (!info.isDirectory()) return { path: file, type: "file" }
+      if (missing !== file && (file === Global.Path.home || path.dirname(file) === file))
+        return { path: file, type: "entries", names: [path.relative(file, missing).split(path.sep)[0]] }
+      const segments = path.relative(file, missing).split(path.sep)
+      const ignored = FSUtil.ignoredDirectories.filter((name) => !segments.includes(name))
+      return { path: file, type: "directory", ignore: [...ignored, ...ignored.map((name) => `**/${name}/**`)] }
+    },
     (cause) => {
       if (path.dirname(file) === file) throw cause
-      return watchTarget(path.dirname(file))
+      return watchTarget(path.dirname(file), missing)
     },
   )
 }

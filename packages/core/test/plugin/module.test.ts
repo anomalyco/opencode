@@ -65,6 +65,67 @@ it.live("watches creation of an external helper with missing parent directories"
   }),
 )
 
+it.live("watches only the missing child of the home directory or filesystem root", () =>
+  Effect.gen(function* () {
+    const missing = `opencode-missing-${crypto.randomUUID()}`
+    expect(yield* Effect.promise(() => PluginModule.watchTarget(path.join(Global.Path.home, missing, "pkg")))).toEqual({
+      path: Global.Path.home,
+      type: "entries",
+      names: [missing],
+    })
+    const root = path.parse(Global.Path.home).root
+    expect(yield* Effect.promise(() => PluginModule.watchTarget(path.join(root, missing, "pkg")))).toEqual({
+      path: root,
+      type: "entries",
+      names: [missing],
+    })
+  }),
+)
+
+it.live("recovers a missing package under the home directory created in steps", () =>
+  Effect.gen(function* () {
+    const home = yield* tmpdirScoped()
+    const previous = process.env.OPENCODE_TEST_HOME
+    process.env.OPENCODE_TEST_HOME = home.path
+    yield* Effect.addFinalizer(() => Effect.sync(() => (process.env.OPENCODE_TEST_HOME = previous)))
+    const name = `missing-${crypto.randomUUID()}`
+    yield* Effect.promise(() => Bun.write(path.join(home.path, "package.json"), '{"name":"home"}'))
+    yield* Effect.promise(() =>
+      Bun.write(path.join(home.path, "plugin/index.ts"), `export { default } from ${JSON.stringify(name)}`),
+    )
+    const modules = yield* PluginModule.make()
+    const operation = { type: "add" as const, target: path.join(home.path, "plugin"), options: {} }
+    expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+    const nodeModules = path.join(home.path, "node_modules")
+    const created = yield* modules
+      .changes()
+      .pipe(Stream.runHead, Effect.timeout("5 seconds"), Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => mkdir(nodeModules))
+    yield* Fiber.join(created)
+    // Let the events of the first step settle, so only the second step can satisfy the next wait.
+    yield* Effect.sleep("300 millis")
+    const changed = yield* modules
+      .changes()
+      .pipe(Stream.runHead, Effect.timeout("5 seconds"), Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => mkdir(path.join(nodeModules, name)))
+    // The watch moved to node_modules, so the package's arrival triggers a reload.
+    expect(Option.isSome(yield* Fiber.join(changed))).toBe(true)
+  }),
+)
+
+it.live("watches a missing package's nearest existing ancestor without other ignored directories", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const target = yield* Effect.promise(() =>
+      PluginModule.watchTarget(path.join(directory.path, "node_modules", "missing-package")),
+    )
+    expect(target).toMatchObject({ path: directory.path, type: "directory" })
+    const ignore = target.type === "directory" ? (target.ignore ?? []) : []
+    expect(ignore).toContain(".git")
+    expect(ignore.some((entry) => entry.includes("node_modules"))).toBe(false)
+  }),
+)
+
 it.live("interrupts pending watcher setup when the loader scope closes during module evaluation", () =>
   Effect.gen(function* () {
     const directory = yield* tmpdirScoped()
