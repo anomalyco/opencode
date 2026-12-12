@@ -120,12 +120,14 @@ pub fn step_rail(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
                 frac: old_frac,
                 last_row,
             } => {
-                *mode = RailMode::Scrubbing {
-                    frac,
-                    last_row: row,
-                };
                 let jump = (row != last_row).then_some(row);
                 let redraw = jump.is_some() || (frac - old_frac).abs() >= 0.008;
+                if redraw {
+                    *mode = RailMode::Scrubbing {
+                        frac,
+                        last_row: row,
+                    };
+                }
                 RailEffects {
                     jump_row: jump,
                     redraw,
@@ -259,16 +261,40 @@ impl ViewportLive {
         }
     }
 
+    pub(super) fn last_scroll(&self) -> Option<(f32, f32, f32)> {
+        self.last_scroll.get()
+    }
+
+    pub(super) fn preview_scroll(&self, off_y: f32, max_y: f32, view_y: f32, rail_h: f32) {
+        self.last_scroll.set(Some((off_y, max_y, view_y)));
+        if rail_h > 1.0 && view_y > 0.0 {
+            self.thumb_rect
+                .snap(scroll_viewport_rect(off_y, max_y, view_y, rail_h));
+        }
+    }
+
     fn clear(&self) {
         self.last_scroll.set(None);
         self.thumb_rect.snap([1.0, 0.0, RAIL_W - 2.0, 0.0]);
     }
 }
 
+/// Active pointer-grab state held across one overview rail drag gesture.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ScrubDrag {
+    /// Pointer distance in points below the painted thumb's top edge (`0.0..=thumb_h`).
+    pub(super) grab: f32,
+    /// Track height in points locked on `Phase::Down` so `Down` and `Move` share one scale.
+    pub(super) rail_h: f32,
+    /// Pointer `y` on a thumb grab before the first vertical move (suppresses 0-dy drift).
+    pub(super) hold_y: Option<f32>,
+}
+
 /// Cached overview projection and interaction state owned by [`DiffDocState`].
 pub struct DiffOverview {
     cache: RefCell<Option<OverviewIndex>>,
     mode: RailMode,
+    scrub: Option<ScrubDrag>,
     view_w: Cell<f32>,
     overflowing: Cell<Option<bool>>,
     viewport: Rc<ViewportLive>,
@@ -279,6 +305,7 @@ impl Default for DiffOverview {
         Self {
             cache: RefCell::new(None),
             mode: RailMode::Idle,
+            scrub: None,
             view_w: Cell::new(0.0),
             overflowing: Cell::new(None),
             viewport: Rc::new(ViewportLive::default()),
@@ -290,6 +317,7 @@ impl DiffOverview {
     /// Drops the cached overview buckets and resets interaction state.
     pub fn clear(&mut self) {
         self.cache.borrow_mut().take();
+        self.scrub = None;
         let _ = step_rail(&mut self.mode, RailEvent::Reset);
         self.overflowing.set(None);
         self.viewport.clear();
@@ -409,61 +437,115 @@ impl DiffOverview {
         *self.cache.borrow_mut() = Some(build_index(s, doc, notes, key));
     }
 
+    /// Returns the exact painted `(thumb_top, thumb_h, overflows)` in track-local points for a
+    /// track `rail_h` tall, sharing `scroll_viewport_rect` / `row_viewport_rect` with paint so
+    /// hit-testing matches every pixel of the drawn thumb.
+    pub(super) fn current_thumb(&self, st: &DiffState, rail_h: f32) -> (f32, f32, bool) {
+        if !rail_h.is_finite() || rail_h <= 1.0 {
+            return (0.0, 0.0, false);
+        }
+        if let Some((off_y, max_y, view_y)) = self.viewport.last_scroll.get() {
+            if max_y <= 0.5 || view_y <= 0.0 {
+                return (0.0, rail_h, false);
+            }
+            let rect = scroll_viewport_rect(off_y, max_y, view_y, rail_h);
+            return (rect[1], rect[3], (rail_h - rect[3]) > 0.5);
+        }
+        let total = st.row_count();
+        if total <= 1 {
+            return (0.0, rail_h, false);
+        }
+        let vis = st.visible_rows();
+        let (start, end) = if vis.is_empty() {
+            (
+                0,
+                ((rail_h / crate::LINE_H).ceil() as usize).clamp(1, total),
+            )
+        } else {
+            (vis.start.min(total), vis.end.min(total))
+        };
+        if start == 0 && end >= total {
+            return (0.0, rail_h, false);
+        }
+        let rect = row_viewport_rect(start, end, total, rail_h);
+        (rect[1], rect[3], (rail_h - rect[3]) > 0.5)
+    }
+
+    /// Snaps `frac` (`0.0..=1.0`) to a nearby comment tick, Find tick, or narrow hunk band.
+    pub(super) fn resolve_marker_row(&self, doc: &DiffDocState, frac: f32) -> Option<usize> {
+        let total = doc.row_count();
+        if total <= 1 || !frac.is_finite() {
+            return None;
+        }
+        let f = frac.clamp(0.0, 1.0);
+        let borrow = self.cache.borrow();
+        let idx = borrow.as_ref().filter(|c| c.row_count == total)?;
+        let tb = frac_to_tick_bucket(f);
+        if let Some(t) = nearest_tick(&idx.comments, tb) {
+            return Some((t.anchor_row as usize).min(total - 1));
+        }
+        if let Some(t) = nearest_tick(&idx.finds, tb) {
+            return Some((t.anchor_row as usize).min(total - 1));
+        }
+        let b = frac_to_bucket(f);
+        if let Some(band) = nearest_band(&idx.bands, b)
+            && band.end_bucket.saturating_sub(band.start_bucket) <= 4
+        {
+            return Some((band.anchor_row as usize).min(total - 1));
+        }
+        None
+    }
+
     /// Resolves a click position `frac` (`0.0..=1.0`) to a logical row, snapping to nearby narrow
     /// hunk bands, comment ticks, or Find ticks and using exact proportional mapping inside wide
     /// hunks or context regions.
     pub(super) fn resolve_click_row(&self, doc: &DiffDocState, frac: f32) -> usize {
-        let total = doc.row_count();
-        if total <= 1 {
-            return 0;
-        }
-        let f = frac.clamp(0.0, 1.0);
-        if let Some(idx) = self.cache.borrow().as_ref()
-            && idx.row_count == total
-        {
-            let tb = frac_to_tick_bucket(f);
-            if let Some(t) = nearest_tick(&idx.comments, tb) {
-                return (t.anchor_row as usize).min(total - 1);
-            }
-            if let Some(t) = nearest_tick(&idx.finds, tb) {
-                return (t.anchor_row as usize).min(total - 1);
-            }
-            let b = frac_to_bucket(f);
-            if let Some(band) = nearest_band(&idx.bands, b)
-                && band.end_bucket.saturating_sub(band.start_bucket) <= 4
-            {
-                return (band.anchor_row as usize).min(total - 1);
-            }
-        }
-        resolve_scrub_row(total, f)
+        self.resolve_marker_row(doc, frac)
+            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), frac))
     }
+}
+
+fn painted_thumb_rect(ratio: f32, frac: f32, rail_h: f32) -> [f32; 4] {
+    let w = (RAIL_W - 2.0).max(2.0);
+    if !rail_h.is_finite() || rail_h <= 1.0 {
+        return [1.0, 0.0, w, 0.0];
+    }
+    let h = (ratio * rail_h)
+        .max(MIN_THUMB_H)
+        .min(rail_h)
+        .round()
+        .max(2.0)
+        .min(rail_h);
+    let travel = (rail_h - h).max(0.0);
+    let f = if frac.is_finite() {
+        frac.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let top = (f * travel).clamp(0.0, travel).round().clamp(0.0, travel);
+    [1.0, top, w, h]
 }
 
 fn scroll_viewport_rect(off_y: f32, max_y: f32, view_y: f32, rail_h: f32) -> [f32; 4] {
     let content_h = (max_y + view_y).max(1.0);
-    let h = ((view_y / content_h) * rail_h).max(MIN_THUMB_H).min(rail_h);
-    let travel = (rail_h - h).max(0.0);
-    let frac = if max_y > 0.5 {
+    let frac = if max_y > 0.5 && off_y.is_finite() {
         (off_y / max_y).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    [
-        1.0,
-        (frac * travel).clamp(0.0, travel).round(),
-        (RAIL_W - 2.0).max(2.0),
-        h.round().max(2.0),
-    ]
+    painted_thumb_rect(view_y / content_h, frac, rail_h)
 }
 
 fn row_viewport_rect(start: usize, end: usize, total: usize, rail_h: f32) -> [f32; 4] {
     let tf = total.max(1) as f32;
-    let h = (((end.saturating_sub(start)) as f32 / tf) * rail_h)
-        .max(MIN_THUMB_H)
-        .min(rail_h);
-    let max_top = (rail_h - h).max(0.0);
-    let top = ((start as f32 / tf) * rail_h).clamp(0.0, max_top).round();
-    [1.0, top, (RAIL_W - 2.0).max(2.0), h.round().max(2.0)]
+    let span = end.saturating_sub(start).min(total);
+    let max_start = total.saturating_sub(span);
+    let frac = if max_start > 0 {
+        (start.min(max_start) as f32 / max_start as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    painted_thumb_rect(span as f32 / tf, frac, rail_h)
 }
 
 #[inline]
@@ -496,7 +578,7 @@ pub(super) fn frac_to_tick_bucket(frac: f32) -> u8 {
 
 #[inline]
 pub(super) fn resolve_scrub_row(total: usize, frac: f32) -> usize {
-    if total <= 1 {
+    if total <= 1 || !frac.is_finite() {
         0
     } else {
         ((frac.clamp(0.0, 1.0) * (total - 1) as f32).round() as usize).min(total - 1)

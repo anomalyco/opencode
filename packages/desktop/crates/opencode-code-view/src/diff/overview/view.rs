@@ -10,8 +10,8 @@ use rune::{Drag, El, Phase, PointerEvent, TextStyle, Tx, col, el, memo, row, tex
 use super::index::OverviewIndex;
 use super::{
     BUCKETS, BandKind, MAX_TICKS, MIN_OVERVIEW_ROWS, MIN_VIEW_W, RAIL_W, RailEvent, RailMode,
-    apply_rail_event, frac_to_bucket, frac_to_tick_bucket, nearest_band, nearest_tick,
-    resolve_scrub_row,
+    ScrubDrag, apply_rail_event, frac_to_bucket, frac_to_tick_bucket, jump_to_row, nearest_band,
+    nearest_tick, resolve_scrub_row, step_rail,
 };
 use crate::HEADER_H;
 use crate::diff::state::DiffDocState;
@@ -74,10 +74,12 @@ pub(crate) fn build_rail<S: 'static>(
     {
         doc.overview.viewport.rail_h.set(h);
     }
-    doc.overview.sync_viewport_fallback(&doc.state, true);
-    let rail_h = doc.overview.viewport.rail_h.get();
     let mode = doc.overview.mode;
     let scrubbing = matches!(mode, RailMode::Scrubbing { .. });
+    if !scrubbing || doc.overview.viewport.thumb_rect.get()[3] <= 0.0 {
+        doc.overview.sync_viewport_fallback(&doc.state, true);
+    }
+    let rail_h = doc.overview.viewport.rail_h.get();
     let rail_h_q = rail_h.round() as i32;
 
     let markers = memo(
@@ -126,6 +128,7 @@ pub(crate) fn build_rail<S: 'static>(
         get_mut.clone(),
     );
     let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
+    let drag_target = scroll_target.clone();
     let track = col()
         .key(rail_key)
         .w(RAIL_W)
@@ -156,15 +159,7 @@ pub(crate) fn build_rail<S: 'static>(
             apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
-            let doc = (gm_drag)(s);
-            let h = if d.h > 0.0 { d.h } else { doc.overview.viewport.rail_h.get() };
-            let frac = norm_frac(d.y, h);
-            let ev = match d.phase {
-                Phase::Down => RailEvent::Press { frac, row: doc.overview.resolve_click_row(doc, frac) },
-                Phase::Move => RailEvent::DragMove { frac, row: resolve_scrub_row(doc.row_count(), frac) },
-                Phase::Up => RailEvent::DragEnd { cancelled: d.cancelled() },
-            };
-            apply_rail_event(doc, ev, tx);
+            handle_rail_drag((gm_drag)(s), &drag_target, d, tx);
         })
         .child(markers)
         .child(thumb)
@@ -196,7 +191,11 @@ pub(crate) fn build_rail<S: 'static>(
 }
 
 fn norm_frac(y: f32, h: f32) -> f32 {
-    if h > 0.0 { (y / h).clamp(0.0, 1.0) } else { 0.0 }
+    if y.is_finite() && h.is_finite() && h > 0.0 {
+        (y / h).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn build_markers(p: &Pal, idx: &OverviewIndex, rail_h: f32, active: bool) -> El {
@@ -325,4 +324,216 @@ fn build_tooltip(
             .elevate(p.floating)
             .child(content),
     )
+}
+
+/// Scrolls the diff viewport directly to normalized position `scroll_frac` (`0.0..=1.0`) via
+/// `Tx::scroll_to_y`, avoiding `reveal_at_top`'s jump-to-bottom-first round-trip on long diffs.
+fn scrub_to_frac(
+    doc: &mut DiffDocState,
+    scroll_target: &str,
+    scroll_frac: f32,
+    rail_h: f32,
+    tx: &mut Tx,
+) {
+    let frac = if scroll_frac.is_finite() {
+        scroll_frac.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if let Some((cur_y, max_y, view_y)) = doc.overview.viewport.last_scroll() {
+        if max_y <= 0.5 {
+            return;
+        }
+        let at_top = frac <= 1e-6;
+        let at_bottom = frac >= 1.0 - 1e-6;
+        let target_y = if at_top {
+            0.0
+        } else if at_bottom {
+            max_y
+        } else {
+            (frac * max_y).clamp(0.0, max_y)
+        };
+        if (at_top && cur_y <= 0.0)
+            || (at_bottom && cur_y >= max_y)
+            || (!at_top && !at_bottom && (cur_y - target_y).abs() < 0.25)
+        {
+            return;
+        }
+        if at_bottom {
+            // Land at the true bottom even when newly mounted wrapped tail rows expand `max_y`,
+            // while also queueing an ordered `scroll_offsets` clamp so a same-frame drag to the
+            // end supersedes any earlier `scroll_to_y` in this transaction.
+            tx.scroll_to_bottom_instant(scroll_target.to_owned());
+            tx.scroll_to_y(scroll_target.to_owned(), f32::MAX);
+        } else {
+            tx.scroll_to_y(scroll_target.to_owned(), target_y);
+        }
+        doc.overview
+            .viewport
+            .preview_scroll(target_y, max_y, view_y, rail_h);
+        return;
+    }
+    let row = resolve_scrub_row(doc.row_count(), frac);
+    jump_to_row(doc, row, tx);
+}
+
+/// Handles pointer down, drag move, and release on the overview navigator track.
+///
+/// Grabbing inside the live viewport thumb preserves the interior grab offset and maps
+/// `0..=(rail_h - thumb_h)` monotonically across `0..=max_y` with zero initial jump.
+/// Pressing the track outside the thumb snaps to a nearby narrow marker or centers the thumb
+/// on the pointer, then drags smoothly from there.
+fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &mut Tx) {
+    if d.phase == Phase::Up {
+        doc.overview.scrub = None;
+        apply_rail_event(doc, RailEvent::DragEnd { cancelled: d.cancelled() }, tx);
+        return;
+    }
+    let known_h = doc.overview.viewport.rail_h.get();
+    let fallback_h = if d.h.is_finite() && d.h > 1.0 {
+        d.h
+    } else if known_h.is_finite() && known_h > 1.0 {
+        known_h
+    } else {
+        0.0
+    };
+    let rail_h = match d.phase {
+        Phase::Down => {
+            if fallback_h > 1.0 && (fallback_h - known_h).abs() >= 0.5 {
+                doc.overview.viewport.rail_h.set(fallback_h);
+            }
+            fallback_h
+        }
+        Phase::Move => match doc.overview.scrub {
+            Some(s) if known_h.is_finite() && known_h > 1.0 && (known_h - s.rail_h).abs() >= 0.5 => {
+                known_h
+            }
+            Some(s) => s.rail_h,
+            None => fallback_h,
+        },
+        Phase::Up => 0.0,
+    };
+    if rail_h <= 1.0 || !d.y.is_finite() {
+        tx.live_only();
+        return;
+    }
+
+    match d.phase {
+        Phase::Down => {
+            let (thumb_top, thumb_h, overflows) = doc.overview.current_thumb(&doc.state, rail_h);
+            if !overflows {
+                doc.overview.scrub = None;
+                tx.live_only();
+                return;
+            }
+            let travel = (rail_h - thumb_h).max(0.0);
+            let y = d.y.clamp(0.0, rail_h);
+            if y >= thumb_top && y <= thumb_top + thumb_h {
+                let grab = (y - thumb_top).clamp(0.0, thumb_h);
+                let scroll_frac = if travel > 0.5 {
+                    (thumb_top / travel).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+                doc.overview.scrub = Some(ScrubDrag {
+                    grab,
+                    rail_h,
+                    hold_y: Some(d.y),
+                });
+                doc.overview.mode = RailMode::Scrubbing {
+                    frac: scroll_frac,
+                    last_row: row,
+                };
+                return;
+            }
+
+            let grab = thumb_h * 0.5;
+            let marker_frac = norm_frac(y, rail_h);
+            if let Some(anchor_row) = doc.overview.resolve_marker_row(doc, marker_frac) {
+                let total = doc.row_count();
+                let row_frac = if total > 1 {
+                    (anchor_row as f32 / (total - 1) as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                doc.overview.scrub = Some(ScrubDrag {
+                    grab,
+                    rail_h,
+                    hold_y: None,
+                });
+                apply_rail_event(
+                    doc,
+                    RailEvent::Press {
+                        frac: row_frac,
+                        row: anchor_row,
+                    },
+                    tx,
+                );
+                return;
+            }
+
+            let desired_top = (y - grab).clamp(0.0, travel);
+            let scroll_frac = if travel > 0.5 {
+                (desired_top / travel).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+            doc.overview.scrub = Some(ScrubDrag {
+                grab,
+                rail_h,
+                hold_y: None,
+            });
+            doc.overview.mode = RailMode::Scrubbing {
+                frac: scroll_frac,
+                last_row: row,
+            };
+            scrub_to_frac(doc, scroll_target, scroll_frac, rail_h, tx);
+        }
+        Phase::Move => {
+            if let Some(s) = doc.overview.scrub
+                && let Some(hold_y) = s.hold_y
+                && (d.y - hold_y).abs() < 1e-4
+            {
+                tx.live_only();
+                return;
+            }
+            let (_, thumb_h, overflows) = doc.overview.current_thumb(&doc.state, rail_h);
+            if !overflows {
+                tx.live_only();
+                return;
+            }
+            let travel = (rail_h - thumb_h).max(0.0);
+            if travel <= 0.5 {
+                tx.live_only();
+                return;
+            }
+            let grab = doc
+                .overview
+                .scrub
+                .map_or(thumb_h * 0.5, |s| s.grab)
+                .clamp(0.0, thumb_h);
+            let desired_top = (d.y - grab).clamp(0.0, travel);
+            let scroll_frac = (desired_top / travel).clamp(0.0, 1.0);
+            let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+            doc.overview.scrub = Some(ScrubDrag {
+                grab,
+                rail_h,
+                hold_y: None,
+            });
+            scrub_to_frac(doc, scroll_target, scroll_frac, rail_h, tx);
+            let effects = step_rail(
+                &mut doc.overview.mode,
+                RailEvent::DragMove {
+                    frac: scroll_frac,
+                    row,
+                },
+            );
+            if !effects.redraw {
+                tx.live_only();
+            }
+        }
+        Phase::Up => {}
+    }
 }
