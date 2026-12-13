@@ -62,9 +62,29 @@ const extractBackgroundBody = (text: string): string => {
   return match ? (match[1] ?? "") : text
 }
 
-const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Interface, text: string) {
-  const lines = text.split("\n")
-  if (lines.length <= INLINE_MAX_LINES && text.length <= INLINE_MAX_CHARS) return text
+const EXIT_LINE_RE = /^Exit code: (?:unknown|-?\d+(?:\s+\(\S+\))?)$/
+const TIMEOUT_NOTICE_RE = /^Command timed out[^\n]*\nExit code: (?:unknown|-?\d+(?:\s+\(\S+\))?)$/
+
+const trailingShellNotice = (id: string, text: string): { readonly head: string; readonly notice: string } | undefined => {
+  if (!id.startsWith("sh_")) return undefined
+  const trimmed = text.trimEnd()
+  const splitAt = trimmed.lastIndexOf("\n\n")
+  if (splitAt === -1) return undefined
+  const tail = trimmed.slice(splitAt + 2)
+  if (EXIT_LINE_RE.test(tail)) {
+    const code = tail.slice("Exit code: ".length).split(/\s+/, 1)[0]
+    if (code === "0") return undefined
+  } else if (!TIMEOUT_NOTICE_RE.test(tail)) {
+    return undefined
+  }
+  return { head: trimmed.slice(0, splitAt), notice: tail }
+}
+
+const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Interface, text: string, id: string) {
+  const trailing = trailingShellNotice(id, text)
+  const source = trailing ? trailing.head : text
+  const lines = source.split("\n")
+  if (lines.length <= INLINE_MAX_LINES && source.length <= INLINE_MAX_CHARS) return text
   const byLines = lines.slice(0, INLINE_MAX_LINES).join("\n")
   const preview = byLines.length <= INLINE_MAX_CHARS ? byLines : byLines.slice(0, INLINE_MAX_CHARS)
   const existingPath = /full output saved to ([^\s\]\)]+)/i.exec(text)?.[1]
@@ -76,7 +96,7 @@ const capInlineOutput = Effect.fnUntraced(function* (toolOutput: ToolOutput.Inte
   const suffix = savedPath
     ? `\n\n[output truncated to preview; full output saved to ${savedPath}]`
     : "\n\n[output truncated to preview]"
-  return `${preview}${suffix}`
+  return trailing ? `${preview}${suffix}\n\n${trailing.notice}` : `${preview}${suffix}`
 })
 
 const formatRunningList = (running: ReadonlyArray<JobList.Item>, now: number): string | undefined => {
@@ -272,7 +292,7 @@ const render = Effect.fnUntraced(function* (input: {
 
   for (const entry of input.finished) {
     const duration = entry.durationMs !== undefined ? `, took ${formatElapsed(entry.durationMs)}` : ""
-    const body = entry.body?.trim() ? yield* capInlineOutput(input.toolOutput, entry.body) : "(no output)"
+    const body = entry.body?.trim() ? yield* capInlineOutput(input.toolOutput, entry.body, entry.id) : "(no output)"
     sections.push(`Job ${entry.id} (${entry.status}${duration}):\n${body}`)
   }
 

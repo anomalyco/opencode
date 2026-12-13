@@ -538,4 +538,90 @@ describe("WaitTool", () => {
       expect(delivered[0]?.text).toContain("delivered-after-interrupt")
     }),
   )
+
+  env.it.live("preserves trailing exit code when truncating a long background shell failure", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const session = yield* sessions.create({
+        title: "wait-shell-exit-code",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const gate = yield* Deferred.make<void>()
+      const manyLines = Array.from({ length: 200 }, (_, index) => `line-${index + 1}: output`).join("\n")
+      const fullOutput = `${manyLines}\n\nExit code: 7`
+      yield* jobs.start({
+        id: "sh_fail_lines",
+        type: "shell",
+        background: true,
+        recovery: { kind: "shell", sessionID: session.id, shellID: "sh_fail_lines", command: "failing-cmd" },
+        run: Deferred.await(gate).pipe(Effect.as(fullOutput)),
+      })
+
+      const holding = yield* Deferred.make<void>()
+      const waiting = yield* Effect.forkChild(
+        waitTool!
+          .execute({}, ctxFor(session.id))
+          .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+        { startImmediately: true },
+      )
+      yield* Deferred.await(holding)
+      yield* Deferred.succeed(gate, undefined)
+      const result = yield* Fiber.join(waiting)
+      const output = String(result.output)
+
+      expect(output).toContain("line-1: output")
+      expect(output).not.toContain("line-200: output")
+      expect(output).toContain("[output truncated to preview; full output saved to /tmp/test-wait-")
+      expect(output.trimEnd().split("\n\n").at(-1)).toBe("Exit code: 7")
+      expect(env.saved.at(-1)?.text).toBe(fullOutput)
+    }),
+  )
+
+  env.it.live("preserves timeout and exit code on queued long shell results and keeps non-shell output truncated", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const session = yield* sessions.create({
+        title: "wait-shell-timeout-queued",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+
+      const longLine = "x".repeat(9_000)
+      const timeoutNotice =
+        "Command timed out after 30 seconds. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: 143 (SIGTERM)"
+      const shellText = `<background-result kind="shell" id="sh_timeout_queued" state="completed" command="slow">\n${longLine}\n\n[500 cut; full output saved to /tmp/sh_existing.out]\n\n${timeoutNotice}\n</background-result>`
+      const codemodeText = `<background-result kind="codemode" id="cm_literal" state="completed">\n${longLine}\n\nExit code: 7\n</background-result>`
+
+      const admit = (id: string, text: string, metadata: Record<string, string>) =>
+        inbox.admit({
+          id: SessionMessage.ID.make(id),
+          sessionID: session.id,
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: SessionInbox.SyntheticPayload.make({ text, metadata }),
+          },
+        })
+
+      yield* admit("msg_sh_timeout", shellText, { source: "shell", jobID: "sh_timeout_queued", state: "completed" })
+      yield* admit("msg_cm_literal", codemodeText, { source: "codemode", jobID: "cm_literal", state: "completed" })
+
+      const result = yield* waitTool!.execute({}, ctxFor(session.id))
+      const text = String(result.output)
+      const sections = text.split("\n\nJob ")
+      expect(sections).toHaveLength(2)
+
+      const shellSection = sections[0]!
+      expect(shellSection).toContain("[output truncated to preview; full output saved to /tmp/sh_existing.out]")
+      expect(shellSection.trimEnd().split("\n\n").at(-1)).toBe(timeoutNotice)
+
+      const codemodeSection = sections[1]!
+      expect(codemodeSection).toContain("[output truncated to preview; full output saved to /tmp/test-wait-")
+      expect(codemodeSection.trimEnd().split("\n\n").at(-1)).toStartWith("[output truncated to preview;")
+    }),
+  )
 })
