@@ -32,6 +32,10 @@ impl TodosHost for App {
         self.own_transcript_summary_version(id)
     }
 
+    fn transcript_summary_changed_from(&self, id: &str, since: u64) -> Option<usize> {
+        App::transcript_summary_changed_from(self, id, since)
+    }
+
     fn transcript_changed_from(&self, id: &str, since: u64) -> Option<usize> {
         App::transcript_changed_from(self, id, since)
     }

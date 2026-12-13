@@ -35,7 +35,7 @@ pub use self::refit::{bind, leave_all, moved};
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
 use super::snap;
-pub(crate) use super::snap::{CellVer, CoreServerStamp, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
+pub(crate) use super::snap::{CellVer, CoreServerStamp, LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
 

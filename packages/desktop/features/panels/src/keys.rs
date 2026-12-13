@@ -1,6 +1,5 @@
 //! Panel polling, IME forwarding, and side/dock region keyboard shortcuts.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -93,17 +92,6 @@ fn tabs_check_stamp(host: &dyn PanelsHost) -> u64 {
     h.finish()
 }
 
-thread_local! {
-    /// Scoped flag active only during `poll_panels_deferred(..., true)` so `sync_empty_side` skips
-    /// synchronous `resolve_side_region` calls while route side effects settle, without affecting
-    /// interactive actions such as `toggle_side_region`.
-    static DEFERRING_ROUTE_SETTLE: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) fn is_deferring_route_settle() -> bool {
-    DEFERRING_ROUTE_SETTLE.get()
-}
-
 /// Polls panel animations, stored-tab rekeying/pruning (when any tab/panel input moved),
 /// and empty-side New tab sync. Native panels and plugins run as their own scheduled systems.
 pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
@@ -117,13 +105,6 @@ pub fn poll_panels_deferred(
     tx: &mut Tx,
     defer_route_settle: bool,
 ) -> bool {
-    struct DeferGuard(bool);
-    impl Drop for DeferGuard {
-        fn drop(&mut self) {
-            DEFERRING_ROUTE_SETTLE.set(self.0);
-        }
-    }
-    let _defer_guard = DeferGuard(DEFERRING_ROUTE_SETTLE.replace(defer_route_settle));
     // A subagent's page reached with a strip of its own from an older build.
     let (adopt, needs_shared_mount) = {
         let side = host.side();
@@ -253,7 +234,7 @@ pub fn poll_panels_deferred(
     // or when `defer_route_settle` is active and `empty_span` is already `Outside`.
     let outside = matches!(host.side().empty_span, EmptySpan::Outside);
     if has_session && !(defer_route_settle && outside) && (changed || !has_all_tabs || !outside) {
-        changed |= sync_empty_side(host);
+        changed |= sync_empty_side(host, defer_route_settle);
     }
     changed
 }
