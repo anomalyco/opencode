@@ -6,6 +6,7 @@ use rune::time::Instant;
 use opencode_kit::browser_rpc::{AttachState, BlockReason};
 use opencode_kit::model::BrowserGrant;
 
+use super::super::effects::PollGuard;
 use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
@@ -77,6 +78,9 @@ pub(in super::super) fn carry_forward_cdp_rpc_ver(
 /// (otherwise clears it to `None` so one more settle pass runs next frame), and carries forward
 /// `reconcile_stamp.rpc_ver` on pure tab-inventory syncs to avoid step 2 <-> step 4 ping-pong.
 pub(in super::super) fn finish_step4(app: &App, pre: Step4Pre, mutated_state: bool, had_tick_effects: bool) {
+    if !app.live() || !app.browser_rpc_enabled() {
+        return;
+    }
     let post_rpc_ver = app.kernel.slots.version(&BROWSER_RPC);
     let settled = pre.browser_ver == effective_browser_cell(app).1
         && pre.side_ver == crate::panels::structural_version(app).1;
@@ -411,7 +415,7 @@ fn is_settled_core(app: &App, mut now: Option<Instant>, browser_dormant: bool) -
     let cell_id = app.kernel.slots.cell_id(&BROWSER_RPC);
     if has_peeked_worker_msg(cell_id)
         || st.held_worker_msg.is_some()
-        || st.reconcile_deferred
+        || st.poll_guard.get() != PollGuard::Idle
         || !st.start_waiters.is_empty()
         || !st.router.dirty_sync_sessions.is_empty()
     {

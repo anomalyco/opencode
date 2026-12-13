@@ -39,7 +39,7 @@ use serde_json::Value;
 
 pub use self::agent_tabs::{find_reusable_agent_tab, note_agent_nav, note_agent_opened_tab, on_descendant_removed, on_execution_ended, on_execution_started, on_user_selected_tab, tab_user_takeovers};
 pub use self::comes_back::{on_browser_plugin_changed, on_location_shutdown, person_came};
-use self::effects::apply_batch_effects;
+use self::effects::{PollGuard, PollGuardEffect, PollScope, apply_batch_effects};
 /// True when `browser.poll` ingested CDP events, dropped events, or advanced the renderer epoch
 /// earlier in this same tick (even if `browser.poll` returned `changed == false`), preventing
 /// `SKIP_BROWSER_RPC_QUIET` from deferring same-tick CDP delivery.
@@ -175,10 +175,8 @@ pub struct BrowserRpcState {
     live_tabs_cache: std::cell::Cell<LiveTabsCache>,
     holds_quiet_cache: std::cell::Cell<Option<(stamp::HoldsQuietStamp, Option<Instant>)>>,
     holds_busy_cache: std::cell::Cell<Option<stamp::HoldsBusyCache>>,
-    /// True while `sessions` is temporarily moved out during `poll` or `apply_batch_effects`.
-    polling: bool,
-    /// Deferred `on_browser_plugin_changed` run once `sessions` is restored.
-    reconcile_deferred: bool,
+    /// Untracked re-entrancy guard while `sessions` is moved out (`poll` / `apply_batch_effects`).
+    poll_guard: std::cell::Cell<PollGuard>,
     /// Narrow `Tracked` cell bumped only when UI-visible RPC ownership or suppression changes,
     /// isolating UI readers from internal poll/command/CDP/timer ticks on `BROWSER_RPC`.
     ui_tracked: rune::Tracked<()>,
@@ -203,7 +201,7 @@ impl Default for BrowserRpcState {
             reconcile_stamp: Default::default(), tabs_sync_stamp: Default::default(),
             session_summary: Default::default(), live_tabs_cache: Default::default(),
             holds_quiet_cache: Default::default(), holds_busy_cache: Default::default(),
-            polling: false, reconcile_deferred: false,
+            poll_guard: std::cell::Cell::new(PollGuard::Idle),
             ui_tracked: rune::Tracked::new(()),
             ui_digest: std::cell::Cell::new(0),
         };
@@ -551,145 +549,146 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         }
     }
     let mut step4_mutated_state = !fetched_commands.is_empty();
-    let (mut sessions, mut preserved_captures, mut holds, mut dirty_sync, mut ref_counter, waker) = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        st.polling = true;
-        (
-            std::mem::take(&mut st.sessions),
-            std::mem::take(&mut st.preserved_captures),
-            std::mem::take(&mut st.holds),
-            std::mem::take(&mut st.router.dirty_sync_sessions),
-            st.ref_counter,
-            st.waker.clone(),
-        )
-    };
-
     let mut released_pin = false;
-    for (key, conn_id, req_id, res) in fetched_commands {
-        if let Some(att) = sessions.get_mut(&key) {
-            let was_pinned = comes_back::has_attachment_pin(app, att);
-            att.fetch_aborts.remove(&req_id);
-            match res {
-                Ok(cmd) => {
-                    ui_changed |= exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx);
-                }
-                Err(err) => match err.into_kind() {
-                    RpcCallErrorKind::InvalidInput(msg) => {
-                        if att.attach.is_request_in_flight(&conn_id, &req_id) {
-                            att.enqueue_result(
-                                &conn_id,
-                                req_id.clone(),
-                                Outcome::fail(failure_code::UNSUPPORTED, msg),
-                            );
-                            let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
-                        }
-                    }
-                    _ => {
-                        let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
-                    }
-                },
-            }
-            dirty_sync.insert(key);
-            if was_pinned && !comes_back::has_attachment_pin(app, att) { released_pin = true; }
-        }
-    }
-
-    let synced_epoch = rune::Tracked::untracked(&app.workspace_panes.browser).host.renderer_epoch();
     let mut tick_effects = Vec::new();
     let mut earliest_wake: Option<Instant> = None;
-    for (key, att) in &mut sessions {
-        let was_pinned = comes_back::has_attachment_pin(app, att);
-        let mut att_mutated = dirty_sync.contains(key) || att.sync_renderer_epoch_to(app, synced_epoch);
-        if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
-            min_wake(&mut earliest_wake, now + std::time::Duration::from_millis(25));
-        }
-        if agent_tabs::drain_pending_close_tabs(att, app, tx) { ui_changed = true; att_mutated = true; }
-        if !att.active_commands.is_empty() {
-            let (dialog_mutated, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
-            ui_changed |= dialog_mutated;
-            att_mutated = true;
-            if let Some(w) = cmd_wake { min_wake(&mut earliest_wake, w); }
-        }
-        if att.pending_previews.has_queued() {
-            let prev_changed = pending_previews::flush(att, app, tx);
-            ui_changed |= prev_changed;
-            att_mutated |= prev_changed;
-        }
-        if (att.trace_recording.is_some() || !att.cpu_started.is_empty())
-            && let Some(w) = exec::profile::poll_auto_stops(att, app, now)
+    let poll_guard_effect = {
+        let mut scope = PollScope::enter(app);
         {
-            min_wake(&mut earliest_wake, w);
-        }
-        step4_mutated_state |= att_mutated;
-        // Sync tab inventory changes ONLY when global tab/strip inputs changed or THIS session mutated.
-        if att.attach.is_attached() && (!tabs_synced_before || att_mutated) {
-            let (inv, hash) = att.sync_tabs(app);
-            if app.workspace_panes.browser.host.engine_agent_tools() {
-                let to_boot: Vec<u64> = att.host_to_wire.keys().copied().filter(|hid| !att.cdp_bootstrapped.contains(hid)).collect();
-                for hid in to_boot { att.ensure_tab_cdp(app, hid); }
+            let app = scope.app();
+            let (mut sessions, mut preserved_captures, mut holds, mut dirty_sync, mut ref_counter, waker) = {
+                let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+                (
+                    std::mem::take(&mut st.sessions),
+                    std::mem::take(&mut st.preserved_captures),
+                    std::mem::take(&mut st.holds),
+                    std::mem::take(&mut st.router.dirty_sync_sessions),
+                    st.ref_counter,
+                    st.waker.clone(),
+                )
+            };
+            for (key, conn_id, req_id, res) in fetched_commands {
+                if let Some(att) = sessions.get_mut(&key) {
+                    let was_pinned = comes_back::has_attachment_pin(app, att);
+                    att.fetch_aborts.remove(&req_id);
+                    match res {
+                        Ok(cmd) => {
+                            ui_changed |= exec::start_command(att, app, conn_id, req_id, cmd, now, waker.clone(), tx);
+                        }
+                        Err(err) => match err.into_kind() {
+                            RpcCallErrorKind::InvalidInput(msg) => {
+                                if att.attach.is_request_in_flight(&conn_id, &req_id) {
+                                    att.enqueue_result(
+                                        &conn_id,
+                                        req_id.clone(),
+                                        Outcome::fail(failure_code::UNSUPPORTED, msg),
+                                    );
+                                    let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
+                                }
+                            }
+                            _ => {
+                                let _ = att.attach.step(AttachEvent::CommandFinished { request_id: req_id }, now);
+                            }
+                        },
+                    }
+                    dirty_sync.insert(key);
+                    if was_pinned && !comes_back::has_attachment_pin(app, att) { released_pin = true; }
+                }
             }
-            let effs = att.attach.step(AttachEvent::StateChanged { hash }, now);
-            if effs.iter().any(|e| matches!(e, AttachEffect::SendState { .. }))
-                && let Some(cid) = att.attach.connection_id().map(str::to_owned)
-            {
-                att.enqueue_state(&cid, inv, hash);
-            }
-        }
-        // Step attachment deadline / backoff timers and arm any replacement deadline.
-        if let Some(deadline) = att.attach.next_deadline() {
-            if now >= deadline {
-                step4_mutated_state = true;
-                let effs = att.attach.step(AttachEvent::Tick, now);
-                if !effs.is_empty() { tick_effects.push((key.clone(), effs)); }
-                if let Some(next) = att.attach.next_deadline() { min_wake(&mut earliest_wake, next); }
-            } else {
-                min_wake(&mut earliest_wake, deadline);
-            }
-        }
-        if was_pinned && !comes_back::has_attachment_pin(app, att) {
-            step4_mutated_state = true;
-            released_pin = true;
-        }
-    }
 
-    let has_captures = sessions.values().any(|a| !a.captures.is_empty()) || !preserved_captures.is_empty();
-    if has_captures {
-        let active_server = crate::servers::runtime::active(app).clone();
-        let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
-        if session::prune_idle_captures(&mut sessions, &mut preserved_captures, |srv, sid| {
-            if *srv == active_server {
-                active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
-            } else {
-                session_running_on(app, srv, sid)
+            let synced_epoch = rune::Tracked::untracked(&app.workspace_panes.browser).host.renderer_epoch();
+            for (key, att) in &mut sessions {
+                let was_pinned = comes_back::has_attachment_pin(app, att);
+                let mut att_mutated = dirty_sync.contains(key) || att.sync_renderer_epoch_to(app, synced_epoch);
+                if !att.bootstrap_frame_reqs.is_empty() && att.drain_bootstrap_frames(app) {
+                    min_wake(&mut earliest_wake, now + std::time::Duration::from_millis(25));
+                }
+                if agent_tabs::drain_pending_close_tabs(att, app, tx) { ui_changed = true; att_mutated = true; }
+                if !att.active_commands.is_empty() {
+                    let (dialog_mutated, cmd_wake) = exec::poll_commands(att, app, now, &mut ref_counter, waker.clone(), tx);
+                    ui_changed |= dialog_mutated;
+                    att_mutated = true;
+                    if let Some(w) = cmd_wake { min_wake(&mut earliest_wake, w); }
+                }
+                if att.pending_previews.has_queued() {
+                    let prev_changed = pending_previews::flush(att, app, tx);
+                    ui_changed |= prev_changed;
+                    att_mutated |= prev_changed;
+                }
+                if (att.trace_recording.is_some() || !att.cpu_started.is_empty())
+                    && let Some(w) = exec::profile::poll_auto_stops(att, app, now)
+                {
+                    min_wake(&mut earliest_wake, w);
+                }
+                step4_mutated_state |= att_mutated;
+                // Sync tab inventory changes ONLY when global tab/strip inputs changed or THIS session mutated.
+                if att.attach.is_attached() && (!tabs_synced_before || att_mutated) {
+                    let (inv, hash) = att.sync_tabs(app);
+                    if app.workspace_panes.browser.host.engine_agent_tools() {
+                        let to_boot: Vec<u64> = att.host_to_wire.keys().copied().filter(|hid| !att.cdp_bootstrapped.contains(hid)).collect();
+                        for hid in to_boot { att.ensure_tab_cdp(app, hid); }
+                    }
+                    let effs = att.attach.step(AttachEvent::StateChanged { hash }, now);
+                    if effs.iter().any(|e| matches!(e, AttachEffect::SendState { .. }))
+                        && let Some(cid) = att.attach.connection_id().map(str::to_owned)
+                    {
+                        att.enqueue_state(&cid, inv, hash);
+                    }
+                }
+                // Step attachment deadline / backoff timers and arm any replacement deadline.
+                if let Some(deadline) = att.attach.next_deadline() {
+                    if now >= deadline {
+                        step4_mutated_state = true;
+                        let effs = att.attach.step(AttachEvent::Tick, now);
+                        if !effs.is_empty() { tick_effects.push((key.clone(), effs)); }
+                        if let Some(next) = att.attach.next_deadline() { min_wake(&mut earliest_wake, next); }
+                    } else {
+                        min_wake(&mut earliest_wake, deadline);
+                    }
+                }
+                if was_pinned && !comes_back::has_attachment_pin(app, att) {
+                    step4_mutated_state = true;
+                    released_pin = true;
+                }
             }
-        }) {
-            step4_mutated_state = true;
+
+            let has_captures = sessions.values().any(|a| !a.captures.is_empty()) || !preserved_captures.is_empty();
+            if has_captures {
+                let active_server = crate::servers::runtime::active(app).clone();
+                let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
+                if session::prune_idle_captures(&mut sessions, &mut preserved_captures, |srv, sid| {
+                    if *srv == active_server {
+                        active_root.as_deref() == Some(app.panel_root(sid)) || app.session_busy(sid) || app.subtree_busy(sid)
+                    } else {
+                        session_running_on(app, srv, sid)
+                    }
+                }) {
+                    step4_mutated_state = true;
+                }
+            }
+            if let Some(w) = holds.sync(app, &mut sessions, now) { min_wake(&mut earliest_wake, w); }
+            let st = app.kernel.slots.get_mut(&BROWSER_RPC);
+            st.sessions = sessions;
+            st.preserved_captures = preserved_captures;
+            st.holds = holds;
+            st.ref_counter = ref_counter;
+            st.last_renderer_epoch = synced_epoch;
         }
-    }
-    if let Some(w) = holds.sync(app, &mut sessions, now) { min_wake(&mut earliest_wake, w); }
-    {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        st.sessions = sessions;
-        st.preserved_captures = preserved_captures;
-        st.holds = holds;
-        st.ref_counter = ref_counter;
-        st.last_renderer_epoch = synced_epoch;
-    }
+        scope.finish()
+    };
     let had_tick_effects = !tick_effects.is_empty();
     apply_batch_effects(app, tick_effects, Some(tx));
-    stamp::finish_step4(app, pre, step4_mutated_state, had_tick_effects);
-    let deferred = {
-        let st = app.kernel.slots.get_mut(&BROWSER_RPC);
-        st.polling = false;
-        std::mem::take(&mut st.reconcile_deferred)
-    };
-    if agent_tabs::drain_deferred_if_due(app, tx) { ui_changed = true; released_pin = true; }
-    if deferred {
+    if agent_tabs::drain_deferred_if_due(app, tx) { ui_changed = true; released_pin = true; step4_mutated_state = true; }
+    if matches!(poll_guard_effect, PollGuardEffect::RunDeferredReconcile) {
+        step4_mutated_state = true;
         comes_back::on_browser_plugin_changed(app);
     } else if released_pin {
+        step4_mutated_state = true;
         let _ = reconcile_sessions(app, now);
     }
-    if !app.live() || !app.browser_rpc_enabled() {
+    if app.live() && app.browser_rpc_enabled() {
+        stamp::finish_step4(app, pre, step4_mutated_state, had_tick_effects);
+    } else {
         earliest_wake = None;
     }
     let browser_changed = super::poll_fast::effective_browser_cell(app) != pre_browser_ver;
@@ -704,7 +703,6 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     finish_poll_wake(app, st, now, earliest_wake, needs_rearm_wake, tx);
     ui_dirty
 }
-
 
 pub(super) fn live_server_clone(app: &App) -> Option<Server> {
     match &*app.source {
