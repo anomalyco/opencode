@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rune_update::feed::allowed_update_url;
 use rune_update::hooks::UpdateHooks;
 use rune_update::machine::Target;
-use rune_update::platform::{Platform, Report};
+use rune_update::platform::{LastApplyFailure, Platform, Report};
 use rune_update::store::UpdateStore;
 use rune_update::transport::Transport;
 
@@ -51,6 +51,8 @@ impl Platform for LocalizedPlatform {
     }
 
     fn install(&self) -> Result<(), String> {
+        #[cfg(windows)]
+        crate::windows::verify_staged_companion_dll()?;
         self.0.install()
     }
 
@@ -67,6 +69,11 @@ impl Platform for LocalizedPlatform {
     }
 
     fn install_on_quit(&self) {
+        #[cfg(windows)]
+        if let Err(err) = crate::windows::verify_staged_companion_dll() {
+            eprintln!("updater: skipping install-on-quit: {err}");
+            return;
+        }
         self.0.install_on_quit();
     }
 
@@ -101,6 +108,41 @@ impl Platform for LocalizedPlatform {
             .take_last_error()
             .map(|raw| format_raw_apply_error(&raw).unwrap_or(raw))
     }
+
+    fn peek_last_apply_failure(&self) -> Option<LastApplyFailure> {
+        self.0.peek_last_apply_failure().map(localize_apply_failure)
+    }
+
+    fn clear_last_apply_failure(&self) {
+        self.0.clear_last_apply_failure();
+    }
+
+    fn take_last_apply_failure(&self) -> Option<LastApplyFailure> {
+        self.0.take_last_apply_failure().map(localize_apply_failure)
+    }
+
+    fn pending_version_digest(&self) -> Option<(String, Option<String>)> {
+        self.0.pending_version_digest()
+    }
+
+    fn staged_digest(&self) -> Option<String> {
+        self.0.staged_digest()
+    }
+
+    fn is_install_intact(&self) -> bool {
+        self.0.is_install_intact()
+    }
+
+    fn stage_allows_external_fallback(&self) -> bool {
+        self.0.stage_allows_external_fallback()
+    }
+}
+
+fn localize_apply_failure(mut f: LastApplyFailure) -> LastApplyFailure {
+    if let Some(formatted) = format_raw_apply_error(&f.message) {
+        f.message = formatted;
+    }
+    f
 }
 
 #[cfg(target_os = "macos")]

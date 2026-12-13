@@ -1,8 +1,12 @@
-//! `rune_update::store::UpdateStore` backed by `opencode_platform::storage` (`plugin.updater`),
-//! dual-reading legacy `v1` `"<version> <sha256>"` strings and JSON objects while writing
-//! `v1`-compatible strings so `v2 -> v1` downgrades remain 100% compatible.
+//! `rune_update::store::UpdateStore` backed by `opencode_platform::storage` (`plugin.updater`)
+//! for legacy `v1`-compatible keys and an fsynced atomic `failed-apply.json` file inside
+//! `updates_dir()` so `failed_apply` crash-quarantine and 2-strike counters are synchronously
+//! durable before on-disk failure receipts are cleared.
 
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write as _};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune_update::model::UpdateError;
 use rune_update::store::{FailedApply, InstalledRelease, StoreData, UpdateStore};
@@ -19,12 +23,15 @@ const KEY_STAGED_BUNDLE: &str = "rune.stagedBundle";
 const KEY_INSTALLED_BUNDLE: &str = "rune.installedBundle";
 const KEY_INSTALLED_RELEASE: &str = "rune.installedRelease";
 const KEY_FAILED_APPLY: &str = "rune.failedApply";
+const FAILED_APPLY_FILE: &str = "failed-apply.json";
 
 /// Process-wide serialization lock so concurrent `UpdateStore::modify` calls never interleave
 /// read-modify-write cycles across `failed_apply`, `installed_release`, or `ready_version`.
 static STORE_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Persistent store delegating to OpenCode's `opencode_platform::storage` port.
+/// Persistent store delegating legacy keys to OpenCode's `opencode_platform::storage` port and
+/// persisting `failed_apply` synchronously with `sync_all()` + atomic rename.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OpenCodeUpdateStore;
 
@@ -62,7 +69,76 @@ fn sync_key(key: &str, desired: Option<Value>) {
     }
 }
 
-fn load_unlocked() -> StoreData {
+fn read_failed_apply_durable() -> Result<Option<FailedApply>, UpdateError> {
+    if let Some(dir) = crate::updates_dir() {
+        let path = dir.join(FAILED_APPLY_FILE);
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let parsed: FailedApply = serde_json::from_slice(&bytes)
+                    .map_err(|e| UpdateError::format(format!("corrupt {}: {e}", path.display())))?;
+                return Ok(Some(parsed));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(UpdateError::io(format!("reading {}: {e}", path.display())));
+            }
+        }
+    }
+    Ok(read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok()))
+}
+
+fn write_failed_apply_durable(failed: Option<&FailedApply>) -> Result<(), UpdateError> {
+    let dir = crate::updates_dir().ok_or_else(|| {
+        UpdateError::io("updates directory unavailable for durable failed_apply persistence")
+    })?;
+    let path = dir.join(FAILED_APPLY_FILE);
+    let Some(record) = failed else {
+        return match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(UpdateError::io(format!("removing {}: {e}", path.display()))),
+        };
+    };
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| UpdateError::io(format!("creating {}: {e}", dir.display())))?;
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| UpdateError::format(format!("encoding failed_apply: {e}")))?;
+
+    let pid = std::process::id();
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{FAILED_APPLY_FILE}.tmp-{pid}-{seq}"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = opts.open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        std::fs::remove_file(&tmp).ok();
+        return Err(UpdateError::io(format!("writing {}: {e}", tmp.display())));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        std::fs::remove_file(&tmp).ok();
+        return Err(UpdateError::io(format!(
+            "renaming {} into {}: {e}",
+            tmp.display(),
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn load_unlocked() -> Result<StoreData, UpdateError> {
     let ready_version = read_non_null(KEY_READY)
         .and_then(|v| v.as_str().map(str::to_owned))
         .filter(|s| !s.is_empty());
@@ -75,10 +151,9 @@ fn load_unlocked() -> StoreData {
     let staged_bundle = read_non_null(KEY_STAGED_BUNDLE);
     let installed_bundle = read_non_null(KEY_INSTALLED_BUNDLE);
     let installed_release = read_non_null(KEY_INSTALLED_RELEASE).and_then(parse_installed_release);
-    let failed_apply =
-        read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok());
+    let failed_apply = read_failed_apply_durable()?;
 
-    StoreData {
+    Ok(StoreData {
         ready_version,
         rollout_bucket,
         installed_release,
@@ -86,10 +161,16 @@ fn load_unlocked() -> StoreData {
         staged_bundle,
         installed_bundle,
         failed_apply,
-    }
+    })
 }
 
-fn save_unlocked(data: &StoreData) {
+fn save_unlocked(
+    prev_failed_apply: Option<&FailedApply>,
+    data: &StoreData,
+) -> Result<(), UpdateError> {
+    if prev_failed_apply != data.failed_apply.as_ref() {
+        write_failed_apply_durable(data.failed_apply.as_ref())?;
+    }
     sync_key(
         KEY_READY,
         data.ready_version
@@ -130,27 +211,29 @@ fn save_unlocked(data: &StoreData) {
             .as_ref()
             .and_then(|f| serde_json::to_value(f).ok()),
     );
+    Ok(())
 }
 
 impl UpdateStore for OpenCodeUpdateStore {
     fn load(&self) -> Result<StoreData, UpdateError> {
         let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(load_unlocked())
+        load_unlocked()
     }
 
     fn save(&self, data: &StoreData) -> Result<(), UpdateError> {
         let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        save_unlocked(data);
-        Ok(())
+        let prev = load_unlocked()?;
+        save_unlocked(prev.failed_apply.as_ref(), data)
     }
 
     fn modify(&self, f: &mut dyn FnMut(&mut StoreData) -> bool) -> Result<bool, UpdateError> {
         let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut data = load_unlocked();
+        let mut data = load_unlocked()?;
+        let prev_failed = data.failed_apply.clone();
         if !f(&mut data) {
             return Ok(false);
         }
-        save_unlocked(&data);
+        save_unlocked(prev_failed.as_ref(), &data)?;
         Ok(true)
     }
 }
