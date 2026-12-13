@@ -376,6 +376,39 @@ describe("the file route", () => {
   })
 })
 
+describe("element waits follow the requested state", () => {
+  const wait = (
+    state: "visible" | "attached" | "hidden" | "detached",
+    element: { selector: string } | { ref: string },
+    seen: { count: number; visible: number },
+    timeoutMs = 50,
+  ) =>
+    Effect.gen(function* () {
+      const fake = plugin({
+        directory: "/workspace",
+        sessions: [session("ses_wait", "/workspace")],
+        answer: { tab, value: seen },
+      })
+      yield* BrowserConnection.make(fake.context).pipe(Effect.flatMap((connection) => BrowserTools.register(fake.context, connection)))
+      yield* fake.attach("ses_wait")
+
+      return yield* fake.run("wait", { tabID, ...element, state, timeoutMs }, "ses_wait")
+    }).pipe(Effect.scoped)
+
+  test.each([
+    ["attached", { selector: "#section" }, { count: 1, visible: 0 }, true],
+    ["attached", { ref: "e1" }, { count: 1, visible: 0 }, true],
+    ["detached", { selector: "#section" }, { count: 1, visible: 0 }, false],
+    ["detached", { ref: "e1" }, { count: 1, visible: 0 }, false],
+    ["detached", { selector: "#section" }, { count: 0, visible: 0 }, true],
+    ["visible", { selector: "#section" }, { count: 1, visible: 0 }, false],
+    ["hidden", { selector: "#section" }, { count: 1, visible: 0 }, true],
+  ] as const)("%s %j observing %j returns met: %s", async (state, element, seen, met) => {
+    const result = (await Effect.runPromise(wait(state, element, seen))) as { output: { met: boolean } }
+    expect(result.output.met).toBe(met)
+  })
+})
+
 // No process has this ID: it is odd, so not a Windows process ID, and above Linux's and macOS's limits.
 const exited = 4_194_305
 

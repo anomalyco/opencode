@@ -70,6 +70,7 @@ export const register = Effect.fn("BrowserTools.register")(function* (
           }
     // No count yet: the page is navigating, or it did not answer in time.
     const unanswered = Effect.map(current, (tab): Seen => ({ tab, count: undefined, visible: undefined }))
+    const gone = plan.state === "hidden" || plan.state === "detached"
     const observe = connection.target(tool.sessionID, probe).pipe(
       Effect.flatMap((target) => target.request([])),
       Effect.flatMap((response) => Effect.fromResult(decodeResult({ name: "wait", output: Visibility }, response))),
@@ -78,19 +79,14 @@ export const register = Effect.fn("BrowserTools.register")(function* (
       Effect.catchIf(
         (error) =>
           failureCode(error) === Browser.FailureCode.documentChanged ||
-          (plan.gone && failureCode(error) === Browser.FailureCode.staleRef),
+          (gone && failureCode(error) === Browser.FailureCode.staleRef),
         (error) =>
           failureCode(error) === Browser.FailureCode.staleRef
             ? Effect.map(current, (tab): Seen => ({ tab, count: 0, visible: 0 }))
             : unanswered,
       ),
     )
-    const result = yield* until(
-      observe,
-      (seen) => seen.visible !== undefined && (plan.gone ? seen.visible === 0 : seen.visible > 0),
-      deadline,
-      unanswered,
-    )
+    const result = yield* until(observe, (seen) => elementWaitMet(plan.state, seen), deadline, unanswered)
     const name = "ref" in plan.element ? `ref ${plan.element.ref}` : `"${plan.element.selector}"`
     return yield* finish(
       result.seen.tab,
@@ -366,6 +362,7 @@ function parameter<T extends string>(value: T | undefined, alternate: T | undefi
   return result
 }
 type WaitAction = Extract<Browser.Action, { readonly type: "wait" }>
+type ElementState = "visible" | "attached" | "hidden" | "detached"
 
 export type WaitPlan = { readonly timeoutMs: number; readonly waited: Browser.Waited["waited"] } & (
   | { readonly kind: "desktop"; readonly action: WaitAction }
@@ -374,7 +371,7 @@ export type WaitPlan = { readonly timeoutMs: number; readonly waited: Browser.Wa
   | {
       readonly kind: "element"
       readonly element: { readonly selector: string } | { readonly ref: Browser.Ref }
-      readonly gone: boolean
+      readonly state: ElementState
       readonly frameID?: string
     }
 )
@@ -452,7 +449,20 @@ export function waitPlan(input: WaitInput): WaitPlan {
       throw new Tool.Error({
         message: 'browser.wait needs selector or ref, for example browser.wait({ tabID, selector: "#save" }).',
       })
-    return { kind: "element", waited: condition, element, gone: condition === "elementGone", ...frame, timeoutMs }
+    const state =
+      input.state === "visible" || input.state === "attached" || input.state === "hidden" || input.state === "detached"
+        ? input.state
+        : condition === "elementGone"
+          ? "hidden"
+          : "visible"
+    return {
+      kind: "element",
+      waited: state === "hidden" || state === "detached" ? "elementGone" : "element",
+      element,
+      state,
+      ...frame,
+      timeoutMs,
+    }
   }
 
   const text = input.text ?? input.textGone
@@ -473,6 +483,15 @@ export function waitPlan(input: WaitInput): WaitPlan {
     },
     timeoutMs,
   }
+}
+
+/** Whether one element probe satisfies the Playwright-style state the wait asked for. */
+export function elementWaitMet(state: ElementState, seen: Pick<Seen, "count" | "visible">) {
+  if (seen.count === undefined || seen.visible === undefined) return false
+  if (state === "visible") return seen.visible > 0
+  if (state === "attached") return seen.count > 0
+  if (state === "hidden") return seen.visible === 0
+  return seen.count === 0
 }
 
 /**
