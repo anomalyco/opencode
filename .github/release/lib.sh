@@ -60,6 +60,33 @@ fetch_url() {
   done
 }
 
+# Validates the live desktop feed at <url>, writes the body to <out>, and prints 'empty', 'electron', or 'rune'.
+# Fails closed on non-200/404 status, malformed JSON, inactive rollout-fallback rows (.active == false),
+# malformed revoked_versions, non-object metadata.targets, or unexpected HTTP 200 envelopes.
+read_desktop_feed() {
+  local url=$1 out=$2 status
+  status=$(fetch_url "$url" "$out")
+  if [ "$status" = 404 ]; then printf 'empty'; return 0; fi
+  [ "$status" = 200 ] || die "Live desktop feed $url returned HTTP $status"
+  jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object")' "$out" > /dev/null 2>&1 ||
+    die "Malformed HTTP 200 JSON from live desktop feed $url"
+  jq -e 'if has("active") then .active == true else true end' "$out" > /dev/null ||
+    die "Live desktop feed $url returned an inactive rollout-fallback row (.active != true)"
+  jq -e '
+    def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
+    slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
+  ' "$out" > /dev/null || die "Malformed revoked_versions in live desktop feed $url"
+  if jq -e '.metadata | has("targets")' "$out" > /dev/null; then
+    jq -e '.metadata.targets | type == "object"' "$out" > /dev/null ||
+      die "Malformed metadata.targets in live desktop feed $url"
+    printf 'rune'
+  else
+    jq -e '(.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$out" > /dev/null ||
+      die "Unexpected HTTP 200 envelope from live desktop feed $url (missing metadata.targets and not a valid legacy Electron feed)"
+    printf 'electron'
+  fi
+}
+
 # Windows runners pass D:\a\_temp style paths; Git Bash tools want /d/a/_temp.
 posix() {
   if command -v cygpath > /dev/null; then cygpath -u "$1"; else printf '%s' "$1"; fi

@@ -68,19 +68,11 @@ verify_tree() {
 }
 
 feed_json="$work/feed.json"
-status=$(fetch_url "$feed_url" "$feed_json")
-if [ "$status" = 404 ]; then
-  echo "deltas: no prior feed on $feed_url (HTTP 404); skipping delta generation" >&2
+feed_kind=$(read_desktop_feed "$feed_url" "$feed_json")
+if [ "$feed_kind" != rune ]; then
+  echo "deltas: no prior Rune targets on $feed_url (feed=$feed_kind); skipping delta generation" >&2
   exit 0
 fi
-[ "$status" = 200 ] || { echo "::warning::deltas: $feed_url returned HTTP $status; skipping delta generation" >&2; exit 0; }
-if jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object") and (.metadata | has("targets") | not) and (.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$feed_json" > /dev/null 2>&1; then
-  echo "deltas: legacy Electron feed on $feed_url (no metadata.targets yet); skipping delta generation" >&2
-  exit 0
-fi
-jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object") and (.metadata.targets | type == "object")' "$feed_json" > /dev/null 2>&1 || {
-  echo "::warning::deltas: malformed feed JSON from $feed_url; skipping delta generation" >&2; exit 0
-}
 
 priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
   ([(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add) as $rev

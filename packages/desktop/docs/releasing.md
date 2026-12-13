@@ -10,8 +10,9 @@ Desktop and sidecar engine feeds are served per channel from `https://opencode.a
 
 ## Channels
 
-- **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` (`major`/`minor`/`patch`) or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding (workflow completes in ~5s; `services/update` Worker isolates cache reads for up to 60s before clients observe the new percentage), dispatch with `bump=none` (default), `version`, `staging_percentage`, and empty `release_notes`:
+- **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` (`major`/`minor`/`patch`) or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding, dispatch with `bump=none` (default), `version`, `staging_percentage`, and empty `release_notes`:
   `gh workflow run release.yml --ref dev -f version=2.6.0 -f staging_percentage=25`
+  The job runs under the `release-desktop-latest` lock, verifies `.active == true` and `.version == <version>` against `/update/api/latest/desktop/opencode`, and preserves original build provenance in `metadata.release_github`. Because `services/update` caches public reads per Worker isolate for 60 seconds and `/api/publish` upserts unconditionally, clients may observe changes up to 60 seconds after the job completes, and operators should wait >60 seconds after any manual `/update/admin/activate` rollback before dispatching `set-staging`.
 - **dev**: preview `OpenCode Dev` (`ai.opencode.desktop.dev`), published on schedule or unversioned dispatch on `dev` (`bump=none`) as `0.0.0-dev-<run>` across all 20 desktop targets plus `ocpatch-v1` deltas. A failed build, signing step, or package check leaves the previous complete release active.
 - **Dry-run rehearsal**: opt-in via `gh workflow run release.yml --ref dev -f dry_run=true` (or planner `pull_request` mode); runs the full build/sign/publish pipeline with no `release` environment, ad-hoc macOS signing, unsigned Windows/Linux outputs, and zero external writes.
 
@@ -46,7 +47,7 @@ Linux packages (`.tar.zst`, AppImage, DEB, RPM) are built on Ubuntu 24.04 target
 | Windows (x64, arm64) | Setup EXE, update `.tar.zst`, update ZIP | Azure Authenticode signing; background delta/full auto-updates |
 | Linux (x64, arm64) | Update `.tar.zst`, AppImage, DEB, RPM | Unsigned packages; `opencode.ai/update` delta/full updates for unpacked `.tar.zst` / writable AppImage, external download links for DEB/RPM |
 
-Every release artifact is verified against the producing build job's `SHA256SUMS` digest before signing and publishing.
+Every desktop, sidecar engine, attestation, WinGet, and GitHub-release artifact download verifies the producing job's `SHA256SUMS` digest (`require-digests: "true"`).
 
 ## Browser engine
 

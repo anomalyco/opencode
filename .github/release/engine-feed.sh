@@ -237,10 +237,28 @@ cmd_publish() {
   if [ "$status" = 200 ]; then
     jq -e "$JQ_VER_LIB valid_envelope" "$idx" > /dev/null || die "Invalid live index JSON from $url"
     check_not_revoked "$kind" "$release_ver" "$idx"
-    # Skip cleanly if this exact version is already complete on the live feed (never overwrite immutable R2 bytes).
+    # Skip re-upload if this exact version is already complete on the live feed, ONLY after proving
+    # the live Linux x64/arm64 hashes match this run's built archives (which Linux desktop builds pinned).
     if { [ "$kind" = browser ] && jq -e --arg want "$release_ver" --arg cef "$CEF_VERSION" "$JQ_VER_LIB browser_complete(\$want; \$cef)" "$idx" > /dev/null; } ||
        { [ "$kind" = office ] && jq -e --arg want "$release_ver" "$JQ_VER_LIB office_complete(\$want)" "$idx" > /dev/null; }; then
-      echo "$artifact_name $release_ver is already complete in $url; skipping re-upload." >&2
+      local a live_sha local_sha
+      for a in x64 arm64; do
+        if [ "$kind" = browser ]; then
+          local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Browser-Engine-Wrapper-$BROWSER_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+          live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a-wrapper" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+          [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-wrapper sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+          if [ "${BUILD_CEF:-false}" = true ]; then
+            local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Browser-CEF-$CEF_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+            live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a-cef" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+            [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a-cef sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+          fi
+        else
+          local_sha=$(sha256 "$(find_archive "$in_dir" "OpenCode-Office-Engine-$OFFICE_VERSION-linux-$a.tar.zst")" | cut -c1-64)
+          live_sha=$(jq -er --arg want "$release_ver" --arg k "linux-$a" "$JQ_VER_LIB"'($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn)] | first | .targets[$k].sha256' "$idx" | tr -d '\r')
+          [ "$local_sha" = "$live_sha" ] || die "Live $artifact_name $release_ver linux-$a sha256 ($live_sha) != built archive ($local_sha); refusing to ship mismatched Linux desktop pins"
+        fi
+      done
+      echo "$artifact_name $release_ver is already complete in $url with matching Linux hashes; skipping re-upload." >&2
       return 0
     fi
     # Reject downgrading a newer live active version (guards overlapping serialized dev/latest publishes).
@@ -324,14 +342,20 @@ cmd_resolve_linux_pins() {
     status=$(fetch_index "$BROWSER_INDEX_URL" "$b_idx")
     [ "$status" = 200 ] || die "Could not resolve Linux browser pins: $BROWSER_INDEX_URL returned HTTP $status"
     jq -e "$JQ_VER_LIB valid_envelope" "$b_idx" > /dev/null || die "Invalid browser index JSON from $BROWSER_INDEX_URL"
-    if [ "${RESOLVE_BROWSER:-true}" = true ]; then
+    if [ "${RESOLVE_BROWSER:-true}" = true ] && [ "${RESOLVE_CEF:-true}" = true ]; then
+      check_not_revoked browser "$browser_rel" "$b_idx"
+      jq -er --arg want "$browser_rel" --arg cef "$cef_ver" --arg wk "linux-$arch-wrapper" --arg ck "linux-$arch-cef" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn
+        | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $wk) and valid_target(.targets; $ck) and (.targets[$ck].url | contains("OpenCode-Browser-CEF-\($cef)-")))] | first as $e
+        | if $e == null then error("missing paired browser/cef entry") else "browser_wrapper_sha256=\($e.targets[$wk].sha256)", "browser_cef_sha256=\($e.targets[$ck].sha256)" end
+      ' "$b_idx" | tr -d '\r' || die "No single non-revoked entry with paired linux-$arch wrapper+cef for $browser_rel in $BROWSER_INDEX_URL"
+    elif [ "${RESOLVE_BROWSER:-true}" = true ]; then
       check_not_revoked browser "$browser_rel" "$b_idx"
       sha=$(jq -er --arg want "$browser_rel" --arg k "linux-$arch-wrapper" "$JQ_VER_LIB"'
         ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
       ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-wrapper for $browser_rel in $BROWSER_INDEX_URL"
       echo "browser_wrapper_sha256=$sha"
-    fi
-    if [ "${RESOLVE_CEF:-true}" = true ]; then
+    elif [ "${RESOLVE_CEF:-true}" = true ]; then
       sha=$(jq -er --arg cef "$cef_ver" --arg k "linux-$arch-cef" "$JQ_VER_LIB"'
         select_cef_entry($cef) as $e | if $e == null then error("missing cef") else $e.targets[$k].sha256 end
       ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-cef for CEF $cef_ver in $BROWSER_INDEX_URL"

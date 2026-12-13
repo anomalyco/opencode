@@ -20,22 +20,12 @@ trap 'rm -rf "$work"' EXIT
 
 cmd_set_staging() {
   [ "$OPENCODE_CHANNEL" = latest ] || die "--set-staging is only allowed on OPENCODE_CHANNEL=latest"
-  local npm_registry=${OPENCODE_NPM_REGISTRY_URL:-https://registry.npmjs.org}
-  local npm_latest
-  npm_latest=$(curl -fsS "$npm_registry/-/package/@opencode%2fcli/dist-tags" | jq -r '.latest // empty' | tr -d '\r')
-  [ "$npm_latest" = "$OPENCODE_VERSION" ] ||
-    die "Authoritative npm latest is '${npm_latest:-<missing>}', not '$OPENCODE_VERSION'; refusing set-staging"
-  if [ -n "${GH_TOKEN:-}" ] && [ -n "${GH_REPO:-}" ]; then
-    local gh_latest
-    gh_latest=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-      "${OPENCODE_GH_API_URL:-https://api.github.com}/repos/$GH_REPO/releases/latest" | jq -r '.tag_name // empty' | tr -d '\r')
-    [ -z "$gh_latest" ] || [ "$gh_latest" = "v$OPENCODE_VERSION" ] ||
-      die "Authoritative GitHub latest release is '$gh_latest', not 'v$OPENCODE_VERSION'; refusing set-staging"
-  fi
   local live="$work/live.json" status live_ver updated deadline=$(($(date +%s) + ${OPENCODE_STAGING_WAIT_SECONDS:-70}))
   while :; do
     status=$(fetch_url "$feed_url" "$live")
     [ "$status" = 200 ] || die "Could not fetch live latest desktop feed (HTTP $status)"
+    jq -e 'type == "object" and (.metadata | type == "object")' "$live" > /dev/null 2>&1 ||
+      die "Malformed HTTP 200 JSON from live latest desktop feed $feed_url"
     live_ver=$(jq -r '.version // empty' "$live" | tr -d '\r')
     if [ "$live_ver" = "$OPENCODE_VERSION" ] && jq -e '.active == true' "$live" > /dev/null; then
       break
@@ -49,6 +39,7 @@ cmd_set_staging() {
     die "Live latest desktop metadata is missing targets/files/manifests"
   updated=$(jq -c --argjson pct "$rollout_percent" '
     .metadata
+    | (if (.release_github == null and (.github | type == "object")) then .release_github = .github else . end)
     | del(.github)
     | .rollout_percent = $pct
     | .manifests |= with_entries(.value |= (if $pct < 100 then .stagingPercentage = $pct else del(.stagingPercentage) end))
@@ -103,37 +94,24 @@ cmd_publish() {
   local f
   for f in "${all_files[@]}"; do test -s "$f" || die "Missing desktop release file: $f"; done
 
-  # Fetch prior feed for history + revoked_versions; fail closed on malformed HTTP 200 so history/revocations never silently reset.
-  local live="$work/live.json" status history='[]' revoked='[]'
-  status=$(fetch_url "$feed_url" "$live")
-  if [ "$status" = 200 ]; then
-    jq -e 'type == "object" and (.version | type == "string") and (.metadata | type == "object")' "$live" > /dev/null 2>&1 ||
-      die "Malformed HTTP 200 JSON from live desktop feed $feed_url"
-    jq -e '
-      def slot_ok($o; $k): ($o | has($k) | not) or (($o[$k] | type == "array") and ($o[$k] | all(type == "string")));
-      slot_ok(.metadata; "revoked_versions") and slot_ok(.metadata; "revokedVersions") and slot_ok(.; "revoked_versions") and slot_ok(.; "revokedVersions")
-    ' "$live" > /dev/null || die "Malformed revoked_versions in live desktop feed $feed_url"
+  # Fetch prior feed via shared fail-closed validator (rejects malformed HTTP 200 and inactive rollout-fallback rows).
+  local live="$work/live.json" feed_kind history='[]' revoked='[]'
+  feed_kind=$(read_desktop_feed "$feed_url" "$live")
+  if [ "$feed_kind" != empty ]; then
     revoked=$(jq -c '[(.metadata.revoked_versions // []), (.metadata.revokedVersions // []), (.revoked_versions // []), (.revokedVersions // [])] | add | unique' "$live")
     if jq -e --arg v "$OPENCODE_VERSION" 'index($v) != null' <<< "$revoked" > /dev/null; then
       die "Refusing to publish revoked desktop version $OPENCODE_VERSION"
     fi
-    if jq -e '.metadata | has("targets")' "$live" > /dev/null; then
-      jq -e '.metadata.targets | type == "object"' "$live" > /dev/null ||
-        die "Malformed metadata.targets in live desktop feed $feed_url"
-      history=$(jq -c --arg cur "$OPENCODE_VERSION" '
-        ([{version: .version, targets: .metadata.targets}]
-         + ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end))
-        | reduce .[] as $e ({seen: [$cur], out: []};
-            if (.seen | index($e.version) != null) then .
-            else {seen: (.seen + [$e.version]), out: (.out + [{version: $e.version, targets: ($e.targets | with_entries(.value |= del(.patches)))}])} end)
-        | .out[:8]
-      ' "$live")
-    else
-      jq -e '(.metadata.files | type == "object") and (.metadata.manifests | type == "object")' "$live" > /dev/null ||
-        die "Unexpected HTTP 200 envelope from live desktop feed $feed_url (missing metadata.targets and not a valid legacy Electron feed)"
-    fi
-  elif [ "$status" != 404 ]; then
-    die "Live desktop feed $feed_url returned HTTP $status"
+  fi
+  if [ "$feed_kind" = rune ]; then
+    history=$(jq -c --arg cur "$OPENCODE_VERSION" '
+      ([{version: .version, targets: .metadata.targets}]
+       + ((.metadata.history // []) | if type == "array" then map(select(type == "object" and (.version | type == "string") and (.targets | type == "object"))) else [] end))
+      | reduce .[] as $e ({seen: [$cur], out: []};
+          if (.seen | index($e.version) != null) then .
+          else {seen: (.seen + [$e.version]), out: (.out + [{version: $e.version, targets: ($e.targets | with_entries(.value |= del(.patches)))}])} end)
+      | .out[:8]
+    ' "$live")
   fi
 
   # Verify ocpatch-v1 headers (data-only) before uploading patches.

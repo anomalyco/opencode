@@ -365,8 +365,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
-    outputs:
-      archives_digest: ${{ steps.upload-archives.outputs.digest }}
+    outputs: { npm_digest: "${{ steps.upload-npm.outputs.digest }}", archives_digest: "${{ steps.upload-archives.outputs.digest }}" }
     steps:
       - *checkout
       - name: Set up Bun
@@ -386,7 +385,8 @@ jobs:
           merge-multiple: true
       - name: Pack
         run: rm packages/cli/dist/SHA256SUMS && bun run pack
-      - name: Upload
+      - id: upload-npm
+        name: Upload
         uses: ./.github/release/upload
         with:
           name: build-npm
@@ -851,7 +851,7 @@ jobs:
 
   # Build provenance for the npm tarballs and Linux archives. No secrets; id-token only for Sigstore.
   publish-attestations:
-    needs: [plan, build-npm, build-docker, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, pack-desktop, sign-desktop-windows]
+    needs: [plan, build-npm, sign-macos, sign-windows, build-docker, verify, plan-engines, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, pack-desktop, sign-desktop-windows]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.cli == 'true' && needs.plan.outputs.dry_run != 'true' && (needs.plan.outputs.release != 'true' || needs.build-docker.result == 'success') && (needs.plan.outputs.desktop != 'true' || (needs.pack-desktop.result == 'success' && needs.sign-desktop-windows.result == 'success')) }}
     runs-on: ubuntu-24.04
     permissions:
@@ -864,6 +864,8 @@ jobs:
         uses: ./.github/release/download
         with:
           pattern: "{build-npm,build-archives}"
+          digests: build-npm=${{ needs.build-npm.outputs.npm_digest }} build-archives=${{ needs.build-npm.outputs.archives_digest }}
+          require-digests: "true"
       - name: Sign
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1145,8 +1147,5 @@ jobs:
     steps:
       - *checkout-release
       - name: Update desktop staging percentage
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+        env: { OPENCODE_STAGING_PERCENTAGE: "${{ needs.plan.outputs.staging_percentage }}" }
         run: bash .github/release/publish-desktop.sh --set-staging

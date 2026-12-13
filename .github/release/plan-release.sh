@@ -36,7 +36,8 @@ staging_percentage=${raw_staging:-100}
 raw_notes=${INPUT_RELEASE_NOTES:-}
 npm_registry=${OPENCODE_NPM_REGISTRY_URL:-https://registry.npmjs.org}
 
-# 5-second staging dial: dispatch on dev with version + staging_percentage and empty bump/release_notes.
+# Staging dial: dispatch on dev with version + staging_percentage and empty bump/release_notes.
+# Validates only dispatch intent, releaser permissions, and value formats here; live feed verification runs under the publish lock.
 if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/dev ] &&
   [ "${INPUT_DRY_RUN:-false}" != true ] && [ -n "${INPUT_VERSION:-}" ] && [ -n "$raw_staging" ] &&
   [ -z "$raw_bump" ] && [ -z "${raw_notes//[[:space:]]/}" ]; then
@@ -45,18 +46,6 @@ if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/
   if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$version" == 0.0.0-* ]]; then
     die "Invalid release version: $version"
   fi
-  npm_latest=$(curl -fsS "$npm_registry/-/package/@opencode%2fcli/dist-tags" | jq -r '.latest // empty' | tr -d '\r')
-  [ "$npm_latest" = "$version" ] ||
-    die "Authoritative latest release on npm is '${npm_latest:-<missing>}', not '$version'; refusing set-staging to prevent rollback"
-  live_tmp=$(mktemp)
-  trap 'rm -f "$live_tmp"' EXIT
-  live_status=$(fetch_url "${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/latest/desktop/opencode" "$live_tmp")
-  [ "$live_status" = 200 ] || die "Could not read live latest desktop release (HTTP $live_status)"
-  jq -e '.active == true' "$live_tmp" > /dev/null ||
-    die "Live latest desktop response is not active (.active != true; rollout fallback or stale row); refusing set-staging"
-  live_ver=$(jq -r '.version // empty' "$live_tmp" | tr -d '\r')
-  [ "$live_ver" = "$version" ] ||
-    die "Live latest desktop version is '${live_ver:-<missing>}', not '$version' (if '$version' just published, retry after the 60s update-service cache expires)"
   {
     echo "version=$version"
     echo "channel=latest"
