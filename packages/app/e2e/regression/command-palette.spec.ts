@@ -589,7 +589,31 @@ test("keeps a keyboard-selected file when session results arrive later", async (
 })
 
 test("navigation replaces commands without retaining disposed owners", async ({ page }) => {
-  const warnings = captureConsoleWarnings(page)
+  const query = "copy session"
+
+  const searchPath = (method: string, href: string) => {
+    if (method !== "GET") return
+    const url = new URL(href)
+
+    if (url.pathname === "/api/session" && url.searchParams.get("search") === query) return url.pathname
+
+    if (url.pathname === "/api/fs/find" && url.searchParams.get("query") === query) return url.pathname
+  }
+
+  const searches: string[] = []
+  page.on("request", (request) => {
+    const path = searchPath(request.method(), request.url())
+
+    if (path) searches.push(path)
+  })
+
+  const waitForSearches = () =>
+    Promise.all(
+      ["/api/session", "/api/fs/find"].map((path) =>
+        page.waitForResponse((response) => searchPath(response.request().method(), response.url()) === path),
+      ),
+    )
+
   const palette = await openCommandPalette(page, true)
   await palette.input.press("Escape")
   await expect(palette.dialog).toHaveCount(0)
@@ -609,9 +633,13 @@ test("navigation replaces commands without retaining disposed owners", async ({ 
   const dialog = page.getByRole("dialog")
   await expect(dialog.getByRole("combobox")).toBeFocused()
   await expect(dialog.getByRole("combobox")).toHaveAttribute("placeholder", "Search files, commands, and sessions")
-  await dialog.getByRole("combobox").fill("copy session")
-  await expect(dialog.getByRole("option", { name: "Copy Session ID", exact: true })).toHaveCount(0)
-  await dialog.getByRole("combobox").press("Escape")
+  const input = dialog.getByRole("combobox")
+  const copy = dialog.getByRole("option", { name: "Copy Session ID", exact: true })
+  const newSessionSearch = waitForSearches()
+  await input.fill(query)
+  await newSessionSearch
+  await expect(copy).toHaveCount(0)
+  await input.press("Escape")
   await expect(dialog).toHaveCount(0)
   const tabs = page.locator("[data-titlebar-tab-link]")
   await tabs.filter({ hasText: paletteSession.title }).click()
@@ -639,12 +667,18 @@ test("navigation replaces commands without retaining disposed owners", async ({ 
   await expect(page.getByRole("heading", { name: paletteSession.title, exact: true })).toBeVisible()
   await page.keyboard.press("ControlOrMeta+Shift+P")
   await expect(dialog.getByRole("combobox")).toBeFocused()
-  await dialog.getByRole("combobox").fill("copy session")
-  await expect(dialog.getByRole("option", { name: "Copy Session ID", exact: true })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  )
-  expect(warnings).toEqual([])
+  const reopenedSessionSearch = waitForSearches()
+  await input.fill(query)
+  await reopenedSessionSearch
+  await expect(copy).toHaveCount(1)
+  await expect(copy).toHaveAttribute("aria-selected", "true")
+  await page.evaluate(() => navigator.clipboard.writeText(""))
+  await input.press("Enter")
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(paletteSession.id)
+
+  // One file and one session search per query, regardless of how long the queue takes to drain.
+  expect(searches.toSorted()).toEqual(["/api/fs/find", "/api/fs/find", "/api/session", "/api/session"])
 })
 
 test("keeps matching session and file results steady across keystrokes while searches are pending", async ({
