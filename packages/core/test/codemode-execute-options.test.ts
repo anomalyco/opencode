@@ -17,7 +17,7 @@ import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect"
+import { Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "./lib/effect"
 import { executeTool, noToolCalls } from "./lib/tool"
@@ -58,7 +58,11 @@ const script = (ms: number) => () =>
     Effect.as<Tool.NormalizedResult>({ content: [{ type: "text", text: "done" }], output: "done", metadata: {} }),
   )
 
+// How long the session takes to take a notice in.
+const Admit = Context.Reference<Effect.Effect<void>>("test/Admit", { defaultValue: () => Effect.void })
+
 const harness = Effect.gen(function* () {
+  const admit = yield* Admit
   const jobs = yield* Job.Service
   const notices: Array<{ text: string; metadata?: Record<string, unknown> }> = []
   const notified = yield* Deferred.make<void>()
@@ -76,7 +80,8 @@ const harness = Effect.gen(function* () {
         }),
     },
     (input) =>
-      Effect.sync(() => notices.push(input)).pipe(
+      admit.pipe(
+        Effect.andThen(Effect.sync(() => notices.push(input))),
         Effect.andThen(Deferred.succeed(notified, undefined)),
         Effect.as({
           type: "synthetic" as const,
@@ -160,6 +165,54 @@ describe("execute timeout and background", () => {
       expect(Exit.isFailure(exit) && Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
+
+  it.effect("logs how long a background script's notice took to reach its session, and warns past five minutes", () => {
+    const logs: Array<{ level: string; message: unknown }> = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => {
+      logs.push({ level: entry.level, message: entry.message })
+    })
+    return Effect.gen(function* () {
+      const prompt = yield* harness
+      const fast = yield* prompt.run(context("ses_wake_fast"), script(100), { background: true })
+      yield* TestClock.adjust("100 millis")
+      yield* Deferred.await(prompt.notified)
+      yield* CodeModeJob.waitBackground(Session.ID.make("ses_wake_fast"))
+      const slow = yield* harness.pipe(Effect.provideService(Admit, Effect.sleep("6 minutes")))
+      const late = yield* slow.run(context("ses_wake_slow"), script(100), { background: true })
+      yield* TestClock.adjust("100 millis")
+      yield* TestClock.adjust("6 minutes")
+      yield* Deferred.await(slow.notified)
+      yield* CodeModeJob.waitBackground(Session.ID.make("ses_wake_slow"))
+      expect(logs).toEqual([
+        {
+          level: "INFO",
+          message: [
+            "Code Mode job wake delivered",
+            {
+              jobID: fast.metadata?.jobID,
+              sessionID: "ses_wake_fast",
+              completedAt: 100,
+              deliveredAt: 100,
+              wakeDelayMs: 0,
+            },
+          ],
+        },
+        {
+          level: "WARN",
+          message: [
+            "Code Mode job wake was delivered more than 5 minutes after the job settled",
+            {
+              jobID: late.metadata?.jobID,
+              sessionID: "ses_wake_slow",
+              completedAt: 200,
+              deliveredAt: 360_200,
+              wakeDelayMs: 360_000,
+            },
+          ],
+        },
+      ])
+    }).pipe(Effect.provide(Logger.layer([logger])))
+  })
 
   it.live("a background script with a timeout returns at once and is not stopped", () =>
     Effect.gen(function* () {

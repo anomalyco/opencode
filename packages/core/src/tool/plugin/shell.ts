@@ -70,12 +70,16 @@ const description = (shell?: string, codeMode = false, codeModeTimeout = false) 
     "Prefer dedicated tools over shell commands when possible.",
     "When output is large, the full result is saved to a file and a truncated preview is returned.",
     "Rely on automatic truncation unless filtering the output is more useful.",
-    // Code Mode has no background parameter, and no timeout without codemode_shell_timeout.
+    // Code Mode has no background parameter, and no default timeout without codemode_shell_timeout.
     ...(codeMode
       ? [
           codeModeTimeout
             ? "A command still running after its timeout is stopped and the call throws."
-            : "Commands run until they exit.",
+            : "Commands run until they exit, unless a timeout is passed: it stops the command and the call throws.",
+          // Windows has no process group to stop once the command itself has exited.
+          ...(process.platform === "win32"
+            ? []
+            : ["Nothing a command starts outlives the call: processes it leaves running are stopped when it ends."]),
         ]
       : [
           "Commands still running after their timeout move to the background.",
@@ -99,14 +103,17 @@ const input = (wait: boolean) =>
 
 export const Input = input(false)
 
-const CodeModeInput = Schema.Struct(Struct.omit(Input.fields, ["timeout", "background"]))
-
-const CodeModeTimeoutInput = Schema.Struct({
-  ...CodeModeInput.fields,
-  timeout: Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Stops the command and throws after this many milliseconds (default ${CODEMODE_TIMEOUT_MS}, max ${CODEMODE_MAX_TIMEOUT_MS}).`,
-  }),
-})
+// Only codemode_shell_timeout gives the timeout a default and a maximum.
+const codeModeInput = (capped: boolean) =>
+  Schema.Struct({
+    ...Struct.omit(Input.fields, ["timeout", "background"]),
+    timeout: Schema.optionalKey(NonNegativeInt).annotate({
+      description: capped
+        ? `Stops the command and throws after this many milliseconds (default ${CODEMODE_TIMEOUT_MS}, max ${CODEMODE_MAX_TIMEOUT_MS}).`
+        : "Stops the command and throws after this many milliseconds. Without it, the command runs until it exits.",
+    }),
+  })
+type CodeModeInput = ReturnType<typeof codeModeInput>["Type"]
 
 const StructuredOutput = Schema.Struct({
   shellID: Schema.optionalKey(Schema.String).annotate({
@@ -549,12 +556,12 @@ export const Plugin = {
       })
 
     // Spawns the command: everything decided once for the call is in the data it returns.
-    const start = (input: typeof Input.Type | typeof CodeModeTimeoutInput.Type, context: Tool.Context) => {
+    const start = (input: typeof Input.Type | CodeModeInput, context: Tool.Context) => {
       // Code Mode input has no background parameter.
       const background = "background" in input && input.background === true
       // A background command's timeout stops it, and so does a Code Mode command's: only the script's own timeout
       // moves the script, with the command, to the background. Without codemode_shell_timeout a Code Mode command
-      // runs until it exits, or until an automation's time limit stops the program.
+      // with no timeout of its own runs until it exits, or until an automation's time limit stops the program.
       const stops = background || context.codemode === true
       const codeModeTimeout = context.codemode === true && flags.current().codemode_shell_timeout.enabled
       // A foreground or Code Mode timeout of 0 falls back to the default, so it can't block until the command exits.
@@ -623,6 +630,8 @@ export const Plugin = {
                   ...(background ? { background: true } : {}),
                 },
                 waited: timeoutBackgrounds,
+                // A script has no way to say a command's processes should outlive its call, so none do.
+                reap: context.codemode === true,
                 // With full_codemode the call waits for the result, possibly in a later server after a restart.
                 ...(flags.current().full_codemode.enabled ? { retain: true } : {}),
                 toolCall: {
@@ -845,7 +854,7 @@ export const Plugin = {
 
     // The JSON a durable call saves; a resumed one is checked before it is trusted.
     const decodeData = Schema.decodeUnknownOption(DurableData)
-    const execute = Tool.durable<typeof Input.Type | typeof CodeModeTimeoutInput.Type, typeof StructuredOutput, Data>({
+    const execute = Tool.durable<typeof Input.Type | CodeModeInput, typeof StructuredOutput, Data>({
       start,
       wait: (data, context) =>
         Option.match(decodeData(data), {
@@ -879,9 +888,8 @@ export const Plugin = {
                 codemode: {
                   pinned: true,
                   description: description(shellName, true, codeModeTimeout),
-                  ...(codeModeTimeout
-                    ? { input: CodeModeTimeoutInput, output: CodeModeOutput }
-                    : { input: CodeModeInput }),
+                  input: codeModeInput(codeModeTimeout),
+                  ...(codeModeTimeout ? { output: CodeModeOutput } : {}),
                 },
               }
             : { codemode: false },

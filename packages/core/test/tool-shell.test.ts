@@ -229,6 +229,12 @@ const daemonIt = testEffect(
     Layer.provide(noFlagOverrides),
   ),
 )
+// Code Mode on the real process daemon, which runs local commands in production.
+const daemonCodeModeIt = testEffect(
+  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
+    Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode")),
+  ),
+)
 const parity = {
   live: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) => {
     it.live(`${name} (spawned)`, body, options)
@@ -1193,12 +1199,12 @@ describe("ShellTool", () => {
     }),
   )
 
-  noCodeModeTimeoutIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
+  noCodeModeTimeoutIt.live("runs a Code Mode shell command that ends before the timeout it passes", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-dropped-timeout", {
+          const result = yield* runScript(registry, "call-passed-timeout", {
             code: `return await tools.shell({ command: ${JSON.stringify(helloCommand)}, timeout: 5000 })`,
           })
           expect(result.status).toBe("completed")
@@ -1208,6 +1214,133 @@ describe("ShellTool", () => {
     }),
   )
 
+  noCodeModeTimeoutIt.live("gives Code Mode shells an optional timeout with no default or maximum", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const snapshot = yield* registry.snapshot()
+          const pinned = CodeModeCatalog.build(snapshot.codeModeCatalog!).blocks.filter(
+            (block) => block._tag === "tool",
+          )
+          expect(pinned[0]!.text).toContain(
+            "Commands run until they exit, unless a timeout is passed: it stops the command and the call throws.",
+          )
+          expect(pinned[0]!.text).toContain("timeout?:")
+          expect(pinned[0]!.text).toContain("Without it, the command runs until it exits.")
+          expect(pinned[0]!.text).not.toContain("default 600000")
+          expect(pinned[0]!.text).not.toContain("background?:")
+        }),
+      )
+    }),
+  )
+
+  // A Code Mode command leads its own process group, so a signal sent to the group fails once nothing is left in it.
+  // The descendant ignores SIGTERM and holds no output pipe, as a server a script left behind would.
+  const stubbornCommand =
+    "echo $$ > pid; (trap '' TERM; : > ready; exec sleep 60) >/dev/null 2>&1 & while [ ! -e ready ]; do sleep 0.02; done; wait"
+  const leaderPid = (directory: string) =>
+    Effect.promise(() => Bun.file(path.join(directory, "pid")).text()).pipe(Effect.map(Number))
+  const reapTest = isWindows ? noCodeModeTimeoutIt.live.skip : noCodeModeTimeoutIt.live
+
+  reapTest("stops what a Code Mode shell command left running when it exits", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-reap-exit", {
+            code: `return await tools.shell({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          expect(() => process.kill(-pid, 0)).toThrow()
+        }),
+      )
+    }),
+  )
+
+  reapTest("stops what a Code Mode shell command left running when its timeout stops it", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-reap-timeout", {
+            code: `return await tools.shell({ command: ${JSON.stringify(stubbornCommand)}, timeout: 500 })`,
+          })
+          expect(result.output).toMatchObject({ error: true })
+          expect(result.output.output).toContain(
+            "was stopped at its 0.5-second timeout. If it needs longer, pass a larger timeout.\n\nIt printed nothing.",
+          )
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          expect(() => process.kill(-pid, 0)).toThrow()
+        }),
+      ).pipe(Effect.provideService(Shell.StopGrace, Duration.millis(100)))
+    }),
+  )
+
+  reapTest("stops what a Code Mode shell command left running when its script is interrupted", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const run = yield* runScript(registry, "call-reap-interrupt", {
+            code: `return await tools.shell({ command: ${JSON.stringify(stubbornCommand)} })`,
+          }).pipe(Effect.forkScoped)
+          const info = yield* runningShell(stubbornCommand)
+          yield* Effect.promise(() => Bun.file(path.join(tmp.path, "ready")).exists()).pipe(
+            Effect.repeat({ until: (ready) => ready, schedule: Schedule.spaced("20 millis") }),
+          )
+          const pid = yield* leaderPid(tmp.path)
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          yield* Fiber.interrupt(run)
+          const exited = yield* Shell.Service.use((shell) => shell.wait(info.id)).pipe(Effect.timeout("5 seconds"))
+          expect(exited.status).toBe("killed")
+          expect(() => process.kill(-pid, 0)).toThrow()
+        }),
+      ).pipe(Effect.scoped, Effect.provideService(Shell.StopGrace, Duration.millis(100)))
+    }),
+  )
+
+  const daemonReapTest = isWindows ? daemonCodeModeIt.live.skip : daemonCodeModeIt.live
+  daemonReapTest("stops what a Code Mode shell command left running when it exits (daemon)", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-reap-exit-daemon", {
+            code: `return await tools.shell({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" })`,
+          })
+          expect(result.status).toBe("completed")
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          expect(() => process.kill(-pid, 0)).toThrow()
+        }),
+      )
+    }),
+  )
+  const directTest = isWindows ? it.live.skip : it.live
+  directTest("leaves what a direct shell command left running alone when it exits", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const settled = yield* executeTool(
+            registry,
+            call({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" }, "call-direct-left-running"),
+          )
+          expect(settled.status).toBe("completed")
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          // Still running, as before: only a Code Mode call stops its command's process group.
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          process.kill(-pid, "SIGKILL")
+        }),
+      )
+    }),
+  )
   codeModeIt.live("runs a durable Code Mode shell through its plugin hooks", () =>
     withTempDir((tmp) => {
       reset()

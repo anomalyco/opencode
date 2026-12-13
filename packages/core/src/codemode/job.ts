@@ -1,7 +1,7 @@
 export * as CodeModeJob from "./job.js"
 
 import { Identifier } from "@opencode/schema/identifier"
-import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, Semaphore } from "effect"
+import { Cause, Clock, Context, Deferred, Duration, Effect, Exit, Option, type Scope, Semaphore } from "effect"
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
 import { Job } from "../job.js"
@@ -36,6 +36,8 @@ export const backgrounded = (id: string) => `Script ${id} is still running; its 
 export const noticeID = (runID: string) => SessionMessage.ID.make(`msg_${runID.replace(/^cmr?_/, "")}`)
 
 const BLOCK_TIMEOUT = "2 minutes"
+// A notice admitted this long after its script settled is logged as a warning.
+const SLOW_WAKE_MS = 300_000
 
 // How long a call waited before its script moved to the background, as its receipt says it.
 const waited = (timeout: number | undefined) =>
@@ -182,6 +184,19 @@ const deliver = (input: {
       })
       .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
     yield* input.jobs.completeBackground(input.notificationID)
+    // How long the script's result waited to reach its session, from the job settling to its notice being admitted.
+    const deliveredAt = yield* Clock.currentTimeMillis
+    const completedAt = info.completed_at ?? deliveredAt
+    const wake = {
+      jobID: input.id,
+      sessionID: input.sessionID,
+      completedAt,
+      deliveredAt,
+      wakeDelayMs: deliveredAt - completedAt,
+    }
+    yield* wake.wakeDelayMs > SLOW_WAKE_MS
+      ? Effect.logWarning("Code Mode job wake was delivered more than 5 minutes after the job settled", wake)
+      : Effect.logInfo("Code Mode job wake delivered", wake)
   }).pipe(
     Effect.interruptible,
     Effect.ensuring(
