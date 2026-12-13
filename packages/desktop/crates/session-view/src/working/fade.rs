@@ -31,16 +31,17 @@ pub(crate) enum Activity {
 
 /// The tray label and the arriving cards share the existing launch and slot clip.
 pub(crate) struct Delivery {
-    pub(crate) prompt: Box<str>,
+    prompt: Box<str>,
+    until: f64,
     pub(crate) count: Tween<f32>,
     pub(crate) soften: Tween<f32>,
-    pub(crate) cards: Tween<f32>,
+    pub(crate) card: Tween<f32>,
 }
 
 pub struct Fades {
     pub(crate) activity: RefCell<Activity>,
-    /// The last files-only tray launch owns its tweens across row rebuilds.
-    pub(crate) delivery: RefCell<Option<Box<Delivery>>>,
+    /// A second launch can start before the first caption finishes.
+    deliveries: RefCell<Vec<Delivery>>,
     /// Working's words + heading wrapper (`timeline::tail::status_row`).
     pub working: Fade,
     /// The stopped turn's footer, Interrupted after Copy (`timeline::tail::turn_tail`).
@@ -69,7 +70,7 @@ impl Default for Fades {
     fn default() -> Self {
         Self {
             activity: RefCell::default(),
-            delivery: RefCell::default(),
+            deliveries: RefCell::default(),
             working: Fade::default(),
             interrupted: Fade::default(),
             footer: Fade::default(),
@@ -82,16 +83,30 @@ impl Default for Fades {
 impl Fades {
     /// Mirror the queue's CardFace timing. Tween starts at first attachment
     /// and keeps its elapsed time across rebuilds, without an app timer.
-    pub fn deliver_files(&self, prompt: &str, scale: f32) {
+    pub fn deliver_files(&self, prompt: String, scale: f32, now: f64) {
         if !scale.is_finite() || scale <= 0.0 { return; }
         let duration = |seconds| std::time::Duration::from_secs_f64(seconds / f64::from(scale.max(1e-3)));
         let exit = duration(0.100);
-        self.delivery.replace(Some(Box::new(Delivery {
+        let enter = duration(0.125);
+        let mut deliveries = self.deliveries.borrow_mut();
+        deliveries.retain(|d| d.until > now);
+        if deliveries.iter().any(|d| d.prompt.as_ref() == prompt.as_str()) { return; }
+        // Bound even a burst delivered together while replaying the event stream.
+        if deliveries.len() == 16 { deliveries.remove(0); }
+        deliveries.push(Delivery {
             prompt: prompt.into(),
+            until: now + enter.as_secs_f64(),
             count: Tween::linear(1.0, 0.0, exit),
             soften: Tween::linear(0.0, 1.5, exit),
-            cards: Tween::linear(0.0, 1.0, duration(0.125)),
-        })));
+            card: Tween::linear(0.0, 1.0, enter),
+        });
+    }
+
+    /// A caption finishes on its own clock, independent of the shared status gate.
+    pub(crate) fn file_delivery(&self, id: &str, now: f64) -> Option<std::cell::Ref<'_, Delivery>> {
+        std::cell::Ref::filter_map(self.deliveries.borrow(), |entries| {
+            entries.iter().find(|d| d.until > now && d.prompt.as_ref() == id)
+        }).ok()
     }
 
     pub(super) fn take_tracks(&mut self) -> Self {
@@ -110,7 +125,8 @@ impl Fades {
             Activity::Label { heading, retry, .. } => heading.as_ref().map_or(0, String::capacity)
                 + retry.as_ref().map_or(0, |(m, i)| m.capacity() + i.capacity()),
         };
-        activity + self.delivery.borrow().as_deref().map_or(0, |d| size_of::<Delivery>() + d.prompt.len())
+        let entries = self.deliveries.borrow();
+        activity + entries.capacity() * size_of::<Delivery>() + entries.iter().map(|d| d.prompt.len()).sum::<usize>()
     }
 
     pub fn visible_mask(&self, key: &str) -> [bool; 3] {

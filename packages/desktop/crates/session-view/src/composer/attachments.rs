@@ -593,14 +593,15 @@ fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
     card_ink(p, title, subtitle).fill(fill).box_shadow(Pal::ring_in(p.border))
 }
 
+/// Also positions the queue label over a single arriving card, even in a narrow row.
+pub(crate) fn card_slot() -> El {
+    col().w(160.0).padding(8.0).gap(6.0).radius(6.0)
+}
+
 fn card_ink(p: &Pal, title: &str, subtitle: El) -> El {
-    col()
+    card_slot()
         .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
+        .child(text(title.to_owned()).key("title").font(CARD_TITLE).color(p.text).truncate_fade().w_full())
         .child(subtitle)
 }
 
