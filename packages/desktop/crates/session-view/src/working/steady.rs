@@ -23,9 +23,7 @@ pub(crate) enum Steady {
         session: String,
         shown: LiveActivity,
         since: f64,
-        /// The heading of the thought a shown `Thinking` is about, kept while the dwell holds
-        /// `Thinking` after the thought ended so a short titled thought reads
-        /// `"Thinking <heading>"` throughout. `None` unless `shown == LiveActivity::Thinking`.
+        /// The current thought title or background job summary, stamped with the label.
         heading: Option<String>,
     },
     /// Holding `shown` (since `since`) while `next` (steady since `first`) waits for settle and
@@ -56,7 +54,6 @@ impl Timing {
 pub(crate) enum Event<'a> {
     Seen {
         active: Option<(&'a str, LiveActivity)>,
-        heading: Option<String>,
         now: f64,
         timing: Timing,
         separate: bool,
@@ -91,8 +88,8 @@ fn same(a: LiveActivity, b: LiveActivity) -> bool {
             && a.words() == b.words())
 }
 
-pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
-    let Event::Seen { active, heading: seen_heading, now, timing, separate, thought_folded } = event;
+pub(crate) fn step(state: &mut Steady, event: Event<'_>, heading_for: impl FnOnce(LiveActivity) -> Option<String>) -> Effects {
+    let Event::Seen { active, now, timing, separate, thought_folded } = event;
     let Some((session, raw)) = active else {
         let changed = !matches!(state, Steady::Idle);
         *state = Steady::Idle;
@@ -104,8 +101,7 @@ pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
         Steady::Idle => false,
     };
     if !same_session {
-        let heading = (raw == LiveActivity::Thinking).then_some(seen_heading).flatten();
-        *state = Steady::Showing { session: session.to_owned(), shown: raw, since: now, heading };
+        *state = Steady::Showing { session: session.to_owned(), shown: raw, since: now, heading: heading_for(raw) };
         return Effects { changed: true };
     }
 
@@ -118,50 +114,37 @@ pub(crate) fn step(state: &mut Steady, event: Event<'_>) -> Effects {
         Steady::Idle => unreachable!(),
     };
 
-    let keep_heading = |shown: LiveActivity, old_heading: Option<String>, seen: Option<String>| -> (Option<String>, bool) {
-        if shown != LiveActivity::Thinking {
-            let changed = old_heading.is_some();
-            (None, changed)
-        } else if raw == LiveActivity::Thinking && seen.is_some() {
-            let changed = seen != old_heading;
-            (seen, changed)
-        } else if old_shown == LiveActivity::Thinking {
-            (old_heading, false)
-        } else {
-            let changed = old_heading.is_some();
-            (None, changed)
-        }
-    };
-
-    let (next_state, next_shown, heading_changed) = if old_shown == raw {
-        let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
-        (Steady::Showing { session: session_owned, shown: raw, since, heading }, raw, hc)
+    let (shown, since, waiting) = if old_shown == raw {
+        (raw, since, None)
     } else if immediate(old_shown, raw, separate, thought_folded) {
-        let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
-        (Steady::Showing { session: session_owned, shown: raw, since: now, heading }, raw, hc)
+        (raw, now, None)
     } else if same(old_shown, raw) {
-        let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
-        (Steady::Showing { session: session_owned, shown: raw, since, heading }, raw, hc)
+        (raw, since, None)
     } else {
         let first = match pending {
             Some((n, at)) if same(n, raw) => at,
             _ => now,
         };
         if now + 1e-6 >= due(since, first, timing) {
-            let (heading, hc) = keep_heading(raw, old_heading, seen_heading);
-            (Steady::Showing { session: session_owned, shown: raw, since: now, heading }, raw, hc)
+            (raw, now, None)
         } else {
-            let (heading, hc) = keep_heading(old_shown, old_heading, seen_heading);
-            (
-                Steady::Settling { session: session_owned, shown: old_shown, since, heading, next: raw, first },
-                old_shown,
-                hc,
-            )
+            (old_shown, since, Some(first))
         }
     };
-
-    *state = next_state;
-    Effects { changed: next_shown != old_shown || heading_changed }
+    // The label and its detail settle together. A thought may lose its title
+    // while held; a wait with no remaining jobs must clear its detail.
+    let (heading, changed) = match heading_for(shown) {
+        None if old_shown == shown && shown == LiveActivity::Thinking => (old_heading, false),
+        next => {
+            let changed = next != old_heading;
+            (next, changed)
+        }
+    };
+    *state = match waiting {
+        Some(first) => Steady::Settling { session: session_owned, shown, since, heading, next: raw, first },
+        None => Steady::Showing { session: session_owned, shown, since, heading },
+    };
+    Effects { changed: changed || shown != old_shown }
 }
 
 impl Steady {
@@ -193,13 +176,12 @@ impl Steady {
         }
     }
 
-    /// The heading a shown `Thinking` keeps for `session`, including while its thought has ended
-    /// and the dwell still holds it.
-    pub fn heading(&self, session: &str) -> Option<&str> {
+    /// Never pair a new label with the previous activity's heading.
+    pub fn heading(&self, session: &str, activity: LiveActivity) -> Option<&str> {
         match self {
-            Steady::Showing { session: s, shown: LiveActivity::Thinking, heading, .. }
-            | Steady::Settling { session: s, shown: LiveActivity::Thinking, heading, .. }
-                if s == session =>
+            Steady::Showing { session: s, shown, heading, .. }
+            | Steady::Settling { session: s, shown, heading, .. }
+                if s == session && *shown == activity =>
             {
                 heading.as_deref()
             }

@@ -638,16 +638,19 @@ fn step_steady<S: TimelineHost>(s: &S, clock: f64) -> bool {
     let separate = detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Separate;
     let holds = seen.is_some_and(|(id, a)| s.working_state().steady.borrow().holds_thinking(id, a, separate));
     let thought_folded = holds && seen.is_some_and(|(id, _)| crate::run_state::thought_folded_in_group(s, id, &detail));
-    // The heading only shows where thoughts group into the status line (`tail::turn_tail`).
-    let heading = seen.filter(|(_, a)| *a == LiveActivity::Thinking).and_then(|(id, _)| {
-        s.with_transcript(id, |t| crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)).flatten()
-    });
     let w = s.working_state();
     let timing = w.timing_for(s.knobs());
     let mut steady = w.steady.borrow_mut();
     let fx = steady::step(
         &mut steady,
-        steady::Event::Seen { active: seen, heading, now: clock, timing, separate, thought_folded },
+        steady::Event::Seen { active: seen, now: clock, timing, separate, thought_folded },
+        |shown| match (seen, shown) {
+            (Some((id, LiveActivity::Thinking)), LiveActivity::Thinking) => s.with_transcript(id, |t| {
+                crate::timeline::tail::grouped_live_thoughts(s, t, true, true, &detail).and_then(|lt| lt.heading)
+            }).flatten(),
+            (Some((id, _)), LiveActivity::WaitingBackground) => s.background_wait_detail(id),
+            _ => None,
+        },
     );
     w.steady_due.set(steady.due(timing));
     fx.changed

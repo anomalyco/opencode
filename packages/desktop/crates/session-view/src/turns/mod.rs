@@ -580,6 +580,10 @@ pub(crate) fn fold_turn<'a>(
                         continue;
                     }
                     ends_on_thought = false;
+                    // A wait is a pause, not a new action every time the server's wait window
+                    // expires (packages/core/src/tool/plugin/wait.ts). The status lane owns it;
+                    // keep actual failures in the transcript and the preceding thought settled.
+                    if name == "wait" && !rules::failed_summary(name, status, sum) { continue; }
                     if rule.alone {
                         let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct };
                         if rule.name == "request_secret" {
