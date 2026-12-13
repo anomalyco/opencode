@@ -473,6 +473,37 @@ fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32
     }
 }
 
+/// The arrow and an expanded prompt share the same collision test. The footer
+/// clears the arrow even while it fades, so scrolling never moves the hit target.
+fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle) -> (bool, Fit) {
+    let align = s.lane_align();
+    let centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
+    let Some(pills_key) = pills_key else { return (centre, Fit::Beside) };
+    let room = fit(pills_key, style, |pills, button| {
+        if centre {
+            2.0 * (pills + GAP) + button
+        } else if align == Align::Center {
+            pills + 2.0 * (GAP + button)
+        } else {
+            pills + GAP + button
+        }
+    });
+    let stacked = centre && align == Align::Center && room != Fit::Measuring;
+    (centre, if stacked { Fit::Above } else { room })
+}
+
+pub(crate) fn prompt_clearance<S: TimelineHost>(s: &S, session: &str) -> f32 {
+    let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
+    let lift = match styles::placement(style) {
+        styles::Placement::Floating { lift } => {
+            let (_, room) = floating_fit(s, Some(&format!("activity-pills-{session}")), style);
+            if room == Fit::Above { styles::crowded_lift() } else { lift }
+        }
+        styles::Placement::ComposerRim { .. } => styles::TAB_DETACHED_LIFT + styles::TAB_H + 6.0,
+    };
+    (lift + chip_height()).max(fade(s, 0.0))
+}
+
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
 pub fn timeline_scroll_with_top<S: TimelineHost>(
@@ -632,22 +663,7 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     };
     let (activity, overlay, pills_bottom, centre_dy, room) = match styles::placement(style) {
         styles::Placement::Floating { lift } => {
-            let want_centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
-            let room = if !has_pills {
-                Fit::Beside
-            } else if want_centre && align == Align::Center {
-                Fit::Above
-            } else {
-                fit(&pills_key, style, |pills, button| {
-                    if want_centre {
-                        2.0 * (pills + GAP) + button
-                    } else if align == Align::Center {
-                        pills + 2.0 * (GAP + button)
-                    } else {
-                        pills + GAP + button
-                    }
-                })
-            };
+            let (want_centre, room) = floating_fit(s, has_pills.then_some(pills_key.as_str()), style);
             if !want_centre && room == Fit::Beside {
                 (activity.child(button), None, GAP, None, room)
             } else {

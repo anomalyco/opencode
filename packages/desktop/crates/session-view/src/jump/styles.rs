@@ -32,13 +32,6 @@ const DISC: f32 = 32.0;
 /// The centred button clears even a full activity lane in a narrow pane.
 pub(super) fn crowded_lift() -> f32 { super::lane(true) + 8.0 }
 
-/// Highest occupied point above the composer, including the detached tab's raised pills.
-pub(crate) fn overlay_clearance() -> f32 {
-    let floating = crowded_lift().max(LIFT_DEFAULT) + super::chip_height();
-    let rim = TAB_DETACHED_LIFT + TAB_H + 6.0 + super::chip_height();
-    floating.max(rim)
-}
-
 /// Visual surface and placement choice for `Jump to latest` (`session_view::knobs::JUMP_STYLE`).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
