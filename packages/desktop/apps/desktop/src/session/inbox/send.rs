@@ -315,7 +315,7 @@ impl App {
                     if let Some((file, name, folder)) = queue_card {
                         // The empty editor has no outgoing text. Carry the file surface
                         // out of its scroll clip into the localized queue summary instead.
-                        if admitted && crate::queue::QueueHost::queue_flights(self, &id)
+                        if admitted && crate::queue::QueueHost::tray_flights(self, &id)
                             && !crate::free_limit::replaces_composer(self)
                         {
                             crate::queue::transfer::enqueue_card(self, &id, &local, &file, move |p| {

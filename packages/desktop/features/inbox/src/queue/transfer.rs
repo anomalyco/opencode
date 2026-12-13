@@ -170,7 +170,7 @@ pub fn enqueue_card(host: &mut dyn QueueHost, session: &str, prompt: &str, file:
 fn reconcile_cards(host: &mut dyn QueueHost) -> bool {
     let flights = &host.queue_card().flights;
     if flights.is_empty() { return false; }
-    let active = host.active_session_id().filter(|id| host.queue_flights(id));
+    let active = host.active_session_id().filter(|id| host.tray_flights(id));
     let targets = active.map(|id| super::view::card_targets(host, id)).unwrap_or_default();
     if flights.iter().all(|f| Some(f.session.as_str()) == active && targets.contains(&f.row)) {
         return false;
@@ -355,7 +355,7 @@ pub fn settle(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32, active
 /// a shipped echo, a refused write).
 pub fn reconcile(host: &mut dyn QueueHost, session: &str) {
     // Parked servers also reconcile inbox events, but never own the visible tray.
-    if host.queue_card().is_flying() && host.queue_flights(session) { reconcile_cards(host); }
+    if host.queue_card().is_flying() && host.tray_flights(session) { reconcile_cards(host); }
     let Some(queue) = host.queue_ops().get(session) else { return };
     if queue.descents.is_empty() {
         return;
