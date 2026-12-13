@@ -32,6 +32,7 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -62,7 +63,10 @@ export interface Options {
 
 const DEFAULT_MAX_ATTEMPTS = 10
 
-type Notices = Pick<Session.Interface, "synthetic">
+type Notices = Pick<Session.Interface, "synthetic"> & {
+  /** Notification IDs whose admission scheduled a wake in this sweep. */
+  readonly wakeScheduled: ReadonlySet<SessionMessage.ID>
+}
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
@@ -280,8 +284,11 @@ export const layer = (options?: Options) =>
           )
         if (!delivered) return delivered
         // Transfer the deferred wake to the admitted row before losing the outbox, so a crash before the wake is
-        // replayed from the row's durable mark instead of being lost with the job row.
-        yield* jobs.completeBackground(background.notificationID, notice?.resume ? recovery.sessionID : undefined)
+        // replayed from the row's durable mark instead of being lost with the job row. A suspended owner keeps its
+        // claim for that replay and must not leave a mark that can wake an orphaned child on a later boot.
+        const wakeParent =
+          notice?.resume && notice.notices.wakeScheduled.has(background.notificationID) ? recovery.sessionID : undefined
+        yield* jobs.completeBackground(background.notificationID, wakeParent)
         return delivered
       })
 
@@ -1129,7 +1136,21 @@ export const layer = (options?: Options) =>
             .where(eq(SessionInboxTable.wake_on_restart, true))
             .all()
             .pipe(Effect.orDie)
-          const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
+          const wakes = new Set<SessionSchema.ID>()
+          // Marked rows on a dead worker tree are retired below rather than woken; an adopted child is removed from
+          // this set once the resumed run that keeps it is known.
+          const deadMarked = new Set<SessionSchema.ID>()
+          for (const { sessionID } of marked) {
+            if (suspended.has(sessionID)) continue
+            // A dead worker tree is cleaned below, and a worker is never revived by a restart wake.
+            if (yield* isDeadWorkerTree(sessionID)) {
+              deadMarked.add(sessionID)
+              continue
+            }
+            const session = yield* store.get(sessionID)
+            if (session && CodeModeAgents.isWorkerSession(session)) continue
+            wakes.add(sessionID)
+          }
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false
@@ -1139,7 +1160,9 @@ export const layer = (options?: Options) =>
           )
           // Hold notice wakes until every suspended session has counted its attempt, so a woken
           // child cannot settle mid-sweep and wake its parent past that budget.
+          const wakeScheduled = new Set<SessionMessage.ID>()
           const notices: Notices = {
+            wakeScheduled,
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
                 Effect.flatMap((admitted) =>
@@ -1150,6 +1173,7 @@ export const layer = (options?: Options) =>
                     // Admission may reconcile a notice whose message was already promoted; only a pending row is
                     // work this boot still owes a wake.
                     if (!(yield* hasPendingNotice(input.sessionID, admitted.id))) return admitted
+                    wakeScheduled.add(admitted.id)
                     if (!state.defer) return yield* wake(input.sessionID).pipe(Effect.as(admitted))
                     wakes.add(input.sessionID)
                     return admitted
@@ -1247,10 +1271,13 @@ export const layer = (options?: Options) =>
             if (adopted.length === 0) break
             const adoptedIDs = new Set(adopted.map((session) => session.id))
             for (const session of adopted) {
-              // No longer a dead worker: it resumes as a living session and the later sweep leaves it alone.
+              // No longer a dead worker: it resumes as a living session and the later sweep leaves it alone. Its
+              // resumed run's wait owns it, so a restart wake must not race that wait.
               deadSessions.delete(session.id)
               orphanedWorkers.delete(session.id)
               suspended.add(session.id)
+              wakes.delete(session.id)
+              deadMarked.delete(session.id)
             }
             yield* recoverCodeModeSession(adoptedIDs)
             const moved: Job.Background[] = []
@@ -1266,6 +1293,10 @@ export const layer = (options?: Options) =>
             }
             yield* recoverCodeModeJobs(moved)
           }
+          // A stale mark on a dead worker tree would wake it on a later boot. Adopted children were removed above;
+          // every other dead session or descendant loses its durable wake here, though its pending notice remains.
+          for (const sessionID of new Set([...deadSessions.keys(), ...orphanedWorkers.keys(), ...deadMarked]))
+            yield* SessionInbox.retireWakes(db, sessionID)
           // Dead-worker and shell cleanup now that recovery has taken over what it could. A dead worker is never told
           // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
           // settled, which the next boot cannot report again.

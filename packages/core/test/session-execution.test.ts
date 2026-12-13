@@ -1436,7 +1436,7 @@ describe("SessionRestart background recovery", () => {
         const jobID = `cm_settled_${outcome}`
         const text = outcome === "completed" ? "Script finished" : outcome === "error" ? "Script failed" : "cancelled"
         yield* seedSessions(database, [sessionID])
-        yield* settleCodeMode(jobs, sessionID, jobID, outcome)
+        const notificationID = yield* settleCodeMode(jobs, sessionID, jobID, outcome)
         expect(yield* jobs.pendingBackground).toHaveLength(1)
 
         const scope = yield* Scope.make()
@@ -1455,7 +1455,8 @@ describe("SessionRestart background recovery", () => {
             Effect.asVoid,
           ),
         )
-        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        const restart = Context.get(context, SessionRestart.Service)
+        yield* restart.resumeSuspendedSessions
         yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
 
         expect(drained).toEqual([sessionID])
@@ -1464,6 +1465,7 @@ describe("SessionRestart background recovery", () => {
         expect(yield* jobs.pendingBackground).toEqual([])
         expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([
           {
+            id: notificationID,
             type: "synthetic",
             payload: {
               text: `<background-result kind="codemode" id="${jobID}" state="${outcome}">\n${text}\n</background-result>`,
@@ -1471,6 +1473,10 @@ describe("SessionRestart background recovery", () => {
             },
           },
         ])
+        // The settled turn retires the wake it consumed, so a second boot does not drain again for the stub notice.
+        expect(yield* inboxWakes(database, sessionID)).toMatchObject([{ id: notificationID, wake: false }])
+        yield* restart.resumeSuspendedSessions
+        expect(drained).toEqual([sessionID])
       }),
     )
   }
@@ -1501,15 +1507,19 @@ describe("SessionRestart background recovery", () => {
           Effect.asVoid,
         ),
       )
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
       yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
 
       expect(drained).toEqual([sessionID])
       expect(marked).toEqual([true])
       expect(yield* jobs.pendingBackground).toEqual([])
       expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([
-        { type: "synthetic", payload: { text: "Earlier admission" } },
+        { id: notificationID, type: "synthetic", payload: { text: "Earlier admission" } },
       ])
+      expect(yield* inboxWakes(database, sessionID)).toMatchObject([{ id: notificationID, wake: false }])
+      yield* restart.resumeSuspendedSessions
+      expect(drained).toEqual([sessionID])
     }),
   )
 
@@ -1538,6 +1548,242 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  // A marked notice on a closed worker tree must not revive it on a later boot. The stale mark is also retired so the
+  // next boot does not repeat the work.
+  it.effect("does not wake a closed agent() child from its marked settled notice", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const parent = Session.ID.make("ses_codemode_dead_marked_parent")
+      const child = Session.ID.make("ses_codemode_dead_marked_child")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        time_suspended: Date.now(),
+        metadata: {
+          [CodeModeAgents.METADATA_KEY]: {
+            childID: child,
+            kind: "agent",
+            runID: "cm_dead_marked",
+            structured: false,
+            closed: true,
+          },
+        },
+      })
+      yield* sessions.synthetic({ id: notificationID, sessionID: child, text: "Dead child result", resume: false })
+      yield* jobs.completeBackground(notificationID, child)
+      expect(yield* inboxWakes(database, child)).toMatchObject([{ id: notificationID, wake: true }])
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+
+      expect(drained).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* inboxWakes(database, child)).toMatchObject([{ id: notificationID, wake: false }])
+    }),
+  )
+
+  // An orphaned subagent child is in children/suspended for this boot, so its settled notice is admitted without a
+  // wake. The mark must not leak to the next boot, where neither the claim nor the child report survives.
+  it.effect("does not leave a durable wake for an orphaned subagent child's settled notice", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_codemode_orphaned_parent")
+      const child = Session.ID.make("ses_codemode_orphaned_child")
+      yield* seedSessions(database, [child], { parent_id: parent, time_suspended: Date.now() })
+      const notificationID = yield* settleCodeMode(jobs, child, "cm_orphaned_child", "completed")
+      yield* jobs.start({
+        id: "subagent_orphaned",
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: Agent.ID.make("explore"),
+          description: "Orphaned inspection",
+        },
+        background: true,
+        run: Effect.never,
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      // The rows are the previous process's; a fresh registry has no in-memory entry that would look locally running.
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
+        undefined,
+        restarted,
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+
+      expect(drained).toEqual([])
+      expect(yield* restarted.pendingBackground).toEqual([])
+      expect(yield* inboxWakes(database, child)).toMatchObject([{ id: notificationID, wake: false }])
+      yield* restart.resumeSuspendedSessions
+      expect(drained).toEqual([])
+    }),
+  )
+
+  // A worker's settled notice is admit-only even while its open handle keeps it from being classified dead.
+  it.effect("does not wake an open worker for a settled Code Mode outcome", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_codemode_open_worker_parent")
+      const child = Session.ID.make("ses_codemode_open_worker_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        metadata: {
+          [CodeModeAgents.METADATA_KEY]: { childID: child, kind: "worker", structured: false },
+        },
+      })
+      CodeModeAgents.openWorker(child)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(child)))
+      const notificationID = yield* settleCodeMode(jobs, child, "cm_open_worker", "completed")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+
+      expect(drained).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* inboxWakes(database, child)).toMatchObject([{ id: notificationID, wake: false }])
+    }),
+  )
+
+  // A dead worker's settled job is dropped without admitting its notice or waking the dead tree.
+  it.effect("drops a dead worker's settled Code Mode outcome without a notice or wake", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_codemode_dead_worker_parent")
+      const child = Session.ID.make("ses_codemode_dead_worker_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        metadata: {
+          [CodeModeAgents.METADATA_KEY]: { childID: child, kind: "worker", structured: false },
+        },
+      })
+      yield* settleCodeMode(jobs, child, "cm_dead_worker", "completed")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(child)
+
+      expect(drained).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
+    }),
+  )
+
+  // A suspended owner already has a claim for the next boot. Exhausting its budget must not leave a mark that wakes it
+  // past that budget on the boot after.
+  it.effect("does not mark a suspended owner whose restart budget is exhausted", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_codemode_settled_exhausted")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), resume_attempts: 2 })
+      const notificationID = yield* settleCodeMode(jobs, sessionID, "cm_settled_exhausted", "completed")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)), {
+        maxAttempts: 2,
+      })
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      expect(drained).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect(yield* inboxWakes(database, sessionID)).toMatchObject([{ id: notificationID, wake: false }])
+    }),
+  )
+
+  // A suspended owner within budget resumes from its claim, so the notice must not add a second restart wake.
+  it.effect("does not mark a suspended owner that this boot resumes", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_codemode_settled_suspended")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now() })
+      const notificationID = yield* settleCodeMode(jobs, sessionID, "cm_settled_suspended", "completed")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const started = yield* Deferred.make<void>()
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)).pipe(Effect.andThen(Deferred.succeed(started, undefined))),
+      )
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(started)
+      yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+
+      expect(drained).toEqual([sessionID])
+      expect(yield* jobs.pendingBackground).toEqual([])
+      expect((yield* inboxWakes(database, sessionID)).find((row) => row.id === notificationID)).toMatchObject({
+        wake: false,
+      })
+    }),
+  )
+
+  // An active owner keeps the admitted notice on its existing busy period's doorbell rather than starting a second one.
+  it.effect("keeps an active owner's settled notice on its existing drain", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_codemode_settled_active")
+      yield* seedSessions(database, [sessionID])
+      const notificationID = yield* settleCodeMode(jobs, sessionID, "cm_settled_active", "completed")
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const drained: Session.ID[] = []
+      const context = yield* buildExecution(scope, ({ sessionID }) =>
+        Effect.gen(function* () {
+          drained.push(sessionID)
+          if (drained.length !== 1) return
+          yield* Deferred.succeed(started, undefined)
+          yield* Deferred.await(release)
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(started)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      expect(drained).toEqual([sessionID])
+      expect(yield* inboxWakes(database, sessionID)).toMatchObject([{ id: notificationID, wake: true }])
+
+      yield* Deferred.succeed(release, undefined)
+      yield* execution.awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID, sessionID])
+    }),
+  )
+
   // A crash after the notice was promoted but before its outbox row was cleared must not wake the session again.
   it.effect("clears a settled Code Mode outbox row without waking for an already promoted notice", () =>
     Effect.gen(function* () {
@@ -1551,6 +1797,9 @@ describe("SessionRestart background recovery", () => {
       yield* sessions.synthetic({ id: notificationID, sessionID, text: "Already delivered", resume: false })
       yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
       expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      // An unrelated pending row must not make the promoted notice look wakeable.
+      const unrelatedID = SessionMessage.ID.create()
+      yield* sessions.synthetic({ id: unrelatedID, sessionID, text: "Unrelated pending", resume: false })
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
@@ -1562,8 +1811,11 @@ describe("SessionRestart background recovery", () => {
 
       expect(drained).toEqual([])
       expect(yield* jobs.pendingBackground).toEqual([])
-      expect(yield* inboxWakes(database, sessionID)).toEqual([])
-      // The next boot has no outbox row and no pending notice to wake for.
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([
+        { id: unrelatedID, type: "synthetic", payload: { text: "Unrelated pending" } },
+      ])
+      expect(yield* inboxWakes(database, sessionID)).toMatchObject([{ id: unrelatedID, wake: false }])
+      // The next boot still has no outbox row and no pending notice to wake for.
       yield* restart.resumeSuspendedSessions
       expect(drained).toEqual([])
       const messages = (yield* sessions.messages({ sessionID })).filter((message) => message.type !== "idle")
