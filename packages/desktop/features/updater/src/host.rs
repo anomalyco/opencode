@@ -41,9 +41,7 @@ thread_local! {
 
 static INSTALL_ON_QUIT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HANDOFF_QUIT: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
 static RELAUNCH_ON_QUIT: AtomicBool = AtomicBool::new(false);
-#[cfg(target_os = "macos")]
 static QUIT_INSTALL_HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static HANDOFF_CONSENT: AtomicU8 = AtomicU8::new(HandoffConsent::Idle as u8);
@@ -145,37 +143,41 @@ pub fn handoff_quit() -> bool {
     HANDOFF_QUIT.load(Ordering::Acquire)
 }
 
-/// Records whether an upcoming passive install-on-quit should relaunch the app after swapping the
-/// macOS `.app` bundle so the update supervisor handles both the swap and the restart in place.
-#[cfg(target_os = "macos")]
-pub fn set_relaunch_on_quit(enabled: bool) {
-    RELAUNCH_ON_QUIT.store(enabled, Ordering::Release);
+/// Arms passive install-on-quit relaunch coordination when a verified update is staged to apply
+/// on exit, so `App/Restart` lets the updater install and relaunch instead of racing it.
+pub fn arm_relaunch_on_quit() -> bool {
+    if rune::session_ending() || opencode_storage::holds_profile() == Some(false) {
+        RELAUNCH_ON_QUIT.store(false, Ordering::Release);
+        return false;
+    }
+    let armed = with_shared(|svc| svc.borrow().installs_on_quit()).unwrap_or(false);
+    if armed {
+        QUIT_INSTALL_HANDED_OFF.store(false, Ordering::Release);
+    }
+    RELAUNCH_ON_QUIT.store(armed, Ordering::Release);
+    armed
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn take_relaunch_on_quit() -> bool {
-    RELAUNCH_ON_QUIT.swap(false, Ordering::AcqRel)
+pub(crate) fn relaunch_on_quit() -> bool {
+    RELAUNCH_ON_QUIT.load(Ordering::Acquire)
 }
 
-#[cfg(target_os = "macos")]
 pub(crate) fn mark_quit_install_handed_off() {
     QUIT_INSTALL_HANDED_OFF.store(true, Ordering::Release);
 }
 
-/// True once passive install-on-quit handed off to the macOS update supervisor during teardown, so
-/// the caller must not spawn a separate restart helper that would race the bundle swap.
-#[cfg(target_os = "macos")]
-pub fn quit_install_handed_off() -> bool {
-    QUIT_INSTALL_HANDED_OFF.load(Ordering::Acquire)
-}
-
 pub fn finish_quit() {
-    if let Some(handle) = QUIT_INSTALL
+    let handle = QUIT_INSTALL
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .take()
-    {
+        .take();
+    if let Some(handle) = handle {
         handle.join().ok();
+    }
+    let want_relaunch = RELAUNCH_ON_QUIT.swap(false, Ordering::AcqRel);
+    let handed_off = QUIT_INSTALL_HANDED_OFF.swap(false, Ordering::AcqRel);
+    if want_relaunch && !handed_off && !handoff_quit() && !rune::session_ending() {
+        rune::spawn_relaunch();
     }
 }
 

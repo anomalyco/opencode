@@ -67,8 +67,7 @@ impl Platform for LocalizedPlatform {
     }
 
     fn install_on_quit(&self) {
-        #[cfg(target_os = "macos")]
-        if crate::host::take_relaunch_on_quit() {
+        if crate::host::relaunch_on_quit() && !rune::session_ending() {
             match self.0.install() {
                 Ok(()) => crate::host::mark_quit_install_handed_off(),
                 Err(e) => eprintln!("updater: couldn't install and relaunch on quit: {e}"),
@@ -76,8 +75,6 @@ impl Platform for LocalizedPlatform {
             return;
         }
         self.0.install_on_quit();
-        #[cfg(target_os = "macos")]
-        crate::host::mark_quit_install_handed_off();
     }
 
     fn auto_install(&self) -> bool {
