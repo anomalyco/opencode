@@ -39,6 +39,7 @@
   pango,
   vulkan-loader,
   wayland,
+  zstd,
   opencode,
   rev ? "dirty",
 }:
@@ -212,7 +213,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
     darwin.autoSignDarwinBinariesHook
   ];
 
-  buildInputs = lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
+  buildInputs = [ zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
 
   desktopItems = lib.optional stdenv.hostPlatform.isLinux (makeDesktopItem {
     name = "ai.opencode.desktop";
