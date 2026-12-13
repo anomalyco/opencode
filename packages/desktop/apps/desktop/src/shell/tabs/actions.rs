@@ -316,6 +316,7 @@ impl App {
         if self.peek_state().due().is_some() {
             tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
         }
+        self.on_docked_sidebar_toggled(tx);
         true
     }
 
@@ -453,8 +454,11 @@ impl App {
         // below runs once on the incoming server instead of duplicating `on_tab_switched`.
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            return self.open_mode(&tab.id, mode, tx);
+            self.open_mode(&tab.id, mode, tx);
+            let _ = self.sync_sidebar_width_hold();
+            return;
         }
+        let _ = self.clear_sidebar_width_hold();
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;

@@ -268,6 +268,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
     let mut mutated = false;
     match d.phase {
         Phase::Down => {
+            mutated |= host.clear_sidebar_width_hold();
             let active_compact = active_compact_in_pane(host, SessionPane::Side);
             if (active_compact.is_some() && d.clicks <= 1) || !matches!(host.side().compact.chat_drag, CompactDrag::Idle) {
                 mutated = true;
@@ -275,6 +276,7 @@ fn on_chat_resize_drag(host: &mut dyn PanelsHost, chat: f32, max: f32, d: &Drag,
             }
         }
         Phase::Move => {
+            mutated |= host.clear_sidebar_width_hold();
             if matches!(host.side().compact.chat_drag, CompactDrag::Armed { .. })
                 && let CompactDragEffect::Promote(ps, pk) = host.side_mut().compact.chat_drag.step(CompactDragEvent::Move)
             {
