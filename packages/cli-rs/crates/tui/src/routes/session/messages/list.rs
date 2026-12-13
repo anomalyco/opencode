@@ -35,7 +35,7 @@ use super::super::tools;
 use super::{assistant, background, compaction, errors, footer, reasoning, revert, shell, skill, user};
 use crate::prelude::*;
 use crate::routes::session::{grouping, quiet};
-use crate::subagents::Family;
+use crate::subagents::Busy;
 
 /// Shows or hides the work Low verbosity hides, in this view.
 const ACTIVITY: &str = "session.details";
@@ -506,26 +506,25 @@ impl Transcript {
             self.clear_find_pinned(tui);
         }
         self.0.locate(tui, session);
-        // The rows read the location's agents and models, what the local selection reads, and, a shell's rows, its
-        // shells.
+        // The rows read the location's agents and models, what the local selection reads, and, a shell's rows and Low's
+        // live line, its shells.
         let catalogs = self.0.model.borrow().location.as_ref().is_some_and(|location| {
             changes.location_parts(location, crate::local::READS)
                 || changes.location_parts(location, Parts::catalogs(&[Catalog::Shell]))
-                    && tui.data.read(|state| reads_shells(state.messages(session)))
+                    && (self.0.groups.quiet() || tui.data.read(|state| reads_shells(state.messages(session))))
         });
         let pending = changes.has(session, Touched::PENDING);
         // A tool row waiting on a permission request takes the warning color.
         let permissions = changes.has(session, Touched::PERMISSIONS);
         // A subagent row spins while its child session runs, and the last reply's footer waits for the family's work:
         // a member's status or jobs, or the family changing (a member that registers or goes touches the root's info).
+        // Low's live line also gives way to a member's permission request or question, which the prompt's dock shows.
         let family = Touched::INFO | Touched::STATUS | Touched::JOBS;
-        let children = changes.any(family)
+        let member = Touched::STATUS | Touched::JOBS | Touched::PERMISSIONS | Touched::FORMS;
+        let children = changes.any(family | member)
             && tui.data.read(|state| {
                 changes.has(state.root(session), family)
-                    || state
-                        .family(session)
-                        .iter()
-                        .any(|id| id != session && changes.has(id, Touched::STATUS | Touched::JOBS))
+                    || state.family(session).iter().any(|id| changes.has(id, member))
             });
         // Low's live line also says whether the session runs or waits for an answer.
         let reads = Touched::SHAPE | Touched::INFO | Touched::STATUS | Touched::FORMS;
@@ -1246,7 +1245,7 @@ impl Model {
         let mut specs = if groups.quiet() {
             let working = !self.detached
                 && (state.status(visible.session) == SessionStatus::Running
-                    || Family::read(state, visible.session).active_children(state, visible.session.as_str()) > 0);
+                    || Busy::read(state, visible.session).any());
             quiet::project(rows, lookup, &blocked, working, !self.detached, groups.revealed.get())
         } else {
             let mut specs = grouping::project(rows, lookup, groups.verbosity.get());

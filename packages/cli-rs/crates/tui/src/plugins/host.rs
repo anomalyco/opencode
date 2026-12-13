@@ -1100,6 +1100,23 @@ impl abi::Read for Reader<'_> {
             let color = theme.decrease(&theme.background.raised.base, 1);
             return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
+        // Low verbosity, whose live line counts the background work the footer then leaves out; a constant for the
+        // same scan.
+        const QUIET: &str = super::prompt_footer::QUIET;
+        if name == QUIET {
+            let verbosity = self.tui.settings.info().session.and_then(|session| session.verbosity);
+            let verbosity = verbosity.unwrap_or(crate::routes::session::grouping::DEFAULT_VERBOSITY);
+            return Some(Value::Bool(verbosity == opencode_local::cli_config::Verbosity::Low));
+        }
+        // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
+        // counts it. Only the built-ins get it.
+        if let Some(id) = name.strip_prefix(super::sidebar_context::BUSY) {
+            if self.built_in.is_none() {
+                return None;
+            }
+            let busy = self.session(id, crate::subagents::Busy::read);
+            return Some(Value::from(vec![busy.agents, busy.scripts, busy.shells]));
+        }
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";
         if name == CONTEXT_RING {

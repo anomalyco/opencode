@@ -10,7 +10,9 @@ mod tree;
 
 use std::collections::HashSet;
 
-use opencode_api::generated::{JobInfo, ModelRef, SessionInfo, SessionInfoOutcome, SessionInterruptInput};
+use opencode_api::generated::{
+    JobInfo, ModelRef, SessionInfo, SessionInfoOutcome, SessionInterruptInput, SessionMessageShellStatus,
+};
 use opencode_store::{SessionStatus, State};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -99,13 +101,17 @@ impl<'a> Family<'a> {
             list.sort_by(|a, b| a.time.created.total_cmp(&b.time.created).then_with(|| a.id.0.cmp(&b.id.0)));
             list.dedup_by(|a, b| a.id == b.id);
         }
-        // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A background shell
-        // is nobody's: a finished subagent that leaves one running is done, not working forever.
+        // The root's job tree, once: a subagent job is its child's work, any other job its owner's. A child no loaded
+        // info places is its starter's work, as `State::owned_jobs` counts it. A background shell is nobody's: a
+        // finished subagent that leaves one running is done, not working forever.
         let owners = state
             .jobs(&SessionID(root.to_owned()))
             .into_iter()
             .filter_map(|job| match job {
-                JobInfo::Subagent(job) => Some(job.child_session_id.as_str()),
+                JobInfo::Subagent(job) => {
+                    let placed = state.session(&job.child_session_id).is_some_and(|info| info.parent_id.is_some());
+                    Some(if placed { job.child_session_id.as_str() } else { job.session_id.as_str() })
+                }
                 JobInfo::Shell(_) => None,
                 _ => Some(job.session_id()),
             })
@@ -176,6 +182,31 @@ impl<'a> Family<'a> {
         let list: Vec<SessionID> = self.children(parent.as_str()).iter().map(|info| info.id.clone()).collect();
         let index = list.iter().position(|sibling| sibling == id).unwrap_or(0);
         (list, index)
+    }
+}
+
+/// The work running in the background of a session, as its prompt footer and Quiet's live line count it: its direct
+/// children at work themselves or below (`N working`), the Code Mode scripts it runs, and its running shells.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Busy {
+    pub agents: usize,
+    pub scripts: usize,
+    pub shells: usize,
+}
+
+impl Busy {
+    pub fn read(state: &State, id: &SessionID) -> Self {
+        let scripts = state.jobs(id).into_iter().filter(|job| crate::plugins::host::is_script(job, id)).count();
+        let shells = state.session_shells(id).into_iter();
+        Self {
+            agents: Family::read(state, id).active_children(state, id.as_str()),
+            scripts,
+            shells: shells.filter(|shell| shell.info.status == SessionMessageShellStatus::Running).count(),
+        }
+    }
+
+    pub fn any(self) -> bool {
+        self.agents + self.scripts + self.shells > 0
     }
 }
 

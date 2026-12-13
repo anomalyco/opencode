@@ -40,6 +40,8 @@ const COST: &str = "session.footer_cost";
 const INDICATOR: &str = "indicator";
 /// What the host answers with the surface a subagent's strip draws on, where the footer mounts on a child.
 pub(crate) const STRIP_SURFACE: &str = "session.child_strip_surface";
+/// What the host answers with whether Quiet's live line counts the background work above the prompt.
+pub(crate) const QUIET: &str = "session.quiet";
 /// The section in the sidebar that shows the usage the indicator would repeat.
 const CONTEXT: &str = "opencode.sidebar.context";
 
@@ -131,6 +133,7 @@ struct Footer {
     printed: sidebar_context::Model,
     width: u16,
     hints: bool,
+    quiet: bool,
     shown: Option<Model>,
 }
 
@@ -147,6 +150,8 @@ struct Model {
     keys: Keys,
     /// `prompt.hints`: whether the agent and command shortcuts show.
     hints: bool,
+    /// Quiet's live line counts the background work above the prompt, so the footer leaves out its pill.
+    quiet: bool,
     /// The session pane owns the input; the hints read as disabled while a right pane has it.
     interactive: bool,
     /// The prompt is the home screen's, whose hints show by the terminal's width alone.
@@ -231,12 +236,18 @@ impl Footer {
         }
         if fresh || changed.local {
             self.hints = read.setting("prompt.hints").and_then(|value| value.as_bool()) != Some(false);
+            self.quiet = read.setting(QUIET) == Some(serde_json::Value::Bool(true));
         }
         if let Some(session) = &input.session_id {
             let last = self.last.get_or_insert_with(|| Last::new(session));
             self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
+        let child = input
+            .session_id
+            .as_deref()
+            .and_then(|session| read.session(session))
+            .is_some_and(|session| session.info.parent_id.is_some());
         let model = Model {
             prompt: input.prompt.unwrap_or(PromptInput { shell: false, show_details: true }),
             width: self.width,
@@ -248,12 +259,9 @@ impl Footer {
             // A key read costs, and the footer reads them with each change batch.
             keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
             // A read-only child's strip keeps only its numbers; its keys sit beside them.
-            hints: self.hints
-                && !input
-                    .session_id
-                    .as_deref()
-                    .and_then(|session| read.session(session))
-                    .is_some_and(|session| session.info.parent_id.is_some()),
+            hints: self.hints && !child,
+            // A child's strip keeps its pill beside its own status and stop key.
+            quiet: self.quiet && !child,
             interactive: read.interactive(),
             home: input.session_id.is_none(),
             sidebar: input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
@@ -301,8 +309,10 @@ fn view(model: &Model, session: &str) -> Node {
     }
     let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // One pill for the most pressing live work, which opens the session popup on its tab:
-    // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest.
+    // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest. In Quiet the live line
+    // above the prompt counts them instead.
     let pill = match (model.subagents, model.scripts, model.shells) {
+        _ if model.quiet => None,
         (1.., _, _) => Some((format!("{} working", model.subagents), "subagents")),
         (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
         (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),
