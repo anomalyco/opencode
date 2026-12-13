@@ -114,8 +114,6 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// Whether a steered row in `session` flies out of the tray into its bubble.
     fn queue_flights(&self, _session: &str) -> bool { false }
-    /// Optional flight gate holding `Pending` invisible while a steered bubble flies into place.
-    fn pending_launch_gate(&self, _prompt: &str) -> Option<rune::Live<f32>> { None }
     /// Builds the write used to send `prompt` to `session` (`Send`).
     fn send_write(&self, session: &str, prompt: Prompt) -> Write {
         Write::Send { session: session.to_owned(), prompt }

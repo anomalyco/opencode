@@ -289,8 +289,12 @@ impl App {
             crate::session::composer::secrets::clear_attached(self);
             let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
                 self.composer_ext.attach.files.iter().find(|f| !f.is_image())
-                    .map(opencode_kit::prompt::inline_attachment_key)
-                    .or_else(|| prompt.attachments.first().map(|f| opencode_kit::prompt::path_attachment_key(&f.path)))
+                    .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone(), false))
+                    .or_else(|| prompt.attachments.first().map(|f| (
+                        opencode_kit::prompt::path_attachment_key(&f.path),
+                        f.name.clone(),
+                        f.mime == opencode_kit::prompt::DIRECTORY_MIME,
+                    )))
             } else {
                 None
             };
@@ -308,13 +312,18 @@ impl App {
                         tx.follow_edge();
                     }
                     tx.motion(opencode_ui::roll::SLIDE);
-                    if admitted && let Some(file) = queue_card {
+                    if let Some((file, name, folder)) = queue_card {
                         // The empty editor has no outgoing text. Carry the file surface
                         // out of its scroll clip into the localized queue summary instead.
-                        crate::queue::transfer::enqueue_card(self, local, &file, tx);
-                        tx.unclipped_flights();
+                        if admitted && crate::queue::QueueHost::queue_flights(self, &id)
+                            && !crate::free_limit::replaces_composer(self)
+                        {
+                            crate::queue::transfer::enqueue_card(self, &id, &local, &file, move |p| {
+                                session_view::composer::attachments::file_caption(p, &name, folder)
+                            }, tx);
+                        }
                     } else {
-                        tx.launch(from.as_str(), format!("queued-{local}"));
+                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
                     }
                 } else {
                     tx.instant();

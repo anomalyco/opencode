@@ -227,10 +227,6 @@ impl QueueHost for App {
             && !session_view::TimelineHost::reduced_motion(self)
             && self.timeline_fx.ends.at_end(session)
     }
-    fn pending_launch_gate(&self, prompt: &str) -> Option<rune::Live<f32>> {
-        Some(session_view::TimelineHost::working_state(self).fades.launch(prompt))
-    }
-
     fn can_write(&self) -> bool {
         App::can_write(self)
     }
