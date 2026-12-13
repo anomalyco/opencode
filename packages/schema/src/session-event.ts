@@ -610,6 +610,15 @@ export const RetryScheduled = Event.durable({
 })
 export type RetryScheduled = typeof RetryScheduled.Type
 
+export const PromptSuggested = Event.ephemeral({
+  type: "session.prompt.suggested",
+  schema: {
+    ...Base,
+    text: Schema.String.pipe(optional),
+  },
+})
+export type PromptSuggested = typeof PromptSuggested.Type
+
 export namespace Compaction {
   export const Started = Event.durable({
     type: "session.compaction.started",
@@ -725,6 +734,7 @@ export const Definitions = Event.inventory(
   Tool.Success,
   Tool.Failed,
   RetryScheduled,
+  PromptSuggested,
   Compaction.Started,
   Compaction.Delta,
   Compaction.Ended,

@@ -284,6 +284,8 @@ export const Definitions = {
   "prompt.autocomplete.hide": keybind("escape", "Hide autocomplete"),
   "prompt.autocomplete.select": keybind("return", "Select autocomplete item"),
   "prompt.autocomplete.complete": keybind("tab", "Complete autocomplete item"),
+  "prompt.suggestion.accept": keybind("tab", "Accept prompt suggestion"),
+  "prompt.suggestion.dismiss": keybind("escape", "Dismiss prompt suggestion"),
   "permission.prompt.fullscreen": keybind("ctrl+f", "Toggle permission prompt fullscreen"),
   "plugins.toggle": keybind("return", "Toggle plugin"),
   "dialog.mcp.toggle": keybind("space", "Toggle MCP server"),

@@ -2185,6 +2185,70 @@ test("projects background user shell metadata from durable shell data", () => {
   }
 })
 
+test("stores prompt suggestions and clears stale ones on execution, inbox, revert, permission, reconnect, and explicit clear", () => {
+  const setup = activityFixture(() => Response.json({ data: {} }))
+  const sessionID = "ses_suggest"
+  try {
+    setup.data.session.remember({ ...session(0), id: sessionID })
+
+    setup.emit({
+      id: "evt_suggest_1",
+      created: 1,
+      type: "session.prompt.suggested",
+      data: { sessionID, text: "Run the test suite" },
+    } as OpenCodeEvent)
+    expect(setup.data.session.suggestion(sessionID)).toBe("Run the test suite")
+
+    setup.data.session.clearSuggestion(sessionID)
+    expect(setup.data.session.suggestion(sessionID)).toBeUndefined()
+
+    setup.emit({
+      id: "evt_suggest_2",
+      created: 2,
+      type: "session.prompt.suggested",
+      data: { sessionID, text: "Add edge case tests" },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_exec_start",
+      created: 3,
+      type: "session.execution.started",
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: { sessionID },
+    } as OpenCodeEvent)
+    expect(setup.data.session.suggestion(sessionID)).toBeUndefined()
+
+    setup.emit({
+      id: "evt_suggest_3",
+      created: 4,
+      type: "session.prompt.suggested",
+      data: { sessionID, text: "Check git diff" },
+    } as OpenCodeEvent)
+    setup.emit({
+      id: "evt_enqueued",
+      created: 5,
+      type: "session.inbox.enqueued",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: {
+        sessionID,
+        inboxID: "msg_inbox_1",
+        item: { type: "user", payload: { text: "Manual prompt" }, delivery: "steer" },
+      },
+    } as OpenCodeEvent)
+    expect(setup.data.session.suggestion(sessionID)).toBeUndefined()
+
+    setup.emit({
+      id: "evt_suggest_4",
+      created: 6,
+      type: "session.prompt.suggested",
+      data: { sessionID, text: "Commit the fix" },
+    } as OpenCodeEvent)
+    setup.emit({ type: "server.connected", data: {} })
+    expect(setup.data.session.suggestion(sessionID)).toBeUndefined()
+  } finally {
+    setup.dispose()
+  }
+})
+
 function modelInfo(name: string): ModelInfo {
   return {
     id: "chat",

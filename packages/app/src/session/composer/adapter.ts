@@ -43,6 +43,10 @@ export function createActiveComposerAdapter(input: {
         : undefined,
     submitted: input.submitted,
     setEditor: input.setEditor,
+    suggestion: {
+      text: () => data.session.suggestion(id),
+      clear: () => data.session.clearSuggestion(id),
+    },
     session: () => ({
       id,
       directory: location().directory,

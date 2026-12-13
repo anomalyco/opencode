@@ -242,6 +242,7 @@ export function Prompt(props: PromptProps) {
   const dialog = useDialog()
   const toast = useToast()
   const status = createMemo(() => data.session.status(props.sessionID ?? ""))
+  const suggestionAcceptShortcut = Keymap.useShortcut("prompt.suggestion.accept")
   const stash = usePromptStash()
   const keymap = Keymap.use()
   const renderer = useRenderer()
@@ -393,6 +394,23 @@ export function Prompt(props: PromptProps) {
     mode: "normal",
     extmarkToPart: new Map(),
     interrupt: 0,
+  })
+  const activeSuggestion = createMemo(() => {
+    if (!props.sessionID) return undefined
+    if (disabled()) return undefined
+    if (store.mode !== "normal") return undefined
+    if (status() !== "idle") return undefined
+    if (store.prompt.text.length > 0) return undefined
+    if ((store.prompt.files?.length ?? 0) > 0) return undefined
+    if ((store.prompt.agents?.length ?? 0) > 0) return undefined
+    if ((store.prompt.skills?.length ?? 0) > 0) return undefined
+    if (store.prompt.pasted.length > 0) return undefined
+    if (auto()?.visible) return undefined
+    if (data.session.pending.list(props.sessionID).length > 0) return undefined
+    if ((data.session.permission.list(props.sessionID)?.length ?? 0) > 0) return undefined
+    if ((data.session.form.list(props.sessionID)?.length ?? 0) > 0) return undefined
+    const text = data.session.suggestion(props.sessionID)
+    return text?.trim() ? text : undefined
   })
   // A single escape arms the interrupt for five seconds. The arm belongs to the run it was
   // pressed in, so leaving that run clears it and the next run starts unarmed.
@@ -854,6 +872,7 @@ export function Prompt(props: PromptProps) {
       ...computePromptTraits({
         mode: store.mode,
         autocompleteVisible: !!auto()?.visible,
+        suggestionVisible: Boolean(activeSuggestion()),
       }),
     }
   })
@@ -1138,6 +1157,40 @@ export function Prompt(props: PromptProps) {
 
   Keymap.createLayer(() => {
     return {
+      priority: 2,
+      target: inputTarget,
+      enabled: inputTarget() !== undefined && !disabled() && Boolean(activeSuggestion()),
+      commands: [
+        {
+          id: "prompt.suggestion.accept",
+          title: "Accept prompt suggestion",
+          group: "Prompt",
+          run() {
+            const text = activeSuggestion()
+            if (!text || !props.sessionID || !input || input.isDestroyed) return false
+            data.session.clearSuggestion(props.sessionID)
+            input.setText(text)
+            setStore("prompt", "text", text)
+            input.cursorOffset = measure(text)
+            auto()?.onInput(text)
+            setCursorVersion((value) => value + 1)
+          },
+        },
+        {
+          id: "prompt.suggestion.dismiss",
+          title: "Dismiss prompt suggestion",
+          group: "Prompt",
+          run() {
+            if (!activeSuggestion() || !props.sessionID) return false
+            data.session.clearSuggestion(props.sessionID)
+          },
+        },
+      ],
+    }
+  })
+
+  Keymap.createLayer(() => {
+    return {
       priority: 1,
       target: inputTarget,
       enabled: inputTarget() !== undefined && !disabled() && store.mode === "shell",
@@ -1284,21 +1337,25 @@ export function Prompt(props: PromptProps) {
     }
     if (move.creating()) return false
     if (auto()?.visible) return false
-    const trimmed = store.prompt.text.trim()
+    const rawTrimmed = store.prompt.text.trim()
+    const suggested = !rawTrimmed && delivery === "steer" ? activeSuggestion() : undefined
+    const trimmed = suggested ?? rawTrimmed
     if (!trimmed && (!props.sessionID || store.mode === "shell" || delivery === "queue"))
       return delivery === "steer" ? (await props.onEmptySubmit?.()) === true : false
     const exitWord = trimmed === "exit" || trimmed === "quit" || trimmed === ":q"
-    const inputText = expandTrackedPastedText(
-      store.prompt.text,
-      input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
-        const ref = store.extmarkToPart.get(extmark.id)
-        if (ref?.type !== "pasted") return []
-        const part = store.prompt.pasted[ref.index]
-        if (!part) return []
-        return [{ start: extmark.start, end: extmark.end, text: part.text }]
-      }),
-      renderer.widthMethod,
-    )
+    const inputText =
+      suggested ??
+      expandTrackedPastedText(
+        store.prompt.text,
+        input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
+          const ref = store.extmarkToPart.get(extmark.id)
+          if (ref?.type !== "pasted") return []
+          const part = store.prompt.pasted[ref.index]
+          if (!part) return []
+          return [{ start: extmark.start, end: extmark.end, text: part.text }]
+        }),
+        renderer.widthMethod,
+      )
     const slash = argumentSlash(inputText, keymapCommands())
     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
       toast.show({ message: "This prompt cannot be queued", variant: "warning" })
@@ -1351,8 +1408,11 @@ export function Prompt(props: PromptProps) {
     // (which may have absorbed mid-flight typing). Failure paths restore the
     // snapshot unless the user has started typing something new.
     const currentMode = store.mode
-    const entry = { ...store.prompt, mode: currentMode }
+    const entry = suggested
+      ? { ...emptyPrompt(), text: suggested, mode: currentMode }
+      : { ...store.prompt, mode: currentMode }
     if (trimmed) {
+      if (props.sessionID) data.session.clearSuggestion(props.sessionID)
       resetComposer()
       props.onSubmit?.()
     }
@@ -1795,6 +1855,8 @@ export function Prompt(props: PromptProps) {
   })
 
   const placeholderText = createMemo(() => {
+    const suggested = activeSuggestion()
+    if (suggested) return suggested
     const value = (() => {
       if (store.mode === "shell") {
         if (!shell().length) return undefined
@@ -2071,6 +2133,21 @@ export function Prompt(props: PromptProps) {
                 modelAlpha={modelMetaAlpha()}
                 variantAlpha={variantMetaAlpha()}
               />
+              <Show when={activeSuggestion() && config.prompt?.hints !== false && dimensions().width >= 44}>
+                <text fg={theme.text.muted} wrapMode="none" flexShrink={0}>
+                  <Show when={suggestionAcceptShortcut()}>
+                    {(key) => (
+                      <>
+                        <span style={{ fg: theme.text.base }}>{key()}</span> accept
+                      </>
+                    )}
+                  </Show>
+                  <Show when={suggestionAcceptShortcut() && dimensions().width >= 64}> · </Show>
+                  <Show when={dimensions().width >= 64}>
+                    <span style={{ fg: theme.text.base }}>enter</span> send
+                  </Show>
+                </text>
+              </Show>
             </box>
           </box>
         </box>

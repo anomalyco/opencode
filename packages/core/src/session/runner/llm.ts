@@ -27,6 +27,7 @@ import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
+import { SessionSuggestion } from "../suggestion.js"
 import { SessionTitle } from "../title.js"
 import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
@@ -68,6 +69,7 @@ const layer = Layer.effect(
     const plugins = yield* Plugin.Service
     const hooks = yield* PluginHooks.Service
     const jobs = yield* Job.Service
+    const suggestion = yield* SessionSuggestion.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
     const cwd = yield* SessionCwd.make
@@ -96,6 +98,7 @@ const layer = Layer.effect(
       // that step, which records the next position, before the next handoff can happen.
       let step = at._tag === "Continue" ? at.step : 1
       let entering = true
+      let lastLoaded: SessionContext.Loaded | undefined
       if (at._tag === "Fresh" && !at.forced) {
         const pending = yield* SessionInbox.boundary(db, sessionID, reach(at, entering, promotable))
         if (pending._tag === "Empty" || pending._tag === "Parked") return DrainResult.Complete()
@@ -173,7 +176,10 @@ const layer = Layer.effect(
                         messages: history.messages,
                       },
                     })
-                    if (result.status === "completed") mediaLimits.clearSession(sessionID)
+                    if (result.status === "completed") {
+                      mediaLimits.clearSession(sessionID)
+                      lastLoaded = undefined
+                    }
                     return result
                   }).pipe(
                     Effect.catch((error) =>
@@ -211,7 +217,10 @@ const layer = Layer.effect(
                     ),
                   ),
                 )
-                if (!(yield* SessionInbox.has(db, sessionID, "input"))) return DrainResult.Complete()
+                if (!(yield* SessionInbox.has(db, sessionID, "input"))) {
+                  if (lastLoaded && !lastLoaded.session.parentID) yield* suggestion.schedule(lastLoaded)
+                  return DrainResult.Complete()
+                }
                 continue
               }
               const ready = yield* restore(
@@ -241,9 +250,10 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const result = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        lastLoaded = result.loaded
         step++
-        at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
+        at = result.continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
       }
     })
@@ -481,7 +491,7 @@ const layer = Layer.effect(
             recoverContinuation = false
           }),
         })
-        if (completed !== undefined) return completed
+        if (completed !== undefined) return { continuing: completed, loaded }
       }
     })
 
@@ -565,6 +575,7 @@ export const node = makeLocationNode({
     Plugin.node,
     PluginHooks.node,
     Job.node,
+    SessionSuggestion.node,
     SessionTitle.node,
     MediaLimit.node,
     ThinkingSignature.node,

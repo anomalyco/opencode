@@ -54,6 +54,11 @@ export type ComposerSelectControl = {
 export type ComposerEditorView = {
   draftOnly?: boolean
   placeholder?: Accessor<string>
+  suggestion?: {
+    text: Accessor<string | undefined>
+    acceptLabel: Accessor<string>
+    clear: () => void
+  }
   add?: {
     onAttach: () => void
   }
@@ -557,6 +562,34 @@ export function createComposerEditor(input: {
     }
 
     if (
+      !open &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.key === "Tab" &&
+      acceptSuggestion()
+    ) {
+      event.preventDefault()
+
+      return true
+    }
+
+    if (
+      !open &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.key === "Escape" &&
+      dismissSuggestion()
+    ) {
+      event.preventDefault()
+
+      return true
+    }
+
+    if (
       !event.altKey &&
       !event.ctrlKey &&
       !event.metaKey &&
@@ -596,6 +629,28 @@ export function createComposerEditor(input: {
   // Focus for a draft that just loaded: the caret lands as with restoreFocus, but the user has not started writing.
   const focusDraft = (cursor = draft.state.cursor ?? promptLength(draft.state.prompt), selectionEnd?: number) =>
     requestFocus({ cursor, selectionEnd, composing: false })
+
+  const acceptSuggestion = () => {
+    if (isComposerPopoverOpen(readState())) return false
+    const text = input.view.suggestion?.text()
+
+    if (!text) return false
+    input.view.suggestion?.clear()
+    draft.setText(text)
+    dispatch(DRAFT_EDITED)
+    restoreFocus(text.length)
+
+    return true
+  }
+
+  const dismissSuggestion = () => {
+    if (isComposerPopoverOpen(readState())) return false
+
+    if (!input.view.suggestion?.text()) return false
+    input.view.suggestion.clear()
+
+    return true
+  }
 
   const requestFocus = (request: { cursor: number; selectionEnd?: number; composing: boolean }) => {
     cancelFocus()
@@ -654,6 +709,8 @@ export function createComposerEditor(input: {
     suggestions,
     dispatch,
     onKeyDown,
+    acceptSuggestion,
+    dismissSuggestion,
     value() {
       return draft.state.prompt.map((part) => ("content" in part ? part.content : "")).join("")
     },
@@ -750,6 +807,8 @@ export function createComposerEditor(input: {
       if (persisted.prompt.some(isAttachment)) return true
 
       if (persisted.context.items.some(isCommentItem)) return true
+
+      if (!isComposerPopoverOpen(readState()) && input.view.suggestion?.text()) return true
 
       return persisted.prompt.some((part) => "content" in part && !!part.content.trim())
     },

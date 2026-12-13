@@ -1054,6 +1054,16 @@ const watchRename = Effect.fnUntraced(function* (sessionID: Session.ID) {
   )
 })
 
+const watchSuggestion = Effect.fnUntraced(function* (sessionID: Session.ID) {
+  const bus = yield* Bus.Service
+  return yield* bus.subscribe(SessionEvent.PromptSuggested).pipe(
+    Stream.filter((event) => event.data.sessionID === sessionID),
+    Stream.take(1),
+    Stream.runHead,
+    Effect.forkScoped({ startImmediately: true }),
+  )
+})
+
 describe("SessionRunnerLLM", () => {
   scenario("generates the title while the first model step is still running", function* (s) {
     yield* prepareTitleGeneration
@@ -1150,6 +1160,35 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[4]?.messages)).not.toContain("Third prompt")
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
   })
+
+  scenario(
+    "schedules a prompt suggestion after a clean turn when prompt_suggestions is enabled, and skips failed turns",
+    function* (s) {
+      yield* s.session.rename({ sessionID, title: "Titled" })
+      s.experimental = new ConfigExperimental.Info({ prompt_suggestions: true })
+      const suggested = yield* watchSuggestion(sessionID)
+
+      yield* s.admit("Implement the parser")
+      yield* s.llm.push(
+        TestLLM.text("Implemented the parser.", "text-turn"),
+        TestLLM.text("Add unit tests for the parser", "text-suggestion"),
+      )
+      yield* s.resume
+
+      const event = yield* Fiber.join(suggested)
+      expect(event._tag).toBe("Some")
+      if (event._tag === "Some") {
+        expect(event.value.data).toEqual({ sessionID, text: "Add unit tests for the parser" })
+      }
+      expect(s.requests).toHaveLength(2)
+
+      yield* s.admit("Break it")
+      yield* s.llm.push(Stream.fail(invalidRequest()))
+      expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+      yield* Effect.yieldNow
+      expect(s.requests).toHaveLength(3)
+    },
+  )
 
   scenario("advertises and executes a location registered tool", function* (s) {
     const registry = yield* Tool.Service
