@@ -97,12 +97,24 @@ pub fn leave_install_folder() {
 }
 
 /// `opencode-desktop --version`: the version and the release channel it was built for.
+/// On Linux, when `OPENCODE_STAGE_WARM=1` is also set by background update staging, prints and
+/// flushes the exact version line first and then warms fontconfig and headless GPU caches under
+/// a hard 3 s `_exit(0)` watchdog before exiting (older binaries ignore the env var and still
+/// exit 0 cleanly on `--version`, avoiding rollback hazards).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn print_version_if_asked() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
         // A reader that went away (a GUI-subsystem exe captured by a shell that stopped waiting) is
         // no reason to panic.
-        std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("opencode-rune {} ({})\n", crate::updater::build_version(), crate::updater::build_channel())).ok();
+        let mut stdout = std::io::stdout();
+        std::io::Write::write_fmt(
+            &mut stdout,
+            format_args!("opencode-rune {} ({})\n", crate::updater::build_version(), crate::updater::build_channel()),
+        )
+        .ok();
+        std::io::Write::flush(&mut stdout).ok();
+        #[cfg(target_os = "linux")]
+        super::update_ready::stage_warm_on_version_if_asked();
         std::process::exit(0);
     }
 }

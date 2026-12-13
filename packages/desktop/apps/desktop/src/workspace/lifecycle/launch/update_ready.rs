@@ -2,7 +2,8 @@
 //! pre-`EventLoop` Launch Services ASN drain for direct launches.
 //!
 //! - `signal_main_entered`: called once on the main thread right after `--apply-update`,
-//!   `--version`, and (macOS) `--stage-warm` guards — strictly before `image_pages::ask()`,
+//!   `--version` (plus Linux `OPENCODE_STAGE_WARM=1` warmup), and (macOS) `--stage-warm` guards —
+//!   strictly before `image_pages::ask()`,
 //!   `storage::start()`, `single_instance()`, or Wayland/X11/AppKit connect. Reads and scrubs
 //!   all handoff env vars (`OPENCODE_UPDATE_READY_FD`, `OPENCODE_UPDATE_WAIT_FD`,
 //!   `OPENCODE_UPDATE_PREV_PID`, `OPENCODE_UPDATE_WARMED`, `OPENCODE_UPDATE_STDERR_PIPE`),
@@ -164,17 +165,9 @@ fn read_go_token(fd: libc::c_int) -> bool {
 
 #[cfg(target_os = "linux")]
 fn redirect_stderr_to_devnull() {
-    // SAFETY: replaces fd 2 (the supervisor's pre-'M' capture pipe) with `/dev/null` so C
-    // libraries never hit broken-pipe SIGPIPE after the supervisor exits.
-    unsafe {
-        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-        if devnull >= 0 {
-            let _ = libc::dup2(devnull, 2);
-            if devnull > 2 {
-                let _ = libc::close(devnull);
-            }
-        }
-    }
+    // Replaces fd 2 (the supervisor's pre-'M' capture pipe) with `/dev/null` so C libraries never
+    // hit broken-pipe SIGPIPE after the supervisor exits.
+    let _ = redirect_fd_to_devnull(2, false);
 }
 
 /// Whether the update supervisor already issued page-cache prewarm (`F_RDADVISE` / `fadvise`).
@@ -240,16 +233,34 @@ fn write_ready_byte(fd: libc::c_int, byte: u8) -> bool {
 /// WindowServer fallbacks), pre-compiles `Bgra8Unorm` Metal PSOs via `prewarm_gpu_with`, and exits.
 #[cfg(target_os = "macos")]
 pub fn stage_warm_if_asked() {
-    if std::env::args().nth(1).as_deref() != Some("--stage-warm") { return; }
-    std::io::Write::write_fmt(&mut std::io::stdout(), format_args!("opencode-rune {} ({})\n", crate::updater::build_version(), crate::updater::build_channel())).ok();
-    std::thread::Builder::new().name("stage-warm-watchdog".into()).spawn(|| {
-        std::thread::sleep(std::time::Duration::from_secs(3));
-        // SAFETY: hard 3 s deadline so stalled Metal IPC never hangs background staging.
-        unsafe { libc::_exit(0) };
-    }).ok();
-    if !has_default_metal_device() { std::process::exit(0); }
+    if std::env::args().nth(1).as_deref() != Some("--stage-warm") {
+        return;
+    }
+    let mut stdout = std::io::stdout();
+    let _ = std::io::Write::write_fmt(
+        &mut stdout,
+        format_args!(
+            "opencode-rune {} ({})\n",
+            crate::updater::build_version(),
+            crate::updater::build_channel(),
+        ),
+    );
+    let _ = std::io::Write::flush(&mut stdout);
+    std::thread::Builder::new()
+        .name("stage-warm-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            // SAFETY: hard 3 s deadline so stalled Metal IPC never hangs background staging.
+            unsafe { libc::_exit(0) };
+        })
+        .ok();
+    if !has_default_metal_device() {
+        std::process::exit(0);
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
-    rune::prewarm_gpu_with(move |_gpu| { tx.send(()).ok(); });
+    rune::prewarm_gpu_with(move |_gpu| {
+        tx.send(()).ok();
+    });
     match rx.recv_timeout(std::time::Duration::from_secs(3)) {
         Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::process::exit(0),
         // SAFETY: bounded exit if `MTLCompilerService` stalls so background staging never hangs.
@@ -257,6 +268,114 @@ pub fn stage_warm_if_asked() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn redirect_fd_to_devnull(target_fd: libc::c_int, cloexec: bool) -> bool {
+    // SAFETY: atomically replaces `target_fd` with `/dev/null` via `dup3` (handling
+    // `devnull == target_fd` without `EINVAL`) and closes the temporary descriptor.
+    unsafe {
+        let devnull = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+        if devnull < 0 {
+            return false;
+        }
+        if devnull == target_fd {
+            if !cloexec {
+                let _ = libc::fcntl(target_fd, libc::F_SETFD, 0);
+            }
+            return true;
+        }
+        let flags = if cloexec { libc::O_CLOEXEC } else { 0 };
+        let rc = libc::dup3(devnull, target_fd, flags);
+        let _ = libc::close(devnull);
+        rc >= 0
+    }
+}
+
+/// Checks for a Linux DRM render node (`/dev/dri/renderD*`) without connecting to Wayland or X11.
+#[cfg(target_os = "linux")]
+fn has_drm_render_node() -> bool {
+    let Ok(entries) = std::fs::read_dir("/dev/dri") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("renderD"))
+            && entry
+                .metadata()
+                .is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_char_device(&m.file_type()))
+    })
+}
+
+/// Linux: invoked by `print_version_if_asked()` right after writing and flushing the `--version`
+/// line when background update staging sets `OPENCODE_STAGE_WARM=1`.
+///
+/// Using `--version` + `OPENCODE_STAGE_WARM=1` (instead of a new CLI flag) keeps mixed-version
+/// rollbacks (`v2 -> v1`) completely safe: any older binary that predates stage warming still
+/// handles `--version` and exits 0 cleanly without ever booting a GUI window.
+#[cfg(target_os = "linux")]
+pub(super) fn stage_warm_on_version_if_asked() {
+    use std::ffi::OsStr;
+    use std::time::Duration;
+
+    if std::env::var_os("OPENCODE_STAGE_WARM").as_deref() != Some(OsStr::new("1")) {
+        return;
+    }
+    // SAFETY: called once on the main thread inside `--version` before any worker thread is
+    // spawned; scrub the env var, ignore SIGPIPE, and redirect stdout to `/dev/null` (`O_CLOEXEC`)
+    // after flushing the exact version line so fontconfig/Vulkan/Mesa can never pollute stdout.
+    unsafe {
+        std::env::remove_var("OPENCODE_STAGE_WARM");
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    if !redirect_fd_to_devnull(1, true) {
+        std::process::exit(0);
+    }
+
+    if std::thread::Builder::new()
+        .name("stage-warm-watchdog".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_secs(3));
+            // SAFETY: hard 3 s deadline so stalled fontconfig or GPU/Vulkan IPC never hangs
+            // background staging.
+            unsafe { libc::_exit(0) };
+        })
+        .is_err()
+    {
+        std::process::exit(0);
+    }
+
+    let deadline = rune::time::Instant::now() + Duration::from_millis(2500);
+    let _ = rune::warm_gpu_cache();
+
+    let gpu_rx = if has_drm_render_node()
+        && std::env::var_os("RUNE_CPU_FIRST").as_deref() != Some(OsStr::new("only"))
+    {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        rune::warm_gpu_with(rune::wgpu::Features::empty(), move |_dev| {
+            tx.send(()).ok();
+        });
+        Some(rx)
+    } else {
+        None
+    };
+
+    // Kick off best-effort background fallback-font mmap preloading, then synchronously enumerate
+    // `installed_families()` so fontconfig's system collection finishes building before exit.
+    rune::text::prewarm_system_fonts();
+    let _ = rune::text::installed_families();
+
+    if let Some(rx) = gpu_rx {
+        let remaining = deadline.saturating_duration_since(rune::time::Instant::now());
+        if !remaining.is_zero() {
+            let _ = rx.recv_timeout(remaining);
+        }
+        // SAFETY: stdout is already flushed and redirected to `/dev/null` and no user storage was
+        // opened; `_exit(0)` avoids driver atexit teardown hangs after headless Vulkan warm-up.
+        unsafe { libc::_exit(0) };
+    }
+    std::process::exit(0);
+}
 #[cfg(target_os = "macos")]
 fn has_default_metal_device() -> bool {
     #[link(name = "Metal", kind = "framework")]

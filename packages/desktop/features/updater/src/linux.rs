@@ -4,12 +4,13 @@
 //!   or `.tar.zst` unpack, persistent `ready-*` adoption & delta chaining, 1-syscall directory
 //!   `RENAME_EXCHANGE`, overlapped `'M'`/`'G'`/`'R'` `--apply-update` handoff, and post-`'R'` XDG
 //!   refresh.
-//! - **Writable AppImages**: same-volume `ready-*` staging and overlapped `'M'`/`'G'`/`'R'`
-//!   `--apply-update` supervisor.
+//! - **Writable AppImages**: same-volume `ready-*` staging, streaming `ocpatch-v1` binary
+//!   deltas with `FICLONE` CoW reflinks (falling back cleanly to full streaming download),
+//!   `OPENCODE_STAGE_WARM=1` + `--version` verification, and overlapped `'M'`/`'G'`/`'R'` `--apply-update` supervisor.
 //! - **`.deb` (single & multi-arch), `.rpm`, and non-writable AppImages**: direct package download
 //!   link via `xdg-open` (or `gio open`), never elevating.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod appimage;
 pub mod clone;
+pub mod delta;
 pub mod detect;
 pub mod dirfd;
 pub mod env;
@@ -32,21 +34,21 @@ use super::engine::{DeltaBase, Engine, Facts, Found};
 use super::feed;
 use super::machine::Target;
 use super::platform::{Platform, Report, StagePhase};
-use super::protocol::{ArchiveFormat, DEFAULT_SERVICE_URL};
+use super::protocol::{ArchiveFormat, DEFAULT_SERVICE_URL, Patch};
 
-const PAYLOAD_NAME: &str = "update.AppImage";
-const SYNC_RANGE_STEP: u64 = 4 * 1024 * 1024;
-static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
+pub(super) const PAYLOAD_NAME: &str = "update.AppImage";
+pub(super) const SYNC_RANGE_STEP: u64 = 4 * 1024 * 1024;
+pub(super) static STAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
-struct Staged {
-    kind: StagedKind,
-    version: String,
-    dir: PathBuf,
-    path: PathBuf,
-    sha256: String,
-    meta: StagedMeta,
-    needs_extract_and_run: bool,
+pub(super) struct Staged {
+    pub(super) kind: StagedKind,
+    pub(super) version: String,
+    pub(super) dir: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) sha256: String,
+    pub(super) meta: StagedMeta,
+    pub(super) needs_extract_and_run: bool,
 }
 
 pub struct Linux {
@@ -149,41 +151,6 @@ impl Linux {
         }
     }
 
-    /// Adopts a persisted verified AppImage `ready-*` directory from `staged-linux.json` across
-    /// restarts with `0 B` network I/O when its `(dev, ino, size, ctime_nsec)` still matches.
-    fn try_adopt_persisted_appimage(&self, version: &str, expected_sha256: &str) -> Option<Staged> {
-        let updates = &self.engine.facts.updates;
-        let r = receipt::read_staged_receipt(updates)?;
-        if r.kind != StagedKind::AppImage || r.version != version || r.sha256 != expected_sha256 {
-            return None;
-        }
-        let ready_dir = r.ready_dir(updates)?;
-        let uid = dirfd::effective_uid();
-        if let Err(why) = receipt::verify_ready_meta(&ready_dir, &r.payload, r.meta(), uid) {
-            eprintln!("updater: discarding invalid persisted stage ({why})");
-            receipt::clear_staged_receipt(updates);
-            fs::remove_dir_all(&ready_dir).ok();
-            return None;
-        }
-        let path = ready_dir.join(&r.payload);
-        if appimage::validate_appimage_header(&path).is_err() {
-            receipt::clear_staged_receipt(updates);
-            fs::remove_dir_all(&ready_dir).ok();
-            return None;
-        }
-        eprintln!("updater: reused persisted staged AppImage {version}");
-        let meta = r.meta();
-        Some(Staged {
-            kind: StagedKind::AppImage,
-            version: r.version,
-            dir: ready_dir,
-            path,
-            sha256: r.sha256,
-            meta,
-            needs_extract_and_run: r.needs_extract_and_run,
-        })
-    }
-
     fn stage_appimage(
         &self,
         appimage_path: &Path,
@@ -192,26 +159,66 @@ impl Linux {
         report: Report<'_>,
     ) -> Result<(), String> {
         let uid = dirfd::effective_uid();
-        let already_in_mem = self.staged.lock().ok().and_then(|slot| {
+        let updates = &self.engine.facts.updates;
+
+        let in_mem = self.staged.lock().ok().and_then(|slot| {
             let st = slot.as_ref()?;
-            (st.kind == StagedKind::AppImage
-                && st.version == found.version
-                && found.matches_sha256(&st.sha256))
-            .then(|| (st.dir.clone(), st.meta))
+            (st.kind == StagedKind::AppImage).then(|| st.clone())
         });
-        if let Some((dir, meta)) = already_in_mem
-            && receipt::verify_ready_meta(&dir, PAYLOAD_NAME, meta, uid).is_ok()
+        let mut in_mem_base: Option<(String, String, PathBuf)> = None;
+        if let Some(st) = &in_mem
+            && receipt::verify_ready_meta(&st.dir, PAYLOAD_NAME, st.meta, uid).is_ok()
         {
-            return Ok(());
-        }
-        if let Some(adopted) = self.try_adopt_persisted_appimage(&found.version, &found.target.sha256) {
-            self.clear_fallback();
-            let prev = self.staged.lock().ok().and_then(|mut s| s.replace(adopted));
-            if let Some(prev) = prev {
-                fs::remove_dir_all(prev.dir).ok();
+            if st.version == found.version && found.matches_sha256(&st.sha256) {
+                return Ok(());
             }
-            return Ok(());
+            in_mem_base = Some((st.sha256.clone(), st.version.clone(), st.path.clone()));
         }
+
+        let mut persisted_base: Option<(String, String, PathBuf)> = None;
+        let mut persisted_ready_dir: Option<PathBuf> = None;
+        if let Some(r) = receipt::read_staged_receipt(updates)
+            && r.kind == StagedKind::AppImage
+            && let Some(ready_dir) = r.ready_dir(updates)
+        {
+            let owned_by_in_mem = in_mem.as_ref().is_some_and(|st| st.dir == ready_dir);
+            if !owned_by_in_mem {
+                let path = ready_dir.join(&r.payload);
+                match receipt::verify_ready_meta(&ready_dir, &r.payload, r.meta(), uid)
+                    .and_then(|()| appimage::validate_appimage_header(&path))
+                {
+                    Ok(()) if r.version == found.version && found.matches_sha256(&r.sha256) => {
+                        eprintln!("updater: reused persisted staged AppImage {}", found.version);
+                        let meta = r.meta();
+                        let adopted = Staged {
+                            kind: StagedKind::AppImage,
+                            version: r.version,
+                            dir: ready_dir,
+                            path,
+                            sha256: r.sha256,
+                            meta,
+                            needs_extract_and_run: r.needs_extract_and_run,
+                        };
+                        self.clear_fallback();
+                        let prev = self.staged.lock().ok().and_then(|mut s| s.replace(adopted));
+                        if let Some(prev) = prev {
+                            fs::remove_dir_all(prev.dir).ok();
+                        }
+                        return Ok(());
+                    }
+                    Ok(()) => {
+                        persisted_base = Some((r.sha256, r.version, path));
+                        persisted_ready_dir = Some(ready_dir);
+                    }
+                    Err(why) => {
+                        eprintln!("updater: discarding invalid persisted stage ({why})");
+                        receipt::clear_staged_receipt(updates);
+                        fs::remove_dir_all(&ready_dir).ok();
+                    }
+                }
+            }
+        }
+
         let fail = |e: String| -> String {
             self.record_fallback(&found.version);
             e
@@ -222,97 +229,47 @@ impl Linux {
             Err(e) => return Err(fail(e)),
         }
         let dest_parent = appimage_path.parent().ok_or_else(|| "AppImage has no parent directory".to_owned())?;
-        let updates = &self.engine.facts.updates;
         let stage_root = receipt::choose_stage_root(updates, dest_parent, expected_parent, uid).map_err(fail)?;
-        let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let stage_dir = receipt::create_stage_dir(&stage_root, &found.version, seq).map_err(fail)?;
-
-        let ready_name = format!("ready-{}-{}-{seq}", found.target.sha256, std::process::id());
-        let ready_dir = stage_root.join(&ready_name);
         let allow_any_channel = cfg!(debug_assertions) && feed::loopback(&self.engine.facts.service);
         let target_mode = appimage::sanitize_exec_mode(
             fs::symlink_metadata(appimage_path).map(|m| m.mode()).unwrap_or(0o755),
         );
-        let mut promoted = false;
 
-        let stage_result = (|| -> Result<Staged, String> {
-            let stage_vdir = VerifiedDir::open_private_0700(&stage_dir, uid)?;
-            let payload_cname = dirfd::entry_name_cstring(OsStr::new(PAYLOAD_NAME), "payload")?;
-            let mut file = stage_vdir
-                .create_new_file(&payload_cname, 0o600)
-                .map_err(|e| format!("could not create staged AppImage: {e}"))?;
-            let mut last_flushed: u64 = 0;
-            let mut on_chunk = |f: &fs::File, off: u64, len: u64| {
-                let end = off.saturating_add(len);
-                if end.saturating_sub(last_flushed) >= SYNC_RANGE_STEP {
-                    appimage::sync_file_range_write(f, last_flushed, end - last_flushed);
-                    last_flushed = end;
-                }
-            };
-            self.engine.download_target_streaming(
-                &found.target,
-                &mut file,
-                &|done, total| report(StagePhase::Downloading { delta: false }, done, total),
-                &mut on_chunk,
-            )?;
-            file.set_permissions(Permissions::from_mode(target_mode))
-                .map_err(|e| format!("could not mark staged AppImage executable: {e}"))?;
-            drop(file);
-            stage_vdir.sync().ok();
-
-            let staged_path = stage_dir.join(PAYLOAD_NAME);
-            eprintln!("updater: downloaded {} ({} bytes, SHA-256 {} matches)", found.version, found.target.size, found.target.sha256);
-            report(StagePhase::Verifying, 0, 0);
-            let needs_extract = appimage::verify_version(
-                &staged_path,
-                &stage_dir,
-                &found.version,
-                crate::build_channel(),
-                allow_any_channel,
-            )?;
-
-            if fs::symlink_metadata(&ready_dir).is_ok() {
-                return Err(format!("could not promote staged AppImage: {} exists", ready_dir.display()));
+        let try_one = |delta: Option<(&Patch, &Path)>| {
+            delta::stage_appimage_attempt(&self.engine, &stage_root, target_mode, uid, allow_any_channel, found, delta, report)
+        };
+        let preferred_base = in_mem_base.or(persisted_base);
+        let mut stage_result: Option<Result<Staged, String>> = None;
+        if let Some((base_sha, base_ver, base_path)) = &preferred_base
+            && let Some(patch) = found.target.select_patch(Some(base_sha), base_ver)
+        {
+            match try_one(Some((patch, base_path))) {
+                Ok(staged) => stage_result = Some(Ok(staged)),
+                Err(why) => eprintln!("updater: staged-base AppImage delta failed ({why}); trying running AppImage or full download"),
             }
-            fs::rename(&stage_dir, &ready_dir).map_err(|e| format!("could not promote staged AppImage: {e}"))?;
-            promoted = true;
-            receipt::ensure_private_dir(&ready_dir, uid)?;
-            let meta = receipt::stat_staged_payload(&ready_dir, PAYLOAD_NAME)?;
-            let root = (stage_root != *updates).then(|| stage_root.to_str().map(str::to_owned)).flatten();
-            receipt::write_staged_receipt(
-                updates,
-                &StagedLinux {
-                    kind: StagedKind::AppImage,
-                    version: found.version.clone(),
-                    sha256: found.target.sha256.clone(),
-                    dir: ready_name.clone(),
-                    payload: PAYLOAD_NAME.to_owned(),
-                    root,
-                    dev: meta.dev,
-                    ino: meta.ino,
-                    size: meta.size,
-                    ctime_nsec: meta.ctime_nsec,
-                    needs_extract_and_run: needs_extract,
-                },
-            )?;
-            Ok(Staged {
-                kind: StagedKind::AppImage,
-                version: found.version.clone(),
-                dir: ready_dir.clone(),
-                path: ready_dir.join(PAYLOAD_NAME),
-                sha256: found.target.sha256.clone(),
-                meta,
-                needs_extract_and_run: needs_extract,
-            })
-        })();
+        }
+        if stage_result.is_none()
+            && let Some(patch) = delta::select_running_appimage_patch(&found.target, appimage_path, &self.version)
+        {
+            match try_one(Some((&patch, appimage_path))) {
+                Ok(staged) => stage_result = Some(Ok(staged)),
+                Err(why) => eprintln!("updater: running AppImage delta failed ({why}); falling back to full download"),
+            }
+        }
+        let stage_result = stage_result.unwrap_or_else(|| try_one(None));
 
         match stage_result {
             Ok(staged) => {
+                let keep_dir = staged.dir.clone();
                 self.finish_stage(staged, &stage_root);
+                if let Some(old_dir) = persisted_ready_dir
+                    && old_dir != keep_dir
+                {
+                    fs::remove_dir_all(old_dir).ok();
+                }
                 Ok(())
             }
             Err(e) => {
-                if promoted { fs::remove_dir_all(&ready_dir).ok(); } else { fs::remove_dir_all(&stage_dir).ok(); }
                 self.record_fallback(&found.version);
                 Err(e)
             }

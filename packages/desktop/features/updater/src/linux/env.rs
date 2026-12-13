@@ -29,6 +29,7 @@ const SCRUB_KEYS: &[&str] = &[
     "OPENCODE_UPDATE_PREV_PID",
     "OPENCODE_UPDATE_WARMED",
     "OPENCODE_UPDATE_STDERR_PIPE",
+    "OPENCODE_STAGE_WARM",
 ];
 
 /// Colon-delimited search path variables from which `$OLD_APPDIR` segments must be stripped.

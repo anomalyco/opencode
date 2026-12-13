@@ -1,7 +1,7 @@
 //! Writable Linux AppImage verification helpers: writability probe, fast ELF64 + SquashFS `hsqs`
-//! binary pre-validation, FUSE-first `--version` verification with `noexec`-safe private
-//! `extract-tmp` fallback, bounded non-blocking pipe drain, `sync_file_range` writeback, and mode
-//! sanitization.
+//! binary pre-validation, FUSE-first `--version` + `OPENCODE_STAGE_WARM=1` verification and
+//! cache warming with `noexec`-safe private `extract-tmp` fallback, bounded non-blocking
+//! `FD_CLOEXEC` pipe drain, `sync_file_range` writeback, and mode sanitization.
 
 #![allow(unsafe_code)]
 
@@ -194,7 +194,7 @@ pub fn has_usable_fuse() -> bool {
     libc::major(rdev) == 10 && libc::minor(rdev) == 229
 }
 
-struct RemoveDirGuard(PathBuf);
+pub(super) struct RemoveDirGuard(pub(super) PathBuf);
 
 impl Drop for RemoveDirGuard {
     fn drop(&mut self) {
@@ -208,9 +208,13 @@ enum VerifyOutcome {
     ExecFailed(String),
 }
 
-fn set_nonblock(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `fd` is an open pipe read end owned by `run_version_probe`.
+fn set_cloexec_nonblock(fd: RawFd) -> io::Result<()> {
+    // SAFETY: `fd` is an open pipe read end owned by `run_version_probe`. Setting `FD_CLOEXEC`
+    // guarantees no grandchild inherits capture pipes and `O_NONBLOCK` keeps drains bounded.
     unsafe {
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
         let flags = libc::fcntl(fd, libc::F_GETFL);
         if flags < 0 {
             return Err(io::Error::last_os_error());
@@ -279,12 +283,57 @@ fn kill_and_drain_pgrp(child: &mut Child, pgid: libc::pid_t) {
     }
 }
 
+/// Best-effort bounded warm-up for an optional bundled companion binary (such as unpacked
+/// `share/<slug>/opencode-cli --version`). Runs with scrubbed display/AppImage env, null stdio,
+/// isolated process group, and hard deadline; never propagates errors.
+pub(super) fn warm_optional_binary(bin: &Path, cwd: &Path, timeout: Duration) {
+    let old_appdir = std::env::var_os("APPDIR").map(PathBuf::from);
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version")
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    env::apply_scrubbed_env(&mut cmd, old_appdir.as_deref());
+    cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let pgid = child.id() as libc::pid_t;
+    let deadline = rune::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                if !pgid_gone(pgid) {
+                    kill_and_drain_pgrp(&mut child, pgid);
+                }
+                return;
+            }
+            Ok(None) if rune::time::Instant::now() >= deadline => {
+                kill_and_drain_pgrp(&mut child, pgid);
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                kill_and_drain_pgrp(&mut child, pgid);
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VersionSpec<'a> {
+    version: &'a str,
+    channel: &'a str,
+    allow_any_channel: bool,
+}
+
 fn run_version_probe(
     staged: &Path,
     stage_dir: &Path,
-    expected_version: &str,
-    expected_channel: &str,
-    allow_any_channel: bool,
+    spec: VersionSpec<'_>,
     extract_tmp: Option<&Path>,
     timeout: Duration,
 ) -> VerifyOutcome {
@@ -297,6 +346,12 @@ fn run_version_probe(
         .stderr(Stdio::piped())
         .process_group(0);
     env::apply_scrubbed_env(&mut cmd, old_appdir.as_deref());
+    // Opt into single-launch Linux cache warming via `OPENCODE_STAGE_WARM=1` paired with
+    // `--version` (rollback-safe: older binaries ignore the env var and still exit 0 cleanly on
+    // `--version`), while stripping display vars so probes never touch X11/Wayland.
+    cmd.env("OPENCODE_STAGE_WARM", "1")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
     if let Some(tmp) = extract_tmp {
         cmd.env("APPIMAGE_EXTRACT_AND_RUN", "1");
         cmd.env("TMPDIR", tmp);
@@ -306,22 +361,22 @@ fn run_version_probe(
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return VerifyOutcome::ExecFailed(format!("could not run staged AppImage --version: {e}")),
+        Err(e) => return VerifyOutcome::ExecFailed(format!("could not run staged binary --version: {e}")),
     };
     let pgid = child.id() as libc::pid_t;
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     if let Some(ref f) = stdout_pipe
-        && let Err(e) = set_nonblock(f.as_raw_fd())
+        && let Err(e) = set_cloexec_nonblock(f.as_raw_fd())
     {
         kill_and_drain_pgrp(&mut child, pgid);
-        return VerifyOutcome::ExecFailed(format!("could not set non-blocking stdout pipe: {e}"));
+        return VerifyOutcome::ExecFailed(format!("could not configure stdout pipe: {e}"));
     }
     if let Some(ref f) = stderr_pipe
-        && let Err(e) = set_nonblock(f.as_raw_fd())
+        && let Err(e) = set_cloexec_nonblock(f.as_raw_fd())
     {
         kill_and_drain_pgrp(&mut child, pgid);
-        return VerifyOutcome::ExecFailed(format!("could not set non-blocking stderr pipe: {e}"));
+        return VerifyOutcome::ExecFailed(format!("could not configure stderr pipe: {e}"));
     }
 
     let mut stdout_buf = Vec::new();
@@ -353,7 +408,7 @@ fn run_version_probe(
                 Err(e) => {
                     kill_and_drain_pgrp(&mut child, pgid);
                     return VerifyOutcome::ExecFailed(format!(
-                        "failed waiting on staged AppImage --version: {e}"
+                        "failed waiting on staged binary --version: {e}"
                     ));
                 }
             }
@@ -371,31 +426,31 @@ fn run_version_probe(
                     let err_raw = String::from_utf8_lossy(&stderr_buf);
                     let detail = err_raw.trim();
                     let msg = if detail.is_empty() {
-                        format!("staged AppImage --version exited with {status}")
+                        format!("staged binary --version exited with {status}")
                     } else {
-                        format!("staged AppImage --version exited with {status}: {detail}")
+                        format!("staged binary --version exited with {status}: {detail}")
                     };
                     return VerifyOutcome::ExecFailed(msg);
                 }
                 let raw = String::from_utf8_lossy(&stdout_buf);
                 let reported = raw.trim();
-                let expected = format!("opencode-rune {expected_version} ({expected_channel})");
-                let matches = if allow_any_channel {
+                let expected = format!("opencode-rune {} ({})", spec.version, spec.channel);
+                let matches = if spec.allow_any_channel {
                     reported == expected
-                        || reported.starts_with(&format!("opencode-rune {expected_version} ("))
+                        || reported.starts_with(&format!("opencode-rune {} (", spec.version))
                 } else {
                     reported == expected
                 };
                 if !matches {
                     return VerifyOutcome::VersionMismatch(format!(
-                        "staged AppImage reported '{reported}', expected '{expected}'"
+                        "staged binary reported '{reported}', expected '{expected}'"
                     ));
                 }
                 return VerifyOutcome::Matched;
             }
         } else if now >= deadline {
             kill_and_drain_pgrp(&mut child, pgid);
-            return VerifyOutcome::ExecFailed("staged AppImage --version timed out".into());
+            return VerifyOutcome::ExecFailed("staged binary --version timed out".into());
         }
 
         let cap_deadline = post_exit_deadline.map_or(deadline, |d| d.min(deadline));
@@ -417,8 +472,9 @@ fn run_version_probe(
     }
 }
 
-/// Verifies an unpacked native ELF binary via `--version` with scrubbed environment, isolated
-/// process group, strictly bounded non-blocking pipe drain, and hard timeout.
+/// Verifies and warms an unpacked native ELF binary via `--version` with `OPENCODE_STAGE_WARM=1`
+/// under a scrubbed environment, isolated process group, strictly bounded non-blocking `FD_CLOEXEC`
+/// pipe drain, and hard timeout.
 pub(super) fn probe_binary_version(
     staged_bin: &Path,
     cwd: &Path,
@@ -427,25 +483,19 @@ pub(super) fn probe_binary_version(
     allow_any_channel: bool,
 ) -> Result<(), String> {
     validate_elf64_host_header(staged_bin, "staged binary")?;
-    match run_version_probe(
-        staged_bin,
-        cwd,
-        expected_version,
-        expected_channel,
-        allow_any_channel,
-        None,
-        FUSE_VERIFY_TIMEOUT,
-    ) {
+    let spec = VersionSpec { version: expected_version, channel: expected_channel, allow_any_channel };
+    match run_version_probe(staged_bin, cwd, spec, None, FUSE_VERIFY_TIMEOUT) {
         VerifyOutcome::Matched => Ok(()),
         VerifyOutcome::VersionMismatch(err) | VerifyOutcome::ExecFailed(err) => Err(err),
     }
 }
 
 /// Validates the staged AppImage binary header (`ELF64` + host arch + SquashFS `hsqs`), then
-/// verifies `--version` via FUSE natively (~21 ms, `0 B` extracted) when `/dev/fuse` is usable.
-/// Falls back to `APPIMAGE_EXTRACT_AND_RUN=1` inside a private `0700` `stage_dir/extract-tmp`
-/// (cleaned up unconditionally via RAII drop guard, even on timeout/error) only when FUSE is
-/// unavailable or fails, returning `Ok(needs_extract_and_run)`.
+/// verifies and warms caches via FUSE natively (`--version` + `OPENCODE_STAGE_WARM=1`, 1 FUSE
+/// mount, `0 B` extracted) when `/dev/fuse` is usable. Falls back to `APPIMAGE_EXTRACT_AND_RUN=1`
+/// inside a private `0700` `stage_dir/extract-tmp` (cleaned up unconditionally via RAII drop
+/// guard, even on timeout/error) only when FUSE is unavailable or fails, returning
+/// `Ok(needs_extract_and_run)`.
 pub fn verify_version(
     staged: &Path,
     stage_dir: &Path,
@@ -454,17 +504,10 @@ pub fn verify_version(
     allow_any_channel: bool,
 ) -> Result<bool, String> {
     validate_appimage_header(staged)?;
+    let spec = VersionSpec { version: expected_version, channel: expected_channel, allow_any_channel };
 
     if has_usable_fuse() && !env::launched_extracted() {
-        match run_version_probe(
-            staged,
-            stage_dir,
-            expected_version,
-            expected_channel,
-            allow_any_channel,
-            None,
-            FUSE_VERIFY_TIMEOUT,
-        ) {
+        match run_version_probe(staged, stage_dir, spec, None, FUSE_VERIFY_TIMEOUT) {
             VerifyOutcome::Matched => return Ok(false),
             VerifyOutcome::VersionMismatch(err) => return Err(err),
             VerifyOutcome::ExecFailed(why) => {
@@ -484,15 +527,7 @@ pub fn verify_version(
         .map_err(|e| format!("could not secure extract-tmp: {e}"))?;
     let _cleanup = RemoveDirGuard(extract_tmp.clone());
 
-    match run_version_probe(
-        staged,
-        stage_dir,
-        expected_version,
-        expected_channel,
-        allow_any_channel,
-        Some(&extract_tmp),
-        EXTRACT_VERIFY_TIMEOUT,
-    ) {
+    match run_version_probe(staged, stage_dir, spec, Some(&extract_tmp), EXTRACT_VERIFY_TIMEOUT) {
         VerifyOutcome::Matched => Ok(true),
         VerifyOutcome::VersionMismatch(err) | VerifyOutcome::ExecFailed(err) => Err(err),
     }

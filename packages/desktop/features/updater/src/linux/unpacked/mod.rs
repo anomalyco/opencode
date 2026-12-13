@@ -232,8 +232,15 @@ pub fn detect_unpacked(exe: &Path) -> Option<(PathBuf, (u64, u64))> {
     }
 }
 
-/// Validates `<unpacked_dir>/bin/<slug>` permissions, ELF64 host header, and `--version` output
-/// with strictly deadline-bounded non-blocking pipe drain.
+/// Validates `<unpacked_dir>/bin/<slug>` permissions, ELF64 host header, and `--version`
+/// output (with `OPENCODE_STAGE_WARM=1` single-launch cache warming) under a strictly
+/// deadline-bounded non-blocking `FD_CLOEXEC` pipe drain.
+///
+/// When a bundled `share/<slug>/opencode-cli` is present, warms it in parallel via `--version`
+/// (bounded 3 s timeout, zero error propagation) so OS page cache and `ld.so` are warm before
+/// post-update launch. Copying into `<data>/cli/<ver>-<arch>/opencode-cli` intentionally stays
+/// decoupled in `apps/desktop`'s `sidecar/cli.rs` so background staging never writes user data
+/// or duplicates CLI stage naming/cleanup across crates.
 pub fn verify_staged_tree(
     unpacked_dir: &Path,
     stage_dir: &Path,
@@ -252,20 +259,35 @@ pub fn verify_staged_tree(
         .map_err(|e| format!("could not set mode on staged binary: {e}"))?;
 
     let cli_path = unpacked_dir.join("share").join(PACKAGE).join("opencode-cli");
-    if let Ok(cm) = fs::symlink_metadata(&cli_path)
+    let cli_warm = if let Ok(cm) = fs::symlink_metadata(&cli_path)
         && !cm.file_type().is_symlink()
         && cm.is_file()
     {
         fs::set_permissions(&cli_path, Permissions::from_mode(appimage::sanitize_exec_mode(cm.mode()))).ok();
-    }
+        let cli_cwd = stage_dir.to_path_buf();
+        std::thread::Builder::new()
+            .name("updater-cli-warm".into())
+            .spawn(move || {
+                appimage::warm_optional_binary(&cli_path, &cli_cwd, std::time::Duration::from_secs(3));
+            })
+            .ok()
+    } else {
+        None
+    };
 
-    appimage::probe_binary_version(
+    let res = appimage::probe_binary_version(
         &bin_path,
         stage_dir,
         expected_version,
         expected_channel,
         allow_any_channel,
-    )
+    );
+    // Always join the bounded CLI warm worker before returning so `stage_dir` is never promoted or
+    // deleted while a child still references it.
+    if let Some(handle) = cli_warm {
+        handle.join().ok();
+    }
+    res
 }
 
 /// Unconditionally flushes `bin/<slug>` and (when present) `share/<slug>/opencode-cli` via
