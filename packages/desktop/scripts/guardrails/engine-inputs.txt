@@ -53,7 +53,7 @@ b9dec79d43aa4ff108ee4fe8f10cde17cc58d04f apps/browser-engine/src/engine/open_tab
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 24489df74f7757210676bc47bac8777befdd4d43 apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
-5c250b8c4341577a6d76fa48d2c534c0d3a11fca apps/browser-engine/src/engine/software_mode.rs
+adf8f1af4c9b2a7873aeba9e0d7471caf4bd5160 apps/browser-engine/src/engine/software_mode.rs
 30a5fec09db01a0f2de5ad4d86da1472d592ae41 apps/browser-engine/src/extensions/cdp/bindings.rs
 6b1109b641d99e2c013aa5320f5f2028e9c80454 apps/browser-engine/src/extensions/cdp/mod.rs
 95f2a74d7545d3cf15f5288cbd8637cd4df96384 apps/browser-engine/src/extensions/cdp/replies.rs
@@ -78,7 +78,7 @@ d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
 d15a5a808dc00b4e278cd1a419012d17cfd0e8ce apps/browser-engine/src/handlers/display_load.rs
 035ce3c90f973e15dae8ce3fa246ae6159344e76 apps/browser-engine/src/handlers/input.rs
 e16b039522f93f616310293d4854268c619fc81d apps/browser-engine/src/handlers/mod.rs
-2ca86b10be85d54d518d95f2263a0f63eea5bfa0 apps/browser-engine/src/handlers/render.rs
+50bfb26d8bb46f168c8335d0bb2e7addedf57d87 apps/browser-engine/src/handlers/render.rs
 3f8fa6024c4b03046904b40d7c0cff0d90477a3a apps/browser-engine/src/handlers/request.rs
 53d36527176909492e2f79436ca02a478a51f1a4 apps/browser-engine/src/helper.rs
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs

@@ -35,9 +35,9 @@ fn mac_painted_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
     MAC_PAINTED_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
-/// macOS: records that `TabRenderHandler::on_accelerated_paint` ran for `tab_id` (whether or not
-/// Mach delivery succeeded), so genuine transport failures still arm the watchdog while slow page
-/// loads that have not painted yet never false-trip it.
+/// macOS: records that `TabRenderHandler::on_accelerated_paint` attempted to present a non-empty
+/// `IOSurface` frame for `tab_id` (whether or not Mach delivery succeeded), after transient
+/// frame skips so genuine transport failures arm the watchdog without premature trips.
 #[cfg(target_os = "macos")]
 fn note_macos_tab_attempted_accel_frame(tab_id: u64) {
     if let Ok(mut set) = mac_painted_tabs().lock() {
@@ -425,7 +425,6 @@ wrap_render_handler! {
             let id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
             #[cfg(target_os = "macos")]
             {
-                note_macos_tab_attempted_accel_frame(self.tab_id);
                 let tex_w = info.extra.coded_size.width.max(0) as u32;
                 let tex_h = info.extra.coded_size.height.max(0) as u32;
                 let kind = crate::frame_crop::classify(info, tex_w, tex_h);
@@ -449,6 +448,9 @@ wrap_render_handler! {
                     ) == crate::frame_crop::RepaintEffect::PresentFallback
                 };
                 if present {
+                    if self.tab_id != 0 && tex_w > 0 && tex_h > 0 {
+                        note_macos_tab_attempted_accel_frame(self.tab_id);
+                    }
                     let port = self.mach_port.load(Ordering::Relaxed);
                     let _ = unsafe {
                         mach_tx::send_surface(
