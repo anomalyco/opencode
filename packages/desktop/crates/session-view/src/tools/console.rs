@@ -75,10 +75,7 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     // Keep the command's path through the viewport even when folded. Only the open
     // or closing card needs output, scrolling, copy buttons or a ring.
     let out = if d.mounted() { current_output(s, c) } else { Cow::Borrowed("") };
-    // A virtual log owns a full-width list, so give it an explicit width
-    // when the closing clip narrows. Plain text can stretch inside the clip.
-    let measure_slot = decorated || (d.shutting && exceeds_inline_console(command));
-    let card = console(s, p, cx.session, c.id, Some((command, d, measure_slot)), &out);
+    let card = console(s, p, cx.session, c.id, Some((command, d, decorated)), &out);
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     col().w_full().hover_group_focus().hover_motion(INSTANT, INSTANT).child(line.paint_order(1)).child(slot)
@@ -91,40 +88,39 @@ const GAP: f32 = crate::timeline::rhythm::S - 6.0;
 /// contributes exactly once, including on a reversal at the pinned end.
 #[derive(Clone, Copy)]
 struct CommandFold {
-    dx: f32,
     dy: f32,
-    width: Option<f32>,
     motion: rune::Anim,
     display: Display,
 }
 
 impl CommandFold {
-    fn new<S: TimelineHost>(s: &S, id: &str, display: Display, measure_slot: bool) -> Self {
+    fn new<S: TimelineHost>(s: &S, display: Display) -> Self {
         let motion = if crate::disclosure::springing(s) { crate::disclosure::fold(s.knobs()).into() } else { INSTANT };
-        if display.open() { return Self { dx: 0.0, dy: 0.0, width: None, motion, display }; }
-        let ring = crate::scroller::border_width(RING);
-        // Ordinary folded rows must not subscribe to their own layout: doing so
-        // rebuilds each virtual row once more as it comes into view.
-        let slot = if measure_slot || display.busy() {
-            let tool = format!("tool-{id}");
-            let rect = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
-            rect.zip(rune::memo::layout_with(&tool, |r| r[0]))
-        } else { None };
-        let start = slot.map_or_else(
-            || rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0,
-            |((x, _), origin)| x - origin,
-        );
-        let top = (28.0 - TOOL_CODE.line_px()) * 0.5 + crate::style::baseline_shift(crate::style::UI, TOOL_CODE);
-        let dx = start - ring - PAD_X;
-        let dy = top - (28.0 + GAP + ring + PAD_Y);
-        Self { dx, dy, width: slot.map(|((_, w), _)| w), motion, display }
+        let dy = if display.open() {
+            0.0
+        } else {
+            let top = (28.0 - TOOL_CODE.line_px()) * 0.5 + crate::style::baseline_shift(crate::style::UI, TOOL_CODE);
+            top - (28.0 + GAP + crate::scroller::border_width(RING) + PAD_Y)
+        };
+        Self { dy, motion, display }
     }
 
-    fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str) -> El {
+    // Subscribe to all three rectangles on the first pass, even before any
+    // are available. A read behind `?` would cost another layout round trip.
+    fn measured_slot(id: &str, area_key: &str) -> Option<(f32, f32, f32)> {
+        let tool = format!("tool-{id}");
+        let slot = rune::memo::layout_in_with(&tool, "command-slot", |r| (r[0], r[2]));
+        let left = rune::memo::layout_with(&tool, |r| r[0]);
+        let width = rune::memo::layout_with(area_key, |r| r[2]);
+        let (x, w) = slot?;
+        Some((x - left?, w, width?))
+    }
+
+    fn words<S: TimelineHost>(self, p: &Pal, id: &str, cmd: &str, decorated: bool) -> El {
         let virtualized = exceeds_inline_console(cmd);
         let wrapped = || {
             if virtualized {
-                log::visible::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
+                log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
             } else {
                 text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
             }
@@ -148,21 +144,31 @@ impl CommandFold {
         let area_key = format!("command-area-{id}");
         let mut area = col().w_full();
         let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
+        let mut dx = 0.0;
         if self.display.open() {
             clip = clip.w_full();
             ink = ink.w_full();
         } else {
             clip = clip.h(TOOL_CODE.line_px());
-            if let Some(w) = self.width && let Some(width) = rune::memo::layout_with(&area_key, |r| r[2]) {
+            // Ordinary folded rows must not subscribe to their own layout:
+            // that rebuilds each virtual row a second time on entry.
+            let inset = PAD_X + crate::scroller::border_width(RING);
+            let measure = decorated || self.display.busy() || (self.display.shutting && virtualized);
+            let start = if measure && let Some((start, w, width)) = Self::measured_slot(id, &area_key) {
                 clip = clip.w(w);
                 ink = ink.w(width);
+                start
             } else {
-                // Reserve the arrow and gap outside the clip. Give that width
-                // back to the ink so it wraps at the open section's width.
-                let trim = (self.dx + 22.0 - PAD_X - crate::scroller::border_width(RING)).max(0.0);
+                // The trigger mirrors but the console and its offset are physical.
+                // Give the ink back both end insets so it wraps at the open width.
+                let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
+                let arrow_gap = 16.0 + 6.0;
+                let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
                 clip = clip.self_stretch().mr(trim);
                 ink = ink.self_stretch().mr(-trim);
-            }
+                if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap }
+            };
+            dx = start - inset;
             if self.display.shutting {
                 // Keep the result at its natural position while the clip closes.
                 area = area.child(wrapped().key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
@@ -174,7 +180,7 @@ impl CommandFold {
                 }
             }
         }
-        area.key(area_key).child(self.shift(clip, self.dx, self.dy).child(readable(p, ink)))
+        area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
     }
 
     fn shift(self, node: El, dx: f32, dy: f32) -> El {
@@ -528,9 +534,9 @@ fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, lim
 /// viewport clipped concentrically inside it.
 pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command: Option<(&str, Display, bool)>, out: &str) -> El {
     let mut stack = col().key("bash-body").w_full();
-    let fold = command.map(|(_, d, measure_slot)| CommandFold::new(s, id, d, measure_slot));
-    if let (Some((cmd, ..)), Some(f)) = (command, fold) {
-        let words = f.words::<S>(p, id, cmd);
+    let fold = command.map(|(_, d, _)| CommandFold::new(s, d));
+    if let (Some((cmd, _, decorated)), Some(f)) = (command, fold) {
+        let words = f.words::<S>(p, id, cmd, decorated);
         let section = if f.display.mounted() {
             let (sess, cid) = (session.to_owned(), id.to_owned());
             let copy = move |s: &mut S| with_call(s, &sess, &cid, |c| c.summary().command().unwrap_or("").to_owned());
