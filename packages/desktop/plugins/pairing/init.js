@@ -345,12 +345,15 @@ module.exports = plugin.defineWindow((ctx) => {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            for (const effect of machine.step(state, queue.shift())) {
-                run(effect);
+        try {
+            while (queue.length > 0) {
+                for (const effect of machine.step(state, queue.shift())) {
+                    run(effect);
+                }
             }
+        } finally {
+            draining = false;
         }
-        draining = false;
         clock();
         rev.Fire();
     }

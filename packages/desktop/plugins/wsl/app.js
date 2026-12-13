@@ -562,13 +562,16 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            const effects = machine.step(state, queue.shift());
-            for (const effect of effects) {
-                run(effect);
+        try {
+            while (queue.length > 0) {
+                const effects = machine.step(state, queue.shift());
+                for (const effect of effects) {
+                    run(effect);
+                }
             }
+        } finally {
+            draining = false;
         }
-        draining = false;
         publish();
     }
 
