@@ -28,9 +28,23 @@ Bun.plugin({
   },
 })
 
-type Commit = { agent?: string; model?: { providerID: string; id: string; variant?: string } }
+type Commit = {
+  title?: string
+  time?: { updated?: number }
+  metadata?: { step?: number }
+  location?: { directory: string }
+  agent?: string
+  model?: { providerID: string; id: string; variant?: string }
+}
 
-type Event = { data: { sessionID: string } }
+type Event = {
+  location?: { directory: string }
+  data: {
+    sessionID: string
+    agent?: string
+    model?: { providerID: string; id: string; variant?: string }
+  }
+}
 
 type ConfigModel = string | { providerID: string; model: string; variant?: string }
 
@@ -92,6 +106,8 @@ const { ModelsProvider } = await import("@/providers/models/models")
 
 const { Persist } = await import("@/runtime/persistence/storage")
 
+const { flushPersisted } = await import("@/runtime/persistence/persist")
+
 const { createMemoryComposerState } = await import("@/composer/state")
 
 const { createComposerModelSelection } = await import("@/composer/selection")
@@ -118,16 +134,24 @@ function fixture(input: { session?: Commit; agents?: Agent[]; config?: ConfigMod
     agents: input.agents ?? [agent("build"), agent("plan")],
     config: input.config,
     sessions: Object.fromEntries([["ses_a", input.session]]),
-    providers: [{ id: "provider", name: "Provider", package: "@ai-sdk/test", activation: "enabled" }],
-    models: ["a", "b", "c"].map((id) => ({
+    providers: [
+      { id: "provider", name: "Provider", package: "@ai-sdk/test", activation: "enabled" },
+      { id: "provider-a", name: "Provider A", package: "@ai-sdk/test", activation: "enabled" },
+      { id: "provider-b", name: "Provider B", package: "@ai-sdk/test", activation: "enabled" },
+    ],
+    models: [
+      ...["a", "b", "c"].map((id) => ({ providerID: "provider", id })),
+      { providerID: "provider-a", id: "model-one" },
+      { providerID: "provider-b", id: "model-two" },
+    ].map(({ providerID, id }) => ({
       id,
       modelID: id,
-      providerID: "provider",
+      providerID,
       name: `Model ${id}`,
       settings: {},
       headers: {},
       capabilities: { tools: true, input: ["text"], output: ["text"] },
-      variants: ["low", "high"].map((id) => ({ id, settings: {} })),
+      variants: ["low", "high"].map((variant) => ({ id: variant, settings: {} })),
       time: { released: 1 },
       cost: [],
       status: "active",
@@ -188,8 +212,25 @@ function fixture(input: { session?: Commit; agents?: Agent[]; config?: ConfigMod
         },
       },
     },
-    emit(type: string, sessionID = "ses_a") {
-      events.get(type)?.forEach((handler) => handler({ data: { sessionID } }))
+    emit(
+      type: string,
+      sessionID = "ses_a",
+      options?: {
+        agent?: string
+        model?: { providerID: string; id: string; variant?: string }
+        directory?: string
+      },
+    ) {
+      const current = state.sessions[sessionID]
+
+      const data: Event["data"] = {
+        sessionID,
+        agent: options?.agent ?? (type === "session.agent.selected" ? current?.agent : undefined),
+        model: options?.model ?? (type === "session.model.selected" ? current?.model : undefined),
+      }
+
+      const event: Event = options?.directory ? { location: { directory: options.directory }, data } : { data }
+      events.get(type)?.forEach((handler) => handler(event))
     },
     configLoads,
     mount(draft = false) {
@@ -294,6 +335,66 @@ test("new-session drafts remember each agent's model and hand off inactive choic
   f.set("route", "id", "ses_a")
   local.agent.set("build")
   expect(local.model.current()?.id).toBe("c")
+})
+
+test("a draft speed switch uses the target's legacy variant instead of its sibling's", () => {
+  const f = fixture()
+  f.set("route", "id", undefined)
+  f.set("models", (models) => [
+    ...models,
+    { ...models[0], id: "a-fast", modelID: "a-fast", experimental: { speed: { base: "a", id: "fast", faster: true } } },
+    {
+      ...models[0],
+      id: "a-ultrafast",
+      modelID: "a-ultrafast",
+      experimental: { speed: { base: "a", id: "ultrafast", faster: true } },
+    },
+  ])
+  f.setPreferences("variant", "provider/a-fast", "low")
+  f.setPreferences("variant", "provider/a-ultrafast", "high")
+  const { composer } = f.mount(true)
+
+  if (!composer) throw new Error("missing draft composer")
+  expect(composer.current()?.id).toBe("a")
+  expect(composer.variant.current()).toBe("low")
+  composer.speed.set("ultrafast")
+  expect(composer.current()?.id).toBe("a-ultrafast")
+  expect(composer.variant.current()).toBe("high")
+
+  composer.variant.set(undefined)
+  f.setPreferences("variant", "provider/a", "high")
+  composer.speed.set("fast")
+  expect(composer.variant.current()).toBeUndefined()
+})
+
+test.each([
+  { source: "agent", input: { agents: [agent("build", key("a"), "high")] } },
+  { source: "global", input: { config: { providerID: "provider", model: "a", variant: "high" } } },
+])("a draft speed switch falls back to the $source-configured variant", ({ input }) => {
+  const f = fixture(input)
+  f.set("route", "id", undefined)
+  f.set("models", (models) => [
+    ...models,
+    ...["fast", "ultrafast"].map((id) => ({
+      ...models[0],
+      id: `a-${id}`,
+      modelID: `a-${id}`,
+      experimental: { speed: { base: "a", id, faster: true } },
+    })),
+  ])
+  const { composer } = f.mount(true)
+
+  if (!composer) throw new Error("missing draft composer")
+  expect(composer.current()?.id).toBe("a")
+  expect(composer.variant.current()).toBe("high")
+  composer.speed.set("fast")
+  expect(composer.current()?.id).toBe("a-fast")
+  expect(composer.variant.current()).toBe("high")
+
+  f.setPreferences("variant", "provider/a-ultrafast", "low")
+  expect(composer.variant.current()).toBe("high")
+  f.setPreferences("variant", "provider/a-fast", "low")
+  expect(composer.variant.current()).toBe("low")
 })
 
 test("a promoted draft leaves the next draft empty even when its Session is never opened", () => {
@@ -583,4 +684,197 @@ test.each([1, -1] as const)("cycles %p from outside recents to the correct end a
   expect(local.model.current()?.id).toBe(direction === 1 ? "c" : "b")
   local.model.cycle(direction)
   expect(local.model.current()?.id).toBe(direction === 1 ? "b" : "c")
+})
+
+test("external session model change updates the composer immediately when visible and when returning to a cached session", () => {
+  const modelOne: ModelKey = { providerID: "provider-a", modelID: "model-one" }
+
+  const f = fixture({
+    session: { agent: "build", model: { providerID: "provider-a", id: "model-one", variant: "default" } },
+  })
+
+  const { local } = f.mount()
+
+  // Simulate selecting & sending a default-variant model, then receiving an external switch while viewing ses_a.
+  local.model.set(modelOne)
+  local.model.trackSessionCommit("ses_a", { agent: "build", model: modelOne, variant: undefined })
+  f.set("sessions", "ses_a", { agent: "build", model: { providerID: "provider-b", id: "model-two", variant: "default" } })
+  f.emit("session.model.selected", "ses_a")
+  expect({
+    provider: local.model.current()?.provider.id,
+    model: local.model.current()?.id,
+    variant: local.model.variant.current(),
+  }).toEqual({ provider: "provider-b", model: "model-two", variant: undefined })
+
+  // Now stage a local override on ses_a, switch to ses_b, and have an external switch update ses_a off-screen.
+  local.model.set(modelOne)
+  f.set("sessions", "ses_b", { agent: "build", model: { providerID: "provider-a", id: "model-one", variant: "low" } })
+  f.set("route", "id", "ses_b")
+  expect(local.model.current()?.id).toBe("model-one")
+  expect(local.model.variant.current()).toBe("low")
+
+  f.set("sessions", "ses_a", { agent: "build", model: { providerID: "provider-b", id: "model-two", variant: "high" } })
+  f.emit("session.model.selected", "ses_a")
+  f.set("route", "id", "ses_a")
+  expect({
+    provider: local.model.current()?.provider.id,
+    model: local.model.current()?.id,
+    variant: local.model.variant.current(),
+  }).toEqual({ provider: "provider-b", model: "model-two", variant: "high" })
+})
+
+test("external variant-only change updates the composer variant cleanly", () => {
+  const modelOne: ModelKey = { providerID: "provider-a", modelID: "model-one" }
+
+  const f = fixture({
+    session: { agent: "build", model: { providerID: "provider-a", id: "model-one", variant: "low" } },
+  })
+
+  const { local } = f.mount()
+  local.model.set(modelOne)
+  local.model.variant.set("low")
+
+  f.set("sessions", "ses_a", { agent: "build", model: { providerID: "provider-a", id: "model-one", variant: "high" } })
+  f.emit("session.model.selected", "ses_a")
+  expect(local.model.current()?.id).toBe("model-one")
+  expect(local.model.variant.current()).toBe("high")
+})
+
+test("explicit manual pick survives unrelated session metadata updates until a genuine remote model switch arrives", () => {
+  const modelTwo: ModelKey = { providerID: "provider-b", modelID: "model-two" }
+
+  const f = fixture({
+    session: {
+      title: "Initial",
+      time: { updated: 1 },
+      metadata: { step: 1 },
+      agent: "build",
+      model: { providerID: "provider-a", id: "model-one", variant: "low" },
+    },
+  })
+
+  const { local } = f.mount()
+  local.model.set(modelTwo)
+  local.model.variant.set("high")
+
+  // Unrelated session updates (title, time, metadata) must NOT revert the user's explicit manual pick.
+  f.set("sessions", "ses_a", {
+    title: "Renamed",
+    time: { updated: 2 },
+    metadata: { step: 2 },
+    agent: "build",
+    model: { providerID: "provider-a", id: "model-one", variant: "low" },
+  })
+  expect({
+    provider: local.model.current()?.provider.id,
+    model: local.model.current()?.id,
+    variant: local.model.variant.current(),
+  }).toEqual({ provider: "provider-b", model: "model-two", variant: "high" })
+
+  // A genuine subsequent remote model switch updates the composer cleanly.
+  f.set("sessions", "ses_a", {
+    title: "Renamed",
+    time: { updated: 3 },
+    metadata: { step: 2 },
+    agent: "build",
+    model: { providerID: "provider-a", id: "model-one", variant: "high" },
+  })
+  f.emit("session.model.selected", "ses_a")
+  expect({
+    provider: local.model.current()?.provider.id,
+    model: local.model.current()?.id,
+    variant: local.model.variant.current(),
+  }).toEqual({ provider: "provider-a", model: "model-one", variant: "high" })
+})
+
+test("switching between sessions shows each session's current model and leaves new-session drafts untouched", () => {
+  const f = fixture({
+    config: { providerID: "provider-a", model: "model-one", variant: "low" },
+    session: { agent: "build", model: { providerID: "provider-a", id: "model-one", variant: "low" } },
+  })
+
+  f.set("sessions", "ses_b", { agent: "build", model: { providerID: "provider-b", id: "model-two", variant: "high" } })
+  const { local } = f.mount()
+
+  expect({ model: local.model.current()?.id, variant: local.model.variant.current() }).toEqual({
+    model: "model-one",
+    variant: "low",
+  })
+
+  f.set("route", "id", "ses_b")
+  expect({ model: local.model.current()?.id, variant: local.model.variant.current() }).toEqual({
+    model: "model-two",
+    variant: "high",
+  })
+
+  // Navigate to a new/empty session (no sessionID yet): keeps configured global model even if ses_a switches externally.
+  f.set("route", "id", undefined)
+  expect({ model: local.model.current()?.id, variant: local.model.variant.current() }).toEqual({
+    model: "model-one",
+    variant: "low",
+  })
+  f.set("sessions", "ses_a", { agent: "build", model: { providerID: "provider-b", id: "model-two", variant: "high" } })
+  f.emit("session.model.selected", "ses_a")
+  expect({ model: local.model.current()?.id, variant: local.model.variant.current() }).toEqual({
+    model: "model-one",
+    variant: "low",
+  })
+
+  // Returning to ses_a reflects its updated model.
+  f.set("route", "id", "ses_a")
+  expect({ model: local.model.current()?.id, variant: local.model.variant.current() }).toEqual({
+    model: "model-two",
+    variant: "high",
+  })
+})
+
+test("external model switch clears persisted overrides for unloaded sessions and sessions in other workspaces", () => {
+  const modelOne: ModelKey = { providerID: "provider-a", modelID: "model-one" }
+  const remoteTwo = { providerID: "provider-b", id: "model-two", variant: "high" }
+
+  // 1. Unloaded session in the same workspace: persisted override is cleared from event payload before session loads.
+  const sameWorkspace = fixture()
+  const mounted = sameWorkspace.mount()
+  mounted.local.model.set(modelOne)
+  mounted.local.model.variant.set("low")
+  mounted.dispose()
+
+  sameWorkspace.set("route", "id", "ses_other")
+  sameWorkspace.set("sessions", "ses_a", undefined)
+  const reopened = sameWorkspace.mount()
+  expect(stored(sameWorkspace.directory).session.ses_a).toBeDefined()
+
+  sameWorkspace.emit("session.model.selected", "ses_a", { model: remoteTwo })
+  flushPersisted()
+  expect(stored(sameWorkspace.directory).session.ses_a).toBeUndefined()
+
+  sameWorkspace.set("sessions", "ses_a", { agent: "build", model: remoteTwo })
+  sameWorkspace.set("route", "id", "ses_a")
+  expect({
+    provider: reopened.local.model.current()?.provider.id,
+    model: reopened.local.model.current()?.id,
+    variant: reopened.local.model.variant.current(),
+  }).toEqual({ provider: "provider-b", model: "model-two", variant: "high" })
+  reopened.dispose()
+
+  // 2. Session in another workspace whose provider is no longer mounted.
+  const workspaceA = fixture()
+  const mountedA = workspaceA.mount()
+  mountedA.local.model.set(modelOne)
+  mountedA.local.model.variant.set("low")
+  mountedA.dispose()
+  expect(stored(workspaceA.directory).session.ses_a).toBeDefined()
+
+  const workspaceB = fixture()
+  workspaceB.mount()
+  workspaceB.emit("session.model.selected", "ses_a", { model: remoteTwo, directory: workspaceA.directory })
+  expect(stored(workspaceA.directory).session.ses_a).toBeUndefined()
+
+  workspaceA.set("sessions", "ses_a", { agent: "build", model: remoteTwo })
+  const returnedA = workspaceA.mount()
+  expect({
+    provider: returnedA.local.model.current()?.provider.id,
+    model: returnedA.local.model.current()?.id,
+    variant: returnedA.local.model.variant.current(),
+  }).toEqual({ provider: "provider-b", model: "model-two", variant: "high" })
 })

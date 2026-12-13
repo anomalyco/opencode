@@ -438,6 +438,9 @@ const EARLY: usize = 256;
 const RELOADS: usize = 64;
 const RELOAD_WINDOW: Duration = Duration::from_secs(5);
 
+/// How long the JS host runs with no work before it ends ([`Scripts::end_when_idle`]).
+const IDLE: Duration = Duration::from_secs(10);
+
 /// What a reload of a plugin's registrations comes to ([`Scripts::admit_reload`]).
 pub(crate) enum Reload {
     /// Its load runs as the sending activation: it is taken.
@@ -701,6 +704,8 @@ pub struct Scripts {
     /// shut`]): an end asked for one child never ends the one that replaced it, and one child ends once.
     generation: Cell<u64>,
     ending: Cell<u64>,
+    /// The end of the JS host scheduled while it has no work ([`Scripts::end_when_idle`]).
+    idle_end: Cell<Option<TimerId>>,
     /// The directory of the written script, while the JS host may run.
     script: RefCell<Option<opencode_util::temp::TempDir>>,
     seq: Cell<u64>,
@@ -907,6 +912,7 @@ impl Scripts {
             child: RefCell::default(),
             generation: Cell::new(0),
             ending: Cell::new(0),
+            idle_end: Cell::new(None),
             script: RefCell::default(),
             seq: Cell::new(0),
             read: Cell::new((0, 0)),
@@ -1244,6 +1250,8 @@ impl Scripts {
             states: RefCell::default(),
         };
         (load.state, load.registered) = (Loading::Loaded(Rc::new(loaded)), false);
+        drop(loads);
+        self.end_when_idle();
     }
 
     /// Forgets `target`, which the loader removed: the JS host drops what it has of it.
@@ -1255,6 +1263,46 @@ impl Scripts {
         if self.child.borrow().is_some() {
             self.write(&Down::Forget { target: target.to_owned() });
         }
+        self.end_when_idle();
+    }
+
+    /// Ends the JS host once it has had no work for [`IDLE`] ([`Scripts::busy`]): another call starts the wait again.
+    /// Nothing fails, and the next load or setup starts a new JS host.
+    pub(crate) fn end_when_idle(&self) {
+        let Some(host) = self.host.upgrade() else { return };
+        if self.child.borrow().is_none() || self.busy() {
+            return self.cancel(self.idle_end.take());
+        }
+        let this = self.this.clone();
+        let timer = host.app().set_timeout(IDLE, move |_| {
+            let Some(scripts) = this.upgrade() else { return };
+            scripts.idle_end.set(None);
+            if scripts.child.borrow().is_none() || scripts.busy() {
+                return;
+            }
+            log::info!("js host: it had no work for {} s; it ends", IDLE.as_secs());
+            drop(scripts.child.borrow_mut().take());
+            // Its generation is over: an end scheduled for it ends nothing more ([`Scripts::shut`]).
+            scripts.generation.set(scripts.generation.get() + 1);
+            // What it ran outside sequenced work, and the commands it lingered on, went with it.
+            scripts.entered.take();
+            scripts.retiring.set(false);
+        });
+        self.cancel(self.idle_end.replace(Some(timer)));
+    }
+
+    /// Whether the JS host has work: a plugin runs on it, an answer or a load is unsettled, what was sent has not gone
+    /// yet, or input waits for it. A load's setup that ran on it and that no plugin has taken yet is work too.
+    fn busy(&self) -> bool {
+        self.guests.borrow().values().filter_map(Weak::upgrade).any(|guest| !guest.ended())
+            || !self.waiting.borrow().is_empty()
+            || self.backed_up()
+            || self.holds_input()
+            || self.loads.borrow().values().any(|load| match &load.state {
+                Loading::Waiting(_) | Loading::Described(..) => true,
+                Loading::Loaded(loaded) => loaded.effects.borrow().is_some(),
+                Loading::Unsupported(_) | Loading::Failed(_) => false,
+            })
     }
 
     /// Tells the JS host the theme's mode and colors, when they changed.
@@ -1274,6 +1322,8 @@ impl Scripts {
     /// waits in the host's overflow, in order, until the JS host reads; past the overflow's bound it is refused. A JS
     /// host that reads nothing is ended by the progress rule ([`child`]), once.
     fn send(&self, message: Down, waiting: Option<Waiting>) {
+        // Work for the JS host: an end scheduled for its idle time waits for the next.
+        self.cancel(self.idle_end.take());
         let seq = message.seq();
         if let (Some(seq), Some(waiting)) = (seq, waiting) {
             self.waiting.borrow_mut().insert(seq, waiting);
@@ -1770,6 +1820,7 @@ impl Scripts {
                 }
             }
         }
+        self.end_when_idle();
     }
 
     fn guest(&self, id: &str) -> Option<Rc<Guest>> {
@@ -1988,6 +2039,7 @@ impl Scripts {
         loaded.effects.borrow_mut().take();
         let seq = self.next();
         self.send(Down::Deactivate { seq, id: loaded.id.clone(), activation: loaded.seq }, None);
+        self.end_when_idle();
     }
 
     /// What `seq` waited for, now answered.
@@ -2006,6 +2058,7 @@ impl Scripts {
         (load.state, load.registered) = (state, false);
         drop(loads);
         self.reconcile();
+        self.end_when_idle();
     }
 
     /// Whether a reload of the registrations of the activation that `loaded` set up, now `js`, is taken at `now`: only
@@ -2055,6 +2108,7 @@ impl Scripts {
     /// of ends, every plugin on it fails.
     fn ended(self: &Rc<Self>, why: String, blame: Blame) {
         drop(self.child.borrow_mut().take());
+        self.cancel(self.idle_end.take());
         // Its generation is over: an end scheduled for it ends nothing more ([`Scripts::shut`]).
         self.generation.set(self.generation.get() + 1);
         *self.overflow.borrow_mut() = Default::default();
@@ -2343,6 +2397,7 @@ impl Scripts {
             hold.owners.drain(..).filter_map(|owner| owner.timer).chain(opening).collect()
         };
         self.cancel(timers);
+        self.end_when_idle();
     }
 
     /// Whether the key put back now goes past command `entry` (`<plugin>\0<name>`), which declined it before, or
@@ -2478,6 +2533,7 @@ impl Scripts {
             *self.replayed.borrow_mut() = Past::default();
             self.hold.borrow_mut().replaying = false;
         }
+        self.end_when_idle();
     }
 
     /// Whether the input waits for a plugin's dialog surface on top to show its first tree: one that just opened, whose
@@ -2555,6 +2611,7 @@ impl InputHold for Scripts {
 
 impl Drop for Scripts {
     fn drop(&mut self) {
+        self.cancel(self.idle_end.take());
         if let Some(host) = self.host.upgrade() {
             for handler in [self._handler.get(), self._walked.get()].into_iter().flatten() {
                 host.app().remove_handler(handler);
@@ -3054,6 +3111,30 @@ mod tests {
         scripts.shut("the second");
         host.app.advance(Duration::from_millis(1));
         assert_eq!((scripts.ends.borrow().len(), scripts.pid()), (1, None));
+    }
+
+    #[test]
+    fn a_js_host_with_no_work_ends_after_its_grace() {
+        let host = crate::tests::host();
+        let dynamic: Rc<dyn Host> = host.clone();
+        let scripts = Scripts::new(Config::new("bun".into()), &dynamic);
+        silent(&scripts, &dynamic);
+        scripts.end_when_idle();
+        // A load within the grace is work: it keeps the JS host, and cancels the wait from before it.
+        scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
+        host.app.advance(IDLE);
+        assert!(scripts.pid().is_some(), "it ended while a load waited");
+        scripts.waiting.borrow_mut().clear();
+        scripts.end_when_idle();
+        scripts.waiting.borrow_mut().insert(1, Waiting::Load("t".into()));
+        scripts.end_when_idle();
+        scripts.waiting.borrow_mut().clear();
+        host.app.advance(IDLE);
+        scripts.end_when_idle();
+        host.app.advance(IDLE - Duration::from_millis(1));
+        assert!(scripts.pid().is_some(), "it ended before its grace, or on the wait from before the load");
+        host.app.advance(Duration::from_millis(1));
+        assert_eq!((scripts.pid(), scripts.ends.borrow().len()), (None, 0), "it kept running, or ended as a crash");
     }
 
     /// A JS host that says hello, reads nothing for a while, then writes all it reads to `recv`, for `scripts`.

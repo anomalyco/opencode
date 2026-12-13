@@ -971,6 +971,18 @@ impl Inner {
     }
 
     fn mount_footer(&self, tui: &Tui) {
+        // A subagent's view mounts the footer in its own strip; a second mount for the same session, hidden here,
+        // would only race it.
+        let child = self.session.as_ref().is_some_and(|session| {
+            tui.data.read(|state| state.session(session).is_some_and(|info| info.parent_id.is_some()))
+        });
+        if child {
+            if !self.footer_slots.borrow().1.is_empty() {
+                *self.footer_slots.borrow_mut() = (None, Vec::new());
+                self.footer_row.clear();
+            }
+            return;
+        }
         let input = opencode_plugin::SlotInput {
             session_id: self.session.as_ref().map(|session| session.0.clone()),
             prompt: Some(opencode_plugin::slot::PromptFooter {
@@ -1047,7 +1059,7 @@ impl Inner {
 
 /// Eleven border glyphs (`BorderStyle::chars` order) with the given vertical, bottom-left corner,
 /// and horizontal.
-fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
+pub(crate) fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
     [' ', ' ', bottom_left, ' ', horizontal, vertical, ' ', ' ', ' ', ' ', ' ']
 }
 
@@ -1205,20 +1217,23 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 true
             })
             .palette()
-            .slash("editor"),
+            .slash("editor")
+            // A read-only child hides its prompt: nothing may edit it unseen.
+            .enabled(when(|prompt, _| prompt.shown())),
             command("prompt.skills", "Skills", "Prompt", |prompt, tui| {
                 crate::dialogs::skill::show(tui, Some(prompt.location(tui)), insert_skill(prompt.this.clone()));
                 true
             })
             .palette()
-            .slash("skills"),
+            .slash("skills")
+            .enabled(when(|prompt, _| prompt.shown())),
             super::r#move::command(inner.this.clone()),
             autocomplete::cd::command(inner.this.clone()),
         ]),
         super::stash::layer(inner),
         // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
         KeymapLayer::default().priority(1).bindings(["prompt.queue", "prompt.images.view"]),
-        KeymapLayer::default().bindings([
+        KeymapLayer::default().enabled(when(|prompt, _| prompt.shown())).bindings([
             "prompt.submit",
             "prompt.editor",
             "prompt.editor_context.clear",

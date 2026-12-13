@@ -11,6 +11,8 @@ export default {
 
 export const ProjectGroups = { render: (args: Args) => <NavigationLab preset="projects" width={args.width} /> }
 
+export const MultiSelect = { render: (args: Args) => <NavigationLab preset="multi-select" width={args.width} /> }
+
 export const CollapsedCurrentProject = {
   render: (args: Args) => <NavigationLab preset="collapsed" width={args.width} />,
 }

@@ -17,7 +17,7 @@ use crate::core::{
 use crate::forms::GLOBAL;
 use crate::inbox::Admission;
 use crate::location::{Catalog, Loaded, Location, SETTLE};
-use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Keep, Older, PAGE_SIZE, Page, page_cuts};
+use crate::messages::{BRIDGE_PAGE_LIMITS, HeadPages, Keep, Older, PAGE_SIZE, Page, WindowRead, page_cuts};
 use crate::reads::{Read, ReadKey, SessionRead};
 use crate::sessions::{CreateSession, Creation};
 use crate::state::{Error, MESSAGE_PAGE, SessionStatus, State, is_tag};
@@ -33,6 +33,7 @@ impl Data {
             match effect {
                 Effect::Session(id) => self.refresh(move |data| data.session_sync(&id, false)),
                 Effect::Messages(id) => self.refresh(move |data| data.message_sync(&id)),
+                Effect::Pending(id) => self.refresh(move |data| data.pending_sync(&id)),
                 Effect::Message(session, message) => self.fetch_message(session, message),
                 Effect::Renamed(session, title) => self.renamed(session, title),
                 Effect::Active(token) => self.rehydrate(token),
@@ -364,11 +365,11 @@ impl Data {
     }
 
     /// Moves the loaded messages of `session` away from the tail without reading what lies between (see
-    /// [`Window`]). A newer page drops the oldest pages past `keep`, and the page that reaches the newest message
-    /// follows the tail again.
-    pub fn message_window(&self, session: &SessionID, window: Window, keep: Option<Keep>) -> Task<()> {
+    /// [`Window`]), and answers whether a page published: `End`, a later window read or a cancel ends this one. A newer
+    /// page drops the oldest pages past `keep`, and the page that reaches the newest message follows the tail again.
+    pub fn message_window(&self, session: &SessionID, window: Window, keep: Option<Keep>) -> Task<bool> {
         let Some(read) = self.write(|state| state.begin_window(session, &window, keep)) else {
-            return futures_util::future::ready(Ok(())).boxed().shared();
+            return futures_util::future::ready(Ok(false)).boxed().shared();
         };
         let remote = self.remote();
         self.spawn(async move {
@@ -385,20 +386,20 @@ impl Data {
                 loop {
                     let (session, token) = (read.session.clone(), read.token);
                     if !remote.call(move |data| data.read(|state| state.window_current(&session, token))).await? {
-                        return Ok(());
+                        return Ok(false);
                     }
                     let page = remote.media().message_list(&input).await.map_err(Error::new)?;
                     if page.data.iter().any(|item| item.id() == id) {
-                        return remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await;
+                        return remote.call(move |data| publish_window(data, read, page)).await;
                     }
                     let Some(next) = page.cursor.next.flatten().filter(|_| !page.data.is_empty()) else {
-                        return Ok(());
+                        return Ok(false);
                     };
                     input.cursor = Some(next);
                 }
             }
             let page = remote.media().message_list(&input).await.map_err(Error::new)?;
-            remote.call(move |data| data.complete(Completion::Window(read, page), |_| {})).await
+            remote.call(move |data| publish_window(data, read, page)).await
         })
     }
 
@@ -519,6 +520,13 @@ impl Data {
         self.flush(store);
         Some(task)
     }
+}
+
+/// Publishes the page a window `read` fetched, unless the window moved since it began; whether it published.
+fn publish_window(data: &Data, read: WindowRead, page: SessionMessagesResponse) -> bool {
+    let applies = data.read(|state| state.window_applies(&read));
+    data.complete(Completion::Window(read, page), |_| {});
+    applies
 }
 
 /// Waits for a joined older-page load; whether the caller is done: cancelled, or a page was published and it does not

@@ -292,7 +292,7 @@ impl CallInner {
             theme.text.feedback.error.base
         } else if self.hover.get() {
             theme.text.base
-        } else if expanded {
+        } else if expanded || call.status == ExecuteStatus::Interrupted {
             expanded_color
         } else {
             theme.text.muted

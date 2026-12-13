@@ -756,6 +756,7 @@ impl Guest {
             let seq = scripts.next();
             let message = Down::Deactivate { seq, id: self.id().to_owned(), activation: self.js.get() };
             scripts.send(message, None);
+            scripts.end_when_idle();
         }
     }
 
@@ -1534,7 +1535,8 @@ impl surface::Viewer for Viewer {
         if !mount.started {
             return;
         }
-        let Some(scripts) = self.scripts.upgrade() else { return };
+        // A JS host that ended took the activation with it: an unmount must not start another.
+        let Some(scripts) = self.scripts.upgrade().filter(|scripts| scripts.pid().is_some()) else { return };
         let seq = scripts.next();
         let message = Down::Unmount { seq, id: self.id.clone(), activation, mount: id.clone(), handover, focused };
         scripts.send(message, None);
@@ -1646,7 +1648,8 @@ impl ClaimViewer {
         }
         let running = self.guest.upgrade().filter(|guest| !guest.ended()).map(|guest| guest.js.get());
         let Some(activation) = running.or(Some(self.handed.get()).filter(|handed| *handed != 0)) else { return };
-        let Some(scripts) = self.scripts.upgrade() else { return };
+        // A JS host that ended took the activation with it: an unmount must not start another.
+        let Some(scripts) = self.scripts.upgrade().filter(|scripts| scripts.pid().is_some()) else { return };
         let seq = scripts.next();
         let message =
             Down::Unmount { seq, id: self.id.clone(), activation, mount: id.clone(), handover: false, focused: None };

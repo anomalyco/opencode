@@ -1,0 +1,623 @@
+//! In-place cassette replay conformance tests and unit test port for Azure OpenAI & Foundry.
+//!
+//! Replays all Azure Chat Completions cassettes in `packages/ai/test/fixtures/recordings/azure/`
+//! bit-for-bit, and covers Azure auth (`api-key`, stripping `authorization`, per-request `api_key`),
+//! URL routing (`resourceName`, Foundry `/models` proxy URL, `useDeploymentBasedUrls`, `api-version`,
+//! `queryParams`), GPT-5 defaults, affinity, unknown `native` pass-through, and configuration errors.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use opencode_ai::providers::azure;
+use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+use opencode_ai::{
+    AiErrorReason, Client, FinishReason, HttpOptions, ModelDefinition, Request, Timeout,
+    TimeoutConfig, TimeoutScope, ToolDefinition,
+};
+use opencode_ai_replay::{CassetteTransport, ReplayOptions};
+use serde_json::{Map, json};
+
+fn client_for(cassette: &str) -> (Client, CassetteTransport) {
+    let transport =
+        CassetteTransport::load(cassette, ReplayOptions::default()).expect("cassette loads");
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .build()
+        .unwrap();
+    (client, transport)
+}
+
+fn compile_client() -> Client {
+    struct NoopTransport;
+    impl Transport for NoopTransport {
+        fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::empty()),
+                })
+            })
+        }
+    }
+    Client::builder()
+        .transport(Arc::new(NoopTransport))
+        .build()
+        .unwrap()
+}
+
+// =============================================================================
+// 1. RECORDED CASSETTE TESTS (Azure Chat Completions in place)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_azure_chat_streams_text() {
+    let (client, transport) = client_for("azure/chat-streams-text");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .model_with("gpt-5.6-luna", ModelDefinition::api("chat-completions"))
+        .unwrap();
+
+    let res = client
+        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("hello"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_chat_streams_text_from_a_foundry_models_url() {
+    let (client, transport) = client_for("azure/chat-streams-text-from-a-foundry-models-url");
+    let model =
+        azure::Azure::from_base_url("https://aiden-azury-group.services.ai.azure.com/models")
+            .api_key("fixture")
+            .build()
+            .unwrap()
+            .model_with("Kimi-K2.5", ModelDefinition::api("chat-completions"))
+            .unwrap();
+
+    let res = client
+        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("hello"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}
+
+// =============================================================================
+// 2. UNIT TESTS (port of packages/ai/test/provider/azure.test.ts + URL/auth/options)
+// =============================================================================
+
+#[test]
+fn requires_resource_name_or_base_url() {
+    let err = azure::Azure::builder().api_key("k").build().unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::ProviderConfiguration { provider } if provider == "azure"
+    ));
+    assert_eq!(err.message(), "Azure requires resourceName or baseURL");
+}
+
+#[test]
+fn sends_api_key_header_strips_stale_authorization_and_honors_per_request_key() {
+    let client = compile_client();
+    let provider = azure::Azure::resource("fixture")
+        .api_key("k1")
+        .header("authorization", "Bearer stale")
+        .build()
+        .unwrap();
+    let model = provider
+        .model_with("gpt-5", ModelDefinition::api("chat-completions"))
+        .unwrap();
+
+    // Default configured key
+    let compiled1 = client
+        .compile_request(&Request::prompt(model.clone(), "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled1.http_request.url,
+        "https://fixture.openai.azure.com/openai/v1/chat/completions?api-version=v1"
+    );
+    assert_eq!(
+        compiled1
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("k1")
+    );
+    assert!(!compiled1.http_request.headers.contains_key("authorization"));
+
+    // Per-request api_key replaces api-key and never sends Authorization
+    let compiled2 = client
+        .compile_request(
+            &Request::prompt(model, "Hi")
+                .api_key("k2")
+                .http(HttpOptions::default().header("authorization", "Bearer per-call-stale")),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled2
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("k2")
+    );
+    assert!(!compiled2.http_request.headers.contains_key("authorization"));
+}
+
+#[test]
+fn routes_deployment_urls_custom_api_version_query_params_and_proxy_base_url() {
+    let client = compile_client();
+
+    // Deployment-based URLs: /deployments/<model>/chat/completions?api-version=...
+    let deployment_model = azure::Azure::resource("my-resource")
+        .api_key("k")
+        .api_version("2025-04-01-preview")
+        .query_param("extra", "1")
+        .use_deployment_based_urls(true)
+        .build()
+        .unwrap()
+        .model_with(
+            "my-gpt-deployment",
+            ModelDefinition::api("chat-completions"),
+        )
+        .unwrap();
+    let compiled = client
+        .compile_request(&Request::prompt(deployment_model, "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled.http_request.url,
+        "https://my-resource.openai.azure.com/openai/deployments/my-gpt-deployment/chat/completions?api-version=2025-04-01-preview&extra=1"
+    );
+
+    // Non-openai.azure.com proxy / Foundry URL omits api-version while forwarding custom query_params
+    let foundry_model =
+        azure::Azure::from_base_url("https://my-resource.services.ai.azure.com/models/")
+            .api_key("k")
+            .query_param("tenant", "acme")
+            .build()
+            .unwrap()
+            .model_with("Kimi-K2.5", ModelDefinition::api("chat-completions"))
+            .unwrap();
+    let compiled_foundry = client
+        .compile_request(&Request::prompt(foundry_model, "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled_foundry.http_request.url,
+        "https://my-resource.services.ai.azure.com/models/chat/completions?tenant=acme"
+    );
+
+    // Explicit openai.azure.com base_url still appends /v1 and api-version
+    let explicit_azure = azure::Azure::from_base_url("https://custom.openai.azure.com/openai/")
+        .api_key("k")
+        .build()
+        .unwrap()
+        .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
+        .unwrap();
+    let compiled_explicit = client
+        .compile_request(&Request::prompt(explicit_azure, "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled_explicit.http_request.url,
+        "https://custom.openai.azure.com/openai/v1/chat/completions?api-version=v1"
+    );
+}
+
+#[test]
+fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay() {
+    let client = compile_client();
+    let provider = azure::Azure::resource("fixture")
+        .api_key("k")
+        .build()
+        .unwrap();
+
+    // GPT-5 reasoning model gets store=false + reasoning_effort=medium
+    let gpt5 = provider
+        .model_with("gpt-5.4", ModelDefinition::api("chat-completions"))
+        .unwrap();
+    let compiled5 = client
+        .compile_request(
+            &Request::prompt(gpt5, "Hi")
+                .affinity("session-abc")
+                .http(HttpOptions::default().body(json!({ "future_azure_param": "enabled" }))),
+        )
+        .unwrap();
+    assert_eq!(compiled5.body["store"], json!(false));
+    assert_eq!(compiled5.body["reasoning_effort"], json!("medium"));
+    assert_eq!(compiled5.body["prompt_cache_key"], json!("session-abc"));
+    assert_eq!(compiled5.body["future_azure_param"], json!("enabled"));
+
+    // gpt-5-chat and non-gpt-5 get store=false without reasoning_effort
+    for id in ["gpt-5-chat", "gpt-5-pro", "gpt-4.1-mini"] {
+        let m = provider
+            .model_with(id, ModelDefinition::api("chat-completions"))
+            .unwrap();
+        let body = client
+            .compile_request(&Request::prompt(m, "Hi"))
+            .unwrap()
+            .body;
+        assert_eq!(body["store"], json!(false));
+        assert!(
+            body.get("reasoning_effort").is_none(),
+            "unexpected reasoning_effort for {id}"
+        );
+    }
+
+    // http.body overlay wins over defaults
+    let mut overlay = Map::new();
+    overlay.insert("store".into(), json!(true));
+    let compiled_override = client
+        .compile_request(
+            &Request::prompt(provider.model("gpt-4.1-mini"), "Hi")
+                .http(HttpOptions::default().body(overlay)),
+        )
+        .unwrap();
+    assert_eq!(compiled_override.body["store"], json!(true));
+}
+
+#[tokio::test]
+async fn enforces_azure_headers_timeout_deterministically() {
+    struct HangingHeadersTransport;
+    impl Transport for HangingHeadersTransport {
+        fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            Box::pin(async move {
+                futures_util::future::pending::<()>().await;
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::new())])),
+                })
+            })
+        }
+    }
+    let client = Client::builder()
+        .transport(Arc::new(HangingHeadersTransport))
+        .build()
+        .unwrap();
+    let model = azure::Azure::resource("fixture")
+        .api_key("k")
+        .build()
+        .unwrap()
+        .model("gpt-4.1-mini");
+    let err = client
+        .generate(
+            Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
+                headers: Some(Timeout::Duration(Duration::ZERO)),
+                ..TimeoutConfig::default()
+            })),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Timeout {
+            scope: Some(TimeoutScope::Headers),
+            ..
+        }
+    ));
+    assert!(err.is_retryable());
+}
+
+// =============================================================================
+// 3. AZURE FOUNDRY ANTHROPIC MESSAGES (2 / 2 recorded cassettes + unit tests)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_azure_messages_streams_text() {
+    let (client, transport) = client_for("azure/messages-streams-text");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .messages("claude-haiku-4-5");
+
+    let res = client
+        .generate(Request::prompt(model, "Reply with exactly one word: hola"))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("hola"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_messages_calls_a_tool() {
+    let (client, transport) = client_for("azure/messages-calls-a-tool");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .messages("claude-haiku-4-5");
+    let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .unwrap();
+    let lookup_weather = ToolDefinition::new(
+        "lookup_weather",
+        "Look up the current weather for a city",
+        schema,
+    );
+
+    let res = client
+        .generate(
+            Request::prompt(
+                model,
+                "What is the weather in Paris? Use the lookup_weather tool.",
+            )
+            .tools([lookup_weather]),
+        )
+        .await
+        .unwrap();
+    let call = res
+        .message
+        .tool_calls()
+        .into_iter()
+        .find(|c| c.name == "lookup_weather")
+        .expect("lookup_weather call");
+    assert_eq!(call.input["city"], "Paris");
+    transport.assert_exhausted();
+}
+
+#[test]
+fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_key() {
+    let client = compile_client();
+
+    // Foundry resource URL + x-api-key + anthropic-version + no cache_control
+    let provider = azure::Azure::resource("fixture")
+        .api_key("k1")
+        .header("authorization", "Bearer stale")
+        .build()
+        .unwrap();
+    let msg_model = provider
+        .model_with("claude-haiku-4-5", ModelDefinition::api("messages"))
+        .unwrap();
+    let compiled = client
+        .compile_request(&Request::prompt(msg_model.clone(), "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled.http_request.url,
+        "https://fixture.services.ai.azure.com/anthropic/v1/messages"
+    );
+    assert_eq!(
+        compiled
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("k1")
+    );
+    assert!(!compiled.http_request.headers.contains_key("api-key"));
+    assert!(!compiled.http_request.headers.contains_key("authorization"));
+    assert_eq!(
+        compiled
+            .http_request
+            .headers
+            .get("anthropic-version")
+            .map(String::as_str),
+        Some("2023-06-01")
+    );
+    assert!(
+        !serde_json::to_string(&compiled.body)
+            .unwrap()
+            .contains("cache_control")
+    );
+
+    // Per-request api_key updates x-api-key and strips authorization
+    let compiled_override = client
+        .compile_request(&Request::prompt(msg_model, "Hi").api_key("k2"))
+        .unwrap();
+    assert_eq!(
+        compiled_override
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("k2")
+    );
+    assert!(
+        !compiled_override
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+
+    // Custom baseURL used as is
+    let custom = azure::Azure::from_base_url("https://gateway.example/anthropic/v1/")
+        .api_key("key")
+        .build()
+        .unwrap()
+        .model_with("claude", ModelDefinition::api("messages"))
+        .unwrap();
+    let compiled_custom = client
+        .compile_request(&Request::prompt(custom, "Hi"))
+        .unwrap();
+    assert_eq!(
+        compiled_custom.http_request.url,
+        "https://gateway.example/anthropic/v1/messages"
+    );
+
+    // Provider::api_key(...) forwards into Azure's custom auth (both api-key and x-api-key!)
+    let keyed = azure::Azure::resource("fixture")
+        .build()
+        .unwrap()
+        .api_key("from-provider-method");
+    let chat_req = client
+        .compile_request(&Request::prompt(
+            keyed
+                .model_with("gpt-4.1-mini", ModelDefinition::api("chat-completions"))
+                .unwrap(),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        chat_req
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("from-provider-method")
+    );
+    assert!(!chat_req.http_request.headers.contains_key("authorization"));
+    let msg_req = client
+        .compile_request(&Request::prompt(
+            keyed
+                .model_with("claude-haiku-4-5", ModelDefinition::api("messages"))
+                .unwrap(),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        msg_req
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("from-provider-method")
+    );
+    assert!(!msg_req.http_request.headers.contains_key("authorization"));
+}
+// =============================================================================
+// 4. AZURE OPENAI RESPONSES (3 / 3 recorded cassettes)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_azure_responses_streams_text() {
+    let (client, transport) = client_for("azure/responses-streams-text");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .model("gpt-5.6-luna");
+    assert_eq!(model.api().name(), "responses");
+
+    let res = client
+        .generate(Request::prompt(
+            model,
+            "Reply with exactly one word: bonjour",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().to_ascii_lowercase().contains("bonjour"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_responses_calls_a_tool() {
+    let (client, transport) = client_for("azure/responses-calls-a-tool");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .responses("gpt-5.6-luna");
+    let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .unwrap();
+    let tool = ToolDefinition::new(
+        "lookup_weather",
+        "Look up the current weather for a city",
+        schema,
+    );
+
+    let res = client
+        .generate(
+            Request::prompt(
+                model,
+                "What is the weather in Paris? Use the lookup_weather tool.",
+            )
+            .tools([tool]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::ToolCalls);
+    let calls = res.message.tool_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].name, "lookup_weather");
+    assert_eq!(calls[0].input["city"], "Paris");
+    transport.assert_exhausted();
+}
+
+#[tokio::test]
+async fn replays_azure_responses_continues_after_a_tool_result() {
+    let (client, transport) = client_for("azure/responses-continues-after-a-tool-result");
+    let model = azure::Azure::resource("aiden-azury-group")
+        .api_key("fixture")
+        .build()
+        .unwrap()
+        .responses("gpt-5.6-luna");
+    let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
+        "type": "object",
+        "properties": { "city": { "type": "string" } },
+        "required": ["city"]
+    }))
+    .unwrap();
+    let tool = ToolDefinition::new(
+        "lookup_weather",
+        "Look up the current weather for a city",
+        schema,
+    );
+
+    let res = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    opencode_ai::Message::user("What is the weather in Paris?"),
+                    opencode_ai::Message::assistant_parts([
+                        opencode_ai::AssistantContentPart::ToolCall(
+                            opencode_ai::ToolCallPart::new(
+                                "call_paris_1",
+                                "lookup_weather",
+                                json!({ "city": "Paris" }),
+                            ),
+                        ),
+                    ]),
+                    opencode_ai::Message::tool(opencode_ai::ToolResultPart::new(
+                        "call_paris_1",
+                        "lookup_weather",
+                        opencode_ai::ToolResultValue::text("18C, light rain"),
+                    )),
+                ],
+            )
+            .tools([tool]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert!(
+        res.message.text().contains("18"),
+        "got {:?}",
+        res.message.text()
+    );
+    transport.assert_exhausted();
+}

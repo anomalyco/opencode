@@ -600,21 +600,38 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
 
 #[test]
 fn the_footer_measures_throughput_from_the_first_token() {
-    for (first, second, streamed, rate) in
-        [(Some(8_000), Some(25_000), 28_000, "13.0"), (None, Some(25_000), 28_000, "9.3"), (None, None, 30_000, "6.5")]
-    {
-        let mut step = assistant("msg_2", 6_000, json!([{ "type": "text", "text": "First step" }]), Some(20_000));
-        step["finish"] = json!("tool-calls");
-        step["time"]["firstToken"] = json!(first);
-        step["time"]["streamed"] = json!(10_000);
-        step["tokens"]["output"] = json!(20);
-        step["tokens"]["reasoning"] = json!(5);
-        let mut reply = assistant("msg_3", 24_000, json!([{ "type": "text", "text": "Final answer" }]), Some(31_000));
-        reply["time"]["firstToken"] = json!(second);
-        reply["time"]["streamed"] = json!(streamed);
-        reply["tokens"]["output"] = json!(30);
-        reply["tokens"]["reasoning"] = json!(10);
-        let messages = vec![user("msg_1", 1_000, "Current input"), step, reply];
+    // Each step: created, first token, streamed, output and reasoning tokens, streamed reasoning characters.
+    type Step = (u64, Option<u64>, u64, u64, u64, usize);
+    let cases: [(&[Step], &str); 6] = [
+        // 65 tokens over the 5s the provider streamed them, not the 10s that include the wait.
+        (&[(6_000, Some(8_000), 10_000, 20, 5, 20), (24_000, Some(25_000), 28_000, 30, 10, 20)], "13.0"),
+        // A step recorded without a first token counts from request dispatch.
+        (&[(6_000, None, 10_000, 20, 5, 20), (24_000, Some(25_000), 28_000, 30, 10, 20)], "9.3"),
+        (&[(6_000, None, 10_000, 20, 5, 20), (24_000, None, 30_000, 30, 10, 20)], "6.5"),
+        // 236 tokens in a 13ms burst after the first token: that step counts from request dispatch.
+        (&[(1_000, Some(4_600), 4_613, 36, 200, 800), (6_000, Some(7_000), 10_000, 300, 0, 0)], "81.1"),
+        // 4,000 reasoning tokens behind an 18-character summary: reasoned out of view.
+        (&[(1_000, Some(21_000), 24_000, 300, 4_000, 18)], "187.0"),
+        // The same reasoning streamed in full keeps the decode window.
+        (&[(1_000, Some(21_000), 24_000, 300, 4_000, 16_000)], "1433.3"),
+    ];
+    for (steps, rate) in cases {
+        let mut messages = vec![user("msg_1", 1_000, "Current input")];
+        for (index, &(created, first, streamed, output, reasoning, characters)) in steps.iter().enumerate() {
+            let content = json!([
+                { "type": "reasoning", "text": "x".repeat(characters) },
+                { "type": "text", "text": format!("Step {index}") },
+            ]);
+            let mut step = assistant(&format!("msg_{}", index + 2), created, content, Some(streamed + 500));
+            if index + 1 < steps.len() {
+                step["finish"] = json!("tool-calls");
+            }
+            step["time"]["firstToken"] = json!(first);
+            step["time"]["streamed"] = json!(streamed);
+            step["tokens"]["output"] = json!(output);
+            step["tokens"]["reasoning"] = json!(reasoning);
+            messages.push(step);
+        }
         let h = open(80, 20, "ses_f", messages, Info { session: Some(medium()), ..Info::default() });
         let screen = h.wait_for(&format!("{rate} tok/s"));
         assert!(!screen.contains("ttft"), "{screen}");

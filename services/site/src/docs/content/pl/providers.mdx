@@ -1,6 +1,6 @@
 ---
 title: "Dostawcy"
-description: "Połącz OpenCode z dostawcami modeli, takimi jak OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot i Ollama, albo dodaj własnego dostawcę."
+description: "Połącz OpenCode z dostawcami modeli, takimi jak OpenCode Go, ChatGPT, plan Google AI Ultra, Amazon Bedrock, Google Vertex, GitHub Copilot i Ollama, albo dodaj własnego dostawcę."
 ---
 
 OpenCode zawiera katalog dostawców i modeli z [models.dev](https://models.dev). W przypadku większości dostawców
@@ -19,11 +19,11 @@ modeli.
 ## Go
 
 [OpenCode Go](/console/go) to opcjonalna subskrypcja modeli kodujących przetestowanych przez zespół OpenCode. Zasubskrybuj
-w [Console](https://opencode.ai/console), skopiuj klucz API, a następnie podłącz go jako **OpenCode Go**.
+w [Console](https://opencode.ai/console), a następnie podłącz swoje konto **OpenCode**.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -46,10 +46,10 @@ Przy tych metodach logowania OpenCode domyślnie ogranicza okno kontekstu do roz
 Limity odpowiadają wartościom domyślnym w Codex, więc limit użycia Twojego planu wyczerpuje się w podobnym tempie
 jak w innych produktach OpenAI.
 
-| Model                  | Limit wejścia |
-| ---------------------- | ------------- |
-| GPT-6.1 Sol i nowsze   | 500,000       |
-| Starsze modele         | 272,000       |
+| Model                | Limit wejścia |
+| -------------------- | ------------- |
+| GPT-6.1 Sol i nowsze | 500,000       |
+| Starsze modele       | 272,000       |
 
 Aby zrezygnować, wyłącz plugin limitów w konfiguracji. Prefiks `-` wyłącza wbudowany plugin; wszystkie inne pluginy
 pozostają włączone.
@@ -79,6 +79,19 @@ rozumowania są dostępne jako warianty, np. `claude-agent/opus#high`.
 ```
 
 Szczegóły opisuje strona [Claude Agent](/claude-agent).
+
+## Google
+
+OpenCode obsługuje modele Gemini od Google za pomocą planu Google AI Ultra lub klucza API Gemini. Uruchom `/connect`,
+wybierz Google AI Ultra plan, a następnie Sign in with Google (AI Ultra), albo wybierz Gemini API key i wklej klucz z
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+Logowanie za pomocą planu Google AI Ultra jest programem pilotażowym. Obejmuje miesięczny limit wspólny dla wszystkich
+modeli Gemini, niezależny od limitów w innych aplikacjach Google. Te żądania podlegają
+[Warunkom usług nieodpłatnych](https://ai.google.dev/gemini-api/terms#unpaid-services) Google: Google zapisuje prompty,
+kod, wywołania narzędzi i odpowiedzi, aby ulepszać swoje modele, również w ramach weryfikacji przez ludzi. Jeśli
+potrzebujesz warunków Google dotyczących płatnego przetwarzania danych, użyj klucza API Gemini.
+[Dowiedz się więcej](https://ai.dev/connect) o korzystaniu z planu w innych aplikacjach.
 
 ## Właśni dostawcy
 
@@ -187,8 +200,9 @@ Oba pola można też ustawić dla modelu lub wariantu, gdy nadpisanie potrzebne 
 
 ## Limity czasu
 
-Żądania HTTP czekają do pięciu minut na nagłówki odpowiedzi i do piętnastu minut między fragmentami strumieniowanej
-odpowiedzi. Ustaw `settings.headerTimeout` lub `settings.chunkTimeout` dostawcy na liczbę milisekund, aby zmienić limit,
+Żądania HTTP czekają do pięciu minut na nagłówki odpowiedzi (dziesięciu minut w przypadku modeli Gemini i DeepSeek)
+i do piętnastu minut między fragmentami strumieniowanej odpowiedzi.
+Ustaw `settings.headerTimeout` lub `settings.chunkTimeout` dostawcy na liczbę milisekund, aby zmienić limit,
 albo na `false`, aby go wyłączyć. `settings.timeout` dodatkowo ogranicza całe żądanie od wysłania do zakończenia
 odpowiedzi; nie ma wartości domyślnej. Te ustawienia konfiguracji działają dla całego dostawcy, a nie dla modelu lub
 wariantu. W transporcie WebSocket `chunkTimeout` ogranicza odstęp między ramkami i domyślnie wynosi trzydzieści minut.
@@ -550,6 +564,46 @@ Podłączone konto wymaga dostępu do Copilot Chat. Jeśli GitHub zgłasza brak 
 lub poproś organizację o przydzielenie miejsca Copilot, a następnie podłącz ponownie. OpenCode pobiera bieżącą listę
 modeli konta po zalogowaniu i przy każdej zmianie aktywnego konta Copilot.
 
+## Kong AI Gateway
+
+Skieruj OpenCode do trasy Kong, która używa pluginu [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) lub
+AI Proxy Advanced w domyślnym formacie OpenAI. Użyj adresu URL trasy w postaci udostępnianej przez Kong, bez
+`/chat/completions`. Uruchom `/connect`, wybierz Kong AI Gateway i wpisz adres URL trasy oraz klucz. OpenCode pominie
+pytanie o adres URL, jeśli określa go konfiguracja lub `KONG_BASE_URL`. Możesz też przekazać `KONG_API_KEY` serwerowi
+OpenCode. Klucz trafia do nagłówka `apikey`, który domyślnie odczytuje plugin
+[key-auth](https://developer.konghq.com/plugins/key-auth/) Kong. Jeśli `key_names` trasy wskazuje inny nagłówek,
+ustaw go w `headers` zamiast zapisywać klucz.
+
+Kong nie ma endpointu wyświetlającego listę modeli. Jeśli trasa odpowiada na `GET <route>/models` listą modeli OpenAI,
+tak jak konfigurują ją przewodniki Kong dla klientów, którzy jej potrzebują, OpenCode dodaje te modele i odświeża je
+co 10 minut. W przeciwnym razie wymień ID modeli w `models`. Trasa przypisująca jeden model w AI Proxy przyjmuje tylko
+to ID. Modele znane models.dev, takie jak `gpt-5.2` lub `openai/gpt-5.2`, otrzymują z niego limity, obsługę narzędzi
+i obrazów oraz poziomy wysiłku rozumowania. Skonfigurowane wartości mają pierwszeństwo.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Agenci kodujący wysyłają duże żądania. Zwiększ `max_request_body_size` pluginu AI Proxy dla trasy — w Kong 3.9
+domyślna wartość to 8 KB. Większe żądanie kończy się błędem "request body doesn't contain valid prompts".
+
+Odkrywanie uwierzytelnia się tak samo jak żądania czatu. Dla trasy za pluginem OpenID Connect Kong ustaw `identity`
+dostawcy na jedną ze swoich [tożsamości](/enterprise#company-sign-in). Polecenie `/connect` zaoferuje wtedy tylko
+logowanie za jej pomocą, a odkrywanie i czat będą wysyłać jej token. Możesz też umieścić token w `headers`, na przykład
+`"Authorization": "Bearer {env:KONG_TOKEN}"`. Informacje o AI Gateway w Kong Konnect z logowaniem firmowym znajdziesz
+w sekcji [Bramki AI](/enterprise#kong-ai-gateway).
+
 ## Ollama
 
 Uruchom Ollama i pobierz model. OpenCode sonduje `http://127.0.0.1:11434`, odkrywa modele uzupełniania i dodaje je do
@@ -605,6 +659,62 @@ odkrywanie nie potrafi wywnioskować obsługi narzędzi, więc odkryte modele vL
 W przypadku innego środowiska zgodnego z OpenAI użyj przepisu na [własnego dostawcę](#custom) i jawnie wymień jego
 modele.
 
+## Portkey
+
+<Callout type="warning">
+  Obsługa Portkey jest eksperymentalna i może się zmienić w dowolnym wydaniu. Jest włączona w kompilacjach
+  deweloperskich; w wydaniach włącz ją przez `"experimental": { "portkey": true }` lub `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Uruchom `/connect`, wybierz Portkey i wpisz klucz API Portkey. OpenCode wyświetla modele z
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) tego obszaru roboczego według ich pełnego ID, na przykład
+`portkey/@openai-prod/gpt-4o`. Pozostaw adres URL bramki pusty dla Portkey Cloud albo wpisz adres URL własnej lub
+hybrydowej bramki, z `/v1` lub bez niego. Możesz też przekazać `PORTKEY_API_KEY` i `PORTKEY_BASE_URL` serwerowi OpenCode
+albo ustawić je w konfiguracji:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode wysyła klucz w `x-portkey-api-key` i jako token bearer. Odkrywanie odczytuje `/v1/models` z tymi samymi
+nagłówkami co żądania czatu, więc klucz lub JWT ustawiony w `headers` działa bez `/connect`. Gdy ustawisz konfigurację
+lub nagłówek `x-portkey-provider`, Portkey zamiast tego [wyświetla](https://portkey.ai/docs/api-reference/inference-api/models/models)
+własne modele tego dostawcy. Dodaj `"x-portkey-fetch-integrated-models": "true"`, aby zachować modele z katalogu.
+Klucz wymaga zakresu `models.list` lub `completions.write`. Odrzucony klucz jest wyświetlany w `/connect` jako
+wymagający podania nowego klucza.
+
+Portkey Enterprise przyjmuje też jako klucz JWT od Twojego dostawcy tożsamości. Zdefiniuj tożsamość w `identities`
+(zobacz [logowanie firmowe](/enterprise#company-sign-in)), podaj jej nazwę jako `identity` dostawcy i umieść jej token
+w nagłówku Portkey, jak poniżej. Bez nagłówka token jest wysyłany jako token bearer, który Portkey również odczytuje.
+Odkrywanie i czat wysyłają ten sam token, `/connect` oferuje tylko **Sign in with** dla tej tożsamości, a po jej
+wylogowaniu odkryte modele są ukryte.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Lista Portkey nie zawiera limitów, możliwości ani cen, dlatego OpenCode pobiera je z tego samego modelu w models.dev
+i pomija znane mu modele embeddingów, obrazów i dźwięku. Model nieznany models.dev zachowuje obsługę wywołań narzędzi,
+przyjmuje tylko tekst i używa domyślnych limitów. Modele Claude otrzymują punkty podziału cache promptów Anthropic.
+Lista jest odświeżana co 10 minut oraz po zmianie klucza lub konfiguracji, a podczas awarii zachowywana jest ostatnia
+lista. Nadpisz model w `models`; Twoje wartości mają pierwszeństwo, a reszta pochodzi z odkrywania.
+
 ## Bramki
 
 OpenRouter używa własnego środowiska uruchomieniowego i katalogu. Przekaż `OPENROUTER_API_KEY` serwerowi OpenCode lub
@@ -658,6 +768,85 @@ Klucz konfiguracji staje się prefiksem dostawcy, a każdy klucz `models` staje 
 }
 ```
 
+## LiteLLM
+
+W przypadku zespołu umieść adres URL proxy w [konfiguracji systemowej](/config#locations) na każdym komputerze.
+Dodaj [zasady](/policies#providers), jeśli LiteLLM ma być jedynym dostawcą:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Następnie każdy programista uruchamia `/connect`, wybiera LiteLLM i wskazuje **Sign in with LiteLLM**. Przeglądarka
+otwiera stronę logowania proxy: stronę Twojego dostawcy tożsamości, jeśli LiteLLM ma skonfigurowane SSO, albo formularz
+nazwy użytkownika i hasła LiteLLM. Po zalogowaniu użytkownik wybiera zespół i zatwierdza dostęp. OpenCode wyświetla
+modele dostępne dla tego użytkownika i zespołu oraz samodzielnie odnawia logowanie, więc nikt nie musi wklejać klucza
+ani logować się codziennie. Usunięcie połączenia powoduje również wylogowanie z proxy.
+
+Aby użytkownicy logowali się zamiast tego przez dostawcę tożsamości Twojej firmy za pomocą uwierzytelniania JWT
+w LiteLLM, zobacz [Bramki AI](/enterprise#litellm).
+
+Logowanie przez przeglądarkę wymaga LiteLLM v1.99.0 lub nowszego. Konfigurację proxy, w tym czas ważności klucza
+logowania, opisuje dokumentacja LiteLLM dotycząca
+[logowania przez CLI](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce).
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) LiteLLM jest darmowe dla maksymalnie 5 użytkowników, a powyżej
+tej liczby wymaga licencji LiteLLM Enterprise.
+
+Bez konfiguracji systemowej `/connect` najpierw pyta o adres URL proxy. Na pojedynczym komputerze, w CI lub ze starszym
+proxy wybierz zamiast tego **LiteLLM API key** i wpisz klucz LiteLLM. Klucz wirtualny wyświetla tylko modele, które może
+wywoływać. Możesz też przekazać `LITELLM_API_KEY` (lub `LITELLM_PROXY_API_KEY`) oraz `LITELLM_BASE_URL`
+(lub `LITELLM_PROXY_URL`) serwerowi OpenCode albo ustawić je w konfiguracji. Adres URL działa z `/v1` i bez niego.
+Odkrywanie uwierzytelnia się tak samo jak żądania czatu: za pomocą logowania lub zapisanego klucza, zmiennych `env`
+dostawcy albo `settings.apiKey`, a także dowolnych `headers` ustawionych dla dostawcy.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode odczytuje `/v1/model/info` proxy i dodaje jego modele czatu wraz z limitami kontekstu i wyjścia, obsługą
+wywołań narzędzi, obrazów i plików PDF na wejściu, poziomami wysiłku rozumowania oraz cenami. Modele embeddingów,
+obrazów, dźwięku i inne modele niebędące modelami czatu są pomijane. Narzędzia i obrazy pozostają wyłączone dla modelu,
+dopóki LiteLLM nie zgłosi ich obsługi. Modele Claude otrzymują punkty podziału cache promptów Anthropic. Gdy nazwa
+modelu ma kilka wdrożeń, OpenCode używa najmniejszych limitów spośród nich. Klucz, który może nie mieć dostępu do
+informacji o modelach, powoduje przejście na `/v1/models`, który podaje limity, ale nie możliwości. Jeśli brakuje ceny
+cache, tokeny z cache są wyceniane jak tokeny wejściowe. Lista jest odświeżana co 10 minut oraz po zmianie klucza lub
+konfiguracji, a podczas awarii zachowywana jest ostatnia lista.
+
+Nadpisz odkryty model w `models`; Twoje wartości mają pierwszeństwo, a reszta pochodzi z LiteLLM. LiteLLM nie podaje
+typu niektórych modeli obrazów, dlatego wyłącz model, który pojawia się jako model czatu:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Błędy
 
 Błędy dostawców i modeli zwykle wskazują nieudany etap. Sprawdź środowisko procesu serwera i dokładne ID modelu przed
@@ -672,6 +861,7 @@ zmianą pakietów.
 | Vertex się nie pojawia | Ustaw rozwiązywalny projekt w ustawieniach dostawcy lub obsługiwaną zmienną projektu. Samo ADC nie aktywuje dostawcy. |
 | Bedrock się nie pojawia | Podaj profil lub inne obsługiwane wejście łańcucha poświadczeń AWS. Samo `AWS_REGION` wybiera tylko region. |
 | Ollama nie ma modeli | Potwierdź, że serwer udostępnia `/api/tags` i `/api/show` pod ścieżką wyprowadzoną z `baseURL` oraz że `/api/show` zgłasza możliwość `completion`. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Zaloguj się na konto Google, które ma ten plan, albo sprawdź go na stronie [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot nie ma modeli | Potwierdź, że aktywne konto OAuth ma dostęp do Copilot Chat. Nieudana synchronizacja modeli jest zapisywana jako `failed to sync GitHub Copilot models`. |
 | `Claude Code is not installed` | Zainstaluj Claude Code lub ustaw `OPENCODE_CLAUDE_PATH` na jego ścieżkę. |
 | `Claude Code is not logged in` | Uruchom `claude auth login`, a następnie ponownie podłącz Claude Agent. Przy `configDir` uruchom polecenie wskazane w błędzie dla tego katalogu. |

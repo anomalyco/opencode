@@ -567,6 +567,11 @@ export interface Link {
   readonly base?: string
   /** The session the link belongs to. */
   readonly session?: SessionRef
+  /**
+   * The user held Shift to open a web link in the other place: the system browser while links open in the app, or the
+   * app's browser while they open in the system browser.
+   */
+  readonly alternate?: boolean
 }
 
 /** Opens local links that `match` accepts. `Links.open` picks the matching handler with the highest priority. */

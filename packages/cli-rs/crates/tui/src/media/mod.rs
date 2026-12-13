@@ -4,6 +4,7 @@ pub mod checks;
 pub mod files;
 pub mod model;
 pub mod pip;
+pub mod scan;
 pub mod seek;
 mod stills;
 pub mod tile;
@@ -19,6 +20,7 @@ use opentui::widget::WeakWidget;
 use opencode_api::generated::LocationRef;
 
 use self::model::MediaItem;
+pub use self::scan::{gallery, open_gallery};
 use crate::prelude::*;
 
 /// `MediaProvider`: media coordination for the TUI. The viewer, and the stills and the one player of inline tiles.
@@ -40,6 +42,8 @@ pub struct Media {
     /// Whether the files replies name exist, by server path.
     pub(crate) checks: RefCell<HashMap<String, checks::Check>>,
     pub(crate) viewer: RefCell<Option<Rc<viewer::Viewer>>>,
+    /// The media of the last few sessions beyond their loaded messages.
+    pub(crate) scans: RefCell<Vec<scan::Scan>>,
     pub(crate) pip: RefCell<Option<Rc<pip::Pip>>>,
     /// Where each tracked tile was at the last placement, and whether it showed.
     placed: RefCell<HashMap<u64, (f64, f64, bool)>>,
@@ -69,6 +73,7 @@ impl Media {
             has_media: RefCell::default(),
             checks: RefCell::default(),
             viewer: RefCell::default(),
+            scans: RefCell::default(),
             pip: RefCell::default(),
             placed: RefCell::default(),
             relaid: Cell::new(false),
@@ -425,27 +430,15 @@ fn measure(view: &View, screen: Clip, scrolls: &[(u32, WeakWidget)]) -> (f64, bo
     (area(0.0) / if size > 0.0 { size } else { 1.0 }, area(0.5) > 0.0)
 }
 
-/// A file however its URL is encoded and its drive letter cased, or a hash of other URIs, so a data URI of many
-/// megabytes is not kept as a key.
+/// A file however its URL is encoded and its drive letter cased, the hash of an inline file's bytes, or a hash of other
+/// URIs, so a data URI of many megabytes is not kept as a key.
 fn file_key(item: &MediaItem) -> String {
-    model::media_file_key(item).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
+    let inline = || model::content_key(item).map(|key| key.to_string());
+    model::media_file_key(item).or_else(inline).unwrap_or_else(|| opencode_util::hash::sha256_hex(item.uri.as_bytes()))
 }
 
-/// Opens the viewer over the media of `session` at `item`: each file once, the session's media in transcript order.
-pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>) {
-    let gallery = gallery(tui, session);
-    let (items, index) = model::viewer_media(&gallery, item);
-    viewer::open(tui, items, index, viewer::Playback::default());
-}
-
-/// Every image and video of the session's loaded transcript, in order, without the reverted and queued messages it
-/// hides.
-pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
-    collect(tui, session, usize::MAX)
-}
-
-/// Whether the session shows any media: what `session.media.view` needs, which the keymap asks at every key. It stops
-/// at the first message with some, and looks again only once the store or the files found have changed.
+/// Whether the session may show any media: what `session.media.view` needs, which the keymap asks at every key. It
+/// looks again only once the store, the files found or a scan have changed.
 pub fn has_media(tui: &Tui, session: &SessionID) -> bool {
     if !tui.rich_media() {
         return false;
@@ -459,42 +452,9 @@ pub fn has_media(tui: &Tui, session: &SessionID) -> bool {
         .filter(|known| known.0 == *session && (known.1, known.2) == key)
         .map(|known| known.3);
     cached.unwrap_or_else(|| {
-        let found = !collect(tui, session, 1).is_empty();
+        let found = scan::has_media(tui, session);
         *tui.media.has_media.borrow_mut() = Some((session.clone(), key.0, key.1, found));
         found
-    })
-}
-
-/// The gallery up to its first `limit` messages with media.
-fn collect(tui: &Tui, session: &SessionID, limit: usize) -> Vec<MediaItem> {
-    let local = tui.startup.args.local;
-    tui.data.read(|state| {
-        let info = state.session(session);
-        let location = info.map(|info| LocationRef { directory: info.location.directory.clone(), workspace_id: None });
-        let boundary = info.and_then(|info| info.revert.as_ref()).map(|revert| revert.message_id.0.clone());
-        let queued = crate::routes::session::queued::queued_ids(state, session);
-        state
-            .messages(session)
-            .iter()
-            .filter(|message| {
-                let id = message.id();
-                !queued.contains(id) && boundary.as_ref().is_none_or(|boundary| id < boundary.as_str())
-            })
-            .map(|message| {
-                let mut items = model::message_media(message, location.as_ref(), local);
-                if let (SessionMessageInfo::Assistant(reply), Some(location)) = (message, location.as_ref()) {
-                    items.extend(model::reply_media(
-                        reply,
-                        location,
-                        &mentioned(tui, &|file, _| checks::found(tui, file)),
-                    ));
-                }
-                items
-            })
-            .filter(|items| !items.is_empty())
-            .take(limit)
-            .flatten()
-            .collect()
     })
 }
 

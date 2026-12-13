@@ -1,6 +1,6 @@
 ---
 title: "供應商"
-description: "將 OpenCode 連接到 OpenCode Go、ChatGPT、Amazon Bedrock、Google Vertex、GitHub Copilot 與 Ollama 等模型供應商，或新增自訂供應商。"
+description: "將 OpenCode 連接到 OpenCode Go、ChatGPT、Google AI Ultra 方案、Amazon Bedrock、Google Vertex、GitHub Copilot 與 Ollama 等模型供應商，或新增自訂供應商。"
 ---
 
 OpenCode 內建來自 [models.dev](https://models.dev) 的供應商與模型目錄。大多數供應商需要先連接帳號，才能選擇模型。
@@ -17,11 +17,11 @@ OpenCode 內建來自 [models.dev](https://models.dev) 的供應商與模型目�
 ## Go
 
 [OpenCode Go](/console/go) 是選用的訂閱方案，提供經 OpenCode 團隊測試的編碼模型。請在
-[控制台](https://opencode.ai/console)訂閱、複製 API 金鑰，然後以 **OpenCode Go** 連接。
+[控制台](https://opencode.ai/console)訂閱，然後連接你的 **OpenCode** 帳號。
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -74,6 +74,18 @@ claude auth login
 ```
 
 詳情請參閱 [Claude Agent](/claude-agent)。
+
+## Google
+
+OpenCode 支援透過 Google AI Ultra 方案或 Gemini API 金鑰使用 Google 的 Gemini 模型。執行 `/connect`，
+選擇 Google AI Ultra plan，再選擇 Sign in with Google (AI Ultra)；或選擇 Gemini API key，並貼上從
+[Google AI Studio](https://aistudio.google.com/apikey)取得的金鑰。
+
+使用 Google AI Ultra 方案登入目前是試行功能。方案包含所有 Gemini 模型共用的每月額度，
+且與其他 Google 應用程式的上限分開計算。這些請求適用 Google 的
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services)：Google 會記錄提示詞、程式碼、工具呼叫
+與回應，以改進其模型，包括交由人工審查。若你需要 Google 的付費資料條款，請使用 Gemini API 金鑰。
+進一步瞭解如何在其他應用程式中[使用你的方案](https://ai.dev/connect)。
 
 ## 自訂
 
@@ -181,8 +193,8 @@ claude auth login
 
 ## 逾時
 
-HTTP 請求等待回應標頭最多五分鐘，串流回應區塊之間最多等待十五分鐘。將供應商的
-`settings.headerTimeout` 或 `settings.chunkTimeout` 設為毫秒數即可變更上限，
+HTTP 請求等待回應標頭最多五分鐘（Gemini 與 DeepSeek 模型為十分鐘），串流回應區塊之間最多等待十五分鐘。
+將供應商的 `settings.headerTimeout` 或 `settings.chunkTimeout` 設為毫秒數即可變更上限，
 或設為 `false` 停用。`settings.timeout` 還會限制從送出到回應完成的整個請求；
 它沒有預設值。這些設定會套用至整個供應商，而非個別模型或變體。在
 WebSocket 傳輸上，`chunkTimeout` 改為限制訊框之間的間隔，預設為三十分鐘。
@@ -328,7 +340,7 @@ WebSocket 傳輸上，`chunkTimeout` 改為限制訊框之間的間隔，預設�
 ## Azure
 
 Azure 的標準目錄端點除了憑證之外，還需要資源名稱。請先設定一次 `settings.resourceName`，
-再連接 API 金鑰，或使用 [供應商帳號](/cli/providers)所述的 Azure CLI Microsoft Entra ID 工作階段。
+再連接 API 金鑰，或使用[供應商帳號](/cli/providers)所述的 Azure CLI Microsoft Entra ID 工作階段。
 
 ```jsonc title="opencode.jsonc"
 {
@@ -536,6 +548,44 @@ company.ghe.com
 組織指派 Copilot 席次，然後重新連接。OpenCode 會在登入後，以及作用中的 Copilot 帳號變更時，
 擷取帳號目前的模型清單。
 
+## Kong AI Gateway
+
+將 OpenCode 指向執行 [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) 或 AI Proxy
+Advanced 外掛，並使用其預設 OpenAI 格式的 Kong 路由。請直接使用 Kong 提供的路由 URL，不要加上
+`/chat/completions`。執行 `/connect`、選擇 Kong AI Gateway，然後輸入路由 URL 與金鑰；若設定或
+`KONG_BASE_URL` 已提供 URL，系統便會略過此步驟。你也可以將 `KONG_API_KEY` 提供給 OpenCode 伺服器。
+金鑰會放在 Kong 的 [key-auth](https://developer.konghq.com/plugins/key-auth/) 外掛預設讀取的 `apikey`
+標頭中；若路由的 `key_names` 指定其他標頭，請改在 `headers` 中設定該標頭，而不要儲存金鑰。
+
+Kong 沒有列出模型的端點。若路由以 OpenAI 模型清單回應 `GET <route>/models`，就像 Kong 指南為需要模型清單的
+用戶端所設定的方式，OpenCode 會加入這些模型，並每 10 分鐘更新一次。否則，請在 `models` 下列出模型 ID。
+若 AI Proxy 路由固定使用單一模型，則只接受該 ID。models.dev 已知的模型，例如 `gpt-5.2` 或
+`openai/gpt-5.2`，會取得其上限、工具與影像支援，以及推理強度；明確設定的值優先。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+編碼 agent 會傳送大型請求。請提高路由上 AI Proxy 外掛的 `max_request_body_size`；在 Kong 3.9 中，
+其預設值為 8 KB。超過此上限的請求會因「request body doesn't contain valid prompts」而失敗。
+
+模型探索的驗證方式與聊天請求相同。若路由位於 Kong 的 OpenID Connect 外掛後方，請將供應商的
+`identity` 設為你的其中一個[登入身分](/enterprise#company-sign-in)：之後 `/connect` 只會提供該登入方式，
+且模型探索與聊天都會傳送其權杖。也可以在 `headers` 中設定權杖，例如
+`"Authorization": "Bearer {env:KONG_TOKEN}"`。若要搭配公司登入使用 Kong Konnect 的 AI Gateway，
+請參閱 [AI gateways](/enterprise#kong-ai-gateway)。
+
 ## Ollama
 
 啟動 Ollama 並下載模型。OpenCode 會探查 `http://127.0.0.1:11434`，找出支援文字補全的模型並加入 `/models`，不必連接帳號。
@@ -587,6 +637,59 @@ LM Studio 與 vLLM 也內建本機探索。其預設端點為
 LM Studio 會從 `/api/v1/models` 探索語言模型。vLLM 會先檢查 `/health`，再讀取 `/v1/models`。
 探索時無法判斷 vLLM 模型是否支援工具，因此自動加入的模型預設會停用工具。若使用其他 OpenAI 相容
 執行階段，請使用[自訂供應商](#custom)的作法，並明確列出其模型。
+
+## Portkey
+
+<Callout type="warning">
+  Portkey 支援目前仍是實驗性功能，可能在任何版本中變更。開發版本預設啟用；正式版本請使用
+  `"experimental": { "portkey": true }` 或 `OPENCODE_FLAGS=portkey` 啟用。
+</Callout>
+
+執行 `/connect`、選擇 Portkey，然後輸入 Portkey API 金鑰。OpenCode 會以完整 ID 列出該工作區
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) 中的模型，例如
+`portkey/@openai-prod/gpt-4o`。使用 Portkey Cloud 時，請將閘道 URL 留空；使用自行託管或混合式閘道時，
+請輸入其 URL，可包含或不包含 `/v1`。你也可以將 `PORTKEY_API_KEY` 與 `PORTKEY_BASE_URL`
+提供給 OpenCode 伺服器，或在設定中指定：
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode 會同時在 `x-portkey-api-key` 中及以 bearer token 傳送金鑰。模型探索會使用與聊天請求相同的標頭讀取
+`/v1/models`，因此在 `headers` 中設定金鑰或 JWT，即使不執行 `/connect` 也能使用。若有 config 或
+`x-portkey-provider` 標頭，Portkey 會改為[列出](https://portkey.ai/docs/api-reference/inference-api/models/models)
+該供應商自己的模型；加入 `"x-portkey-fetch-integrated-models": "true"` 可保留目錄中的模型。金鑰需要
+`models.list` 或 `completions.write` scope。若金鑰遭拒，`/connect` 會顯示需要新金鑰。
+
+Portkey Enterprise 也接受來自你身分提供者的 JWT 作為金鑰。請在 `identities` 下定義登入身分
+（請參閱[公司登入](/enterprise#company-sign-in)），將其名稱設為供應商的 `identity`，並如下所示將權杖放入
+Portkey 標頭。若未設定標頭，權杖會改以 Portkey 也能讀取的 bearer token 傳送。模型探索與聊天會傳送相同的權杖；
+`/connect` 只會提供該登入身分的 **Sign in with**，登出時則會隱藏探索到的模型。
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey 的清單不包含上限、能力或價格，因此 OpenCode 會從 models.dev 上的相同模型取得這些資料，並排除
+models.dev 已知的嵌入、影像與音訊模型。models.dev 不知道的模型會啟用工具呼叫、只接受文字，並使用預設上限。
+Claude 模型會取得 Anthropic 提示詞快取中斷點。清單每 10 分鐘更新一次，金鑰或設定變更時也會更新；
+服務中斷期間會保留上一份清單。若要覆寫模型，請在 `models` 下設定；你的值優先，其餘資料則來自模型探索。
 
 ## 閘道
 
@@ -641,6 +744,80 @@ OpenRouter 帳號，然後在供應商前綴後使用完整的 OpenRouter 模型
 }
 ```
 
+## LiteLLM
+
+若供團隊使用，請在每台電腦的[系統設定](/config#locations)中加入代理 URL。若只允許使用 LiteLLM，
+請加入[原則](/policies#providers)：
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+接著，每位開發者執行 `/connect`、選擇 LiteLLM，再選擇 **Sign in with LiteLLM**。瀏覽器會開啟代理的
+登入頁面：若 LiteLLM 已設定 SSO，便使用你的身分提供者；否則使用 LiteLLM 的使用者名稱與密碼。
+登入後，選擇團隊並核准。OpenCode 會列出該使用者與團隊可使用的模型，並自動續期登入，
+因此沒有人需要貼上金鑰或每天登入。移除連線時，也會從代理登出。
+
+若要改為透過 LiteLLM 的 JWT 驗證，讓使用者使用你公司的身分提供者登入，請參閱
+[AI gateways](/enterprise#litellm)。
+
+瀏覽器登入需要 LiteLLM v1.99.0 或更新版本。代理端設定（包括登入金鑰的有效期限）請參閱 LiteLLM 的
+[CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce)文件。LiteLLM 的
+[SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) 可供最多 5 位使用者免費使用；超過此數量則需要
+LiteLLM Enterprise 授權。
+
+若沒有系統設定，`/connect` 會先要求輸入代理 URL。若供單一電腦、CI 或較舊的代理使用，請改選
+**LiteLLM API key** 並輸入 LiteLLM 金鑰；虛擬金鑰只會列出它能呼叫的模型。你也可以將
+`LITELLM_API_KEY`（或 `LITELLM_PROXY_API_KEY`）與 `LITELLM_BASE_URL`（或 `LITELLM_PROXY_URL`）
+提供給 OpenCode 伺服器，或在設定中指定。URL 可包含或不包含 `/v1`。模型探索使用與聊天請求相同的驗證方式：
+登入或已儲存的金鑰、供應商的 `env` 變數或 `settings.apiKey`，以及供應商上設定的任何 `headers`。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode 會讀取代理的 `/v1/model/info`，並加入其中的聊天模型，以及模型的上下文與輸出上限、工具呼叫、
+影像與 PDF 輸入、推理強度和價格。嵌入、影像、音訊及其他非聊天模型會被排除。除非 LiteLLM 回報模型支援，
+否則工具與影像維持停用。Claude 模型會取得 Anthropic 提示詞快取中斷點。若同一模型名稱有多個部署，
+OpenCode 會採用其中最小的上限。可能無權讀取模型資訊的金鑰會改用 `/v1/models`；該端點提供上限，
+但不提供能力。若沒有快取價格，快取 token 會按輸入價格計費。清單每 10 分鐘更新一次，金鑰或設定變更時也會更新；
+服務中斷期間會保留上一份清單。
+
+若要覆寫探索到的模型，請在 `models` 下設定；你的值優先，其餘資料則來自 LiteLLM。
+LiteLLM 不會回報部分影像模型的類型，因此若影像模型顯示為聊天模型，請將其停用：
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## 錯誤
 
 供應商與模型錯誤通常會指出失敗的階段。變更套件之前，請先檢查伺服器處理程序的環境與確切的模型
@@ -655,6 +832,7 @@ ID。
 | Vertex 沒有出現 | 在供應商設定或支援的專案變數中設定可解析的專案。只有 ADC 不會啟用供應商。 |
 | Bedrock 沒有出現 | 指定 AWS 設定檔，或提供 AWS 憑證鏈支援的其他憑證來源。單獨的 `AWS_REGION` 只會選擇地區。 |
 | Ollama 沒有模型 | 確認伺服器在從 `baseURL` 推導的路徑上提供 `/api/tags` 與 `/api/show`，且 `/api/show` 回報 `completion` 能力。 |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | 使用擁有該方案的 Google Account 登入，或前往 [ai.dev/ultra](https://ai.dev/ultra) 查看。 |
 | Copilot 沒有模型 | 確認作用中的 OAuth 帳號具有 Copilot Chat 存取權。模型同步失敗會記錄為 `failed to sync GitHub Copilot models`。 |
 | `Claude Code is not installed` | 安裝 Claude Code，或將 `OPENCODE_CLAUDE_PATH` 設為其路徑。 |
 | `Claude Code is not logged in` | 執行 `claude auth login`，然後再次連接 Claude Agent。使用 `configDir` 時，請為該資料夾執行錯誤訊息顯示的指令。 |

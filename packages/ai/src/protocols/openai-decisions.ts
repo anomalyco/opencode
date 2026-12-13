@@ -1,9 +1,8 @@
 import { Effect, Schema } from "effect"
 import { DecisionResponse, type DecisionAnswer, type DecisionPart, type DecisionRequest } from "../decision.js"
 import { Api } from "../api.js"
-import { DecisionRoute } from "../route/decision.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
+import { AIError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { OpenResponses } from "./open-responses.js"
 import { ProviderShared } from "./shared.js"
@@ -94,14 +93,14 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
   if (part.type === "text") return Effect.succeed({ type: "input_text", text: part.text })
   if (part.type === "json")
     return Effect.succeed(
-      isObject(part.value) || (Array.isArray(part.value) && part.value.every(isObject))
+      ProviderShared.isRecord(part.value) || (Array.isArray(part.value) && part.value.every(ProviderShared.isRecord))
         ? { type: "input_json", data: part.value }
         : { type: "input_text", text: encodeJson(part.value) },
     )
   if (part.media.kind !== "image")
     return Effect.fail(
       new AIError({
-        reason: new UnsupportedOperationError({
+        reason: new AIError.Unsupported({
           operation: "decision.media",
           provider: request.model.provider,
           route: request.model.api.name,
@@ -114,14 +113,11 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
   )
 }
 
-const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" })
+const decodeDocument = route.decodeJson(Response)
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "openai" }).decodeJson(Response)
-
-export const protocol = DecisionRoute.protocol({
-  id: ID,
-  name: NAME,
-  body: { from: fromRequest },
+export const protocol: Api.Decision["protocol"] = MediaProtocol.inline(route, {
+  body: { from: (request) => fromRequest(request).pipe(Effect.map((body) => MediaProtocol.json(body))) },
   response: {
     decode: Effect.fn("OpenAIDecisions.decodeResponse")(function* (response, context) {
       const output = yield* decodeDocument(response)
@@ -140,9 +136,9 @@ export const protocol = DecisionRoute.protocol({
       const ordered = context.request.questions.flatMap((question) => byName.get(question.name) ?? [])
       return new DecisionResponse({
         answers: ordered.length === answers.length ? ordered : answers,
-        usage: OpenResponses.mapUsage(output.value.usage, context.metadataKey),
+        usage: OpenResponses.mapUsage(output.value.usage, MediaProtocol.metadataKey(context.request.model)),
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             model: output.value.model,
             ...(output.value.usage === undefined ? {} : { usage: output.value.usage }),
           },

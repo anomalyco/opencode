@@ -195,6 +195,29 @@ fn a_connection_reads_the_catalogs_again_after_the_server_answered_before_its_pr
     assert_eq!(reads, 2, "{:?}", fixture.seen());
 }
 
+/// Right after a sign-in the integration's list says its models are loading until the provider discovers them, and
+/// says it is empty once ten seconds pass without any (TS #70165).
+#[test]
+fn says_the_models_are_loading_right_after_a_sign_in() {
+    for discovered in [true, false] {
+        let fixture = Server::new();
+        fixture.models_empty.store(true, std::sync::atomic::Ordering::SeqCst);
+        let kit = kit_with(90, 34, fixture.clone());
+        model::show(&kit.local, Some("opencode".into()));
+        kit.wait_for("Loading models…");
+        assert!(!kit.app.text().contains("No items available"), "{}", kit.app.text());
+        if discovered {
+            fixture.models_empty.store(false, std::sync::atomic::Ordering::SeqCst);
+            kit.local.sync(&opencode_store::Changes::everything(&kit.data));
+            kit.wait_for("Big Pickle");
+        } else {
+            kit.app.advance(Duration::from_secs(10));
+            kit.wait_for("No items available");
+        }
+        assert!(!kit.app.text().contains("Loading models…"), "{}", kit.app.text());
+    }
+}
+
 /// Closing frees each dialog's select, which its own handlers reach only while it is open.
 #[test]
 fn closing_the_model_and_usage_dialogs_frees_their_rows() {

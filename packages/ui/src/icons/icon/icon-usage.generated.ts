@@ -91,6 +91,15 @@ export const iconUsageByFile = {
   ],
   "packages/app/src/providers/models/manage.tsx": ["close", "magnifying-glass", "plus"],
   "packages/app/src/providers/models/picker-header.tsx": ["chevron-down"],
+  "packages/app/src/providers/models/preset-menu.tsx": [
+    "bolt",
+    "check",
+    "chevron-down",
+    "clock",
+    "close",
+    "star",
+    "star-filled",
+  ],
   "packages/app/src/providers/models/provider-group.tsx": ["chevron-down", "outline-dots"],
   "packages/app/src/providers/models/select-dialog.tsx": [
     "arrow-up-right",

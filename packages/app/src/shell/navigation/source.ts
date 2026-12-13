@@ -241,6 +241,8 @@ function navSession(
 
   const requestSince = request && (state.requestTimes[`${server}\0${request.id}`] ?? run ?? session.time.updated)
 
+  const vcs = ctx.data.location.vcs.info(session.location)
+
   return {
     key: navigationKey(server, session.id),
     id: session.id,
@@ -252,7 +254,8 @@ function navSession(
       project && pathKey(project.worktree) !== pathKey(session.location.directory)
         ? session.location.directory
         : undefined,
-    branch: ctx.data.location.vcs.info(session.location)?.branch.current ?? undefined,
+    branch: vcs?.branch.current ?? undefined,
+    detached: vcs?.provider === "git" && !vcs.branch.current,
     parentID: session.parentID ?? undefined,
     created: session.time.created,
     activity: Math.max(session.time.idle ?? session.time.updated, run ?? 0, requestSince ?? 0),

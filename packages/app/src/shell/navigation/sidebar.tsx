@@ -22,7 +22,7 @@ import { NavigationViewMenu } from "./view-menu"
 import { NavigationRowActionButtons, toggleRowAction } from "./row-actions"
 import { layoutLines, shownLayout } from "./row-layout"
 import { createNavigationSource } from "./source"
-import { moreStep, navigationView } from "./view"
+import { localeWeekStart, navigationView } from "./view"
 
 const SessionsViewSchema = Persistence.struct({
   collapsed: Persistence.record(Schema.Boolean),
@@ -114,6 +114,8 @@ export function NavigationSessions(props: {
     expanded: {},
   })
 
+  const weekStart = localeWeekStart(navigator.language)
+
   const view = createMemo(() =>
     navigationView(
       {
@@ -124,6 +126,7 @@ export function NavigationSessions(props: {
         selected: source.selected(),
         open: source.open(),
         now: source.now(),
+        weekStart,
         servers: source.servers(),
         projects: source.projects(),
         view: { collapsed: state.collapsed, expanded: state.expanded },
@@ -212,6 +215,22 @@ export function NavigationSessions(props: {
     )
   }
 
+  const markSectionRead = (keys: NavigationKey[], read: boolean) => {
+    const entries = keys.flatMap((key) => entryOf(key) ?? [])
+
+    entries.forEach((entry) => {
+      if (read) return source.inbox.markViewed(entry)
+
+      entry.ctx.notification.session.markUnread(entry.session.id)
+    })
+    props.navigation.announce(
+      language.plural(
+        read ? "navigation.announce.markedAllRead" : "navigation.announce.markedAllUnread",
+        entries.length,
+      ),
+    )
+  }
+
   const newGroup = (key: NavigationKey) => {
     const existing = props.groups.groups()
 
@@ -245,10 +264,14 @@ export function NavigationSessions(props: {
         const section = view().sections.find((item) => item.id === id)
 
         if (!section) return
-        setState("expanded", id, (state.expanded[id] ?? 0) + moreStep(settings.navigation.get().show))
+        setState("expanded", id, (state.expanded[id] ?? 0) + 1)
       }}
       onNewSession={props.onNewSession}
+      onMarkSectionRead={markSectionRead}
       onPin={pin}
+      onArchive={(key, archived) => void (archived ? archive.archiveSession(key) : archive.restoreSession(key))}
+      onHide={archive.hideSession}
+      onMarkRead={markRead}
       rowActions={(row) => (
         <NavigationRowActionButtons
           row={row}

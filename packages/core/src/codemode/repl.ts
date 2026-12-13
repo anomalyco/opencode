@@ -1,7 +1,6 @@
 export * as CodeModeRepl from "./repl.js"
 
 import { createHash } from "node:crypto"
-import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib"
 import { CodeMode, type Extension } from "@opencode/codemode"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { and, eq, inArray, notExists, sql } from "drizzle-orm"
@@ -13,17 +12,11 @@ import { LocationServiceMap } from "../location-service-map.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 import { SessionMessageTable } from "../session/sql.js"
+import { Zstd } from "#zstd"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "./sql.js"
 
 type DB = Database.Interface["db"]
 
-/** Unload top-level bindings untouched for more than this many cells so live RAM stays bounded. */
-export const UNLOAD_AFTER_CELLS = 5
-/**
- * Unload top-level bindings whose shallow `sizeHint` reaches this threshold immediately after each cell
- * (code units for strings, bytes for `ArrayBuffer`/`DataView`/typed arrays, item count for arrays/maps/sets/objects).
- */
-export const UNLOAD_IMMEDIATE_SIZE_HINT = 512 * 1024
 /** Maximum number of live session interpreters kept warm in memory across the process. */
 export const MAX_WARM_SESSIONS = 64
 /** Soft byte budget (estimated interpreter baseline plus latest root snapshot size) for warm live interpreters. */
@@ -39,8 +32,6 @@ export const NOTICE_KIND = "repl-reset"
 export const EMPTY_NOTICE =
   "The Code Mode REPL is empty: variables, functions, and classes from earlier execute calls do not exist here (even if a compaction summary lists them). Redefine what you need before using it, and check before repeating side-effecting actions."
 
-const zstdOptions = { params: { [constants.ZSTD_c_compressionLevel]: 1 } }
-
 let cachedBuildId: string | undefined
 function currentBuildId(): string {
   if (cachedBuildId !== undefined) return cachedBuildId
@@ -51,8 +42,7 @@ function currentBuildId(): string {
 
 /** Stable identifier for the Code Mode REPL extension profile. */
 export const modeKey = (agents: boolean) => `full:${agents ? "agents" : "plain"}`
-const compress = (bytes: Uint8Array) => zstdCompressSync(bytes, zstdOptions)
-const decompress = (bytes: Uint8Array) => zstdDecompressSync(bytes)
+const ZSTD_LEVEL = 1
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex")
 const locationKey = (ref: Location.Ref) => `${LocationServiceMap.canonical(ref).directory}\0${ref.workspaceID ?? ""}`
 
@@ -84,38 +74,6 @@ export function isSuspendedSession(bytes: Uint8Array): boolean {
   } catch {
     return false
   }
-}
-
-/** Reads pending cell runIds from a psychoscript suspended session snapshot (root 5 is session.pending). */
-export function snapshotContainsRun(snapshot: CodeMode.Snapshot, runID: string): boolean {
-  const pendingRef = snapshot.roots[5]
-  if (!Array.isArray(pendingRef) || pendingRef[0] !== "r" || typeof pendingRef[1] !== "number") return false
-  const records = snapshot.records as ReadonlyArray<{
-    readonly t?: unknown
-    readonly e?: ReadonlyArray<unknown>
-    readonly v?: ReadonlyArray<unknown>
-  }>
-  const pending = records[pendingRef[1]]
-  if (pending?.t !== "Map" || !Array.isArray(pending.e)) return false
-  let cellsRef: unknown
-  for (let i = 0; i < pending.e.length; i += 2) {
-    if (pending.e[i] === "cells") {
-      cellsRef = pending.e[i + 1]
-      break
-    }
-  }
-  if (!Array.isArray(cellsRef) || cellsRef[0] !== "r" || typeof cellsRef[1] !== "number") return false
-  const cells = records[cellsRef[1]]
-  if (cells?.t !== "Array" || !Array.isArray(cells.v)) return false
-  for (const itemRef of cells.v) {
-    if (!Array.isArray(itemRef) || itemRef[0] !== "r" || typeof itemRef[1] !== "number") continue
-    const item = records[itemRef[1]]
-    if (item?.t !== "Object" || !Array.isArray(item.e)) continue
-    for (let i = 0; i < item.e.length; i += 2) {
-      if (item.e[i] === "runId" && item.e[i + 1] === runID) return true
-    }
-  }
-  return false
 }
 
 interface PendingBlob {
@@ -153,6 +111,8 @@ interface WarmEntry {
   epoch: number
   dirty: boolean
   persisted: boolean
+  /** Started in place of state that could not be kept, so the session must still be told its REPL is empty. */
+  replaced: boolean
   pendingCleanup: boolean
   maxVisibleSeq: number
   committing: number
@@ -214,7 +174,7 @@ export interface Interface {
   readonly resume: <R>(input: ResumeInput<R>) => CodeMode.Program<R, CodeMode.SnapshotError>
   /** Cancels and releases an unclaimed sibling program from a resumed multi-cell snapshot. */
   readonly dropResumed: (sessionID: SessionSchema.ID, runID: string, snapshotBytes?: Uint8Array) => Effect.Effect<void>
-  /** Pure read-only check for whether `sessionID` has no live or restorable REPL state for `expectedModeKey`. */
+  /** Pure read-only check for whether `sessionID` has no live interpreter or restorable REPL state for `expectedModeKey`. */
   readonly isEmpty: (db: DB, sessionID: SessionSchema.ID, expectedModeKey: string) => Effect.Effect<boolean>
   /** Drops any live in-memory interpreter for `sessionID` without touching persisted SQLite state. */
   readonly forget: (sessionID: SessionSchema.ID) => void
@@ -260,21 +220,14 @@ function entryBusy(entry: WarmEntry | undefined): boolean {
   )
 }
 
-const GLOBAL_THIS = "globalThis"
-
-const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) =>
-  item.name === GLOBAL_THIS && item.cellId === "cell-1" && item.lastCell === 1 && item.sizeHint === 0
+// A session's `globalThis` is a binding of its own (made with the session, or the `const globalThis = {}` OpenCode
+// seeded in sessions saved before it). One no cell has read or written holds nothing to keep.
+const isUntouchedGlobalThis = (item: CodeMode.SessionBinding) => item.name === "globalThis" && item.lastUsedCell === 0
 
 function hasNoUserBindings(session: CodeMode.Session<never>): boolean {
   const bindings = session.bindings()
   return bindings.length === 0 || (bindings.length === 1 && isUntouchedGlobalThis(bindings[0]!))
 }
-
-// Seed an empty per-session `globalThis` bag as a real binding so cell-1 writes persist and cold values unload cleanly.
-const seedGlobalThis = (session: CodeMode.Session<never>) =>
-  session.bindings().some((item) => item.name === GLOBAL_THIS)
-    ? Effect.void
-    : session.eval(`const ${GLOBAL_THIS} = {}`).pipe(Effect.ignore)
 
 function maxLastCell(bindings: ReadonlyArray<CodeMode.SessionBinding>): number {
   let max = 0
@@ -299,13 +252,16 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
       store: {
         put: (bytes) => {
           const hash = sha256(bytes)
-          if (!memory.has(hash)) memory.set(hash, compress(bytes))
-          return hash
+          if (memory.has(hash)) return hash
+          return Zstd.compress(bytes, ZSTD_LEVEL).then((data) => {
+            memory.set(hash, data)
+            return hash
+          })
         },
         get: (hash) => {
           const data = memory.get(hash)
           if (data === undefined) throw new Error(`Missing REPL blob ${hash}.`)
-          return decompress(data)
+          return Zstd.decompress(data)
         },
       },
     }
@@ -318,14 +274,15 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
     store: {
       put: (bytes) => {
         const hash = sha256(bytes)
-        if (!pending.has(hash) && !tracked.committedRefs?.has(hash)) {
-          pending.set(hash, { bytes: bytes.byteLength, data: compress(bytes) })
-        }
-        return hash
+        if (pending.has(hash) || tracked.committedRefs?.has(hash)) return hash
+        return Zstd.compress(bytes, ZSTD_LEVEL).then((data) => {
+          pending.set(hash, { bytes: bytes.byteLength, data })
+          return hash
+        })
       },
       get: (hash) => {
         const staged = pending.get(hash)
-        if (staged !== undefined) return decompress(staged.data)
+        if (staged !== undefined) return Zstd.decompress(staged.data)
         return Effect.runPromise(
           Effect.suspend(() =>
             db
@@ -334,25 +291,37 @@ function makeStore(db: DB | undefined, committedRefs: Set<string> | undefined): 
               .where(eq(CodeModeReplBlobTable.hash, hash))
               .get(),
           ).pipe(Effect.orDie),
-        ).then(
-          (row) => {
-            if (row === undefined) throw new CodeMode.SnapshotError(`Missing REPL blob ${hash}.`)
-            try {
-              return decompress(row.data)
-            } catch {
-              throw new CodeMode.SnapshotError(`Unreadable REPL blob ${hash}.`)
-            }
-          },
-          (error) => {
+        )
+          .then((row) => {
+            if (row === undefined) throw lostBlob("Missing", hash)
+            return Zstd.decompress(row.data).then(
+              (bytes) => {
+                // Blobs are keyed by the SHA-256 of their uncompressed bytes, which also catches corruption zstd decodes.
+                if (sha256(bytes) === hash) return bytes
+                throw lostBlob("Unreadable", hash)
+              },
+              () => {
+                throw lostBlob("Unreadable", hash)
+              },
+            )
+          })
+          .catch((error) => {
+            // A failed read must not wipe the rest of the saved REPL along with the binding it couldn't load.
             tracked.readError = error
             throw error
-          },
-        )
+          })
       },
     },
   }
   return tracked
 }
+
+// A blob that's gone or corrupt won't come back, so the binding it held can only be replaced under another name:
+// redeclaring it loads the old value first.
+const lostBlob = (state: "Missing" | "Unreadable", hash: string) =>
+  new CodeMode.SnapshotError(
+    `${state} REPL blob ${hash}: a saved variable can't be loaded anymore. Store what you need under a new name instead of reading or redeclaring it.`,
+  )
 
 const deleteOrphanBlobs = Effect.fnUntraced(function* (db: DB, candidates: ReadonlyArray<string>) {
   const unique = [...new Set(candidates)]
@@ -410,22 +379,21 @@ const clearPersistedIfIdle = (
     return "cleared" as const
   })
 
-const unloadCold = (entry: WarmEntry) =>
+// psychoscript picks what to unload: groups no cell used since the previous one, big enough to be worth a blob.
+const unloadCold = (sessionID: SessionSchema.ID, entry: WarmEntry) =>
   Effect.gen(function* () {
-    const items = entry.session.bindings()
-    entry.cellCounter = Math.max(entry.cellCounter + 1, maxLastCell(items))
-    const cutoff = entry.cellCounter - UNLOAD_AFTER_CELLS
-    const stale = items
-      .filter(
-        (item) =>
-          item.loaded &&
-          !isUntouchedGlobalThis(item) &&
-          (item.sizeHint >= UNLOAD_IMMEDIATE_SIZE_HINT ||
-            (entry.cellCounter > UNLOAD_AFTER_CELLS && item.lastCell <= cutoff)),
-      )
-      .map((item) => item.name)
-    if (stale.length === 0) return
-    yield* entry.session.unload(stale).pipe(Effect.ignore)
+    entry.cellCounter++
+    const trimmed = yield* entry.session.trim().pipe(Effect.option)
+    if (trimmed._tag === "None") return
+    const result = trimmed.value
+    if (result.unloaded.length === 0 && result.skipped.length === 0 && result.reloads === 0) return
+    yield* Effect.logDebug("trimmed Code Mode REPL", {
+      sessionID,
+      unloaded: result.unloaded.length,
+      unloadedBytes: result.unloaded.reduce((sum, group) => sum + group.bytes, 0),
+      skipped: result.skipped.length,
+      reloads: result.reloads,
+    })
   })
 
 const saveRow = Effect.fnUntraced(function* (
@@ -436,14 +404,15 @@ const saveRow = Effect.fnUntraced(function* (
     readonly build: string
     readonly visibleSeq: number
     readonly raw: Uint8Array
-    readonly bindings: ReadonlyArray<CodeMode.SessionBinding>
+    readonly compressed: Buffer
+    /** Every store key the snapshot references (its header's `session.storeKeys`). */
+    readonly keys: ReadonlyArray<string>
     readonly store: TrackedStore
     readonly now: number
   },
 ) {
-  const compressed = compress(input.raw)
   const metadata = { mode: input.modeKey, build: input.build }
-  const nextKeys = new Set(input.bindings.flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])))
+  const nextKeys = new Set(input.keys)
   const stagedBlobs: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
   for (const [hash, blob] of input.store.pending) {
     if (nextKeys.has(hash)) stagedBlobs.push({ hash, bytes: blob.bytes, data: blob.data })
@@ -460,7 +429,7 @@ const saveRow = Effect.fnUntraced(function* (
           .values({
             session_id: input.sessionID,
             visible_seq: input.visibleSeq,
-            root_blob: compressed,
+            root_blob: input.compressed,
             bytes: input.raw.byteLength,
             metadata,
             time_updated: input.now,
@@ -469,7 +438,7 @@ const saveRow = Effect.fnUntraced(function* (
             target: CodeModeReplSessionTable.session_id,
             set: {
               visible_seq: sql`MAX(${CodeModeReplSessionTable.visible_seq}, ${input.visibleSeq})`,
-              root_blob: compressed,
+              root_blob: input.compressed,
               bytes: input.raw.byteLength,
               metadata,
               time_updated: input.now,
@@ -520,14 +489,19 @@ const saveRow = Effect.fnUntraced(function* (
   return WARM_SESSION_OVERHEAD_BYTES + input.raw.byteLength
 })
 
-const flushPendingBlobs = Effect.fnUntraced(function* (db: DB, sessionID: SessionSchema.ID, entry: WarmEntry) {
+const flushPendingBlobs = Effect.fnUntraced(function* (
+  db: DB,
+  sessionID: SessionSchema.ID,
+  entry: WarmEntry,
+  suspended: CodeMode.Snapshot,
+) {
   if (entry.store.pending.size === 0) return
-  const liveKeys = new Set(
-    entry.session.bindings().flatMap((item) => (item.storeKey === undefined ? [] : [item.storeKey])),
-  )
+  // A snapshot that lists no keys keeps every staged blob; the next commit reconciles the extra refs.
+  const keys = suspended.header.session?.storeKeys
+  const liveKeys = keys === undefined ? undefined : new Set(keys)
   const staged: Array<{ readonly hash: string; readonly bytes: number; readonly data: Buffer }> = []
   for (const [hash, blob] of entry.store.pending) {
-    if (liveKeys.has(hash)) staged.push({ hash, bytes: blob.bytes, data: blob.data })
+    if (liveKeys === undefined || liveKeys.has(hash)) staged.push({ hash, bytes: blob.bytes, data: blob.data })
   }
   if (staged.length === 0) {
     entry.store.pending.clear()
@@ -582,6 +556,7 @@ export const make = Effect.gen(function* () {
     readonly epoch: number
     readonly dirty?: boolean
     readonly persisted?: boolean
+    readonly replaced?: boolean
     readonly maxVisibleSeq?: number
   }): WarmEntry => ({
     session: init.session,
@@ -599,6 +574,7 @@ export const make = Effect.gen(function* () {
     epoch: init.epoch,
     dirty: init.dirty ?? false,
     persisted: init.persisted ?? false,
+    replaced: init.replaced ?? false,
     pendingCleanup: false,
     maxVisibleSeq: init.maxVisibleSeq ?? 0,
     committing: 0,
@@ -804,7 +780,7 @@ export const make = Effect.gen(function* () {
       return
     }
     if (entry.db !== undefined) {
-      yield* unloadCold(entry)
+      yield* unloadCold(input.sessionID, entry)
       if (!isCurrent()) return
     }
     const snapshot = yield* entry.session.save().pipe(Effect.exit)
@@ -829,6 +805,10 @@ export const make = Effect.gen(function* () {
     }
     const db = entry.db
     const persisted = yield* Effect.gen(function* () {
+      // Never guess the keys: an empty list would drop the refs of every unloaded binding.
+      const keys = snapshot.value.header.session?.storeKeys
+      if (keys === undefined) return yield* Effect.die(new Error("The REPL snapshot lists no store keys."))
+      const compressed = yield* Effect.promise(() => Zstd.compress(raw, ZSTD_LEVEL))
       let visibleSeq = entry.maxVisibleSeq
       for (const batch of DatabaseBatch.batches([...entry.pendingMessageIDs], 1, 1)) {
         const rows = yield* db
@@ -846,7 +826,8 @@ export const make = Effect.gen(function* () {
         build: snapshot.value.header.build,
         visibleSeq,
         raw,
-        bindings: entry.session.bindings(),
+        compressed,
+        keys,
         store: entry.store,
         now: nowMs(),
       })
@@ -901,7 +882,11 @@ export const make = Effect.gen(function* () {
         )
     })
 
-  const flushSuspendedOnce = (sessionID: SessionSchema.ID, entry: WarmEntry): Effect.Effect<void> => {
+  const flushSuspendedOnce = (
+    sessionID: SessionSchema.ID,
+    entry: WarmEntry,
+    suspended: CodeMode.Snapshot,
+  ): Effect.Effect<void> => {
     if (entry.flushing !== undefined) return entry.flushing
     const gate = Deferred.makeUnsafe<void>()
     const effect = Deferred.await(gate)
@@ -909,7 +894,7 @@ export const make = Effect.gen(function* () {
     return Effect.gen(function* () {
       if (warm.get(sessionID) === entry) warm.delete(sessionID)
       entry.resumed = undefined
-      if (entry.db !== undefined) yield* flushPendingBlobs(entry.db, sessionID, entry)
+      if (entry.db !== undefined) yield* flushPendingBlobs(entry.db, sessionID, entry, suspended)
     }).pipe(
       Effect.uninterruptible,
       Effect.onExit((exit) =>
@@ -940,9 +925,9 @@ export const make = Effect.gen(function* () {
       if (warm.get(sessionID) === entry) warm.delete(sessionID)
       return entry.session.suspend(options)
     }).pipe(
-      Effect.tap(() => {
+      Effect.tap((suspended) => {
         vmSuspended = true
-        return flushSuspendedOnce(sessionID, entry)
+        return flushSuspendedOnce(sessionID, entry, suspended.state)
       }),
       Effect.onExit((exit) =>
         Effect.suspend(() => {
@@ -1006,8 +991,10 @@ export const make = Effect.gen(function* () {
     if (lock !== undefined && (lock.acquiring > 0 || lock.liveEntries.size > 0)) return false
     const cached = warm.get(sessionID)
     if (entryBusy(cached)) return false
+    // A live interpreter ran every cell since it started, so a cell that declared nothing lost nothing, unless the
+    // interpreter itself replaced state it could not restore.
     if (cached?.modeKey === expectedModeKey) {
-      return cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
+      return cached.replaced && cached.cellCounter === 0 && !cached.persisted && hasNoUserBindings(cached.session)
     }
     const row = yield* db
       .select({ metadata: CodeModeReplSessionTable.metadata })
@@ -1241,7 +1228,7 @@ export const make = Effect.gen(function* () {
             const rawOutcome: CodeMode.Outcome = yield* Fiber.join(cellFiber)
 
             if (rawOutcome.ok === "suspended") {
-              yield* flushSuspendedOnce(input.sessionID, active.entry)
+              yield* flushSuspendedOnce(input.sessionID, active.entry, rawOutcome.state)
               finishedOutcome = rawOutcome
               return rawOutcome
             }
@@ -1270,7 +1257,7 @@ export const make = Effect.gen(function* () {
           if (!active.entry.runs.has(input.runID)) {
             const outcome = yield* active.cell.suspend(options)
             if (outcome.ok === "suspended") {
-              yield* flushSuspendedOnce(input.sessionID, active.entry)
+              yield* flushSuspendedOnce(input.sessionID, active.entry, outcome.state)
               return outcome
             }
             return formatOutcome(outcome)
@@ -1278,7 +1265,7 @@ export const make = Effect.gen(function* () {
           const suspended = yield* suspendEntryOnce(input.sessionID, active.entry, options)
           const settled = currentOutcome()
           if (settled !== undefined && settled.ok !== "suspended") return settled
-          if (!snapshotContainsRun(suspended.state, input.runID)) {
+          if (!suspended.state.header.session?.runIds?.includes(input.runID)) {
             const own = yield* active.cell.suspend(options)
             return own.ok === "suspended" ? own : formatOutcome(own)
           }
@@ -1299,7 +1286,13 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           let epoch = initialEpoch
           const loc = input.location === undefined ? undefined : locationKey(input.location)
+          // Restoring yields, so a revert or forget can land meanwhile; don't revive what it dropped.
+          const reset = () =>
+            Effect.fail(
+              new CodeMode.SnapshotError("The REPL was reset while its saved state was loading. Run the cell again."),
+            )
           const acquire = Effect.gen(function* () {
+            let replaced = false
             const cached = warm.get(input.sessionID)
             if (cached !== undefined && cached.epoch === epoch && cached.suspendState._tag === "Live") {
               if (loc !== undefined) cached.location = loc
@@ -1311,7 +1304,7 @@ export const make = Effect.gen(function* () {
               }
               if (cached.modeKey === input.modeKey) {
                 // Tool inventory changed (e.g. MCP added/removed): transfer state onto the new runtime.
-                yield* cached.session.unload().pipe(Effect.ignore)
+                yield* cached.session.trim({ all: true }).pipe(Effect.ignore)
                 const saved = yield* cached.session.save().pipe(Effect.option)
                 if (saved._tag === "Some") {
                   cached.store.readError = undefined
@@ -1319,6 +1312,7 @@ export const make = Effect.gen(function* () {
                     .restore(saved.value, { extensions: input.extensions, store: cached.store.store })
                     .pipe(Effect.result)
                   if (restored._tag === "Success") {
+                    if (lock.epoch !== epoch) return yield* reset()
                     const next = makeWarmEntry({
                       session: restored.success as unknown as CodeMode.Session<never>,
                       runtime: input.runtime,
@@ -1350,6 +1344,7 @@ export const make = Effect.gen(function* () {
               warm.delete(input.sessionID)
               cached.resumed = undefined
               detachEntryIfIdle(lock, cached)
+              replaced = cached.modeKey === input.modeKey
               epoch = ++lock.epoch
               // Skip deleting persisted blobs while an older-epoch cell can still lazy-fault them; next save overwrites.
               yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
@@ -1365,18 +1360,21 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.orDie)
               if (row !== undefined) {
                 const tracked = makeStore(input.db, undefined)
-                const raw = yield* Effect.try(() => decompress(row.root_blob)).pipe(Effect.option)
+                const current = row.metadata?.mode === input.modeKey && row.metadata?.build === currentBuildId()
+                // Rows from another mode or build are discarded below, so don't pay to decompress them.
+                const raw = current
+                  ? yield* Effect.tryPromise(() => Zstd.decompress(row.root_blob)).pipe(Effect.option)
+                  : undefined
                 const restored =
-                  raw._tag === "Some" &&
-                  row.metadata?.mode === input.modeKey &&
-                  row.metadata?.build === currentBuildId()
+                  raw?._tag === "Some"
                     ? yield* input.runtime.experimental
                         .restore(raw.value, { extensions: input.extensions, store: tracked.store })
                         .pipe(Effect.result)
                     : undefined
+                // Even a row that failed to load must not be cleared below once a reset may have replaced it.
+                if (lock.epoch !== epoch) return yield* reset()
                 if (restored !== undefined && restored._tag === "Success") {
                   const session = restored.success as unknown as CodeMode.Session<never>
-                  yield* seedGlobalThis(session)
                   const next = makeWarmEntry({
                     session,
                     runtime: input.runtime,
@@ -1401,6 +1399,7 @@ export const make = Effect.gen(function* () {
                   })
                   return yield* Effect.fail(restored.failure)
                 }
+                replaced ||= current
                 clearedState = yield* clearPersistedIfIdle(input.db, lock, input.sessionID)
               }
             }
@@ -1412,7 +1411,6 @@ export const make = Effect.gen(function* () {
               runId: input.runID,
               store: tracked.store,
             }) as unknown as CodeMode.Session<never>
-            yield* seedGlobalThis(session)
             const fresh = makeWarmEntry({
               session,
               runtime: input.runtime,
@@ -1424,6 +1422,7 @@ export const make = Effect.gen(function* () {
               bytes: WARM_SESSION_OVERHEAD_BYTES,
               cellCounter: 0,
               epoch,
+              replaced,
             })
             touchWarm(input.sessionID, fresh)
             return fresh

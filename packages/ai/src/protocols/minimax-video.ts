@@ -1,11 +1,11 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, QuotaExceededError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
+import { reportedCode } from "../utils/provider-codes.js"
 
 const route = MediaProtocol.identity({ id: "minimax-video", name: "MiniMax Video", provider: "minimax" })
 /** The API host without a version; video is served under `/v2`. */
@@ -77,6 +77,7 @@ const STATUS = {
   succeeded: "completed",
   failed: "failed",
   cancelled: "cancelled",
+  expired: "expired",
 } as const satisfies Record<string, MediaProtocol.State>
 
 // ---------------------------------------------------------------------------
@@ -87,21 +88,28 @@ const STATUS = {
 const FAILURE: Readonly<Record<string, MediaProtocol.Failure>> = {
   1002: "RateLimit",
   1004: "Authentication",
+  // 1026 flags the input and 1027 the generated video.
+  1026: "ContentFilter",
+  1027: "ContentFilter",
   1039: "RateLimit",
   2013: "InvalidRequest",
   2049: "Authentication",
 }
 const INSUFFICIENT_BALANCE = 1008
-// 1026 flags the input and 1027 the generated video.
-const CONTENT_POLICY = new Set(["1026", "1027"])
 
 type Output = Effect.Success<ReturnType<typeof route.text>>
 
 const failed = (output: Output, name: string, code: string | number | undefined, detail: string | undefined) => {
   const message = `${name} generation failed${code === undefined ? "" : ` (${code})`}${detail === undefined ? "" : `: ${detail}`}`
-  if (code !== undefined && CONTENT_POLICY.has(String(code))) return output.contentPolicy(message)
   if (code !== undefined && Number(code) === INSUFFICIENT_BALANCE)
-    return new AIError({ reason: new QuotaExceededError({ message, body: output.body, http: output.http }) })
+    return new AIError({
+      reason: new AIError.QuotaExceeded({
+        message,
+        body: output.body,
+        http: output.http,
+        code: reportedCode(output.body, output.http),
+      }),
+    })
   return output.failed(message, MediaProtocol.failure(FAILURE, code))
 }
 
@@ -179,21 +187,11 @@ const jobStatus = (output: Output, task: Schema.Schema.Type<typeof Task>) =>
         failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined),
       )
 
-const decodeStatus = Effect.fn("MiniMaxVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const output = yield* decodeTask(response)
-  return yield* jobStatus(output, output.value.task ?? output.value)
-})
-
 const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
   const task = output.value.task ?? output.value
-  const status = yield* jobStatus(output, task)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const url = task.content?.url ?? undefined
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = task.duration ?? undefined
@@ -252,8 +250,12 @@ const toUsage = (usage: NonNullable<Schema.Schema.Type<typeof Task>["usage"]>) =
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`, decode: decodeStatus },
-  result: { path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`, decode: decodeResult },
+  job: route.job({
+    path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`,
+    decode: decodeTask,
+    status: (output) => jobStatus(output, output.value.task ?? output.value),
+    result: decodeResult,
+  }),
   // Cancels a queued task; MiniMax rejects it once the task is running.
   cancel: { method: "DELETE", path: (token) => `${PATH}/${encodeURIComponent(token)}` },
 })

@@ -187,7 +187,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
   const load = Effect.gen(function* () {
-    const history = yield* SessionHistory.preview(db, sessionID, instructions, model.ref)
+    const history = yield* SessionHistory.preview(db, sessionID, instructions, model)
     return {
       session,
       model,

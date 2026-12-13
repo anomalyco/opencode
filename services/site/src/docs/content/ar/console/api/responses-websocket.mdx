@@ -1,0 +1,248 @@
+---
+title: "Responses WebSocket"
+description: "شغّل جولات OpenAI Responses عبر WebSocket واحد على OpenCode Models أو Go، وتابع باستخدام previous_response_id، وقاطع استجابة قيد التشغيل."
+---
+
+يبقي Responses WebSocket اتصالًا واحدًا مفتوحًا لمحادثة بدلًا من إرسال طلب HTTP جديد في كل جولة. وكل جولة هي طلب
+Responses عادي، لذا يعمل توجيه النماذج وترجمة البروتوكول والفوترة والاستخدام كما تعمل على نقطة نهاية
+[OpenAI Responses](/console/api/inference#openai-responses). ولا يُخزَّن سياق المحادثة بعد إغلاق الاتصال.
+
+استخدمه مع نموذج مدفوع من [OpenCode Models](/console/models) أو مع اشتراك [Go](/console/go) من عميلك. ولا تتاح نماذج
+المحادثة المجانية إلا داخل OpenCode.
+
+## نقاط النهاية
+
+| النماذج         | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+ويقبل كلا نقطتي النهاية الإطارات والترويسات نفسها. استخدم نموذج Go على عنوان Go. راجع
+[نقاط نهاية Go](/console/go#endpoints) لمعرّفات نماذج Go.
+
+الإطار الكامل يحذف `previous_response_id` أو يضبطه على `null`، ويبدأ سياقًا جديدًا. ويجب أن يكون الإطار الأول على
+الاتصال إطارًا كاملًا، ويحتاج الإطار الكامل إلى `model`. وتضمّن الدلتا `previous_response_id` وتتابع آخر استجابة
+مكتملة على الاتصال. وكلاهما إطاران من نوع `response.create`.
+
+## المصادقة
+
+أرسل [مفتاح API شخصي](/console/api#personal-api-keys) أو [مفتاح حساب خدمة](/console/api#service-accounts) كرمز bearer،
+مع معرّف جلسة ثابت للمحادثة.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+تستخدم البوابة معرّف الجلسة لإبقاء التوجيه وارتباط ذاكرة التخزين المؤقت للمطالبات مستقرين للمحادثة. وهو ليس سياق
+المحادثة. ويبدأ الاتصال الجديد دون نقطة تحقق، حتى عند إعادة استخدام معرّف الجلسة. وللاحتفاظ بالمحادثة، أعد الاتصال
+وأرسل إطارًا كاملًا يتضمن المدخلات السابقة.
+
+ويتحقق المصافحة من وجود الترويستين. فالمفتاح المفقود يعيد HTTP `401`، والجلسة المفقودة تعيد `400`، وعدم توفّر سعة
+يعيد `503`. والمفتاح الموجود غير الصالح يجتاز المصافحة، ثم تعيد جولته الأولى حدث `error` بحالة `401` وتغلق.
+
+## الاتصال وإرسال جولة
+
+ثبّت `ws`، واحفظ المثال باسم `example.mjs`، وشغّله بمفتاح API الخاص بك. هذا مثال لمرة واحدة يرسل جولة واحدة ويغلق
+السوكيت عند انتهاء تلك الجولة.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+للمتابعة على الاتصال نفسه، استخدم القسم التالي.
+
+<Callout>
+  لا يستطيع `WebSocket` في المتصفح تعيين `Authorization` أو `x-opencode-session`. استخدم Node مع `ws` أو Bun أو عميلًا
+  آخر يمكنه تعيين ترويسات المصافحة.
+</Callout>
+
+جولة النموذج إطار `response.create`. ضمّن حقول طلب Responses بجانب `type`، مثل `model` و`input` و`instructions`
+و`tools`. و`response.interrupt` هو نوع الإطار الآخر الوحيد.
+
+كل رسالة Responses حدث JSON واحد من البثّ. ويحمل `response.created` معرّف الاستجابة، ويحمل
+`response.output_text.delta` النص، ويحمل `response.completed` الاستجابة النهائية مع الاستخدام والتكلفة. وتنتهي الجولة
+بحدث نهائي، ولا يُرسل `[DONE]`.
+
+يبثّ السوكيت دائمًا ولا يخزّن المحادثة، لذا لا تغيّر `stream` و`store` و`background` و`stream_options` سلوكه.
+
+ويحمل `usage` في `response.completed` حقول التكلفة نفسها التي تحملها استجابة HTTP. راجع
+[التكلفة](/console/api/inference#cost).
+
+## متابعة محادثة
+
+أرسل دلتا بعد اكتمال الاستجابة السابقة. وتُضاف مدخلاتها إلى نقطة تحقق الاتصال، التي تحتفظ بالمدخلات السابقة وبمخرجات
+الاستجابة المكتملة. وفي معالج `response.completed` في المثال أعلاه، أزل `socket.close()` وأرسل الجولة التالية
+بالمعرّف الذي تلقيته للتو.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+ويجب أن يسمّي `previous_response_id` آخر استجابة اكتملت على هذا الاتصال. والمعرّف هو `response.id` من
+`response.created` أو `response.completed`، مثل `resp_ws_...`.
+
+- الإطار الكامل بدون `previous_response_id` يبدأ سياقًا جديدًا. وتبقى نقطة التحقق السابقة متاحة إذا فشلت الجولة
+  الكاملة.
+- ولا تستطيع الدلتا تغيير النموذج. فتعيد `previous_response_not_found` مع ضبط `param` على `model` وتترك الاتصال
+  مفتوحًا.
+- وترث الحقول الأخرى من نقطة التحقق. و`client_metadata` لكل جولة ولا يُورَّث أبدًا. أرسل ما يتغيّر فقط. والكائنات
+  المتداخلة مثل `text` أو `reasoning` تستبدل الكائن كاملًا، فأرسل الكائن كاملًا. ولمسح الأدوات، أرسل `"tools": []`.
+- والمعرّف القديم، أو المعرّف من اتصال آخر، أو المعرّف من استجابة أخرى يعيد `previous_response_not_found` ويترك
+  الاتصال مفتوحًا. أرسل إطارًا كاملًا للبدء من جديد.
+- ولا يقبل السوكيت الجديد `previous_response_id` أبدًا. ابدأه بإطار كامل.
+- ولا تصبح الاستجابة نقطة التحقق التالية إلا إذا اكتملت. والجولات الفاشلة والمقاطعة تُبقي نقطة التحقق السابقة في
+  مكانها.
+
+## مقاطعة استجابة
+
+أرسل إطار `response.interrupt` أثناء تشغيل استجابة. واستخدم `response.id` من `response.created`.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+تحصل أول مقاطعة لاستجابة أصدرت `response.created` ولم تصل إلى حدث نهائي على `response.interrupt.accepted`، ثم على
+`response.incomplete` مع ضبط `incomplete_details.reason` على `interrupted`. ولا تحصل المقاطعات المتكررة والمقاطعات
+بعد حدث نهائي إلا على `response.interrupt.accepted`. وقبل `response.created`، قد يحمل حدث القبول
+`"response_id": null`.
+
+والمقاطعة توقف التسليم وتسوّي الجولة، لكنها لا تضمن إلغاءً فوريًا لدى المزوّد.
+
+وإذا حُذف `response_id`، يستهدف الإطار الاستجابة قيد التنفيذ. وعند وجود جولة قيد التنفيذ، يعيد `response_id` مختلف
+`previous_response_not_found` ويُبقي الاتصال مفتوحًا. وعند عدم وجود جولة قيد التنفيذ، يُقبل الإطار دون بدء جولة.
+
+## إبقاء الاتصال حيًا
+
+يرسل الخادم `{"type":"keepalive"}` بعد 25 ثانية دون حدث آخر أثناء الجولة. تجاهله. فلا يحمل `sequence_number` ولا
+يغيّر الاستجابة أو استخدامها.
+
+انتظر `response.completed` أو `response.failed` أو `response.incomplete` قبل إرسال الجولة التالية. وقبل ذلك الحدث
+النهائي، يحصل الإطار على حدث `error` بالرمز `response_in_progress` ولا يُوضع في طابور.
+
+| الحد                     | القيمة   |
+| ------------------------ | -------- |
+| الإطار الأول             | 30 ثانية |
+| اتصال خامل               | 3 دقائق  |
+| Keepalive                | 25 ثانية |
+| السياق لكل اتصال         | 32 MiB   |
+| المخرجات لكل جولة        | 8 MiB    |
+| أكبر إطار وارد           | 32 MiB   |
+| إطار ينتظر بعد حدث نهائي | 256 KiB  |
+
+بعد حدث نهائي، قد تكون البوابة لا تزال تُنهي تلك الجولة. وينتظر الإطار التالي في موضع واحد ويجب ألا يتجاوز
+256 KiB. والإطار الأكبر من 256 KiB وحتى 32 MiB يحصل على `websocket_connection_limit_reached` ولا يُوضع في طابور.
+انتظر لحظة وأرسله مجددًا، أو أعد الاتصال بإطار كامل. والإطار الأكبر من 32 MiB يُغلق بالرمز `1009`. ولا يزال حد
+الإدخال 32 MiB ساريًا عندما لا تكون هناك جولة تُنهى.
+
+ويُغلق الاتصال الخامل بالرمز `1000`. وإغلاق السوكيت يُسقط سياقه. ولا يوجد مسار `GET /responses/{id}` ولا محادثة
+مخزّنة لاستئنافها.
+
+## الأخطاء
+
+أخطاء مستوى الاتصال هي حدث `error` يحمل `code` و`message` و`param` و`status` وكائن `error` متداخلًا يحمل `code`
+و`message` و`param` نفسها. مثلًا، الإطار المرسل أثناء تشغيل استجابة يعيد هذا الحدث.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+وفشل المزوّد بعد بدء البثّ هو `response.failed`.
+
+| ما حدث                              | ما تحصل عليه                                                         |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| المفتاح مفقود عند الاتصال           | HTTP `401`                                                           |
+| الجلسة مفقودة عند الاتصال           | HTTP `400`                                                           |
+| لا سعة عند الاتصال                  | HTTP `503`                                                           |
+| مفتاح غير صالح                      | حدث `error` بحالة `401`، ثم إغلاق                                    |
+| المزوّد يعيد `401` أو `403`         | حدث `error` بتلك الحالة، ثم إغلاق                                    |
+| إطار قبل حدث نهائي                  | `error` بالرمز `response_in_progress`                                |
+| `previous_response_id` قديم أو خاطئ | `error` بالرمز `previous_response_not_found`                         |
+| تغيير النموذج في دلتا               | `previous_response_not_found` مع ضبط `param` على `model`             |
+| JSON أو نوع إطار غير صالح           | `error`، ثم إغلاق `1008`                                             |
+| لا إطار أول خلال 30 ثانية           | `error` بالرمز `websocket_connection_limit_reached`، ثم إغلاق `1008` |
+| إطار أكبر من 32 MiB                 | إغلاق `1009`                                                         |
+| السياق أو المخرجات تجاوز الميزانية  | إغلاق `1009`                                                         |
+| السعة المشتركة مستنفدة              | إغلاق `1009`                                                         |
+| خمول 3 دقائق                        | إغلاق `1000`                                                         |
+| فشل المزوّد في منتصف البثّ          | `response.failed`                                                    |
+
+تتشارك الاتصالات سعة بوابة الاستدلال. وقد يأتي `503` عند الاتصال أو `1009` في منتصف الجولة من تلك السعة المشتركة
+حتى عندما يكون هذا الاتصال دون حدوده الخاصة.
+
+وتُبقي الرفضات الأخرى قبل البثّ الاتصال ونقطة التحقق السابقة. والجولة الفاشلة أو المقاطعة لا تثبّت المخرجات.

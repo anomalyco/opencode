@@ -5,7 +5,7 @@ import { readdir, stat } from "node:fs/promises"
 import path from "path"
 import { Context, Deferred, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel, StreamEvent, type LLMRequest } from "@opencode/ai/effect"
+import { AI, StreamEvent, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -50,6 +50,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(tempGlobalLayer)
 
@@ -59,7 +60,7 @@ const model = SessionRunnerModel.node.replace(
     resolve: () =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "restart",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -92,7 +93,7 @@ const makeWorld = (fullCodemode = true) =>
       repos: path.join(data, "repos"),
     })
     const database = yield* Layer.build(Database.layer())
-    const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+    const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
     const project = (yield* tmpdirScoped()).path
     // Every command the servers spawn instead of handing to the daemon.
     const spawns: ChildProcess.Command[] = []

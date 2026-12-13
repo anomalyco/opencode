@@ -271,6 +271,222 @@ it.live("overrides legacy small_model with an empty native title entry when clea
   }),
 )
 
+it.live("updates and clears subagent models independently while preserving sibling fields and legacy overrides", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-subagent-model-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep this comment
+  "model": "provider/model",
+  "agent": {
+    "explore": { "model": "legacy/fast" }
+  },
+  "agents": {
+    "reviewer": {
+      "mode": "subagent",
+      "description": "Review changes"
+    }
+  }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const setGeneral = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          agents: {
+            general: { model: "openai/gpt-5#high" },
+            reviewer: { model: "anthropic/claude-sonnet-4-6" },
+          },
+        }),
+      }),
+    )
+    expect(setGeneral.status).toBe(204)
+
+    const afterSet = yield* readConfigDoc(server, config)
+    expect(afterSet?.info.agents?.general?.model).toMatchObject({
+      providerID: "openai",
+      model: "gpt-5",
+      variant: "high",
+    })
+    expect(afterSet?.info.agents?.reviewer?.model).toMatchObject({
+      providerID: "anthropic",
+      model: "claude-sonnet-4-6",
+    })
+    expect(afterSet?.info.agents?.reviewer?.description).toBe("Review changes")
+    expect(afterSet?.info.agents?.explore?.model).toMatchObject({ providerID: "legacy", model: "fast" })
+
+    const clearExploreAndReviewer = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          agents: {
+            explore: { model: null },
+            reviewer: { model: null },
+          },
+        }),
+      }),
+    )
+    expect(clearExploreAndReviewer.status).toBe(204)
+
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).toContain("// keep this comment")
+    expect(text).not.toContain('"legacy/fast"')
+
+    const afterClear = yield* readConfigDoc(server, config)
+    expect(afterClear?.info.agents?.explore?.model).toBeUndefined()
+    expect(afterClear?.info.agents?.reviewer?.model).toBeUndefined()
+    expect(afterClear?.info.agents?.reviewer?.description).toBe("Review changes")
+    expect(afterClear?.info.agents?.general?.model).toMatchObject({
+      providerID: "openai",
+      model: "gpt-5",
+      variant: "high",
+    })
+  }),
+)
+
+it.live("preserves V1 agent and mode sibling fields when setting or clearing their model", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-v1-agent-siblings-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  "agent": {
+    "reviewer": {
+      "mode": "subagent",
+      "description": "Strict code reviewer",
+      "prompt": "Check edge cases",
+      "model": "legacy/old"
+    },
+    "explore": {
+      "prompt": "Stay concise",
+      "model": "legacy/fast"
+    }
+  },
+  "mode": {
+    "audit": {
+      "prompt": "Audit security",
+      "model": "legacy/audit"
+    }
+  }
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const patchSet = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({
+          agents: {
+            reviewer: { model: "anthropic/claude-sonnet-4-6#high" },
+            explore: { model: null },
+            audit: { model: "openai/gpt-5" },
+          },
+        }),
+      }),
+    )
+    expect(patchSet.status).toBe(204)
+
+    const afterSet = yield* readConfigDoc(server, config)
+    expect(afterSet?.info.agents?.reviewer).toMatchObject({
+      mode: "subagent",
+      description: "Strict code reviewer",
+      system: "Check edge cases",
+      model: { providerID: "anthropic", model: "claude-sonnet-4-6", variant: "high" },
+    })
+    expect(afterSet?.info.agents?.explore?.model).toBeUndefined()
+    expect(afterSet?.info.agents?.explore?.system).toBe("Stay concise")
+    expect(afterSet?.info.agents?.audit).toMatchObject({
+      mode: "primary",
+      system: "Audit security",
+      model: { providerID: "openai", model: "gpt-5" },
+    })
+
+    const afterSetText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    // Edited in place inside the V1 blocks without creating a duplicate native `agents` object.
+    expect(afterSetText).not.toContain('"agents"')
+    expect(afterSetText).toContain('"variant": "high"')
+
+    const patchClearReviewer = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { reviewer: { model: null } } }),
+      }),
+    )
+    expect(patchClearReviewer.status).toBe(204)
+
+    const afterClear = yield* readConfigDoc(server, config)
+    expect(afterClear?.info.agents?.reviewer?.model).toBeUndefined()
+    expect(afterClear?.info.agents?.reviewer?.mode).toBe("subagent")
+    expect(afterClear?.info.agents?.reviewer?.description).toBe("Strict code reviewer")
+    expect(afterClear?.info.agents?.reviewer?.system).toBe("Check edge cases")
+
+    const afterClearText = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(afterClearText).not.toContain('"agents"')
+    expect(afterClearText).not.toContain('"variant"')
+  }),
+)
+
+it.live("prunes agents block back to pristine file when a newly set subagent model is cleared", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-config-subagent-prune-")))
+    const global = path.join(tmp.path, "global")
+    const config = path.join(global, "opencode.jsonc")
+    yield* Effect.promise(() => fs.mkdir(global, { recursive: true }))
+    yield* Effect.promise(() =>
+      fs.writeFile(
+        config,
+        `{
+  // keep comment
+  "model": "provider/model"
+}
+`,
+      ),
+    )
+    const server = yield* startServer(global)
+
+    const set = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { explore: { model: "anthropic/claude-haiku-4-5#low" } } }),
+      }),
+    )
+    expect(set.status).toBe(204)
+
+    const clear = yield* Effect.promise(() =>
+      fetch(new URL("/api/experimental/config", server.base), {
+        method: "PATCH",
+        headers: { ...server.headers, "content-type": "application/json" },
+        body: JSON.stringify({ agents: { explore: { model: null } } }),
+      }),
+    )
+    expect(clear.status).toBe(204)
+
+    const text = yield* Effect.promise(() => fs.readFile(config, "utf8"))
+    expect(text).toContain("// keep comment")
+    expect(text).not.toContain('"agents"')
+  }),
+)
+
 function readConfigDoc(server: { base: string; headers: Record<string, string> }, configPath: string) {
   return Effect.gen(function* () {
     const response = yield* Effect.promise(() =>

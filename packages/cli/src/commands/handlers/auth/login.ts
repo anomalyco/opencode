@@ -198,6 +198,7 @@ export const oauthLogin = Effect.fn("cli.auth.login.oauth")(function* (
   )
   progress.stop("Authorization started")
   log.info(attempt.instructions)
+  if (attempt.notice) log.info(attempt.notice)
   log.info(attempt.url)
   if (process.stdin.isTTY && process.stdout.isTTY) yield* openUrl(attempt.url)
 

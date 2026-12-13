@@ -1195,28 +1195,104 @@ fn open(width: u16, height: u16, first: Value, tools: Vec<Value>, info: Info) ->
         "time": { "created": 2000, "completed": 3000 }, "content": tools, "finish": "stop",
         "tokens": { "input": 1, "output": 1, "reasoning": 0, "cache": { "read": 0, "write": 0 } }, "cost": 0,
     });
-    let messages = [first, reply];
-    let fake = Fake::new(move |seen| {
-        let path = format!("/api/session/{ID}");
-        match (seen.method.as_str(), seen.path.as_str()) {
-            ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
-            ("GET", p) if p == path => (200, json!({ "data": support::session(ID, "Media") })),
-            ("GET", p) if p == format!("{path}/message") => {
-                (200, json!({ "data": messages.iter().rev().cloned().collect::<Vec<_>>(), "cursor": {} }))
-            }
-            _ => support::base(seen, "/work"),
-        }
+    let messages = json!([reply, first]);
+    let (h, home, _) = mount(width, height, info, move |seen| {
+        seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
     });
-    let home = opencode_util::temp::tempdir().unwrap();
+    (h, home)
+}
+
+/// The session `ID`, under `info`, whose messages `read` answers, and the requests it got.
+fn mount(
+    width: u16,
+    height: u16,
+    info: Info,
+    read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
+    let fake = Fake::new(move |seen| match seen.path.as_str() {
+        "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+        path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
+        path if path.starts_with(&format!("/api/session/{ID}/")) => {
+            read(seen).map_or_else(|| support::base(seen, "/work"), |data| (200, data))
+        }
+        _ => support::base(seen, "/work"),
+    });
+    let (home, log) = (opencode_util::temp::tempdir().unwrap(), fake.log());
     let deps = Deps {
         config: support::config(Info { animations: Some(false), ..info }),
         route: Route::Session { id: opencode_api::generated::SessionID(ID.into()) },
         roots: support::roots(support::paths(home.path()), "test"),
         ..support::deps(Arc::new(fake))
     };
-    (support::mount(width, height, deps), home)
+    (support::mount(width, height, deps), home, log)
 }
 
 fn rich() -> Info {
     support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "high" } }"#)
+}
+
+/// `<leader>i` with no media loaded opens on the newest page with some and adds older pages around the current item,
+/// whose picture still shows when it lands after they moved it. An unloaded image holds a hash rather than its bytes,
+/// and its message is read once.
+#[test]
+fn the_viewer_adds_unloaded_pages_without_their_bytes() {
+    let picture = |id: &str, name: &str, data: &str| {
+        let mut prompt = user(id, 1000, name);
+        prompt["files"] = json!([{ "data": data, "mime": "image/png", "name": name, "source": { "type": "inline" } }]);
+        prompt
+    };
+    let old = picture("msg_1", "old.png", &fixture("image.png"));
+    let new = picture(
+        "msg_2",
+        "new.png",
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    );
+    // The newest image's message is read only once the older page has moved it.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    let (h, _home, log) = mount(100, 40, rich(), move |seen| match (seen.path.rsplit('/').next(), &seen.query) {
+        (Some("message"), query) if query.contains("cursor=c2") => Some(json!({ "data": [old], "cursor": {} })),
+        (Some("message"), query) if query.contains("cursor=c1") => {
+            Some(json!({ "data": [new], "cursor": { "next": "c2" } }))
+        }
+        (Some("message"), _) => Some(json!({ "data": [user("msg_3", 1000, "Hi")], "cursor": { "next": "c1" } })),
+        (Some("msg_1"), _) => Some(json!({ "data": old })),
+        (Some("msg_2"), _) => gate.lock().unwrap().recv().ok().map(|()| json!({ "data": new })),
+        _ => None,
+    });
+    h.wait_for("Hi");
+    h.dispatch("session.media.view");
+    h.wait_for("2 of 2");
+    release.send(()).unwrap();
+    h.app.press("i");
+    h.wait_for("1×1");
+    let gallery = opencode_tui::media::gallery(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+    assert!(gallery.iter().all(|item| item.uri.starts_with("lazy:ses_media:")), "{gallery:?}");
+    h.app.press("left");
+    h.wait_for("1 of 2");
+    let reads = |id: &str| log.lock().unwrap().iter().filter(|seen| seen.path.ends_with(id)).count();
+    assert!(h.app.wait_until(support::WAIT, || reads("/msg_1") == 1 && reads("/msg_2") == 1));
+}
+
+/// `<leader>i` stays on while pages no scan has read may hold media, and goes off once one finds none, as for a whole
+/// session without.
+#[test]
+fn media_view_waits_for_unloaded_pages() {
+    for more in [false, true] {
+        let (h, _home, _) = mount(100, 40, rich(), move |seen| {
+            let (older, next) = (seen.query.contains("cursor="), more.then_some("older"));
+            let data = if older { json!([]) } else { json!([user("msg_1", 1000, "Hi")]) };
+            seen.path
+                .ends_with("/message")
+                .then(|| json!({ "data": data, "cursor": { "next": next.filter(|_| !older) } }))
+        });
+        h.wait_for("Hi");
+        let has_media = || opencode_tui::media::has_media(&h.tui, &opencode_api::generated::SessionID(ID.into()));
+        assert_eq!(has_media(), more);
+        if more {
+            h.dispatch("session.media.view");
+            h.wait_for("No media in this session");
+            assert!(!has_media());
+        }
+    }
 }

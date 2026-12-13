@@ -76,6 +76,7 @@ import {
 } from "./recent-view"
 import { RecentViewMenu } from "./recent-view-menu"
 import { notifySessionTabsRemoved } from "./session-events"
+import { isSidebarSelectionModifier, useSidebarSelection } from "./sidebar-selection"
 import { TabNavItem } from "./tab-nav"
 import { createSessionRowNavigation, syncInactiveSession } from "./tab-strip"
 import { sessionTabTitle } from "./tab-title"
@@ -109,6 +110,7 @@ export function RecentSessions(
 ) {
   const global = useGlobal()
   const servers = useServers()
+  const sidebarSelection = useSidebarSelection()
   const language = useLanguage()
   const layout = useLayout()
   const tabs = useTabs()
@@ -914,62 +916,64 @@ export function RecentSessions(
     }
   }
 
-  const archive = (item: RecentSession) => {
+  const archiveDirect = (item: RecentSession) => {
     const ctx = ctxOf(item)
 
-    if (!ctx) return
+    if (!ctx) return Promise.resolve()
 
-    void ctx.sdk.api.session
-      .update({ sessionID: item.session.id, archived: true })
-      .then(() => {
-        if (state.pins.includes(item.key)) {
-          setHydration(item.key, {
-            ...item.session,
-            // The row's time may be a send bump; the snapshot goes back through `apply` and must stay raw.
-            time: {
-              ...item.session.time,
-              updated: rawTime(item.session),
-              archived: item.session.time.archived ?? Date.now(),
-            },
-          })
-        }
-
-        forget(item.server, item.session.id)
-        invalidateSessionLists(item.server)
-        notifySessionTabsRemoved({
-          server: ServerConnection.Key.make(item.server),
-          directory: item.session.location.directory,
-          sessionIDs: [item.session.id],
+    return ctx.sdk.api.session.update({ sessionID: item.session.id, archived: true }).then(() => {
+      if (state.pins.includes(item.key)) {
+        setHydration(item.key, {
+          ...item.session,
+          // The row's time may be a send bump; the snapshot goes back through `apply` and must stay raw.
+          time: {
+            ...item.session.time,
+            updated: rawTime(item.session),
+            archived: item.session.time.archived ?? Date.now(),
+          },
         })
+      }
+
+      forget(item.server, item.session.id)
+      invalidateSessionLists(item.server)
+      notifySessionTabsRemoved({
+        server: ServerConnection.Key.make(item.server),
+        directory: item.session.location.directory,
+        sessionIDs: [item.session.id],
       })
-      .catch(requestFailed)
+    })
   }
 
-  const remove = (item: RecentSession) => {
+  const archive = (item: RecentSession) => {
+    void archiveDirect(item).catch(requestFailed)
+  }
+
+  const removeDirect = (item: RecentSession) => {
     const ctx = ctxOf(item)
 
-    if (!ctx) return
+    if (!ctx) return Promise.resolve()
 
     const ids = sessionTreeIDs(ctx.data.session.list(), item.session.id)
 
-    void ctx.data.session
-      .remove(item.session.id)
-      .then(() => {
-        forget(item.server, item.session.id)
-        removePinKey(item.key)
-        ids.forEach((id) => global.sessionPreferences.forget(item.server, id))
-        notifySessionTabsRemoved({
-          server: ServerConnection.Key.make(item.server),
-          directory: item.session.location.directory,
-          sessionIDs: ids,
-        })
+    return ctx.data.session.remove(item.session.id).then(() => {
+      forget(item.server, item.session.id)
+      removePinKey(item.key)
+      ids.forEach((id) => global.sessionPreferences.forget(item.server, id))
+      notifySessionTabsRemoved({
+        server: ServerConnection.Key.make(item.server),
+        directory: item.session.location.directory,
+        sessionIDs: ids,
       })
-      .catch((cause) =>
-        showToast({
-          title: language.t("session.delete.failed.title"),
-          description: errorMessage(cause, language.t("session.delete.failed.title")),
-        }),
-      )
+    })
+  }
+
+  const remove = (item: RecentSession) => {
+    void removeDirect(item).catch((cause) =>
+      showToast({
+        title: language.t("session.delete.failed.title"),
+        description: errorMessage(cause, language.t("session.delete.failed.title")),
+      }),
+    )
   }
 
   const row = (item: () => RecentSession, index?: () => number) => {
@@ -1002,6 +1006,8 @@ export function RecentSessions(
       onMoveUp: () => movePin(item().key, -1),
       onMoveDown: () => movePin(item().key, 1),
       onArchive: () => archive(item()),
+      onArchiveDirect: () => archiveDirect(item()),
+      onDeleteDirect: () => removeDirect(item()),
       onDelete: () => {
         const current = item()
 
@@ -1040,6 +1046,7 @@ export function RecentSessions(
                 sensors={[
                   PointerSensor.configure({
                     activationConstraints: [new PointerActivationConstraints.Distance({ value: 4 })],
+                    preventActivation: (event) => !!sidebarSelection && isSidebarSelectionModifier(event),
                   }),
                 ]}
                 modifiers={[RestrictToVerticalAxis]}
@@ -1273,6 +1280,8 @@ export type RecentSessionTabProps = {
   onMoveUp: () => void
   onMoveDown: () => void
   onArchive: () => void
+  onArchiveDirect?: () => Promise<void>
+  onDeleteDirect?: () => Promise<void>
   onDelete: () => void
 }
 
@@ -1417,6 +1426,18 @@ export function RecentSessionTab(props: RecentSessionTabProps & { dragging?: boo
       dragging={!!props.dragging}
       orientation="vertical"
       menu={menu}
+      selection={{
+        key: item().key,
+        pin: {
+          pinned: () => props.pinned,
+          pin: props.onPin,
+          unpin: props.onUnpin,
+        },
+        canMute: true,
+        onHide: () => global.sessionPreferences.update("hidden", server(), item().session.id, true),
+        onArchive: props.onArchiveDirect,
+        onDelete: props.onDeleteDirect,
+      }}
     />
   )
 }

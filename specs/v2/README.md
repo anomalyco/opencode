@@ -32,6 +32,7 @@ Generated clients follow the assembled public `HttpApi`. GitHub issues own activ
 | [Event stream](./event-stream-architecture.md)      | Accepted and implemented | Record why public events use one encoded feed with independent queues.                                    |
 | [Provider policy](./provider-policy.md)             | Accepted and implemented | Allow or deny provider use and permission checks, with Console-managed statements having final authority. |
 | [Claude Agent provider](./claude-agent-provider.md) | Draft                    | Record the design decisions behind the Claude Agent provider.                                             |
+| [Identities](./identities.md)                       | Draft                    | Sign in once with a company identity provider and use the token for providers and MCP servers.            |
 
 ## Historical Context
 

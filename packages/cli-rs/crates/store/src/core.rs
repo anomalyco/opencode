@@ -205,6 +205,8 @@ pub(crate) enum Effect {
     Session(SessionID),
     /// The newest message page (already invalidated).
     Messages(SessionID),
+    /// The inbox (already invalidated).
+    Pending(SessionID),
     /// One projected message.
     Message(SessionID, SessionMessageID),
     /// A live title to apply after the session reads.

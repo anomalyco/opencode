@@ -1,7 +1,7 @@
-//! Offer to background a running shell after three seconds. Subagents already run in the background.
+//! Offer to background a running shell, or a script running as a job, after three seconds. Subagents already run in the background.
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageAssistantToolState};
-use opencode_ui::tool_info::ToolKind;
+use opencode_ui::tool_info::{ToolKind, tool_metadata};
 
 use crate::prelude::*;
 
@@ -121,10 +121,19 @@ fn running(messages: &[SessionMessageInfo]) -> Option<(String, f64)> {
     current.content.iter().find_map(|item| match item {
         SessionMessageAssistantContentItem::Tool(tool)
             if matches!(tool.state, SessionMessageAssistantToolState::Running(_))
-                && ToolKind::of(&tool.name) == ToolKind::Shell =>
+                && movable(&tool.name, &tool.state) =>
         {
             Some((format!("{}:{}", current.id.as_str(), tool.id), tool.time.ran.unwrap_or(tool.time.created)))
         }
         _ => None,
     })
+}
+
+/// Only a script running as a job can move to the background.
+fn movable(name: &str, state: &SessionMessageAssistantToolState) -> bool {
+    match ToolKind::of(name) {
+        ToolKind::Shell => true,
+        ToolKind::Execute => tool_metadata(state).get("background") == Some(&Value::Bool(true)),
+        _ => false,
+    }
 }

@@ -27,6 +27,10 @@ struct Inner {
     /// Requests answered by `autoaccept`. It outlives the prompt, so a mode toggle while a reply is in flight
     /// does not send it again; a failed reply removes its ID.
     approved: RefCell<HashSet<PermissionID>>,
+    /// Requests waiting in the subtree, the shown one included (`1 of N`).
+    waiting: Cell<usize>,
+    /// The region's width at the last layout, which decides whether the choices and hints share a row.
+    width: Cell<u32>,
     resize: Cell<Option<HandlerId>>,
     settings: RefCell<Option<Disposer>>,
 }
@@ -76,6 +80,8 @@ enum Choice {
     Once,
     Always,
     Reject,
+    /// Jump to the subagent that asked, leaving the request pending.
+    View,
 }
 
 impl Choice {
@@ -84,6 +90,7 @@ impl Choice {
             Choice::Once => "Allow once",
             Choice::Always => "Always allow",
             Choice::Reject => "Reject",
+            Choice::View => "View",
         }
     }
 }
@@ -107,6 +114,8 @@ impl Permission {
             prompt: RefCell::default(),
             family: RefCell::default(),
             approved: RefCell::default(),
+            waiting: Cell::new(0),
+            width: Cell::new(0),
             resize: Cell::new(None),
             settings: RefCell::default(),
         });
@@ -122,6 +131,13 @@ impl Permission {
                 inner.render();
             }
         }))));
+        // The session column narrows beside a docked sidebar: the band stacks by the width the region really has.
+        inner.region.on_resize(bind!(inner, |inner, cx, rect: &Rect| {
+            let width = rect.width as u32;
+            if inner.width.replace(width) != width && matches!(*inner.prompt.borrow(), Prompt::Asking { .. }) {
+                cx.app().defer(bind!(inner, |inner, _| inner.render()));
+            }
+        }));
         Self(inner)
     }
 
@@ -152,7 +168,11 @@ impl Permission {
             let family = inner.family.borrow();
             tui.data.read(|state| family.iter().any(|id| !state.permissions(id).is_empty()))
         };
-        let members = inner.family.borrow().iter().any(|id| changes.has(id, Touched::INFO | Touched::PERMISSIONS));
+        // A member's info or requests, any new request (it may be a new grandchild's), or a new member of the family
+        // (registering touches the root's info).
+        let members = inner.family.borrow().iter().any(|id| changes.has(id, Touched::INFO | Touched::PERMISSIONS))
+            || changes.any(Touched::PERMISSIONS)
+            || tui.data.read(|state| changes.has(state.root(&inner.session), Touched::INFO));
         if !(autoaccept || members || changes.all() || asked.unwrap_or_else(waiting)) {
             return;
         }
@@ -173,6 +193,7 @@ impl Permission {
             inner.auto_approve(tui, &requests);
             requests.retain(is_required);
         }
+        let counted = inner.waiting.replace(requests.len()) != requests.len();
         // The shown request stays until it is answered, so a newer one can't take its place under the cursor.
         let current = inner.prompt.borrow().request().map(|request| request.id.clone());
         let head = current
@@ -191,7 +212,8 @@ impl Permission {
             }
             _ => false,
         };
-        if refreshed {
+        // A new count redraws the question; a rejection being typed keeps its field and focus.
+        if refreshed || (counted && matches!(*inner.prompt.borrow(), Prompt::Asking { .. })) {
             inner.render();
         }
     }
@@ -225,11 +247,10 @@ pub fn tool_pending(tui: &Tui, state: &State, session: &SessionID, part: &str) -
         .is_some_and(|source| source.r#type == "tool" && source.id == part)
 }
 
+/// The viewed session and every session below it, at any depth, so a grandchild's request shows
+/// while you view its parent. The root's subtree is its whole family, as before.
 fn family(state: &State, session: &SessionID) -> Vec<SessionID> {
-    if state.session(session).is_some_and(|info| info.parent_id.is_some()) {
-        return vec![session.clone()];
-    }
-    std::iter::once(session.clone()).chain(state.family(session).iter().filter(|id| *id != session).cloned()).collect()
+    crate::subagents::subtree(state, session)
 }
 
 impl Inner {
@@ -317,7 +338,7 @@ impl Inner {
                 .group("Permission")
                 .bind(Bind::Off),
         ];
-        if choices(request).len() > 1 {
+        if self.choices(request).len() > 1 {
             commands.push(
                 TuiCommand::inline("left,h", run(|inner| inner.move_selection(-1)))
                     .title("Previous option")
@@ -334,7 +355,7 @@ impl Inner {
                 "return",
                 run(|inner| {
                     let choice = match &*inner.prompt.borrow() {
-                        Prompt::Asking { request, selected, .. } => choices(request)[*selected],
+                        Prompt::Asking { request, selected, .. } => inner.choices(request)[*selected],
                         _ => return,
                     };
                     inner.select(choice);
@@ -398,8 +419,11 @@ impl Inner {
     }
 
     fn move_selection(self: &Rc<Self>, by: isize) {
-        if let Prompt::Asking { request, selected, .. } = &mut *self.prompt.borrow_mut() {
-            let count = choices(request).len() as isize;
+        let count = match &*self.prompt.borrow() {
+            Prompt::Asking { request, .. } => self.choices(request).len() as isize,
+            _ => return,
+        };
+        if let Prompt::Asking { selected, .. } = &mut *self.prompt.borrow_mut() {
             *selected = (*selected as isize + by).rem_euclid(count) as usize;
         }
         self.render();
@@ -409,6 +433,11 @@ impl Inner {
         let Some(tui) = self.tui.upgrade() else { return };
         let Some(request) = self.prompt.borrow().request().cloned() else { return };
         let decision = match choice {
+            Choice::View => {
+                let id = request.session_id.clone();
+                tui.app.defer(bind!(tui, |tui, _| tui.navigate(Route::Session { id: id.clone() })));
+                return;
+            }
             Choice::Once => PermissionReply::Once,
             Choice::Always => PermissionReply::Always,
             Choice::Reject => {
@@ -476,7 +505,7 @@ impl Inner {
         let app = &tui.app;
         let theme = &tui.page();
         let narrow = tui.app.size().0 < 80;
-        let choices = choices(request);
+        let choices = self.choices(request);
         let selected = choices[selected.min(choices.len() - 1)];
         let current = tui.data.read(|state| {
             let (input, metadata) = source(state, request);
@@ -493,8 +522,20 @@ impl Inner {
             .gap(1)
             .shrink(0.0)
             .child(&Text::new(app, "△").fg(theme.text.feedback.warning.base))
-            .child(&Text::new(app, "Permission required").fg(theme.text.base));
+            .child(&Text::new(app, "Permission required").fg(theme.text.base).grow(1.0));
+        let waiting = self.waiting.get();
+        if waiting > 1 {
+            title_row.add(&Text::new(app, format!("1 of {waiting}")).fg(theme.text.muted).shrink(0.0));
+        }
         let header = View::new(app).column().child(&title_row);
+        if let Some(origin) = self.origin(tui, request) {
+            header.add(
+                &View::new(app)
+                    .padding_edge(Edge::Left, 2)
+                    .shrink(0.0)
+                    .child(&Text::new(app, origin).fg(theme.text.muted).wrap(WrapMode::None).truncate(true)),
+            );
+        }
         if request.action != "shell" && !current.title.is_empty() {
             header.add(
                 &View::new(app)
@@ -562,13 +603,31 @@ impl Inner {
             actions.add(&option);
         }
         let hints = View::new(app).row().gap(2).shrink(0.0);
-        if let Some(key) = tui.keymap.shortcut(FULLSCREEN) {
-            hints.add(&hint(app, theme, &key, if expanded { "minimize" } else { "fullscreen" }));
+        let fullscreen = tui.keymap.shortcut(FULLSCREEN);
+        let mut said: Vec<(&str, &str)> = Vec::new();
+        if let Some(key) = &fullscreen {
+            said.push((key, if expanded { "minimize" } else { "fullscreen" }));
         }
         if choices.len() > 1 {
-            hints.add(&hint(app, theme, "⇆", "select"));
+            said.push(("⇆", "select"));
         }
-        hints.add(&hint(app, theme, "enter", "confirm"));
+        said.push(("enter", "confirm"));
+        for (key, label) in &said {
+            hints.add(&hint(app, theme, key, label));
+        }
+        // The band stacks once the choices and the hints no longer fit side by side in the session column (its
+        // padding, the dock's spine and the band's own padding taken off), so `View` never clips `enter confirm`.
+        let choices_width: usize = choices.iter().map(|choice| choice.label().chars().count() + 2).sum::<usize>()
+            + choices.len().saturating_sub(1);
+        let hints_width: usize =
+            said.iter().map(|(key, label)| key.chars().count() + 1 + label.chars().count()).sum::<usize>()
+                + 2 * (said.len() - 1);
+        let column = match self.width.get() {
+            0 => usize::from(tui.app.size().0).saturating_sub(4 + usize::from(tui.frame.rail_width(tui))),
+            laid => laid as usize,
+        };
+        let room = column.saturating_sub(1 + 2 + 3);
+        let narrow = narrow || choices_width + hints_width + 1 > room;
 
         View::new(app)
             .column()
@@ -631,6 +690,22 @@ fn choices(request: &PermissionRequest) -> Vec<Choice> {
         return vec![Choice::Once, Choice::Always, Choice::Reject];
     }
     vec![Choice::Once, Choice::Reject]
+}
+
+impl Inner {
+    /// The request's choices, and `view` when a session below the viewed one asked.
+    fn choices(&self, request: &PermissionRequest) -> Vec<Choice> {
+        let mut out = choices(request);
+        if request.session_id != self.session {
+            out.push(Choice::View);
+        }
+        out
+    }
+
+    /// Where a request from below came from, relative to the viewed session: `Explore · Parent… › Title`.
+    fn origin(&self, tui: &Tui, request: &PermissionRequest) -> Option<String> {
+        tui.data.read(|state| crate::subagents::origin(state, &self.session, &request.session_id))
+    }
 }
 
 /// Sends the reply; the store drops the request once the server took it. A failure shows as a toast.

@@ -6,24 +6,37 @@ pub const FLAGS: &[&str] = &[
     "media_blob",
     "artifacts",
     "console_watches",
+    "model_promotions",
+    "model_speeds",
     "full_codemode",
+    "codemode_wait",
     "codemode_repl",
+    "codemode_shell_timeout",
     "codemode_agents",
     "machines",
     "home_memory",
     "project_overlay",
     "opencode_api",
-    "mcp_skills",
     "compaction_jobs",
+    "session_tools",
     "sqlite_fts",
+    "portkey",
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
+    "sidebar_multi_select",
+    "env_secrets",
+    "go_onboarding",
+    "desktop_go_onboarding_kill",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
+    "codemode_wait",
+    "env_secrets",
+    "model_speeds",
+    "desktop_go_onboarding_kill",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

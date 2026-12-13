@@ -8,3 +8,19 @@ export function webHref(written: string, server: string) {
 
   return /^https?:$/.test(url.protocol) ? url.href : undefined
 }
+
+/**
+ * The web link a plain or Shift click opens in the session screen (its conversation and side panels), with `alternate`
+ * set for Shift. A click with another modifier key, on a download, or outside the screen is left alone.
+ */
+export function webClick(event: MouseEvent, server: string) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey) return
+  const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null
+
+  // `data-pane-row` holds the conversation and the side panels; dialogs and menus render outside it.
+  if (!(anchor instanceof HTMLAnchorElement) || !anchor.closest("[data-pane-row]") || anchor.hasAttribute("download"))
+    return
+  const href = webHref(anchor.getAttribute("href") ?? "", server)
+
+  return href ? { href, alternate: event.shiftKey } : undefined
+}

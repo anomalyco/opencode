@@ -9,7 +9,7 @@ use opentui::app::{HandlerId, TimerId};
 use opentui::style::{Span, Style};
 
 use super::files;
-use super::model::{MediaItem, MediaKind, is_playable_video, media_name, media_path};
+use super::model::{MediaItem, MediaKind, is_playable_video, media_name, media_path, media_source};
 use super::seek::{Control, Controls, Transport};
 use super::tile::{format_duration, on_click};
 use super::zoom::{self, Geometry, Layout};
@@ -78,8 +78,13 @@ pub struct Viewer {
     tui: Weak<Tui>,
     this: Weak<Viewer>,
     root: View,
-    items: Vec<MediaItem>,
+    items: RefCell<Vec<MediaItem>>,
     index: Cell<usize>,
+    /// Counts the loads of the stage: a load's result shows only while it is the last, as items may move under it.
+    load_gen: Cell<u64>,
+    /// The session whose gallery it shows, which a scan adds to while `scanning`.
+    session: RefCell<Option<SessionID>>,
+    scanning: Cell<bool>,
     /// The request's time and playing state apply to the item it opened at.
     start: Cell<Playback>,
     muted: Cell<bool>,
@@ -222,8 +227,11 @@ impl Viewer {
             tui: tui.weak(),
             this: this.clone(),
             root,
-            items,
+            items: RefCell::new(items),
             index: Cell::new(index),
+            load_gen: Cell::new(0),
+            session: RefCell::default(),
+            scanning: Cell::new(false),
             start: Cell::new(playback),
             muted: Cell::new(playback.muted),
             volume: Cell::new(playback.volume),
@@ -502,8 +510,37 @@ impl Viewer {
         (self.muted.get(), self.looping.get())
     }
 
-    pub fn current(&self) -> &MediaItem {
-        &self.items[self.index.get()]
+    pub fn current(&self) -> std::cell::Ref<'_, MediaItem> {
+        std::cell::Ref::map(self.items.borrow(), |items| &items[self.index.get()])
+    }
+
+    /// Shows the gallery of `session` from now on, as a scan reads more of it.
+    pub(crate) fn follow(&self, session: &SessionID, scanning: bool) {
+        *self.session.borrow_mut() = Some(session.clone());
+        self.scanning.set(scanning);
+        self.paint_count();
+    }
+
+    pub(crate) fn follows(&self, session: &SessionID) -> bool {
+        self.session.borrow().as_ref() == Some(session)
+    }
+
+    /// Shows `items`, the gallery as read so far, around the current item, which goes on playing or staying zoomed.
+    /// Until the scan ends, a gallery without the current item waits.
+    pub(crate) fn update_items(&self, tui: &Tui, items: Vec<MediaItem>, scanning: bool) {
+        let source = media_source(&self.current());
+        if let Some(index) = items.iter().position(|item| media_source(item) == source) {
+            *self.items.borrow_mut() = items;
+            self.index.set(index);
+        }
+        self.scanning.set(scanning);
+        self.paint_count();
+        self.build_filmstrip(tui);
+    }
+
+    fn paint_count(&self) {
+        let more = if self.scanning.get() { "…" } else { "" };
+        self.count.set_text(format!("{} of {}{more}", self.index.get() + 1, self.items.borrow().len()));
     }
 
     fn roomy(&self, tui: &Tui) -> bool {
@@ -526,12 +563,12 @@ impl Viewer {
 
     fn paint_name(&self) {
         let Some(tui) = self.tui.upgrade() else { return };
-        let underline = self.name_hovered.get() && media_path(self.current()).is_some();
+        let underline = self.name_hovered.get() && media_path(&self.current()).is_some();
         self.name.fg(tui.page().text.base).attributes(if underline { Attributes::UNDERLINE } else { Attributes::NONE });
     }
 
     fn go(self: &Rc<Self>, tui: &Rc<Tui>, step: isize) {
-        let len = self.items.len() as isize;
+        let len = self.items.borrow().len() as isize;
         let target = (self.index.get() as isize + step).rem_euclid(len) as usize;
         if target == self.index.get() {
             return;
@@ -581,7 +618,7 @@ impl Viewer {
     }
 
     fn copy(&self, tui: &Tui) {
-        match media_path(self.current()) {
+        match media_path(&self.current()) {
             Some(path) => drop(crate::dialogs::working_directory::copy_path(tui, &path)),
             None => self.flash("No file to copy".into()),
         }
@@ -589,7 +626,8 @@ impl Viewer {
 
     /// The name opens a menu to copy the file's path, and to open its folder when the file is on this machine.
     fn open_menu(&self, tui: &Tui) {
-        let item = self.current();
+        let current = self.current();
+        let item = &*current;
         let Some(path) = media_path(item) else { return };
         let local = item.path.is_some() || tui.startup.args.local;
         let folder = local.then(|| std::path::Path::new(&path).parent().map(|dir| dir.to_string_lossy().into_owned()));
@@ -598,10 +636,12 @@ impl Viewer {
 
     /// Shows the current item: the header, then its image, video or failure.
     fn load(self: &Rc<Self>, tui: &Rc<Tui>) {
+        let generation = self.load_gen.get() + 1;
+        self.load_gen.set(generation);
         let item = self.current().clone();
         self.name.set_text(media_name(&item));
         self.paint_name();
-        self.count.set_text(format!("{} of {}", self.index.get() + 1, self.items.len()));
+        self.paint_count();
         if let Some(video) = self.video.borrow_mut().take() {
             video.close();
         }
@@ -632,11 +672,11 @@ impl Viewer {
             local_server: tui.startup.args.local,
             client: tui.data.client().clone(),
         };
-        let (weak, index) = (self.this.clone(), self.index.get());
+        let weak = self.this.clone();
         if item.kind == MediaKind::Image {
             // Whole, for zoom, and decoded off the UI thread.
             tui.app.spawn(files::picture(item, sources, None), move |_, result| {
-                let Some(viewer) = weak.upgrade().filter(|viewer| viewer.index.get() == index) else { return };
+                let Some(viewer) = weak.upgrade().filter(|viewer| viewer.load_gen.get() == generation) else { return };
                 let Some(tui) = viewer.tui.upgrade() else { return };
                 let image = ImageView::new(&tui.app)
                     .fit(ImageFit::Contain)
@@ -657,7 +697,7 @@ impl Viewer {
             return;
         }
         tui.app.spawn(files::video_file(item, sources), move |_, result| {
-            let Some(viewer) = weak.upgrade().filter(|viewer| viewer.index.get() == index) else { return };
+            let Some(viewer) = weak.upgrade().filter(|viewer| viewer.load_gen.get() == generation) else { return };
             match result {
                 Ok(path) => viewer.play(&path),
                 Err(_) => {
@@ -691,7 +731,7 @@ impl Viewer {
                 return self.fail(vec!["Can't play this video".into(), cause, PLAYABLE_HINT.into()]);
             }
         };
-        tui.media.note_duration(self.current(), info.duration);
+        tui.media.note_duration(&self.current(), info.duration);
         // The playing card's duration label shows now, not at the next move.
         self.build_filmstrip(&tui);
         self.stage.add(&video);
@@ -799,7 +839,8 @@ impl Viewer {
     }
 
     fn info_rows(&self, tui: &Tui) -> Vec<(&'static str, String)> {
-        let item = self.current();
+        let current = self.current();
+        let item = &*current;
         let transport = self.transport.borrow();
         let metadata = transport.info();
         let size = metadata.map(|info| (info.width, info.height)).or(self.image_size.get());
@@ -963,7 +1004,8 @@ impl Viewer {
     /// middle. It shows with more than one item on a terminal at least 24 rows tall.
     fn build_filmstrip(&self, tui: &Tui) {
         let (width, height) = tui.app.size();
-        let count = self.items.len();
+        let items = self.items.borrow();
+        let count = items.len();
         let shown = count > 1 && height >= 24;
         self.filmstrip.visible(shown);
         self.filmstrip.clear();
@@ -976,14 +1018,15 @@ impl Viewer {
         let fit = (room / (card + usize::from(CARD_GAP))).clamp(1, count);
         let first = self.index.get().saturating_sub(fit / 2).min(count - fit);
         let width = card as u16;
-        for index in first..first + fit {
-            let duration = tui.media.duration(&self.items[index]);
+        for (index, item) in items.iter().enumerate().skip(first).take(fit) {
+            let (duration, source) = (tui.media.duration(item), media_source(item));
             let reused =
-                kept.iter().position(|card| card.index == index && card.width == width && card.duration == duration);
+                kept.iter().position(|card| card.source == source && card.width == width && card.duration == duration);
             let card = match reused {
                 Some(at) => kept.swap_remove(at),
-                None => Card::new(tui, self, &self.items[index], index, width),
+                None => Card::new(tui, self, item, source, width),
             };
+            card.index.set(index);
             card.paint(tui, index == self.index.get());
             self.filmstrip.add(&card.root);
             self.cards.borrow_mut().push(card);
@@ -1160,7 +1203,10 @@ struct Card {
     root: View,
     frame: View,
     name: Text,
-    index: usize,
+    /// Where its item is in the gallery, which moves as older items come in.
+    index: Cell<usize>,
+    /// The file it shows.
+    source: std::sync::Arc<str>,
     width: u16,
     current: Cell<bool>,
     image: Option<ImageView>,
@@ -1169,7 +1215,7 @@ struct Card {
 }
 
 impl Card {
-    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, index: usize, width: u16) -> Rc<Self> {
+    fn new(tui: &Tui, viewer: &Viewer, item: &MediaItem, source: std::sync::Arc<str>, width: u16) -> Rc<Self> {
         let theme = tui.page();
         let frame = View::new(&tui.app).height(CARD_HEIGHT).align_items(Align::Center).justify(Justify::Center);
         let image = (item.kind == MediaKind::Image).then(|| {
@@ -1188,21 +1234,22 @@ impl Card {
                 frame.add(&Text::new(&tui.app, text).fg(theme.text.muted).selectable(false));
             }
         }
-        let weak = viewer.this.clone();
-        on_click(tui, &frame, move |tui| {
-            if let Some(viewer) = weak.upgrade() {
-                let step = index as isize - viewer.index.get() as isize;
-                viewer.go(tui, step);
-            }
-        });
         let name = Text::new(&tui.app, truncate_middle(&media_name(item), usize::from(width)))
             .wrap(WrapMode::None)
             .selectable(false)
             .align_self(Align::Center);
         let root = View::new(&tui.app).width(width).shrink(0.0).column().child(&frame).child(&name);
         let duration = tui.media.duration(item);
-        let card = Rc::new(Self { root, frame, name, index, width, current: Cell::new(false), image, duration });
+        let index = Cell::new(0);
+        let card =
+            Rc::new(Self { root, frame, name, index, source, width, current: Cell::new(false), image, duration });
         card.paint(tui, false);
+        let (viewer, weak) = (viewer.this.clone(), Rc::downgrade(&card));
+        on_click(tui, &card.frame, move |tui| {
+            if let (Some(viewer), Some(card)) = (viewer.upgrade(), weak.upgrade()) {
+                viewer.go(tui, card.index.get() as isize - viewer.index.get() as isize);
+            }
+        });
         // Weak: the frame owns its handler, so a handle to the frame would keep the card and its picture alive.
         let weak = Rc::downgrade(&card);
         let (hovered, base) = (theme.text.formfield.hovered, theme.border.base);

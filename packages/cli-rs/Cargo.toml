@@ -50,6 +50,8 @@ opentui = { version = "=0.9.15", features = ["static", "tokio", "tree-sitter"] }
 # `name.workspace = true` and adds features with `features = [...]`.
 base64 = "0.23"
 bytes = "1"
+# `opencode-native upgrade` unpacks the release's .tar.gz in Rust: no C, and no `tar` program.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # The IDNA stub: `url` rejects non-ASCII hosts instead of pulling ICU4X (deviation A10-ascii-hosts). Pinned so a
 # `cargo update` cannot bring 1.2 back.
@@ -58,9 +60,17 @@ indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 log = { version = "0.4", features = ["std"] }
 memchr = "2"
-# Script plugins, behind opencode-plugin's default feature `script`: psychoscript's VM and compiler.
-# Pinned to the `opencode-carrier-0.2` integration branch until the psychoscript changes land upstream.
-psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "aeba13aa135062cd007ef122d1cb0f20b9860bb6" }
+# Script plugins' load-time regular expression screen, at psychoscript's oxc version.
+oxc_allocator = "0.159"
+oxc_ast = "0.159"
+oxc_ast_visit = "0.159"
+oxc_parser = { version = "0.159", default-features = false }
+oxc_regular_expression = "0.159"
+oxc_span = "0.159"
+# Script plugins, behind opencode-plugin's default feature `script`: psychoscript's VM and compiler at the 0.6.0
+# release, with psychoscript-std's ES modules only.
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b" }
+psychoscript-std = { git = "https://github.com/anomalyco/psychoscript", rev = "0a0a8dbdc57d2a5f886f800e27f724e0ffe5f19b", default-features = false, features = ["modules"] }
 notify = "8"
 percent-encoding = "2"
 rand = "0.10"
@@ -75,6 +85,7 @@ rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 sha1 = "0.11"
+tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "process", "fs", "net", "signal"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }

@@ -21,17 +21,20 @@ import {
   storedSessions,
   transitionModelSelection,
   type AgentChoices,
+  type DurableSelection,
   type ModelChoice,
   type ModelSelectionEffect,
   type ModelSelectionEvent,
   type Selection,
   type SelectionEdit,
 } from "./selection-machine"
+import { cycleModelSpeed } from "./speed"
 import {
   cycleModelVariant,
   durableVariantSelection,
   getConfiguredAgentVariant,
   INHERIT_VARIANT,
+  normalizeVariant,
   resolveModelVariant,
   variantSelectionFrom,
   type VariantSelection,
@@ -43,6 +46,7 @@ import { normalizeAgentList } from "@/runtime/server/global-sync/utils"
 import { useServerSDK } from "@/runtime/server/client"
 import { ScopedKey, type ServerScope } from "@/runtime/server/scope"
 import { useConfiguredModel } from "./configured"
+import { clearSwitchedModel } from "@/composer/submit"
 
 const ModelKeySchema = Schema.Struct({
   providerID: Schema.String,
@@ -545,32 +549,119 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         .filter((item): item is NonNullable<typeof item> => !!item),
     )
 
-    const reconcile = (sessionID: string) => {
+    const reconcile = (
+      sessionID: string,
+      kind: "agent" | "model",
+      patch: DurableSelection,
+      eventDirectory: string | undefined,
+    ) => {
+      const current = data.session.get(sessionID)
+
+      const durable: DurableSelection = {
+        agent: patch.agent ?? current?.agent,
+        model: patch.model ?? current?.model,
+      }
+
+      const targetDirectory = eventDirectory ?? current?.location?.directory
+
+      if (targetDirectory && pathKey(targetDirectory) !== pathKey(directory())) {
+        const opened = acquireWorkspace(serverSDK.scope, targetDirectory, platform)
+        opened.workspace.dispatch({
+          type: "commit.reconciled",
+          sessionID,
+          kind,
+          visible: opened.workspace.visible(sessionID),
+          durable,
+        })
+        opened.release()
+
+        return
+      }
+
       const target = workspace()
       target.dispatch({
         type: "commit.reconciled",
         sessionID,
+        kind,
         visible: target.visible(sessionID),
-        durable: data.session.get(sessionID),
+        durable,
       })
     }
 
-    onCleanup(serverSDK.event.on("session.model.selected", (event) => reconcile(event.data.sessionID)))
-    onCleanup(serverSDK.event.on("session.agent.selected", (event) => reconcile(event.data.sessionID)))
     onCleanup(
-      serverSDK.event.on("session.deleted", (event) =>
-        workspace().dispatch({ type: "session.deleted", sessionID: event.data.sessionID }),
+      serverSDK.event.on("session.model.selected", (event) => {
+        clearSwitchedModel(event.data.sessionID)
+        reconcile(event.data.sessionID, "model", { model: event.data.model }, event.location?.directory)
+      }),
+    )
+    onCleanup(
+      serverSDK.event.on("session.agent.selected", (event) =>
+        reconcile(event.data.sessionID, "agent", { agent: event.data.agent }, event.location?.directory),
       ),
     )
+    onCleanup(
+      serverSDK.event.on("session.deleted", (event) => {
+        clearSwitchedModel(event.data.sessionID)
+        workspace().dispatch({ type: "session.deleted", sessionID: event.data.sessionID })
+      }),
+    )
+
+    const currentKey = () => {
+      const item = current()
+
+      return item && { providerID: item.provider.id, modelID: item.id }
+    }
 
     const model = {
       ready: Object.assign(() => models.ready() && configuredModel.ready(), { promise: models.ready.promise }),
       key,
       preview,
       current,
+      /** The current model at its standard speed: the entry that stands for it in a list of models. */
+      standard() {
+        const item = currentKey()
+
+        return item && models.find(models.standard(item))
+      },
       recent,
       favorite: { list: favorite, toggle: models.favorite.toggle },
-      list: models.list,
+      list: models.listed,
+      speed: {
+        /** A model's other speeds, slowest first. */
+        available: (item: ModelKey) => models.speed.list(item),
+        /** The model a saved ID stands for, with the speed it names: "gpt-5.5-fast" is GPT-5.5 at fast. */
+        resolve: (item: ModelKey) => models.speed.resolve(item),
+        /** The speed a favorite was starred at, for one starred on its speed's own ID. */
+        favorite: (item: ModelKey) => models.speed.favorite(item),
+        /** The current model's other speeds, slowest first. */
+        list() {
+          const item = currentKey()
+
+          return item ? models.speed.list(item) : []
+        },
+        /** The speed in use; none is the model's standard speed. */
+        current() {
+          const item = currentKey()
+
+          return item && models.speed.of(item)
+        },
+        set(value: string | undefined) {
+          batch(() => {
+            const item = currentKey()
+            const target = item && models.speed.model(item, value)
+
+            if (!target) return
+            models.speed.remember(target, value)
+            model.set(target)
+          })
+        },
+        cycle() {
+          const items = model.speed.list()
+
+          if (items.length === 0) return
+          model.speed.set(cycleModelSpeed(model.speed.current(), items))
+        },
+      },
       trackSessionCommit(sessionID: string, selection: { agent: string; model: ModelKey; variant?: string }) {
         const target = workspace()
 
@@ -580,7 +671,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           target: {
             agent: selection.agent,
             model: { providerID: selection.model.providerID, modelID: selection.model.modelID },
-            variant: selection.variant,
+            variant: normalizeVariant(selection.variant),
           },
           visible: target.visible(sessionID),
           durable: data.session.get(sessionID),
@@ -594,7 +685,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       },
       cycle(direction: 1 | -1) {
         const items = recent()
-        const item = current()
+        const item = model.standard()
 
         if (!item) return
 
@@ -610,11 +701,19 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (!entry) return
         model.set({ providerID: entry.provider.id, modelID: entry.id })
       },
-      set(item: ModelKey | undefined, options?: { recent?: boolean }) {
+      set(picked: ModelKey | undefined, options?: { recent?: boolean }) {
         batch(() => {
-          if (item && !validModel(item)) return
-          const previous = current()
-          const same = item && previous?.provider.id === item.providerID && previous.id === item.modelID
+          if (picked && !validModel(picked)) return
+          // A model runs at the speed last used with it.
+          const item = picked && models.speed.remembered(picked)
+          const previous = currentKey()
+
+          // Another speed of the same model keeps its variant.
+          const same =
+            item &&
+            previous &&
+            models.standard(previous).modelID === models.standard(item).modelID &&
+            previous.providerID === item.providerID
 
           if (!item) {
             edit({ type: "model", agent: agent.current()?.name, choice: undefined })
@@ -736,5 +835,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
   },
 })
 
-export type ModelSelection = Omit<ReturnType<typeof useLocal>["model"], "trackSessionCommit" | "preview"> &
-  Partial<Pick<ReturnType<typeof useLocal>["model"], "trackSessionCommit" | "preview">>
+type OptionalSelection = "trackSessionCommit" | "preview" | "standard" | "speed"
+
+export type ModelSelection = Omit<ReturnType<typeof useLocal>["model"], OptionalSelection> &
+  Partial<Pick<ReturnType<typeof useLocal>["model"], OptionalSelection>>

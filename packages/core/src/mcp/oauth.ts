@@ -22,10 +22,11 @@ import {
   type StoredOAuthTokens,
 } from "@modelcontextprotocol/client"
 import { OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema } from "@modelcontextprotocol/core"
-import { Cause, Clock, Data, Deferred, Duration, Effect, Exit, Option, Schema } from "effect"
+import { Cause, Clock, Data, Deferred, Duration, Effect, Exit, Option, Result, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
+import type { Identity } from "../identity.js"
 import { OauthLoopback } from "../oauth/loopback.js"
 import { OauthCallbackPage } from "../oauth/page.js"
 import { OauthRedirect } from "../oauth/redirect.js"
@@ -161,7 +162,8 @@ const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL;
     return info
   })
 
-const discoverMetadata = (authorizationServer: string, fetchFn: FetchLike) =>
+/** Authorization server metadata (RFC 8414 or OpenID Connect discovery) for an issuer URL. */
+export const discoverMetadata = (authorizationServer: string, fetchFn: FetchLike) =>
   discoverAuthorizationServerMetadata(authorizationServer, { fetchFn }).catch(async (error: unknown) => {
     if (!slashOnly(error)) throw error
     const metadata = await discoverAuthorizationServerMetadata(authorizationServer, {
@@ -444,6 +446,34 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           if (!value) return yield* Effect.fail(refused())
         }),
       ),
+  }
+})
+
+/**
+ * Bearer tokens from an identity, for a server that names one instead of its own OAuth. Every request asks the
+ * identity for its current token. Without one the server ends in needs_auth with the identity's sign-in message.
+ */
+export const identityProvider = Effect.fnUntraced(function* (input: {
+  readonly server: string
+  readonly identity: string
+  readonly identities: Identity.Interface
+}): Effect.fn.Return<AuthProvider> {
+  const run = Effect.runPromiseWith(yield* Effect.context())
+  const refused = (error: Identity.Error) =>
+    error._tag === "Identity.SignInRequired" ? new UnauthorizedError(error.message) : new Error(error.message)
+  return {
+    token: () =>
+      run(Effect.result(input.identities.token(input.identity))).then((result) => {
+        if (Result.isFailure(result)) throw refused(result.failure)
+        return result.success
+      }),
+    onUnauthorized: () =>
+      run(input.identities.get(input.identity)).then((identity) => {
+        const name = identity?.name ?? input.identity
+        throw new UnauthorizedError(
+          `MCP server "${input.server}" refused the ${name} token. Sign in to ${name} again in /connect.`,
+        )
+      }),
   }
 })
 

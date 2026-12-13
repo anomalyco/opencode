@@ -44,11 +44,9 @@ it.live("runs a command in a plain local cwd", () =>
     const created = yield* call("/api/shell", { command: "echo hi", cwd })
     expect(created.status).toBe(200)
     const id = created.body.data.id
-    for (let i = 0; i < 200; i++) {
-      const info = yield* call(`/api/shell/${id}`)
-      if (info.body.data.status !== "running") break
-      yield* Effect.sleep("25 millis")
-    }
+    // No route reports the exit, so poll the status each turn of the event loop until the command leaves "running".
+    while ((yield* call(`/api/shell/${id}`)).body.data.status === "running")
+      yield* Effect.promise(() => new Promise((resolve) => setImmediate(resolve)))
     const output = yield* call(`/api/shell/${id}/output`)
     expect(output.status).toBe(200)
     expect(JSON.stringify(output.body)).toContain("hi")
