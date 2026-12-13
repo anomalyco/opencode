@@ -103,13 +103,25 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed |= images_changed;
     should_trim_images |= images_landed;
     changed |= video::poll(host, tx);
-    let vis_stamp = host.visibility_stamp();
-    let vis_quiet = vis_stamp.is_some()
-        && vis_stamp == host.files().last_vis_stamp.get()
-        && host.files().shown == host.files().shown_watched
-        && !should_trim_images
-        && !should_trim_caches
-        && host.files().pending_mounted_images.borrow().is_empty();
+    let route_deferred = is_route_settle_deferred(host.files_untracked(), host.clock());
+    if route_deferred {
+        if should_trim_images || should_trim_caches {
+            record_pending_trims(host.files_untracked(), should_trim_images, should_trim_caches);
+            host.files().last_vis_stamp.set(None);
+        }
+    } else {
+        let pending = take_pending_trims(host.files_untracked());
+        should_trim_images |= pending.images;
+        should_trim_caches |= pending.caches;
+    }
+    let vis_stamp = if route_deferred { None } else { host.visibility_stamp() };
+    let vis_quiet = route_deferred
+        || (vis_stamp.is_some()
+            && vis_stamp == host.files().last_vis_stamp.get()
+            && host.files().shown == host.files().shown_watched
+            && !should_trim_images
+            && !should_trim_caches
+            && host.files().pending_mounted_images.borrow().is_empty());
     if !vis_quiet {
         // A session that comes on screen reads what changed while it was off.
         if host.active_session_id() != host.files().shown_session.as_deref() {
@@ -326,6 +338,20 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Route-settle deferral window mirrored from `PendingRouteSideEffects` so `poll_files` skips
+/// off-screen session housekeeping while a tab switch settles and resumes immediately once disarmed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RouteSettleDefer {
+    Immediate,
+    Until { settle_at: f64 },
+}
+
+#[derive(Clone, Copy, Default)]
+struct PendingTrims {
+    images: bool,
+    caches: bool,
+}
+
 thread_local! {
     /// Per-`FilesPane` (`Weak<Cell<[f32; 2]>>` of `pane.stage_size`) `image_seq` at which every
     /// live `FileImage` was confirmed `Decode::Landed` (zero decodes in flight). Keyed on
@@ -334,6 +360,78 @@ thread_local! {
     /// prevents pointer-reuse ABA across windows.
     static SETTLED_IMAGE_DECODES: RefCell<Vec<(Weak<Cell<[f32; 2]>>, u64)>> =
         const { RefCell::new(Vec::new()) };
+    /// Per-`FilesPane` (`Weak` of `pane.stage_size`) route-settle deferral window; `Weak` prevents
+    /// pointer-reuse ABA and automatically prunes closed windows.
+    static ROUTE_SETTLE_DEFER: RefCell<Vec<(Weak<Cell<[f32; 2]>>, RouteSettleDefer)>> =
+        const { RefCell::new(Vec::new()) };
+    /// Per-`FilesPane` pending image/cache trims latched while route side effects were deferred
+    /// so an `A -> B -> A` cycle never drops background image or hidden cache trimming.
+    static PENDING_DEFERRED_TRIMS: RefCell<Vec<(Weak<Cell<[f32; 2]>>, PendingTrims)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn record_pending_trims(pane: &crate::FilesPane, images: bool, caches: bool) {
+    let ptr = Rc::as_ptr(&pane.stage_size);
+    PENDING_DEFERRED_TRIMS.with_borrow_mut(|entries| {
+        entries.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, p)) = entries.iter_mut().find(|(w, _)| std::ptr::eq(w.as_ptr(), ptr)) {
+            p.images |= images;
+            p.caches |= caches;
+        } else {
+            entries.push((Rc::downgrade(&pane.stage_size), PendingTrims { images, caches }));
+        }
+        if entries.capacity() > 16 && entries.len() <= 4 {
+            entries.shrink_to(4);
+        }
+    });
+}
+
+fn take_pending_trims(pane: &crate::FilesPane) -> PendingTrims {
+    let ptr = Rc::as_ptr(&pane.stage_size);
+    PENDING_DEFERRED_TRIMS.with_borrow_mut(|entries| {
+        let mut out = PendingTrims::default();
+        entries.retain(|(w, p)| {
+            if w.strong_count() == 0 {
+                return false;
+            }
+            if std::ptr::eq(w.as_ptr(), ptr) {
+                out.images |= p.images;
+                out.caches |= p.caches;
+                return false;
+            }
+            true
+        });
+        out
+    })
+}
+
+/// Mirrors the host window's `PendingRouteSideEffects` armed state for `pane`.
+pub fn set_route_settle_defer(pane: &crate::FilesPane, state: Option<RouteSettleDefer>) {
+    let ptr = Rc::as_ptr(&pane.stage_size);
+    ROUTE_SETTLE_DEFER.with_borrow_mut(|entries| {
+        entries.retain(|(w, _)| w.strong_count() > 0 && !std::ptr::eq(w.as_ptr(), ptr));
+        if let Some(defer) = state {
+            entries.push((Rc::downgrade(&pane.stage_size), defer));
+        }
+        if entries.capacity() > 16 && entries.len() <= 4 {
+            entries.shrink_to(4);
+        }
+    });
+}
+
+fn is_route_settle_deferred(pane: &crate::FilesPane, now: f64) -> bool {
+    let ptr = Rc::as_ptr(&pane.stage_size);
+    ROUTE_SETTLE_DEFER.with_borrow(|entries| {
+        entries.iter().any(|(w, defer)| {
+            std::ptr::eq(w.as_ptr(), ptr)
+                && match *defer {
+                    RouteSettleDefer::Immediate => true,
+                    RouteSettleDefer::Until { settle_at } => {
+                        now.is_finite() && now + 1e-4 < settle_at
+                    }
+                }
+        })
+    })
 }
 
 fn image_decodes_settled(pane_key: &Rc<Cell<[f32; 2]>>, seq: u64) -> bool {

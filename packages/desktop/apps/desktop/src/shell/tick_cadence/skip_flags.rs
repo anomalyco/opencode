@@ -40,11 +40,13 @@ const SKIP_DRAFT_QUIET: u64 = 1 << 32;
 pub(super) const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
 
 /// Reactive UI-coupled quiet skip bits cleared mid-tick whenever an earlier `Ingest` / `Derive`
-/// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll),
-/// ensuring timeline, panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`,
-/// `rune_mcp`, `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same
-/// tick (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
+/// system reports `changed == true` (e.g. a live SSE event arriving in `tick.stream` mid-scroll or
+/// `tabs.navigation` disarming deferred route side effects), ensuring timeline, `files.poll`,
+/// panels, layout, popup, plugins, `restore.show_draft`, `browser_rpc.poll`, `rune_mcp`,
+/// `line_reveal`, `tabs.navigation`, and `servers.background` react in the exact same tick
+/// (`0 ms`) while background housekeeping `SKIP_QUIET` systems stay throttled.
 pub(crate) const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
+    | SKIP_FILES_QUIET
     | SKIP_PANELS_QUIET
     | SKIP_LAYOUT_QUIET
     | SKIP_POPUP_QUIET
