@@ -9,51 +9,47 @@ pub const DLL: &str = "opencode-desktop.dll";
 /// the certificate's (`updater::windows::EXPECTED_PUBLISHER` in the app).
 pub const PUBLISHER: &str = "OpenCode";
 pub const HOMEPAGE: &str = "https://opencode.ai";
-/// The production scheme and app ID from `packages/desktop/electron-builder.config.ts`.
+/// The official scheme and channel app IDs from `packages/desktop/electron-builder.config.ts`.
 pub const OPENCODE_SCHEME: &str = "opencode";
 pub const STABLE_ID: &str = "ai.opencode.desktop";
-/// The id prefix for Rune builds other than production.
-pub(crate) const FAMILY: &str = "anomaly.opencode-rune";
+pub const DEV_ID: &str = "ai.opencode.desktop.dev";
+pub const LOCAL_ID: &str = "ai.opencode.desktop.local";
+/// The current app ID family namespace.
+pub(crate) const FAMILY: &str = "ai.opencode.desktop";
+/// The pre-consolidation Rune app ID prefix, retained for migrating existing Windows installs.
+pub(crate) const LEGACY_FAMILY: &str = "anomaly.opencode-rune";
 
-/// The release channel `channel` names when it is an app of its own beside dev's: `stable` or
-/// `beta`, as OpenCode Desktop ships Dev, Beta and its production app side by side, each under
-/// its own name, AppUserModelID, scheme, install folder and data folder
-/// (`electron-builder.config.ts`). Dev keeps the family's own identity, so every dev install
-/// updates in place.
+/// The release channel `channel` names when it is a side-by-side production app beside dev's:
+/// `stable` (`OpenCode`) lives side by side with `dev` (`OpenCode Dev`), each under its own
+/// name, AppUserModelID, install folder and data folder (`electron-builder.config.ts`).
 pub fn side_by_side(channel: Option<&str>) -> Option<&'static str> {
     match channel {
         Some("stable") => Some("stable"),
-        Some("beta") => Some("beta"),
         _ => None,
     }
 }
 
-/// The name a build of `channel` shows when its title isn't set: `OpenCode (Rune)` for dev and
-/// local builds, `OpenCode` for stable (the production app), and the channel after the dev name
-/// for beta, so their Start menu entries and Apps & features entries differ from dev's.
+/// The name a build of `channel` shows when its title isn't set: `OpenCode` for stable and
+/// `OpenCode Dev` for dev and local builds.
 pub fn default_name(channel: Option<&str>) -> &'static str {
     match side_by_side(channel) {
         Some("stable") => "OpenCode",
-        Some(_) => "OpenCode (Rune) Beta",
-        None => "OpenCode (Rune)",
+        _ => "OpenCode Dev",
     }
 }
 
 fn default_id(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable") => STABLE_ID,
-        Some("beta") => "anomaly.opencode-rune.beta",
-        None | Some("" | "local") => "anomaly.opencode-rune.dev",
-        _ => FAMILY,
+        Some("dev") => DEV_ID,
+        _ => LOCAL_ID,
     }
 }
 
 fn default_scheme(channel: Option<&str>) -> &'static str {
     match channel {
-        Some("stable") => OPENCODE_SCHEME,
-        Some("beta") => "opencode-rune-beta",
-        None | Some("" | "local") => "opencode-rune-dev",
-        _ => "opencode-rune",
+        Some("stable" | "dev") => OPENCODE_SCHEME,
+        _ => "opencode-local",
     }
 }
 
@@ -79,12 +75,13 @@ impl Product {
             v.filter(|v| !v.is_empty())
         }
         let name = set(title).unwrap_or_else(|| default_name(channel));
-        // Electron production installs under its app ID (packages/desktop/resources/windows/installer.nsh).
-        let folder = if channel == Some("stable") { STABLE_ID.to_owned() } else { folder_of(name) };
+        let id = set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned();
+        // Electron production and dev install under their app IDs (packages/desktop/resources/windows/installer.nsh).
+        let folder = if id == STABLE_ID || id == DEV_ID { id.clone() } else { folder_of(name) };
         Product {
             name: name.to_owned(),
             folder,
-            id: set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned(),
+            id,
             scheme: set(scheme).unwrap_or_else(|| default_scheme(channel)).to_ascii_lowercase(),
             version: version.to_owned(),
         }

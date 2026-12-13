@@ -142,15 +142,13 @@ pub(super) fn resolve_version_fast(isolated: bool) -> Option<String> {
 
 /// Synchronous read of opencode-cli.version beside a bundled CLI for the fast initial probe
 /// (packages/desktop/src/main/service/sidecar-probe.ts:18-36). Returns None when no bundled
-/// CLI is present or when running on the beta channel.
+/// CLI is present.
 pub(super) fn bundled_probe_version() -> Option<String> {
-    if build_channel() == "beta" {
-        return None;
-    }
     let bundled = find_bundled_cli(false)?;
     read_bundled_version_file(&bundled)
 }
 
+#[cfg(target_os = "linux")]
 fn build_channel() -> &'static str {
     option_env!("OPENCODE_RUNE_BUILD_CHANNEL").unwrap_or("dev")
 }
@@ -193,11 +191,8 @@ pub(super) fn parse_cli_version(output: &str) -> Result<String, String> {
 }
 
 /// serviceVersion (packages/desktop/src/main/service/cli-version.ts:10-22).
-pub(super) fn service_version(isolated: bool, mode: ConnectMode, version: &str) -> Option<String> {
+pub(super) fn service_version(_isolated: bool, mode: ConnectMode, version: &str) -> Option<String> {
     if mode == ConnectMode::Reconnect {
-        return None;
-    }
-    if build_channel() == "beta" && !isolated {
         return None;
     }
     Some(version.to_owned())
@@ -315,8 +310,13 @@ fn find_bundled_cli(isolated: bool) -> Option<PathBuf> {
     candidates.push(exe_dir.join(name));
     #[cfg(target_os = "linux")]
     if let Some(prefix) = exe_dir.parent() {
+        if let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) {
+            candidates.push(prefix.join("share").join(stem).join(name));
+        }
         if build_channel() == "stable" {
             candidates.push(prefix.join("share").join("opencode").join(name));
+        } else {
+            candidates.push(prefix.join("share").join("opencode-dev").join(name));
         }
         candidates.push(prefix.join("share").join("opencode-rune").join(name));
     }
@@ -468,11 +468,11 @@ fn is_desktop_self_or_packaged_gui(path: &Path, current_exe: Option<&Path>) -> b
     }
     #[cfg(target_os = "linux")]
     for p in [Some(path), canonical.as_deref()].into_iter().flatten() {
-        if p.file_name().is_some_and(|n| n == "opencode")
+        if let Some(slug) = p.file_name().and_then(|n| n.to_str()).filter(|n| matches!(*n, "opencode" | "opencode-dev"))
             && let Some(bin) = p.parent().filter(|b| b.file_name().is_some_and(|n| n == "bin"))
             && let Some(prefix) = bin.parent()
         {
-            let share = prefix.join("share").join("opencode");
+            let share = prefix.join("share").join(slug);
             if share.join("apparmor-profile").is_file() || share.join("opencode-cli").is_file() {
                 return true;
             }

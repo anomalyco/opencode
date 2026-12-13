@@ -33,10 +33,8 @@ pub fn url_scheme() -> String {
         return raw.to_ascii_lowercase();
     }
     match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-        Some("stable") => "opencode".to_owned(),
-        Some("beta") => "opencode-rune-beta".to_owned(),
-        Some("local") => "opencode-rune-dev".to_owned(),
-        _ => "opencode-rune".to_owned(),
+        Some("stable" | "dev") => "opencode".to_owned(),
+        _ => "opencode-local".to_owned(),
     }
 }
 

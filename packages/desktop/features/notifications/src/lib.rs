@@ -643,8 +643,7 @@ pub fn identify(product: &win_install::Product, headless: bool) {
     }
     #[cfg(target_os = "linux")]
     {
-        let entry = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) { win_install::STABLE_ID } else { "opencode-rune" };
-        if let Err(e) = rune_notify::register(&rune_notify::Identity::new(entry, product.name())) {
+        if let Err(e) = rune_notify::register(&rune_notify::Identity::new(product.id(), product.name())) {
             eprintln!("notifications: {e}");
         }
         // Install the permission-change observer and start the non-blocking D-Bus backend probe

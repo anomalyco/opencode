@@ -41,8 +41,8 @@ pub const INSTALL_RECEIPT_NAME: &str = "install.json";
 pub const INSTALL_SCHEMA: u32 = 1;
 pub const UNPACKED_SUBDIR: &str = "unpacked";
 
-pub(super) const APP_NAME: &str = if feed::STABLE { "OpenCode" } else { "OpenCode (Rune)" };
-pub(super) const WM_CLASS: &str = if feed::STABLE { "ai.opencode.desktop" } else { "opencode-rune" };
+pub(super) const APP_NAME: &str = if feed::STABLE { "OpenCode" } else { "OpenCode Dev" };
+pub(super) const WM_CLASS: &str = if feed::STABLE { "ai.opencode.desktop" } else { "ai.opencode.desktop.dev" };
 pub(super) const ICON_SIZES: &[u32] = &[16, 22, 24, 32, 48, 64, 128, 256, 512];
 pub(super) static INSTALL_SEQ: AtomicU64 = AtomicU64::new(1);
 

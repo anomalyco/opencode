@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{EXE, OPENCODE_SCHEME, Product};
+use crate::product::LEGACY_FAMILY;
+use crate::{DEV_ID, EXE, OPENCODE_SCHEME, Product};
 
 mod electron;
 pub(crate) mod folders;
@@ -76,12 +77,69 @@ pub fn register(p: &Product, root: &Path, desktop_shortcut: bool) -> Result<Vec<
     Ok(done)
 }
 
+fn legacy_rune_product() -> Product {
+    Product::from_build(Some("OpenCode (Rune)"), Some(LEGACY_FAMILY), Some("dev"), Some("opencode-rune"), "")
+}
+
+/// Retires a legacy `OpenCode (Rune)` (`anomaly.opencode-rune`) registration at `root` after
+/// `OpenCode Dev` (`ai.opencode.desktop.dev`) took over that install folder: retargets taskbar
+/// pins in place to `p`, then removes the old Start menu/Desktop shortcuts, uninstall entry,
+/// `opencode-rune://` scheme, and notification identity.
+pub(super) fn retire_legacy_rune(p: &Product, root: &Path) -> Vec<String> {
+    let mut done = Vec::new();
+    let legacy = legacy_rune_product();
+    let exe = root.join(EXE);
+    if exe.is_file()
+        && let Some(dir) = folders::taskbar_pins()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let clsid = p.toast_activator();
+        let workdir = folders::profile().unwrap_or_else(|| root.to_path_buf());
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+                && shortcut::target_of(&path).is_some_and(|t| same_path(&t, &exe))
+                && let Err(e) = shortcut::create(&path, &exe, p.id(), Some(clsid.as_str()), p.name(), &workdir)
+            {
+                done.push(format!("legacy migration warning: {e}"));
+            }
+        }
+    }
+    for link in [folders::programs(), folders::desktop()]
+        .into_iter()
+        .flatten()
+        .map(|dir| dir.join(link_name(&legacy)))
+    {
+        if shortcut::target_of(&link).is_some_and(|t| same_path(&t, &exe)) && std::fs::remove_file(&link).is_ok() {
+            done.push(format!("removed {}", link.display()));
+        }
+    }
+    done.extend(registry::remove_entry(&legacy));
+    done.extend(registry::remove_scheme_if_ours(legacy.scheme(), root));
+    done.extend(registry::remove_identity(&legacy));
+    if clear_notifications(&legacy) {
+        done.push(format!("cleared {}'s notifications from the notification center", legacy.id()));
+    }
+    done
+}
+
 /// After an update put a new version in `root`: its version and size in Apps & features, its
 /// notification identity, its existing Start menu / Desktop shortcuts' `ToastActivatorCLSID`,
-/// and `opencode://` handed back if an earlier build took it. Does nothing when `root` isn't
-/// `p`'s registered install (a portable copy, a development build).
+/// and `opencode://` handed back if an earlier build took it. Also migrates an existing legacy
+/// `OpenCode (Rune)` dev install at `root` to `OpenCode Dev` when self-updating. Does nothing
+/// when `root` isn't `p`'s registered install (a portable copy, a development build).
 pub fn refresh(p: &Product, root: &Path) -> Result<Vec<String>, String> {
     if !installed_root(p).is_some_and(|r| same_path(&r, root)) {
+        if p.id() == DEV_ID && registry::entry_root(LEGACY_FAMILY).is_some_and(|r| same_path(&r, root)) {
+            let exe = root.join(EXE);
+            let legacy = legacy_rune_product();
+            let had_desktop_link = folders::desktop()
+                .map(|dir| dir.join(link_name(&legacy)))
+                .is_some_and(|link| shortcut::target_of(&link).is_some_and(|t| same_path(&t, &exe)));
+            let mut done = retire_legacy_rune(p, root);
+            done.extend(register(p, root, had_desktop_link)?);
+            return Ok(done);
+        }
         return Ok(Vec::new());
     }
     registry::write_entry(p, root, size_kb(root))?;
@@ -171,7 +229,12 @@ pub fn unregister(p: &Product, root: &Path) -> Vec<String> {
         }
     }
     done.extend(registry::remove_entry(p));
-    done.extend(registry::remove_scheme_if_ours(p.scheme(), root));
+    let removed_scheme = registry::remove_scheme_if_ours(p.scheme(), root);
+    let restore_opencode = removed_scheme.is_some() && p.scheme().eq_ignore_ascii_case(OPENCODE_SCHEME);
+    done.extend(removed_scheme);
+    if restore_opencode {
+        done.extend(registry::restore_opencode_if_missing());
+    }
     done.extend(hand_back_legacy_scheme(p));
     done.extend(registry::remove_identity(p));
     if clear_notifications(p) {

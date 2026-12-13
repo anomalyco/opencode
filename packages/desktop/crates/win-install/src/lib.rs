@@ -24,7 +24,7 @@ pub mod resources;
 #[cfg(target_os = "windows")]
 mod win;
 
-pub use product::{DLL, EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
+pub use product::{DEV_ID, DLL, EXE, HOMEPAGE, LOCAL_ID, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID, default_name, side_by_side};
 #[cfg(target_os = "windows")]
 pub use win::{
     Identity, InstallLocation, LEGACY_READY_GRACE, RECEIPT, ReadyOwner, ReadySweepContext,

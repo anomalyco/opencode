@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use windows_registry::CURRENT_USER;
 
-use crate::product::FAMILY;
-use crate::{EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID};
+use crate::product::LEGACY_FAMILY;
+use crate::{DEV_ID, EXE, HOMEPAGE, OPENCODE_SCHEME, PUBLISHER, Product, STABLE_ID};
 use super::scheme::same_path;
 
 /// The toast icon the install folder ships (the release zip carries it beside the app).
@@ -44,9 +44,12 @@ pub fn write_entry(p: &Product, root: &Path, size_kb: u32) -> Result<(), String>
     Ok(())
 }
 
-/// The production ID, the Rune dev ID, or a suffixed Rune build (including older stable builds).
+/// Any official OpenCode channel ID (`ai.opencode.desktop`, `ai.opencode.desktop.*`) or
+/// pre-consolidation Rune build ID (`anomaly.opencode-rune`, `anomaly.opencode-rune.*`).
 fn in_family(name: &str) -> bool {
-    name == STABLE_ID || name.strip_prefix(FAMILY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    name == STABLE_ID
+        || name.strip_prefix("ai.opencode.desktop.").is_some_and(|rest| !rest.is_empty())
+        || name.strip_prefix(LEGACY_FAMILY).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 /// The uninstall entry keys for other builds installed for the user.
@@ -141,45 +144,72 @@ fn clsid_key(p: &Product) -> String {
     format!(r"Software\Classes\CLSID\{}", p.toast_activator())
 }
 
-/// Gives `opencode://` back to the registered stable install or OpenCode Desktop when an earlier
-/// Rune build took it: the scheme still starts an `opencode-desktop.exe` outside the registered
-/// stable install or a program that's gone. It prefers a live registered `STABLE_ID` install, then
-/// falls back to OpenCode Desktop's executable (found from its own Apps & features entry: OpenCode,
-/// then Beta, then Dev), as OpenCode Desktop registers it (`app.setAsDefaultProtocolClient`), and
-/// removes the key otherwise. Any other program's stays.
+fn live_registered_exe(id: &str) -> Option<PathBuf> {
+    entry_root(id)
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join(EXE))
+        .filter(|exe| exe.is_file())
+}
+
+fn write_opencode_fallback() -> Option<(PathBuf, bool)> {
+    let path = format!(r"Software\Classes\{OPENCODE_SCHEME}");
+    if let Some(exe) = live_registered_exe(STABLE_ID) {
+        let ok = write_scheme(OPENCODE_SCHEME, crate::default_name(Some("stable")), &exe).is_ok();
+        return Some((exe, ok));
+    }
+    if let Some(exe) = live_registered_exe(DEV_ID) {
+        let ok = write_scheme(OPENCODE_SCHEME, crate::default_name(Some("dev")), &exe).is_ok();
+        return Some((exe, ok));
+    }
+    let official = opencode_desktop()?;
+    let key = CURRENT_USER.create(&path).ok()?;
+    let ok = key.set_string("", format!("URL:{OPENCODE_SCHEME}")).is_ok()
+        && key.set_string("URL Protocol", "").is_ok()
+        && key
+            .create(r"shell\open\command")
+            .and_then(|k| k.set_string("", format!("\"{}\" \"%1\"", official.display())))
+            .is_ok();
+    Some((official, ok))
+}
+
+/// Restores `opencode://` to another live official install (preferring `OpenCode`, then
+/// `OpenCode Dev`, then Electron OpenCode Desktop) when the scheme key is currently absent.
+pub fn restore_opencode_if_missing() -> Option<String> {
+    if scheme_command(OPENCODE_SCHEME).is_some() {
+        return None;
+    }
+    let path = format!(r"Software\Classes\{OPENCODE_SCHEME}");
+    let (target, written) = write_opencode_fallback()?;
+    Some(if written {
+        format!("handed HKCU\\{path} back to {}", target.display())
+    } else {
+        format!("couldn't point HKCU\\{path} at {}", target.display())
+    })
+}
+
+/// Gives `opencode://` back to a registered official install (`OpenCode` or `OpenCode Dev`) or
+/// Electron OpenCode Desktop when an earlier or side-by-side build took it: the scheme still starts
+/// an `opencode-desktop.exe` outside the live official installs or a program that's gone.
 pub fn hand_back_opencode() -> Option<String> {
     let path = format!(r"Software\Classes\{OPENCODE_SCHEME}");
     let command = CURRENT_USER.open(format!(r"{path}\shell\open\command")).ok()?.get_string("").ok()?;
     let program = PathBuf::from(command.trim_start().trim_start_matches('"').split('"').next().unwrap_or_default().trim());
     let ours = program.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(EXE));
-    let stable_exe = entry_root(STABLE_ID)
-        .filter(|root| root.is_absolute())
-        .map(|root| root.join(EXE))
-        .filter(|exe| exe.is_file());
+    let stable_exe = live_registered_exe(STABLE_ID);
+    let dev_exe = live_registered_exe(DEV_ID);
     if program.is_file() {
         if !ours {
             return None;
         }
-        if stable_exe.as_deref().is_some_and(|exe| same_path(&program, exe)) {
+        if stable_exe.as_deref().is_some_and(|exe| same_path(&program, exe))
+            || dev_exe.as_deref().is_some_and(|exe| same_path(&program, exe))
+        {
             return None;
         }
     }
     CURRENT_USER.remove_tree(&path).ok()?;
-    let (target, written) = match stable_exe {
-        Some(exe) => {
-            let ok = write_scheme(OPENCODE_SCHEME, crate::default_name(Some("stable")), &exe).is_ok();
-            (exe, ok)
-        }
-        None => {
-            let Some(official) = opencode_desktop() else {
-                return Some(format!("removed HKCU\\{path} (it started {})", program.display()));
-            };
-            let key = CURRENT_USER.create(&path).ok()?;
-            let ok = key.set_string("", format!("URL:{OPENCODE_SCHEME}")).is_ok()
-                && key.set_string("URL Protocol", "").is_ok()
-                && key.create(r"shell\open\command").and_then(|k| k.set_string("", format!("\"{}\" \"%1\"", official.display()))).is_ok();
-            (official, ok)
-        }
+    let Some((target, written)) = write_opencode_fallback() else {
+        return Some(format!("removed HKCU\\{path} (it started {})", program.display()));
     };
     Some(if written {
         format!("handed HKCU\\{path} back to {} (it started {})", target.display(), program.display())

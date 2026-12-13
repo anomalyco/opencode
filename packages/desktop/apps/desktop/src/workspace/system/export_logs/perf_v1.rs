@@ -109,7 +109,6 @@ fn build_rune_perf_v1(app: &App, iso: &str, live_perf: &Value, snap: &perf::snap
 fn build_meta_json(app: &App, viewport: [u32; 2], dark: bool, running_plugins: usize) -> Value {
     let channel = match crate::updater::build_channel() {
         "stable" | "prod" | "latest" => "prod",
-        "beta" => "beta",
         "dev" => "dev",
         _ => "local",
     };
@@ -135,7 +134,7 @@ fn build_meta_json(app: &App, viewport: [u32; 2], dark: bool, running_plugins: u
         .filter(|hz| hz.is_finite());
 
     json!({
-        "app": if channel == "prod" { "opencode" } else { "opencode-rune" },
+        "app": if channel == "prod" { "opencode" } else { "opencode-dev" },
         "appVersion": crate::updater::build_version(),
         "channel": channel,
         "os": std::env::consts::OS,

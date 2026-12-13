@@ -331,21 +331,23 @@ fn data_free(exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The data folder an installed build keeps (`dirs::app`), from its id: a pull request's build,
-/// stable and beta their own, dev (and a local build) `rune-opencode`; every build
+/// The data folder an installed build keeps (`dirs::app`), from its id: a pull request's build
+/// and stable keep their own, dev (and a local build) `rune-opencode`; every build
 /// `rune-opencode` under this run's `RUNE_DIRS_ROOT`.
 fn folder_of(id: &str) -> String {
     if crate::dirs::rooted() {
         return "rune-opencode".to_owned();
     }
-    if id == win_install::STABLE_ID {
+    if id == win_install::STABLE_ID || id == "anomaly.opencode-rune.stable" {
         return "rune-opencode.stable".to_owned();
     }
-    match id.strip_prefix("anomaly.opencode-rune.") {
-        Some(own @ ("stable" | "beta")) => format!("rune-opencode.{own}"),
-        Some(own) => own.strip_prefix("pr.").map_or_else(|| "rune-opencode".to_owned(), |n| format!("rune-opencode.pr-{n}")),
-        None => "rune-opencode".to_owned(),
+    if let Some(n) = id
+        .strip_prefix("ai.opencode.desktop.pr.")
+        .or_else(|| id.strip_prefix("anomaly.opencode-rune.pr."))
+    {
+        return format!("rune-opencode.pr-{n}");
     }
+    "rune-opencode".to_owned()
 }
 
 /// Refuses `root` unless it can be an install folder: absolute and below a drive's top, not one

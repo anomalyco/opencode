@@ -90,15 +90,11 @@ pub(crate) fn active_service_url() -> String {
     }
 }
 
-/// Resolves the feed channel from the build channel and target service URL.
-///
-/// Legacy `anoma.ly/release` publishes only `stable` and `dev`, so non-stable builds map to
-/// `"dev"`. Unified `opencode.ai/update` feeds also serve `"beta"`, so `"beta"` is preserved
-/// end-to-end across manifest requests, external download links, User-Agent, and validation.
-pub fn feed_channel_for(service_base: &str, build_channel: &str) -> String {
-    match (super::protocol::feed_protocol(service_base), build_channel) {
-        (_, "stable") => "stable".to_owned(),
-        (super::protocol::FeedProtocol::OpenCodeUpdate, "beta") => "beta".to_owned(),
+/// Resolves the feed channel from the build channel: `"stable"` maps to `"stable"`,
+/// and all non-stable channels map to `"dev"`.
+pub fn feed_channel_for(_service_base: &str, build_channel: &str) -> String {
+    match build_channel {
+        "stable" => "stable".to_owned(),
         _ => "dev".to_owned(),
     }
 }

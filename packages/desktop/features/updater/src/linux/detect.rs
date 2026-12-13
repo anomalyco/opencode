@@ -11,8 +11,8 @@ use crate::engine::Engine;
 use crate::feed;
 
 /// What the `.deb` and `.rpm` install as (`apps/desktop/scripts/package-linux.sh`).
-pub(super) const PACKAGE: &str = if feed::STABLE { "opencode" } else { "opencode-rune" };
-const PACKAGED_EXE: &str = if feed::STABLE { "/usr/bin/opencode" } else { "/usr/bin/opencode-rune" };
+pub(super) const PACKAGE: &str = if feed::STABLE { "opencode" } else { "opencode-dev" };
+const PACKAGED_EXE: &str = if feed::STABLE { "/usr/bin/opencode" } else { "/usr/bin/opencode-dev" };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallKind {
