@@ -78,6 +78,9 @@ export const ServerGroup = HttpApiGroup.make("server.server")
       }),
     ),
   )
+  // Intentional exception to the /api/experimental/ default: shares PAIRING_CONNECT_PATH with GET /auth/connect/:code
+  // as its cookie-free POST companion for Rune Web pairing, so its identifier must stay non-experimental per
+  // packages/protocol/test/experimental-identifiers.test.ts.
   .add(
     HttpApiEndpoint.post("server.connectToken", PAIRING_CONNECT_PATH, {
       params: { code: Schema.String },
