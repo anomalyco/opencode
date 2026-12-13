@@ -55,6 +55,8 @@ pub use host::{
     set_auto_check, set_install_on_quit, shared_enabled, start_decision, start_if_packaged,
     supports_install_on_quit,
 };
+#[cfg(target_os = "macos")]
+pub use host::{quit_install_handed_off, set_relaunch_on_quit};
 #[cfg(not(target_arch = "wasm32"))]
 pub use requests::{check_with, forget_check, install_with, state_view, with_shared_snapshot};
 #[cfg(not(target_arch = "wasm32"))]

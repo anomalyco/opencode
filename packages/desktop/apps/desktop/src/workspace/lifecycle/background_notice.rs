@@ -204,6 +204,7 @@ pub fn relaunch(tx: &mut Tx) {
     #[cfg(target_os = "macos")]
     if !crate::headless() && current_macos_app_bundle().is_some() {
         MACOS_BUNDLE_RELAUNCH.store(true, Ordering::Release);
+        crate::updater::set_relaunch_on_quit(true);
         tx.quit();
         return;
     }
@@ -212,12 +213,18 @@ pub fn relaunch(tx: &mut Tx) {
 
 /// Completes a deferred macOS `.app` bundle relaunch during `quit_last` by spawning a detached
 /// non-GUI helper that waits for this process and its Launch Services registration to exit before
-/// reopening the bundle without `-n`. No-op on other platforms or during an update handoff.
+/// reopening the bundle without `-n`. No-op on other platforms or when the updater handed off.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn finish_relaunch_on_quit() {
     #[cfg(target_os = "macos")]
     {
-        if !MACOS_BUNDLE_RELAUNCH.swap(false, Ordering::AcqRel) || crate::updater::handoff_quit() {
+        if !MACOS_BUNDLE_RELAUNCH.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let handled_by_updater =
+            crate::updater::handoff_quit() || crate::updater::quit_install_handed_off();
+        crate::updater::set_relaunch_on_quit(false);
+        if handled_by_updater {
             return;
         }
         let Some(bundle) = current_macos_app_bundle() else {
