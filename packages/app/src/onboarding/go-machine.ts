@@ -1,5 +1,4 @@
 import type { UsageLimitsInfo } from "@opencode/client/promise"
-import { firstAllowedGoModel } from "@opencode/util/go-models"
 import { goURL } from "@/providers/console-url"
 import { isFreeModel } from "@/providers/models/free"
 import type { GoArm } from "./arm"
@@ -87,7 +86,7 @@ export type GoMachineState = GoMachineContext &
         readonly usage: UsageLimitsInfo
         /** The Go model new sessions use, when one is selected or already chosen. */
         readonly model?: GoModelSelection
-        /** True when the catalog has no Go model activation can select on its own, so the dialog offers its picker. */
+        /** True when the catalog still has no Go model, so the dialog offers its picker. */
         readonly needsModelChoice: boolean
       }
     /**
@@ -167,9 +166,8 @@ export function goPollDelay(state: GoMachineState) {
 }
 
 /**
- * The model activation selects itself: the first non-deprecated Go model in catalog order that a workspace with the
- * default privacy regions can use, but only when the current selection is unset or a free model. A BYOK or configured
- * model is never replaced, and neither is a Go model the workspace already uses.
+ * The model activation selects itself: the first non-deprecated Go model in catalog order, but only when the current
+ * selection is unset or a free model. A BYOK or configured model is never replaced.
  */
 export function selectGoModel(
   models: readonly GoCatalogModel[],
@@ -575,11 +573,7 @@ function checkoutURL(state: Extract<GoMachineState, { readonly type: "checkout" 
 }
 
 function firstGoModel(models: readonly GoCatalogModel[]) {
-  return firstAllowedGoModel(models, (model) => ({
-    providerID: model.provider.id,
-    modelID: model.id,
-    status: model.status,
-  }))
+  return models.find((model) => model.provider.id === GO_PROVIDER && model.status !== "deprecated")
 }
 
 function workspaceOf(info: UsageLimitsInfo): GoWorkspace {
