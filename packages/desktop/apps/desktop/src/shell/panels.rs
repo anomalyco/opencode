@@ -4,7 +4,7 @@ mod fast_keys;
 mod focus;
 mod root_cache;
 mod tabs_stamp;
-pub(crate) use focus::{blur_side_focus, sync_main_focus};
+pub(crate) use focus::{blur_side_focus, disarm_close_guard, on_window_press, sync_main_focus};
 pub(crate) use root_cache::{PANEL_ROOT_CACHE, trim_panel_root_cache};
 
 pub use opencode_feature_panels::*;
@@ -476,6 +476,8 @@ impl App {
         pub fn move_side_tab(&mut self, key: &str, pane: SessionPane, before: Option<&str>, tx: &mut Tx);
         pub fn promote_preview_tab(&mut self, key: &str);
         pub fn close_side_tab(&mut self, key: &str, tx: &mut Tx);
+        pub fn close_side_tab_from_key(&mut self, key: &str, tx: &mut Tx);
+        pub fn try_close_side_tab(&mut self, tx: &mut Tx) -> bool;
         pub fn select_adjacent_side_tab(&mut self, offset: i32, tx: &mut Tx) -> bool;
         pub fn closing_side_entry(&self, reg: &ResolvedRegion, pane: SessionPane) -> Option<&ResolvedEntry>;
     }

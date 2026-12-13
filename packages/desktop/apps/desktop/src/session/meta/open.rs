@@ -430,6 +430,12 @@ impl App {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
             *self.route = target_route;
+            let side = self.kernel.slots.untracked(&crate::panels::SIDE);
+            if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
+                let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
+                side.focus.blur();
+                side.active_pane_focus = crate::panels::SessionPane::Side;
+            }
         }
         self.pages.set_active(Some(id));
         crate::narrow::follow_route(self, tx);
@@ -457,8 +463,11 @@ impl App {
             if self.kernel.slots.untracked(&crate::find::FIND).input.focused {
                 self.kernel.slots.get_mut(&crate::find::FIND).input.focused = false;
             }
-            if self.kernel.slots.untracked(&crate::panels::SIDE).focus.is_focused() {
-                self.kernel.slots.get_mut(&crate::panels::SIDE).focus.blur();
+            let side = self.kernel.slots.untracked(&crate::panels::SIDE);
+            if side.focus.is_focused() || side.active_pane_focus != crate::panels::SessionPane::Side {
+                let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
+                side.focus.blur();
+                side.active_pane_focus = crate::panels::SessionPane::Side;
             }
             crate::plugin_host::blur_fields(self);
             if !rune::Tracked::untracked(&self.composer).focused { self.composer.focused = true; }

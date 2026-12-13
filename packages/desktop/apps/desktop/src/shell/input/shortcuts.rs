@@ -125,7 +125,7 @@ const TABLE: &[Entry] = &[
         true
     }),
     direct(Bind::TabCloseSession, Phase::AfterPlugins, true, |s, tx| {
-        s.close_tab_key(tx);
+        s.close_session_tab_key(tx);
         true
     }),
     // Archive session, which toggles (`use-session-commands.tsx:609-614`, `keybind: "mod+shift+s"`).

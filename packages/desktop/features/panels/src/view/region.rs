@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
-use rune::{Anim, Curve, Cx, Easing, El, col, el};
+use rune::{Anim, Curve, Cx, Easing, El, Tx, col, el};
 
 use super::{SIDE_SPRING, pane_box, split_handle, toggle_in_strip};
 use crate::SessionPane;
@@ -347,7 +347,11 @@ pub fn side_region<H: PanelsHost + 'static>(
             .tab_index(-1)
             .no_focus_ring()
             .grow(1.0)
-            .min_h(0.0);
+            .min_h(0.0)
+            .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
+                s.side_untracked().drawn_rects.side.set(Some(r));
+                tx.live_only();
+            });
         if shown && side_mounted(host) {
             let view_sid = active_sid.unwrap_or("none");
             let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());

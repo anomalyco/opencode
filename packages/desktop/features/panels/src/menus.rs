@@ -518,6 +518,10 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 ));
             let menu = popover::surface::<H>(p, MENU, "side-tab-menu", opencode_i18n::t!("common.key.tab"))
                 .min_w(160.0)
+                .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
+                    s.side_untracked().drawn_rects.menu.set(Some(r));
+                    tx.live_only();
+                })
                 .child(rows);
             layer(host, (x, y), menu, clear_menu)
         }
@@ -558,6 +562,10 @@ pub fn context_menus<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Vec<El> {
                 .focusable(true)
                 .tab_index(-1)
                 .no_focus_ring()
+                .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
+                    s.side_untracked().drawn_rects.menu.set(Some(r));
+                    tx.live_only();
+                })
                 .on_key(|s: &mut H, ev, tx: &mut Tx| add_menu_key(s, ev, tx))
                 .child(rows);
             anchored_layer(host, pane_add_key(pane), menu, clear_menu)

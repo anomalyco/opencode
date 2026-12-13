@@ -337,12 +337,32 @@ fn caps(keys: Keys) -> Vec<String> {
     }
 }
 
+/// Whether a modal dialog currently owns keyboard shortcuts (including `⌘W` / `Ctrl+W`),
+/// so File › Close Tab must not close an underlying side or session tab behind it.
+fn close_tab_blocked_by_modal(s: &App) -> bool {
+    if s.kernel.overlays.has_kind(opencode_kernel::OverlayKind::Dialog)
+        || crate::background_notice::is_open(s)
+    {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.kernel
+        .slots
+        .try_untracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS)
+        .is_some_and(|p| p.dialog_target.is_some() || p.auth_target.is_some())
+    {
+        return true;
+    }
+    false
+}
+
 /// Toggle Terminal needs a session, as Desktop's `terminal.toggle` command does, and Toggle
 /// Sidebar a sidebar, which top tabs don't have.
 fn enabled(s: &App, act: Act) -> bool {
     match act {
         Act::ToggleTerminal => s.active_session_id().is_some(),
         Act::ToggleSidebar => s.shows_sidebar(),
+        Act::CloseTab => !close_tab_blocked_by_modal(s),
         // Off where no updater runs, as the app menu's item is (`main.ts:123`).
         Act::CheckForUpdates => crate::updater::shared_enabled(),
         _ => true,
@@ -364,7 +384,11 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
                 crate::windows::new_window(s);
             }
         }
-        Act::CloseTab => s.close_tab_key(tx),
+        Act::CloseTab => {
+            if !close_tab_blocked_by_modal(s) {
+                s.close_tab_key(tx);
+            }
+        }
         Act::CloseWindow => s.close_window(tx),
         Act::CloseAll => s.close_all_windows(tx),
         Act::Edit(key) => {

@@ -80,9 +80,23 @@ impl App {
         }
     }
 
-    /// ⌘W and File › Close Tab.
+    /// ⌘W / Ctrl+W and File › Close Tab: closes the open side region's selected closable tab
+    /// (or focused bottom dock tab) regardless of keyboard focus, falling through to closing the
+    /// active session tab only when no closable panel tab is open.
     pub(crate) fn close_tab_key(&mut self, tx: &mut Tx) {
         // Popped-out Settings window: ⌘W closes the window (`shell.tsx` `settings.window.close`, `opencode#67759`).
+        if self.window.is_settings() {
+            tx.close_window();
+            return;
+        }
+        if self.try_close_side_tab(tx) {
+            return;
+        }
+        self.close_session_tab_key(tx);
+    }
+
+    /// ⌥⌘W / Ctrl+Alt+W (`Bind::TabCloseSession`): closes the active session tab directly.
+    pub(crate) fn close_session_tab_key(&mut self, tx: &mut Tx) {
         if self.window.is_settings() {
             tx.close_window();
             return;

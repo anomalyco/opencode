@@ -225,19 +225,38 @@ pub fn panels_ime(host: &mut dyn PanelsHost, ime: &Ime) -> bool {
     host.handle_panel_ime(ime)
 }
 
-pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let is_close_key = Bind::TabClose.matches_tx(ev, tx);
+/// Closes `key` in response to a keyboard close shortcut (`⌘W` / `Ctrl+W`), arming
+/// `CloseTabGuard` when closing it empties and shuts either the side region or bottom dock.
+pub fn close_side_tab_from_key(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    let was_side = side_open(host);
+    let was_bottom = bottom_open(host);
+    close_side_tab(host, key, tx);
+    if (was_side && !side_open(host)) || (was_bottom && !bottom_open(host)) {
+        host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied { now: tx.clock() });
+    }
+}
 
+/// Single unified `⌘W` / `Ctrl+W` / File › Close Tab handler for the session side and bottom
+/// panel regions (matching official `file.close` with `follows: "tab.close"`):
+///
+/// - If `CloseTabGuard` is still armed within its quiet window after emptying a panel region,
+///   swallows the close shortcut (`true`) so repeated `⌘W` cannot close the session tab.
+/// - If focus is explicitly in an open bottom dock with a closable selected tab (or shown New
+///   tab), closes that bottom tab.
+/// - While the side region is open (`side_open`), regardless of where keyboard focus sits
+///   (composer, timeline, or side panel), closes the active visible side pane's selected closable
+///   tab (or shown New tab).
+/// - Otherwise (side region closed, empty, or selected tab is non-closable/pinned), returns
+///   `false` so the caller falls through to closing the active session tab.
+pub fn try_close_side_tab(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
     let on_session = host.active_session_id().is_some() && !host.settings_open();
-    let region_visible = side_open(host) || bottom_open(host);
     if !on_session {
         return false;
     }
 
-    // Emptied arms this after the region closes: visibility must not bypass the guard
-    // (`packages/app/src/session/commands/machine.ts` transitionCloseTabGuard).
+    let now = tx.clock();
     if host.side().close_guard.is_armed() {
-        let event = CloseTabGuardEvent::KeyDown { is_close: is_close_key };
+        let event = CloseTabGuardEvent::CloseKey { now };
         let (next, effect) = host.side().close_guard.next(event);
         if next != host.side().close_guard {
             host.side_mut().close_guard.step(event);
@@ -247,11 +266,117 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         }
     }
 
+    let Some(sid) = host.panel_session_id().map(str::to_owned) else {
+        return false;
+    };
+
+    if bottom_open(host)
+        && host.side().focus.is_focused()
+        && host.side().active_pane_focus == SessionPane::Bottom
+    {
+        let reg = resolve_side_region(host);
+        if close_pane_active_tab(host, &sid, SessionPane::Bottom, reg.as_deref(), now, tx) {
+            return true;
+        }
+    }
+
+    if side_open(host) {
+        let reg = resolve_side_region(host);
+        for pane in side_close_panes(host, &sid, reg.as_deref()).into_iter().flatten() {
+            if close_pane_active_tab(host, &sid, pane, reg.as_deref(), now, tx) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn side_close_panes(host: &dyn PanelsHost, sid: &str, reg: Option<&ResolvedRegion>) -> [Option<SessionPane>; 2] {
+    let has_split = reg.is_some_and(|r| !r.pane_entries(SessionPane::Split).is_empty())
+        || host.side().adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Split);
+    let has_side = reg.is_some_and(|r| !r.pane_entries(SessionPane::Side).is_empty())
+        || host.side().adding.iter().any(|n| n.session_id == sid && n.pane == SessionPane::Side);
+    match (has_side, has_split) {
+        (false, true) => [Some(SessionPane::Split), None],
+        (true, false) => [Some(SessionPane::Side), None],
+        (false, false) => [None, None],
+        (true, true) => {
+            let side = host.side();
+            let preferred = if side.focus.is_focused()
+                && matches!(side.active_pane_focus, SessionPane::Side | SessionPane::Split)
+            {
+                side.active_pane_focus
+            } else if reg.is_some_and(|r| r.active_pane == SessionPane::Split) {
+                SessionPane::Split
+            } else {
+                SessionPane::Side
+            };
+            let other = if preferred == SessionPane::Split { SessionPane::Side } else { SessionPane::Split };
+            [Some(preferred), Some(other)]
+        }
+    }
+}
+
+fn close_pane_active_tab(
+    host: &mut dyn PanelsHost,
+    sid: &str,
+    pane: SessionPane,
+    reg: Option<&ResolvedRegion>,
+    now: f64,
+    tx: &mut Tx,
+) -> bool {
+    let pane_act = reg.and_then(|r| {
+        let empty = SessionTabs::default();
+        let stored = host.side().sessions.get(sid).map_or(&empty, |s| &s.tab_state.tabs);
+        r.pane_active(pane, stored)
+    });
+    if let Some(nt) = shown_new_tab(host, sid, pane, pane_act.as_deref()).cloned() {
+        if host.side().menu.is_open() {
+            host.side_mut().menu = SideMenu::Closed;
+        }
+        let was_open = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
+        release_pane_width_hold(host, pane);
+        dismiss_side_new_tab(host, &nt.id);
+        let closed_region = was_open && if pane == SessionPane::Bottom { !bottom_open(host) } else { !side_open(host) };
+        if closed_region {
+            tx.animated();
+            crate::state::flight::note_moved(host);
+            host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied { now });
+        } else {
+            tx.instant();
+        }
+        return true;
+    }
+    let Some(act_key) = pane_act else {
+        return false;
+    };
+    let can_close = reg
+        .and_then(|r| r.entry(&act_key).map(|e| e.tab.can_close()))
+        .unwrap_or(false);
+    if !can_close {
+        return false;
+    }
+    if host.side().menu.is_open() {
+        host.side_mut().menu = SideMenu::Closed;
+    }
+    release_pane_width_hold(host, pane);
+    close_side_tab_from_key(host, &act_key, tx);
+    true
+}
+
+pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let on_session = host.active_session_id().is_some() && !host.settings_open();
+    let region_visible = side_open(host) || bottom_open(host);
+    if !on_session {
+        return false;
+    }
+
     if crate::menus::add_menu_key(host, ev, tx) {
         return true;
     }
 
-    if (ev.key == Key::Escape || is_close_key) && host.side().menu.is_open() {
+    if ev.key == Key::Escape && host.side().menu.is_open() {
         tx.instant();
         host.side_mut().menu = SideMenu::Closed;
         return true;
@@ -298,47 +423,7 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
     }
 
     // 5. Side-region tab strip shortcuts when focus is in the side/bottom tab strip.
-    if is_close_key {
-        let Some(sid) = host.panel_session_id().map(str::to_owned) else { return false };
-        let pane = host.side().active_pane_focus;
-        let pane_act = resolve_side_region(host).and_then(|reg| {
-            let empty = SessionTabs::default();
-            let stored = host.side().sessions.get(&sid).map_or(&empty, |s| &s.tab_state.tabs);
-            reg.pane_active(pane, stored)
-        });
-        if let Some(nt) = shown_new_tab(host, &sid, pane, pane_act.as_deref()).cloned() {
-            release_pane_width_hold(host, pane);
-            dismiss_side_new_tab(host, &nt.id);
-            if !side_open(host) {
-                tx.animated();
-                crate::state::flight::note_moved(host);
-                host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
-            } else {
-                tx.instant();
-            }
-            return true;
-        }
-        if let Some(act_key) = pane_act {
-            let is_pinned = resolve_side_region(host)
-                .and_then(|r| r.entry(&act_key).map(|e| !e.tab.can_close()))
-                .unwrap_or(false);
-            if is_pinned && pane != SessionPane::Bottom {
-                toggle_side_region(host, tx);
-                host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
-                return true;
-            }
-            release_pane_width_hold(host, pane);
-            close_side_tab(host, &act_key, tx);
-            if !side_open(host) && pane != SessionPane::Bottom {
-                host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
-            }
-            return true;
-        }
-        toggle_side_region(host, tx);
-        host.side_mut().close_guard.step(CloseTabGuardEvent::Emptied);
-        return true;
-    }
-
+    // (`Bind::TabClose` runs unconditionally through the unified `try_close_side_tab` route.)
     if Bind::PaneTabNew.matches_tx(ev, tx) {
         let pane = host.side().active_pane_focus;
         let visible = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };

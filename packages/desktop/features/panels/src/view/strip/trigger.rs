@@ -296,12 +296,14 @@ fn on_mouse_dismiss_new_tab(
     tx: &mut Tx,
 ) {
     step_close_width_hold(host, pane, meta, pointer);
+    let was_open = if pane == SessionPane::Bottom { crate::bottom_open(host) } else { crate::side_open(host) };
     dismiss_side_new_tab(host, nid);
-    if crate::side_open(host) {
-        tx.instant();
-    } else {
+    let is_open = if pane == SessionPane::Bottom { crate::bottom_open(host) } else { crate::side_open(host) };
+    if was_open && !is_open {
         tx.animated();
         crate::state::flight::note_moved(host);
+    } else {
+        tx.instant();
     }
 }
 

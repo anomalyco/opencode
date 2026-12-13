@@ -514,6 +514,10 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             // The panel's tab keys from its filter (`file.tab.prev`/`next` act while the side
             // region has focus), not the field's Tab traversal.
             use crate::keymap::Bind;
+            if Bind::TabClose.matches_tx(ev, tx) {
+                app.close_tab_key(tx);
+                return true;
+            }
             if [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext].iter().any(|b| b.matches_tx(ev, tx)) {
                 return app.panels_key(ev, tx);
             }

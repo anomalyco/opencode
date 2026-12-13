@@ -3,7 +3,7 @@
 use opencode_kernel::KernelBuilder;
 
 use crate::App;
-use super::{SIDE, SideFocusEvent};
+use super::{CloseTabGuardEvent, SIDE, SideFocusEvent};
 
 /// Mirrors `packages/app/src/runtime/plugin/closed-tabs.ts` createSideFocus: a focus or
 /// pointer event in the main session forgets the last side-panel target.
@@ -16,6 +16,49 @@ pub(crate) fn blur_side_focus(s: &mut App) -> bool {
     if s.kernel.slots.untracked(&crate::files::FILES).filter.focused {
         s.kernel.slots.get_mut(&crate::files::FILES).filter.focused = false;
         changed = true;
+    }
+    changed
+}
+
+/// Disarms `CloseTabGuard` if currently armed (no-op with zero tracked writes when disarmed).
+pub(crate) fn disarm_close_guard(s: &mut App) -> bool {
+    if s.kernel.slots.untracked(&SIDE).close_guard.is_armed() {
+        s.kernel.slots.get_mut(&SIDE).close_guard.step(CloseTabGuardEvent::Disarm);
+        return true;
+    }
+    false
+}
+
+fn point_in_rect(r: [f32; 4], [x, y]: [f32; 2]) -> bool {
+    r[2] > 0.0 && r[3] > 0.0 && x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
+}
+
+fn point_in_panel_regions(s: &App, at: [f32; 2]) -> bool {
+    let side = s.kernel.slots.untracked(&SIDE);
+    if side.menu.is_open() && side.drawn_rects.menu.get().is_some_and(|r| point_in_rect(r, at)) {
+        return true;
+    }
+    if s.side_open() && side.drawn_rects.side.get().is_some_and(|r| point_in_rect(r, at)) {
+        return true;
+    }
+    if s.bottom_open() && side.drawn_rects.bottom.get().is_some_and(|r| point_in_rect(r, at)) {
+        return true;
+    }
+    false
+}
+
+/// Called from the window root's `.on_any_press`: disarms `CloseTabGuard` and clears
+/// `SideFocus` whenever a pointer press lands outside the open side/bottom panel regions
+/// (matching Desktop's capture-phase `pointerdown` in `closed-tabs.ts:146-153,186-195`).
+pub(crate) fn on_window_press(s: &mut App, at: [f32; 2]) -> bool {
+    let mut changed = disarm_close_guard(s);
+    if s.narrow() {
+        return changed | sync_main_focus(s);
+    }
+    let side_focused = s.kernel.slots.untracked(&SIDE).focus.is_focused();
+    let filter_focused = s.kernel.slots.untracked(&crate::files::FILES).filter.focused;
+    if (side_focused || filter_focused) && !point_in_panel_regions(s, at) {
+        changed |= blur_side_focus(s);
     }
     changed
 }

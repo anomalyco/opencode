@@ -81,6 +81,7 @@ impl TerminalSurfaceHost for App {
     crate::kernel::forward_app_methods! {
         fn side_tab_visible(&self, key: &str) -> bool;
         fn hide_side_tab(&mut self, key: &str, tx: &mut Tx);
+        fn close_side_tab_from_key(&mut self, key: &str, tx: &mut Tx);
         fn side_tab_gesture(&mut self, key: &str, title: &str, draggable: bool, shown: bool, drag: &Drag, tx: &mut Tx);
     }
     crate::kernel::impl_app_spawn_reply_job!(TerminalJob, execute_job, apply_reply);

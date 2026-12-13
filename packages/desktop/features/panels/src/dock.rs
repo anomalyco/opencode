@@ -229,6 +229,10 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
         .radius(10.0)
         .fill(p.bg_base)
         .elevate(p.raised)
+        .on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
+            s.side_untracked().drawn_rects.bottom.set(Some(r));
+            tx.live_only();
+        })
         .on_press(|s: &mut H| focus_bottom_pane(s))
         .child(body);
     if open && resizing_h {

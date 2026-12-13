@@ -254,15 +254,19 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let root = root
         .dir(ui_direction())
         .on_key_preview(|s: &mut App, ev, tx| {
-            let changed = crate::tabs::navigation::before_key(s, ev, tx) | crate::panels::sync_main_focus(s);
+            let mut changed = crate::tabs::navigation::before_key(s, ev, tx) | crate::panels::sync_main_focus(s);
+            if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
+                changed |= crate::panels::disarm_close_guard(s);
+            }
             s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
             if !changed { tx.live_only(); }
             false
         })
-        .on_any_press(|s: &mut App, _, _, tx| {
+        .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
-            let changed = crate::panels::sync_main_focus(s) | crate::key_sequence::disarm_leader(s, tx);
+            let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
+                | crate::key_sequence::disarm_leader(s, tx);
             s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
@@ -275,7 +279,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
             let mut changed = false;
             if !focused {
-                changed |= crate::key_sequence::disarm_leader(s, tx);
+                changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
                 #[cfg(not(target_arch = "wasm32"))]

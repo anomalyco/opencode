@@ -101,7 +101,7 @@ pub fn poll_panel(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
 }
 
 fn close_focused_terminal_tab(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
-    host.close_side_tab(&panel_key(id), tx);
+    host.close_side_tab_from_key(&panel_key(id), tx);
     // The keyboard stays somewhere: on the terminal the pane shows next, else back in the
     // prompt, as Desktop's composer takes focus when its terminal closes.
     let h: &dyn TerminalSurfaceHost = &*host;

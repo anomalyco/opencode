@@ -352,13 +352,15 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     b.add_command(
         CommandEntry::<App>::from_key("close-tab", opencode_i18n::key!("command.tab.close"), order::CLOSE_TAB, |s, tx| {
-            if let Some(id) = s.current_tab() {
-                s.close_tab_animated(&id, tx);
-            }
+            s.close_tab_key(tx);
         })
         .bind_id(Bind::TabClose.id())
         // The Inbox layout lists sessions in place of tabs, so tab close/reopen shortcuts do nothing there (`titlebar.tsx:597-642`, `opencode#66496`).
-        .when(|s| s.tab_layout() != crate::layout_state::TabLayout::Inbox && s.current_tab().is_some())
+        .when(|s| {
+            s.side_open()
+                || s.bottom_open()
+                || (s.tab_layout() != crate::layout_state::TabLayout::Inbox && s.current_tab().is_some())
+        })
         // `titlebar.tsx:453-458`.
         .hidden(),
     );
