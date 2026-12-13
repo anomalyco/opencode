@@ -1,0 +1,368 @@
+//! Per-[`SurfaceScope`] plugin surface invalidation epochs and scoped version hashing.
+//!
+//! Global `plugin_host::EPOCH` still advances on every host/lifecycle wakeup so `lifecycle::poll`,
+//! `PluginPollState` quiescence, and `tick_cadence` wake immediately. Shell UI regions instead hash
+//! only their own [`SurfaceScope`] epoch plus the `(id, listed, running, adopted_vm, surface_version)`
+//! and recorded `cx::Dep`s of plugins actually contributing to that scope, so waking or updating an
+//! isolated plugin (for example `goal` in `Composer`) never busts unrelated Titlebar, Sidebar,
+//! Session, Header, or Panels `region_with` caches.
+
+use std::cell::Cell;
+use std::hash::{Hash, Hasher};
+
+use opencode_plugin_spec::{ContributionKind, MenuName, SlotName};
+
+use super::{Overlay, feature, panels, plugin, ui};
+use crate::App;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum SurfaceScope {
+    Panels = 0,
+    Titlebar = 1,
+    Sidebar = 2,
+    Session = 3,
+    Header = 4,
+    Composer = 5,
+}
+
+const SCOPE_COUNT: usize = 6;
+const MASK_PANELS: u8 = 1 << (SurfaceScope::Panels as u8);
+const MASK_TITLEBAR: u8 = 1 << (SurfaceScope::Titlebar as u8);
+const MASK_SIDEBAR: u8 = 1 << (SurfaceScope::Sidebar as u8);
+const MASK_SESSION: u8 = 1 << (SurfaceScope::Session as u8);
+const MASK_HEADER: u8 = 1 << (SurfaceScope::Header as u8);
+const MASK_COMPOSER: u8 = 1 << (SurfaceScope::Composer as u8);
+const MASK_PAGE_SLOTS: u8 = 1 << 6;
+const MASK_WINDOW_SLOTS: u8 = 1 << 7;
+const MASK_ALL: u8 = 0xFF;
+
+thread_local! {
+    static SCOPE_EPOCHS: [Cell<u64>; SCOPE_COUNT] = const {
+        [
+            Cell::new(0),
+            Cell::new(0),
+            Cell::new(0),
+            Cell::new(0),
+            Cell::new(0),
+            Cell::new(0),
+        ]
+    };
+    static PAGE_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static WINDOW_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+fn bump_mask(mask: u8) {
+    super::bump();
+    if (mask & 0x3F) != 0 {
+        SCOPE_EPOCHS.with(|epochs| {
+            for (idx, cell) in epochs.iter().enumerate() {
+                if (mask & (1u8 << idx)) != 0 {
+                    cell.set(cell.get().wrapping_add(1));
+                }
+            }
+        });
+    }
+    if (mask & MASK_PAGE_SLOTS) != 0 {
+        PAGE_SLOTS_EPOCH.set(PAGE_SLOTS_EPOCH.get().wrapping_add(1));
+    }
+    if (mask & MASK_WINDOW_SLOTS) != 0 {
+        WINDOW_SLOTS_EPOCH.set(WINDOW_SLOTS_EPOCH.get().wrapping_add(1));
+    }
+}
+
+/// Bumps only `scope`'s UI surface epoch alongside global `plugin_host::EPOCH`.
+pub(crate) fn bump_scope(scope: SurfaceScope) {
+    bump_mask(1u8 << (scope as u8));
+}
+
+/// Bumps every scoped surface epoch alongside global `plugin_host::EPOCH` (for locale/theme/app-half changes).
+pub(crate) fn bump_all_scopes() {
+    bump_mask(MASK_ALL);
+}
+
+/// Bumps window-edge slot (`window.bottom` / `window.right` / `window.overlay`) invalidation epoch.
+pub(crate) fn bump_window_slots() {
+    bump_mask(MASK_WINDOW_SLOTS);
+}
+
+/// Bumps only the surface scopes that `plugin_id` contributes to (always advancing global `EPOCH`).
+pub(crate) fn bump_for_plugin(app: &App, plugin_id: &str) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let mask = plugins
+        .list
+        .iter()
+        .find(|p| p.half.id.as_ref() == plugin_id)
+        .map_or(0, |p| contribs_mask(&p.half.contribs.borrow()));
+    bump_mask(mask);
+}
+
+/// Bumps only the surface scopes affected by adding or withdrawing contribution `kind` (and optional `slot`).
+pub(crate) fn bump_contribution(kind: ContributionKind, slot: Option<SlotName>) {
+    let mask = match kind {
+        ContributionKind::Panel | ContributionKind::FileViewer | ContributionKind::MenuItem => MASK_PANELS,
+        ContributionKind::TitlebarItem => MASK_TITLEBAR | MASK_SIDEBAR,
+        ContributionKind::ComposerPill => MASK_COMPOSER,
+        ContributionKind::Command => MASK_COMPOSER | MASK_HEADER,
+        ContributionKind::CodeBlock | ContributionKind::CodeBlockAction => MASK_SESSION,
+        ContributionKind::Slot => slot.map_or(MASK_ALL, slot_mask),
+        ContributionKind::Theme => MASK_ALL,
+        ContributionKind::Setting
+        | ContributionKind::SettingsPage
+        | ContributionKind::MenubarItem
+        | ContributionKind::LinkHandler
+        | ContributionKind::ServerSource
+        | ContributionKind::Dialog
+        | ContributionKind::Popover
+        | ContributionKind::McpTool
+        | ContributionKind::Window => 0,
+    };
+    bump_mask(mask);
+}
+
+fn slot_mask(at: SlotName) -> u8 {
+    match at {
+        SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList => MASK_PANELS,
+        SlotName::SidebarHeader | SlotName::SidebarSection => MASK_SIDEBAR,
+        SlotName::SessionMessageFooter => MASK_SESSION,
+        SlotName::SessionHeader => MASK_HEADER,
+        SlotName::HomeMain | SlotName::NewSessionComposerAfter => MASK_PAGE_SLOTS,
+        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => MASK_WINDOW_SLOTS,
+        SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => 0,
+    }
+}
+
+fn contribs_mask(c: &plugin::Contribs) -> u8 {
+    let mut mask = 0u8;
+    if plugin_in_scope(c, SurfaceScope::Panels) {
+        mask |= MASK_PANELS;
+    }
+    if plugin_in_scope(c, SurfaceScope::Titlebar) {
+        mask |= MASK_TITLEBAR;
+    }
+    if plugin_in_scope(c, SurfaceScope::Sidebar) {
+        mask |= MASK_SIDEBAR;
+    }
+    if plugin_in_scope(c, SurfaceScope::Session) {
+        mask |= MASK_SESSION;
+    }
+    if plugin_in_scope(c, SurfaceScope::Header) {
+        mask |= MASK_HEADER;
+    }
+    if plugin_in_scope(c, SurfaceScope::Composer) {
+        mask |= MASK_COMPOSER;
+    }
+    for s in &c.slots {
+        mask |= slot_mask(s.spec.at);
+    }
+    mask
+}
+
+/// Current UI invalidation epoch for `scope`.
+pub(crate) fn scope_epoch(scope: SurfaceScope) -> u64 {
+    SCOPE_EPOCHS.with(|epochs| epochs[scope as usize].get())
+}
+
+/// Current UI invalidation epoch for page-level slots (`home.main`, `new-session.composer.after`).
+fn page_slots_epoch() -> u64 {
+    PAGE_SLOTS_EPOCH.get()
+}
+
+/// Current UI invalidation epoch for window-edge slots (`window.bottom`, `window.right`, `window.overlay`).
+pub(crate) fn window_slots_epoch() -> u64 {
+    WINDOW_SLOTS_EPOCH.get()
+}
+
+/// Scoped UI invalidation epoch for a specific [`SlotName`].
+pub(crate) fn slot_scope_epoch(at: SlotName) -> u64 {
+    match at {
+        SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList => {
+            scope_epoch(SurfaceScope::Panels)
+        }
+        SlotName::SidebarHeader | SlotName::SidebarSection => scope_epoch(SurfaceScope::Sidebar),
+        SlotName::SessionMessageFooter => scope_epoch(SurfaceScope::Session),
+        SlotName::SessionHeader => scope_epoch(SurfaceScope::Header),
+        SlotName::HomeMain | SlotName::NewSessionComposerAfter => page_slots_epoch(),
+        SlotName::WindowBottom | SlotName::WindowRight | SlotName::WindowOverlay => window_slots_epoch(),
+        SlotName::SessionLocationMenu | SlotName::SessionMessageMenu => super::epoch(),
+    }
+}
+
+/// Scoped UI invalidation epoch for a rendered plugin `surface` key in `surfaces::render_opt_lazy`.
+pub(crate) fn surface_epoch_for_key(surface: &str) -> u64 {
+    if surface.starts_with("panel:")
+        || surface.starts_with("label:")
+        || surface.starts_with("file:")
+        || surface.starts_with("slot:session.panel.")
+    {
+        scope_epoch(SurfaceScope::Panels)
+    } else if surface.starts_with("slot:sidebar.") {
+        scope_epoch(SurfaceScope::Sidebar)
+    } else if surface.starts_with("slot:session.message.footer:") || surface.starts_with("code:") {
+        scope_epoch(SurfaceScope::Session)
+    } else if surface.starts_with("slot:session.header:") {
+        scope_epoch(SurfaceScope::Header)
+    } else if surface.starts_with("pill:") {
+        scope_epoch(SurfaceScope::Composer)
+    } else if surface.starts_with("slot:home.main:") || surface.starts_with("slot:new-session.composer.after:") {
+        page_slots_epoch()
+    } else if surface.starts_with("slot:window.") {
+        window_slots_epoch()
+    } else {
+        super::epoch()
+    }
+}
+
+fn plugin_in_scope(c: &plugin::Contribs, scope: SurfaceScope) -> bool {
+    match scope {
+        SurfaceScope::Panels => {
+            !c.panels.is_empty()
+                || !c.file_viewers.is_empty()
+                || c.menu_items.iter().any(|m| m.spec.menu == MenuName::SessionPanel)
+                || c.slots.iter().any(|s| {
+                    matches!(s.spec.at, SlotName::SessionPanelEnd | SlotName::SessionPanelNew | SlotName::SessionPanelNewList)
+                })
+        }
+        SurfaceScope::Titlebar => !c.titlebar_items.is_empty(),
+        SurfaceScope::Sidebar => {
+            !c.titlebar_items.is_empty()
+                || c.slots.iter().any(|s| matches!(s.spec.at, SlotName::SidebarHeader | SlotName::SidebarSection))
+        }
+        // `session-header` is hoisted out of `timeline-fade` into a sibling overlay using
+        // `SurfaceScope::Header`, so `timeline-fade` only tracks message-footer and code-block slots.
+        SurfaceScope::Session => {
+            !c.code_blocks.is_empty()
+                || !c.code_block_actions.is_empty()
+                || c.slots.iter().any(|s| s.spec.at == SlotName::SessionMessageFooter)
+        }
+        SurfaceScope::Header => c.slots.iter().any(|s| s.spec.at == SlotName::SessionHeader),
+        SurfaceScope::Composer => !c.composer_pills.is_empty() || c.commands.iter().any(|cmd| cmd.spec.slash.is_some()),
+    }
+}
+
+fn surface_key_in_scope(key: &str, scope: SurfaceScope) -> bool {
+    match scope {
+        SurfaceScope::Panels => {
+            key.starts_with("panel:") || key.starts_with("label:") || key.starts_with("file:") || key.starts_with("slot:session.panel.")
+        }
+        SurfaceScope::Titlebar => false,
+        SurfaceScope::Sidebar => key.starts_with("slot:sidebar."),
+        SurfaceScope::Session => {
+            key.starts_with("slot:session.message.footer:") || key.starts_with("code:")
+        }
+        SurfaceScope::Header => key.starts_with("slot:session.header:"),
+        SurfaceScope::Composer => key.starts_with("pill:"),
+    }
+}
+
+fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: bool) -> u64 {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let mut h = std::hash::DefaultHasher::new();
+    (scope_epoch(scope), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion).hash(&mut h);
+    if scope == SurfaceScope::Panels {
+        crate::files::view::tree_width_generation().hash(&mut h);
+    }
+    if include_titlebar_hover {
+        (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins), ui::titlebar_pill::attention_version(app)).hash(&mut h);
+    }
+    let active_sid = app.active_session_id();
+    let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
+    let panel_sid = (scope == SurfaceScope::Panels).then(|| active_sid.map(|id| app.panel_root(id))).flatten();
+    let shown_panel_sid = (scope == SurfaceScope::Panels)
+        .then(|| shown_sid.filter(|&id| Some(id) != active_sid).map(|id| app.panel_root(id)))
+        .flatten();
+    let mut has_titlebar = false;
+    // Deduplicate repeated unit/session deps and defer `SideWidth` / `Sidebar` past all borrow guards
+    // (`contribs`, `reads`, `panel_answers`, `panel_listed`, `titlebar_answers`): both can call
+    // `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
+    let mut dedup = panels::DepDeduper::new([active_sid, shown_sid, panel_sid, shown_panel_sid]);
+    for p in plugins.list.iter() {
+        let c = p.half.contribs.borrow();
+        if !plugin_in_scope(&c, scope) {
+            continue;
+        }
+        has_titlebar |= !c.titlebar_items.is_empty();
+        (p.half.id.as_ref(), p.life.listed(), p.running(), p.half.adopted_vm.get(), p.half.surface_version(p.script())).hash(&mut h);
+        for (key, deps) in p.half.reads.borrow().iter() {
+            if !surface_key_in_scope(key, scope) {
+                continue;
+            }
+            if let Some(active) = active_sid
+                && let Some(sid) = feature::surface_key_session(key, &c)
+                && sid != active
+                && Some(sid) != shown_sid
+                && Some(sid) != panel_sid
+                && Some(sid) != shown_panel_sid
+            {
+                continue;
+            }
+            for dep in deps {
+                dedup.hash_dep(app, plugins, dep, &mut h);
+            }
+        }
+    }
+    if scope == SurfaceScope::Panels {
+        panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
+    }
+    if scope == SurfaceScope::Composer {
+        let open_pill = match &plugins.overlay {
+            Overlay::PillMenu { plugin, id, anchor, .. } => Some((plugin.as_ref(), id.as_str(), anchor.as_str())),
+            _ => None,
+        };
+        open_pill.hash(&mut h);
+        for ((_, sid), entry) in plugins.pill_answers.borrow().iter() {
+            if active_sid.is_none_or(|a| sid == a || Some(sid.as_str()) == shown_sid) {
+                for dep in &entry.deps { dedup.hash_dep(app, plugins, dep, &mut h); }
+            }
+        }
+    }
+    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
+        // The updater's native progress pill: its words move with whole percents only.
+        crate::updater::progress_pill(app).hash(&mut h);
+    }
+    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
+        let answers = plugins.titlebar_answers.borrow();
+        if answers.is_empty() {
+            crate::updater::revision_untracked(app).hash(&mut h);
+        } else {
+            for (_, entry) in answers.iter() {
+                for dep in &entry.deps {
+                    dedup.hash_dep(app, plugins, dep, &mut h);
+                }
+            }
+        }
+    }
+    dedup.flush_deferred(app, plugins, &mut h);
+    h.finish()
+}
+
+/// Scoped plugin surface version for side/bottom panels (`PanelsHost::plugin_surfaces_version`):
+/// includes `tree_width_generation()` and panel/viewer plugins, excludes titlebar hover/focus.
+pub fn surfaces_version(app: &App) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Panels, false)
+}
+
+/// Scoped plugin surface version for the horizontal window titlebar region.
+pub fn titlebar_surfaces_version(app: &App, include_hover: bool) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Titlebar, include_hover)
+}
+
+/// Scoped plugin surface version for the left navigation sidebar regions.
+pub fn sidebar_surfaces_version(app: &App, include_hover: bool) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Sidebar, include_hover)
+}
+
+/// Scoped plugin surface version for the session timeline region (`timeline-fade`).
+pub fn session_surfaces_version(app: &App) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Session, false)
+}
+
+/// Scoped plugin surface version for the session identity header region (`session-header`).
+pub fn header_surfaces_version(app: &App) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Header, false)
+}
+
+/// Scoped plugin surface version for the composer dock region (`composer-dock`).
+pub fn composer_surfaces_version(app: &App) -> u64 {
+    surfaces_version_for(app, SurfaceScope::Composer, false)
+}

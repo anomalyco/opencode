@@ -265,7 +265,7 @@ impl Inner {
         let padding = u16::from(scrollbar);
         scroll.content_view().padding_edge(Edge::Right, padding);
         scroll.wrapper_view().padding_edge(Edge::Right, padding);
-        opencode_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
+        opencode_tui_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 
     /// Register scroll commands with their focus and mode restrictions.
@@ -312,7 +312,7 @@ impl Inner {
             ),
             command(
                 "session.verbosity.cycle",
-                &format!("Verbosity: {}", opencode_ui::locale::titlecase(verbosity.as_str())),
+                &format!("Verbosity: {}", opencode_tui_ui::locale::titlecase(verbosity.as_str())),
                 |_, tui| {
                     let current =
                         tui.settings.info().session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);

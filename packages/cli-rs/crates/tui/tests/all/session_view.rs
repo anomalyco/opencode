@@ -12,7 +12,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi;
 use opencode_tui::{Deps, Tui};
-use opencode_ui::theme::TerminalColors;
+use opencode_tui_ui::theme::TerminalColors;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};

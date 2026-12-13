@@ -55,8 +55,7 @@ bun run dev:site
 - `packages/client`: generated TypeScript clients
 - `packages/cli`: command-line entrypoint and service lifecycle
 - `packages/tui`: terminal interface
-- `packages/app`: shared web interface
-- `packages/desktop`: Electron desktop application
+- `packages/desktop`: OpenCode (Rune) native desktop and WebGPU browser workspace (Rust)
 - `packages/plugin`: plugin API
 
 ### Verification

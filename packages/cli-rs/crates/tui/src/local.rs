@@ -16,8 +16,8 @@ use opencode_local::storage::Storage;
 use opencode_local::watch::Watch;
 use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_store::{Data, Parts, Selected};
-use opencode_ui::dialog::Dialogs;
-use opencode_ui::toast::Toasts;
+use opencode_tui_ui::dialog::Dialogs;
+use opencode_tui_ui::toast::Toasts;
 
 use crate::prelude::*;
 

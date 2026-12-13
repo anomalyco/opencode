@@ -1,0 +1,360 @@
+//! Bounded UI-thread plan, block-index, measured-height, and scroll-recall cache for Files
+//! Markdown (`C7-10` Phase 1), caching both virtualized and eager/fallback plans by
+//! `(keys_rev, doc_rev, raw_len)` with active LRU byte/count budgets, `MdView` drop/reload
+//! eviction, `App::on_rest` hook trimming, and export-time `memory.breakdown` byte accounting.
+
+mod store;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::mem::size_of;
+use std::num::NonZeroU64;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
+
+use rune::Live;
+use rustc_hash::FxHashSet;
+
+use super::index::fences::FenceSyntaxCache;
+use super::index::{HeadingEntry, VirtualDoc};
+use super::tables::TablePlanCache;
+use crate::frontmatter::Property;
+
+pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
+pub(in crate::markdown) use store::enforce_budget_after_growth;
+pub(super) use store::{evict_slot_id, prepare_doc, tls_estimated_bytes};
+pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
+
+/// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.
+pub(super) use self::prepare_doc as resolve_plan_for_nav;
+
+/// Maximum per-document `Live<[f32; 4]>` row-rect handles retained for first-visible anchor capture.
+const MAX_ROW_MARKS: usize = 64;
+
+/// Saved scroll reading place captured when a virtualized Markdown tab unmounts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SavedScroll {
+    /// Scrolled partway through leading padding or frontmatter above row `0`.
+    OffsetY(f32),
+    /// First visible virtual row and its drawn top relative to the viewport top (`row_y - view_y`).
+    RowAnchor { row: u32, rel_top: f32 },
+}
+
+/// Explicit state machine governing cross-tab scroll anchor capture and remount restoration.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum AnchorState {
+    /// Fresh document or standing at scroll top (`offset == 0`).
+    #[default]
+    Top,
+    /// Currently mounted in the live tree (or an explicit heading/Find jump owns placement).
+    Mounted,
+    /// Unmounted while scrolled away from top; restore [`SavedScroll`] on next `El::on_mount`.
+    Parked(SavedScroll),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum AnchorEvent {
+    /// The scroll viewport mounted into the tree (`El::on_mount`).
+    Mount,
+    /// The virtual list unmounted (`MountGuard::drop`) with its last drawn reading place.
+    Unmounted(Option<SavedScroll>),
+    /// An explicit heading link or Find match seek took over scroll placement.
+    ExplicitSeek,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum AnchorEffect {
+    None,
+    Restore(SavedScroll),
+}
+
+impl AnchorState {
+    pub(super) fn step(&mut self, event: AnchorEvent) -> AnchorEffect {
+        let (next, effect) = match (*self, event) {
+            (Self::Parked(saved), AnchorEvent::Mount) => {
+                (Self::Mounted, AnchorEffect::Restore(saved))
+            }
+            (_, AnchorEvent::Mount | AnchorEvent::ExplicitSeek) => {
+                (Self::Mounted, AnchorEffect::None)
+            }
+            (_, AnchorEvent::Unmounted(Some(saved))) => (Self::Parked(saved), AnchorEffect::None),
+            (_, AnchorEvent::Unmounted(None)) => (Self::Top, AnchorEffect::None),
+        };
+        *self = next;
+        effect
+    }
+}
+
+struct RowMark {
+    drawn: Live<[f32; 4]>,
+    touched: u64,
+}
+
+/// Live geometry handles and anchor state for one virtualized Markdown document.
+pub(super) struct DocRecall {
+    pub view_drawn: Live<[f32; 4]>,
+    pub content_drawn: Live<[f32; 4]>,
+    rows: RefCell<HashMap<u32, RowMark>>,
+    visible: Cell<(u32, u32)>,
+    tick: Cell<u64>,
+    anchor: Cell<AnchorState>,
+    mount: RefCell<Weak<MountGuard>>,
+}
+
+impl Default for DocRecall {
+    fn default() -> Self {
+        Self {
+            view_drawn: Live::new([0.0; 4]),
+            content_drawn: Live::new([0.0; 4]),
+            rows: RefCell::default(),
+            visible: Cell::new((0, 0)),
+            tick: Cell::new(0),
+            anchor: Cell::new(AnchorState::Top),
+            mount: RefCell::new(Weak::new()),
+        }
+    }
+}
+
+impl DocRecall {
+    pub(super) fn is_mounted(&self) -> bool {
+        self.mount.borrow().strong_count() > 0
+    }
+
+    pub(super) fn acquire_mount(self: &Rc<Self>) -> Rc<MountGuard> {
+        let existing = self.mount.borrow().upgrade();
+        if let Some(existing) = existing {
+            return existing;
+        }
+        let guard = Rc::new(MountGuard {
+            recall: Rc::clone(self),
+        });
+        *self.mount.borrow_mut() = Rc::downgrade(&guard);
+        guard
+    }
+
+    fn step_anchor(&self, event: AnchorEvent) -> AnchorEffect {
+        let mut st = self.anchor.get();
+        let eff = st.step(event);
+        self.anchor.set(st);
+        eff
+    }
+
+    pub(super) fn on_mount(&self) -> AnchorEffect {
+        self.step_anchor(AnchorEvent::Mount)
+    }
+
+    pub(super) fn note_explicit_seek(&self) {
+        self.step_anchor(AnchorEvent::ExplicitSeek);
+    }
+
+    fn next_tick(&self) -> u64 {
+        let next = self.tick.get().wrapping_add(1);
+        self.tick.set(next);
+        next
+    }
+
+    pub(super) fn row_live(&self, row_idx: u32) -> Live<[f32; 4]> {
+        let next_tick = self.next_tick();
+        let mut rows = self.rows.borrow_mut();
+        if let Some(m) = rows.get_mut(&row_idx) {
+            m.touched = next_tick;
+            return m.drawn.clone();
+        }
+        if rows.len() >= MAX_ROW_MARKS {
+            let (vis_a, vis_b) = self.visible.get();
+            if let Some(victim) = rows
+                .iter()
+                .filter(|&(&r, _)| r < vis_a || r >= vis_b)
+                .min_by_key(|(_, m)| m.touched)
+                .map(|(&r, _)| r)
+            {
+                rows.remove(&victim);
+            }
+        }
+        let drawn = Live::new([0.0; 4]);
+        let mark = RowMark {
+            drawn: drawn.clone(),
+            touched: next_tick,
+        };
+        rows.insert(row_idx, mark);
+        drawn
+    }
+
+    pub(super) fn note_visible(&self, range: Range<usize>) {
+        let start = u32::try_from(range.start).unwrap_or(u32::MAX);
+        let end = u32::try_from(range.end).unwrap_or(u32::MAX);
+        self.visible.set((start, end));
+        let next_tick = self.next_tick();
+        let mut rows = self.rows.borrow_mut();
+        for r in start..end {
+            if let Some(m) = rows.get_mut(&r) {
+                m.touched = next_tick;
+            }
+        }
+        if rows.len() > MAX_ROW_MARKS {
+            let mut ticks: Vec<u64> = rows.values().map(|m| m.touched).collect();
+            let pivot = ticks.len().saturating_sub(MAX_ROW_MARKS / 2);
+            let cutoff = *ticks.select_nth_unstable(pivot).1;
+            rows.retain(|&r, m| (r >= start && r < end) || m.touched >= cutoff);
+        }
+    }
+
+    fn capture_saved_scroll(&self) -> Option<SavedScroll> {
+        let [_, vy, _, vh] = self.view_drawn.get();
+        let [_, cy, _, ch] = self.content_drawn.get();
+        if vh <= 0.0 || ch <= 0.0 {
+            return None;
+        }
+        let scrolled_y = vy - cy;
+        if !scrolled_y.is_finite() || scrolled_y <= 0.5 {
+            return None;
+        }
+        let rows = self.rows.borrow();
+        if let Some(m0) = rows.get(&0) {
+            let [_, y0, _, h0] = m0.drawn.get();
+            if h0 > 0.0 && y0 >= vy {
+                return Some(SavedScroll::OffsetY(scrolled_y));
+            }
+        }
+        let (vis_a, vis_b) = self.visible.get();
+        let anchor = (vis_a..vis_b).find_map(|row| {
+            let [_, ry, _, rh] = rows.get(&row)?.drawn.get();
+            (rh > 0.0 && ry + rh > vy + 0.5).then_some(SavedScroll::RowAnchor {
+                row,
+                rel_top: ry - vy,
+            })
+        });
+        Some(anchor.unwrap_or(SavedScroll::OffsetY(scrolled_y)))
+    }
+
+    fn has_off_viewport_rows(&self) -> bool {
+        let (vis_a, vis_b) = self.visible.get();
+        self.rows
+            .try_borrow()
+            .is_ok_and(|rows| rows.keys().any(|&r| r < vis_a || r >= vis_b))
+    }
+
+    fn trim_on_rest(&self) {
+        let (vis_a, vis_b) = self.visible.get();
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|&r, _| r >= vis_a && r < vis_b);
+        rows.shrink_to_fit();
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        let cap = self.rows.try_borrow().map_or(0, |r| r.capacity());
+        size_of::<Self>().saturating_add(cap.saturating_mul(size_of::<(u32, RowMark)>() + 1))
+    }
+}
+
+/// Token held by the mounted `virtual_rows` closure; captures the last drawn reading anchor when
+/// the virtual list genuinely unmounts from Rune's tree.
+pub(super) struct MountGuard {
+    recall: Rc<DocRecall>,
+}
+
+impl Drop for MountGuard {
+    fn drop(&mut self) {
+        let saved = self.recall.capture_saved_scroll();
+        self.recall.step_anchor(AnchorEvent::Unmounted(saved));
+    }
+}
+
+/// Last measured height per row. Width changes keep offscreen rows as provisional
+/// estimates; mounted rows replace their own estimate on layout. Only changes to the
+/// rendering environment (DPI, fonts, readability) invalidate the whole table.
+pub(super) struct HeightTable {
+    env_stamp: u64,
+    heights: Box<[f32]>,
+}
+
+impl HeightTable {
+    fn new(row_count: usize) -> Self {
+        Self {
+            env_stamp: 0,
+            heights: vec![0.0; row_count].into_boxed_slice(),
+        }
+    }
+
+    pub(super) fn record(&mut self, env_stamp: u64, width: f32, row_idx: usize, height: f32) {
+        if !(width > 0.0 && width.is_finite() && height > 0.0 && height.is_finite()) {
+            return;
+        }
+        if self.env_stamp != env_stamp {
+            self.heights.fill(0.0);
+            self.env_stamp = env_stamp;
+        }
+        if let Some(slot) = self.heights.get_mut(row_idx)
+            && (*slot - height).abs() > 0.01
+        {
+            *slot = height;
+        }
+    }
+
+    #[inline]
+    pub(super) fn estimate(&self, env_stamp: u64, row_idx: usize, min_height: f32) -> f32 {
+        if self.env_stamp == env_stamp
+            && let Some(&h) = self.heights.get(row_idx)
+            && h > 0.0
+        {
+            return h;
+        }
+        min_height
+    }
+
+    #[inline]
+    fn estimated_bytes(&self) -> usize {
+        size_of::<Self>().saturating_add(self.heights.len().saturating_mul(size_of::<f32>()))
+    }
+}
+
+pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
+
+/// Handle returned to `rendered(...)` for an eager (small or fallback) document.
+#[derive(Clone)]
+pub(super) struct EagerSlot {
+    pub slot_id: NonZeroU64,
+    pub properties: Option<Rc<[Property]>>,
+    pub headings: Rc<[HeadingEntry]>,
+}
+
+/// Handle returned to `rendered(...)` for an active virtualized Markdown document.
+#[derive(Clone)]
+pub(super) struct VirtualSlot {
+    pub slot_id: NonZeroU64,
+    pub properties: Option<Rc<[Property]>>,
+    pub doc: Rc<VirtualDoc>,
+    pub heights: Rc<RefCell<HeightTable>>,
+    pub recall: Rc<DocRecall>,
+    pub found: Rc<FoundCache>,
+    pub tables: Rc<RefCell<TablePlanCache>>,
+    pub fences: Rc<RefCell<FenceSyntaxCache>>,
+}
+
+impl VirtualSlot {
+    pub(super) fn resolve_found(
+        &self,
+        paths: Option<&crate::code_paths::CodePaths>,
+    ) -> Rc<FxHashSet<String>> {
+        let Some(cp) = paths else {
+            return Rc::new(FxHashSet::default());
+        };
+        let cached = self
+            .found
+            .borrow()
+            .as_ref()
+            .and_then(|(rev, set)| (*rev == cp.rev).then(|| Rc::clone(set)));
+        if let Some(existing) = cached {
+            return existing;
+        }
+        let built: Rc<FxHashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
+        *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
+        built
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum PreparedDoc {
+    Eager(EagerSlot),
+    Virtual(VirtualSlot),
+}
