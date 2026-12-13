@@ -169,6 +169,8 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     fn focus_dictation_prompt(&mut self, tx: &mut Tx) -> bool;
     /// Use model focus: a poll runs before Rune commits a requested focus change.
     fn dictation_target(&self) -> Option<DictationTarget<'_>>;
+    /// Only keyboard input belongs to the editor focused in the last committed tree.
+    fn dictation_key_target(&self, tx: &Tx) -> Option<DictationTarget<'_>>;
     /// Whether the original editor still exists, independent of focus and covers.
     fn dictation_target_valid(&self, target: &DictationTarget<'_>) -> bool;
     /// Delivery can outlive focus, but never the owner.
@@ -357,19 +359,8 @@ fn cancel_stale(host: &mut dyn DictationHost) -> bool {
     true
 }
 
-/// Only keyboard input belongs to the editor focused in the last committed tree.
-fn key_target<'a>(host: &'a dyn DictationHost, tx: &Tx) -> Option<DictationTarget<'a>> {
-    host.dictation_target().filter(|target| {
-        let key = match target {
-            DictationTarget::Prompt { .. } => "prompt",
-            DictationTarget::Question { .. } => "q-input",
-        };
-        !tx.text_focused() || tx.focused() == Some(key)
-    })
-}
-
 fn owner_covered(host: &dyn DictationHost, tx: &Tx) -> bool {
-    host.dictation().target().is_some_and(|owner| key_target(host, tx).as_ref() != Some(owner))
+    host.dictation().target().is_some_and(|owner| host.dictation_key_target(tx).as_ref() != Some(owner))
 }
 
 fn press(host: &mut dyn DictationHost, tx: &Tx, hold: Option<HoldKey>) -> bool {
@@ -377,7 +368,7 @@ fn press(host: &mut dyn DictationHost, tx: &Tx, hold: Option<HoldKey>) -> bool {
     if host.dictation().active() {
         return run(host, Event::Stop { now });
     }
-    let target = if hold.is_some() { key_target(host, tx) } else { host.dictation_target() };
+    let target = if hold.is_some() { host.dictation_key_target(tx) } else { host.dictation_target() };
     let Some(target) = target.map(DictationTarget::into_owned) else { return false };
     run(host, Event::Start { now, hold, target: Box::new(target) })
 }

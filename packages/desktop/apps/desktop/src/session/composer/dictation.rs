@@ -154,13 +154,24 @@ impl DictationHost for App {
             let field = self.dock().focused_field(id, fields)?;
             return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
         }
-        if !self.composer_mounted() || !self.takes_stray_keys() {
+        if !self.composer_mounted() || !self.composer_uncovered() {
             return None;
         }
         Some(DictationTarget::Prompt {
             route,
             editing: self.queue_editing().map(Into::into),
             shell: self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell(),
+        })
+    }
+
+    fn dictation_key_target(&self, tx: &Tx) -> Option<DictationTarget<'_>> {
+        self.dictation_target().filter(|target| {
+            let key = match target {
+                DictationTarget::Prompt { .. } if self.other_editor_active() => return false,
+                DictationTarget::Prompt { .. } => "prompt",
+                DictationTarget::Question { .. } => "q-input",
+            };
+            !tx.text_focused() || tx.focused() == Some(key)
         })
     }
 
