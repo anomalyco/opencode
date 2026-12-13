@@ -9,7 +9,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::super::path_may_affect_snapshot;
+use super::table::{
+    DirIdentity, DirProbe, DirWatchState, ParentProbe, ParentWatchResult, RegistrationStatus,
+    WatchResult, WatchTable,
+};
 
 /// Base backoff delay (ms) for failed watch registrations (`250ms, 500ms, ..., 30s` capped).
 const RETRY_BASE_MS: u64 = 250;
@@ -21,204 +24,11 @@ pub(super) fn retry_delay_ms(attempt: u32) -> u64 {
     RETRY_BASE_MS.saturating_mul(1u64 << shift).min(RETRY_MAX_MS)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DirIdentity {
-    pub(super) canonical: PathBuf,
-    #[cfg(unix)]
-    pub(super) dev_ino: (u64, u64),
-    #[cfg(not(unix))]
-    pub(super) created: Option<std::time::SystemTime>,
-}
-
-/// Registration status derived strictly from settled [`WatcherState`] values.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct RegistrationStatus {
-    pub(super) all_registered: bool,
-    pub(super) registered_dirs: BTreeSet<PathBuf>,
-}
-
-/// Result of probing one desired directory on the worker thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct DirProbe {
-    pub(super) dir: PathBuf,
-    pub(super) identity: Option<DirIdentity>,
-    pub(super) parent: Option<PathBuf>,
-}
-
-/// Result of one `notify::Watcher::watch` attempt on the worker thread.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WatchResult {
-    pub(super) path: PathBuf,
-    pub(super) ok: bool,
-}
-
-/// Explicit per-directory watch registration state inside [`WatchTable`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum DirWatchState {
-    /// Direct recursive watch is live on `dir`, plus non-recursive `parent` watch when present.
-    Watched { identity: DirIdentity, parent: Option<PathBuf> },
-    /// `dir` does not currently exist; `fallback_parent` is watched non-recursively.
-    Missing { fallback_parent: Option<PathBuf> },
-    /// `dir` exists, but registering its direct recursive watch failed (e.g. OS watch limit);
-    /// `fallback_parent` is watched best-effort while bounded backoff retries recover.
-    DirectWatchFailed { fallback_parent: Option<PathBuf> },
-}
-
 #[derive(Clone, Debug)]
 pub(super) struct PendingDirectWatch {
     identity: DirIdentity,
     parent: Option<PathBuf>,
     was_watched: bool,
-}
-
-struct EventClassification {
-    probe_dirs: Vec<PathBuf>,
-    force_recheck: BTreeSet<PathBuf>,
-    content_changed: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct WatchTable {
-    desired: Vec<PathBuf>,
-    states: BTreeMap<PathBuf, DirWatchState>,
-    active_recursive: BTreeSet<PathBuf>,
-    active_parents: BTreeSet<PathBuf>,
-}
-
-impl WatchTable {
-    fn new(desired: Vec<PathBuf>) -> Self {
-        Self {
-            desired,
-            states: BTreeMap::new(),
-            active_recursive: BTreeSet::new(),
-            active_parents: BTreeSet::new(),
-        }
-    }
-
-    fn is_watched(&self, path: &Path) -> bool {
-        self.active_recursive.contains(path) || self.active_parents.contains(path)
-    }
-
-    fn dir_covered(&self, dir: &Path) -> bool {
-        match self.states.get(dir) {
-            Some(DirWatchState::Watched { parent, .. }) => {
-                self.active_recursive.contains(dir)
-                    && parent.as_ref().is_none_or(|p| self.is_watched(p))
-            }
-            Some(DirWatchState::Missing { fallback_parent }) => {
-                fallback_parent.as_ref().is_some_and(|p| self.is_watched(p))
-            }
-            Some(DirWatchState::DirectWatchFailed { .. }) | None => false,
-        }
-    }
-
-    fn coverage_complete(&self) -> bool {
-        self.desired.iter().all(|dir| self.dir_covered(dir))
-    }
-
-    fn incomplete_dirs(&self) -> Vec<PathBuf> {
-        self.desired.iter().filter(|d| !self.dir_covered(d)).cloned().collect()
-    }
-
-    fn missing_dirs(&self) -> Vec<PathBuf> {
-        self.desired
-            .iter()
-            .filter(|d| matches!(self.states.get(*d), Some(DirWatchState::Missing { .. })))
-            .cloned()
-            .collect()
-    }
-
-    fn registered_dirs(&self) -> BTreeSet<PathBuf> {
-        self.desired
-            .iter()
-            .filter(|d| {
-                self.active_recursive.contains(*d)
-                    && matches!(self.states.get(*d), Some(DirWatchState::Watched { .. }))
-            })
-            .cloned()
-            .collect()
-    }
-
-    fn want_parents(&self) -> BTreeSet<PathBuf> {
-        let mut want = BTreeSet::new();
-        for st in self.states.values() {
-            let parent = match st {
-                DirWatchState::Watched { parent, .. } => parent.as_ref(),
-                DirWatchState::Missing { fallback_parent }
-                | DirWatchState::DirectWatchFailed { fallback_parent } => fallback_parent.as_ref(),
-            };
-            if let Some(p) = parent
-                && !self.active_recursive.contains(p)
-            {
-                want.insert(p.clone());
-            }
-        }
-        want
-    }
-
-    fn any_path_relevant(&self, paths: &[PathBuf]) -> bool {
-        paths.iter().any(|p| {
-            self.desired.iter().any(|dir| {
-                if p.starts_with(dir) || dir.starts_with(p) {
-                    return true;
-                }
-                matches!(
-                    self.states.get(dir),
-                    Some(DirWatchState::Watched { identity, .. })
-                        if identity.canonical != *dir
-                            && (p.starts_with(&identity.canonical)
-                                || identity.canonical.starts_with(p))
-                )
-            })
-        })
-    }
-
-    fn classify_events(&self, batch: &[(notify::EventKind, Vec<PathBuf>)]) -> EventClassification {
-        let mut probe_dirs = Vec::new();
-        let mut force_recheck = BTreeSet::new();
-        let mut content_changed = false;
-        for dir in &self.desired {
-            let canonical = match self.states.get(dir) {
-                Some(DirWatchState::Watched { identity, .. }) if identity.canonical != *dir => {
-                    Some(identity.canonical.as_path())
-                }
-                _ => None,
-            };
-            let (mut ancestor_or_self, mut force) = (false, false);
-            for (kind, paths) in batch {
-                let structural = kind.is_create()
-                    || kind.is_remove()
-                    || matches!(
-                        kind,
-                        notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                            | notify::EventKind::Any
-                    );
-                for p in paths {
-                    if dir.starts_with(p) || canonical.is_some_and(|c| c.starts_with(p)) {
-                        ancestor_or_self = true;
-                        if structural && (p == dir || canonical == Some(p.as_path())) {
-                            force = true;
-                        }
-                    }
-                    let in_logical =
-                        p != dir && p.starts_with(dir) && path_may_affect_snapshot(dir, p);
-                    let in_canonical = canonical.is_some_and(|c| {
-                        p.as_path() != c && p.starts_with(c) && path_may_affect_snapshot(c, p)
-                    });
-                    if in_logical || in_canonical {
-                        content_changed = true;
-                    }
-                }
-            }
-            if ancestor_or_self {
-                probe_dirs.push(dir.clone());
-                if force {
-                    force_recheck.insert(dir.clone());
-                }
-            }
-        }
-        EventClassification { probe_dirs, force_recheck, content_changed }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,7 +53,7 @@ pub(super) enum FallbackVerification {
 
 #[derive(Clone, Debug)]
 pub(super) enum ProbePhase {
-    Primary { force_recheck: BTreeSet<PathBuf> },
+    Primary { force_recheck: BTreeSet<PathBuf>, expanded: bool },
     VerifyMissing,
 }
 
@@ -252,6 +62,8 @@ pub(super) struct ReconcileCtx {
     table: WatchTable,
     origin: ReconcileOrigin,
     dirty_pending: bool,
+    stale_parents: BTreeSet<PathBuf>,
+    failed_parents: BTreeSet<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -296,7 +108,9 @@ impl WatcherState {
 
     pub(super) fn any_path_relevant(&self, paths: &[PathBuf]) -> bool {
         match self {
-            Self::Watching { table } | Self::Degraded { table, .. } => table.any_path_relevant(paths),
+            Self::Watching { table } | Self::Degraded { table, .. } => {
+                table.any_path_relevant(paths)
+            }
             Self::Reconciling { ctx, .. } => ctx.table.any_path_relevant(paths),
             Self::Starting | Self::Stopped => false,
         }
@@ -307,9 +121,9 @@ impl WatcherState {
 #[derive(Debug)]
 pub(super) enum WatcherEvent {
     Start { desired: Vec<PathBuf> },
-    DirsProbed(Vec<DirProbe>),
+    DirsProbed { dirs: Vec<DirProbe>, parents: Vec<ParentProbe> },
     DirectWatchesApplied { unwatched: Vec<PathBuf>, results: Vec<WatchResult> },
-    ParentWatchesApplied { unwatched: Vec<PathBuf>, results: Vec<WatchResult> },
+    ParentWatchesApplied { unwatched: Vec<PathBuf>, results: Vec<ParentWatchResult> },
     FsEventBatch(Vec<(notify::EventKind, Vec<PathBuf>)>),
     RetryTimerFired,
     RetryRequested,
@@ -319,7 +133,7 @@ pub(super) enum WatcherEvent {
 /// Effects emitted by [`step`] and executed exclusively on the worker thread.
 #[derive(Debug)]
 pub(super) enum WatcherEffect {
-    ProbeDirs(Vec<PathBuf>),
+    ProbeDirs { dirs: Vec<PathBuf>, parents: Vec<PathBuf> },
     ApplyDirectWatches { unwatch: Vec<PathBuf>, watch: Vec<PathBuf> },
     ApplyParentWatches { unwatch: Vec<PathBuf>, watch: Vec<PathBuf> },
     PublishStatus(RegistrationStatus),
@@ -341,15 +155,18 @@ fn start_reconcile(
     probe_dirs: Vec<PathBuf>,
     force_recheck: BTreeSet<PathBuf>,
 ) -> Vec<WatcherEffect> {
+    let parents: Vec<PathBuf> = ctx.table.active_parents.keys().cloned().collect();
     *state = WatcherState::Reconciling {
         ctx,
-        stage: ReconcileStage::Probes { phase: ProbePhase::Primary { force_recheck } },
+        stage: ReconcileStage::Probes {
+            phase: ProbePhase::Primary { force_recheck, expanded: false },
+        },
     };
-    vec![WatcherEffect::ProbeDirs(probe_dirs)]
+    vec![WatcherEffect::ProbeDirs { dirs: probe_dirs, parents }]
 }
 
 fn settle(state: &mut WatcherState, ctx: ReconcileCtx) -> Vec<WatcherEffect> {
-    let ReconcileCtx { table, origin, dirty_pending } = ctx;
+    let ReconcileCtx { table, origin, dirty_pending, .. } = ctx;
     if table.coverage_complete() {
         let recovered = matches!(origin, ReconcileOrigin::FromDegraded { .. });
         *state = WatcherState::Watching { table };
@@ -391,10 +208,33 @@ fn advance_to_parent_watches(
     verification: FallbackVerification,
 ) -> Vec<WatcherEffect> {
     let want = ctx.table.want_parents();
-    let unwatch: Vec<PathBuf> =
-        ctx.table.active_parents.iter().filter(|p| !want.contains(*p)).cloned().collect();
-    let watch: Vec<PathBuf> =
-        want.iter().filter(|p| !ctx.table.active_parents.contains(*p)).cloned().collect();
+    let unwatch: Vec<PathBuf> = ctx
+        .table
+        .active_parents
+        .iter()
+        .filter(|(p, id)| {
+            !want.contains(*p)
+                || ctx.stale_parents.contains(*p)
+                || (id.is_none() && !ctx.failed_parents.contains(*p))
+        })
+        .map(|(p, _)| p.clone())
+        .collect();
+    let unwatch_set: BTreeSet<&Path> = unwatch.iter().map(PathBuf::as_path).collect();
+    let watch: Vec<PathBuf> = want
+        .iter()
+        .filter(|p| {
+            let needs_register =
+                !ctx.table.active_parents.contains_key(*p) || unwatch_set.contains(p.as_path());
+            if !needs_register || ctx.failed_parents.contains(*p) {
+                return false;
+            }
+            // In Settling, defer re-registering any parent with missing children to Degraded
+            // recovery so missing children are always re-probed after parent registration.
+            !(verification == FallbackVerification::Settling
+                && ctx.table.has_missing_child_under(p))
+        })
+        .cloned()
+        .collect();
     if unwatch.is_empty() && watch.is_empty() {
         return settle(state, ctx);
     }
@@ -427,9 +267,56 @@ fn apply_probes(
     mut ctx: ReconcileCtx,
     phase: ProbePhase,
     probes: Vec<DirProbe>,
+    parent_probes: Vec<ParentProbe>,
 ) -> Vec<WatcherEffect> {
+    for pp in parent_probes {
+        if let Some(recorded) = ctx.table.active_parents.get(&pp.path)
+            && *recorded != pp.identity
+        {
+            ctx.stale_parents.insert(pp.path);
+        }
+    }
+    for dp in &probes {
+        if let Some(par) = dp.parent.as_ref()
+            && let Some(recorded) = ctx.table.active_parents.get(par)
+            && *recorded != dp.parent_identity
+        {
+            ctx.stale_parents.insert(par.clone());
+        }
+    }
+    if let ProbePhase::Primary { force_recheck, expanded: false } = &phase
+        && !ctx.stale_parents.is_empty()
+    {
+        let probed_set: BTreeSet<&Path> = probes.iter().map(|p| p.dir.as_path()).collect();
+        let extra: Vec<PathBuf> = ctx
+            .table
+            .desired
+            .iter()
+            .filter(|d| {
+                !probed_set.contains(d.as_path())
+                    && ctx
+                        .table
+                        .state_parent(d)
+                        .is_some_and(|par| ctx.stale_parents.contains(par))
+            })
+            .cloned()
+            .collect();
+        if !extra.is_empty() {
+            let mut next_force = force_recheck.clone();
+            next_force.extend(extra.iter().cloned());
+            let mut next_dirs: Vec<PathBuf> = probes.into_iter().map(|p| p.dir).collect();
+            next_dirs.extend(extra);
+            *state = WatcherState::Reconciling {
+                ctx,
+                stage: ReconcileStage::Probes {
+                    phase: ProbePhase::Primary { force_recheck: next_force, expanded: true },
+                },
+            };
+            return vec![WatcherEffect::ProbeDirs { dirs: next_dirs, parents: Vec::new() }];
+        }
+    }
     let (force_recheck, verification) = match phase {
-        ProbePhase::Primary { force_recheck } => {
+        ProbePhase::Primary { force_recheck, .. } => {
             (Some(force_recheck), FallbackVerification::VerifyOnce)
         }
         ProbePhase::VerifyMissing => (None, FallbackVerification::Settling),
@@ -502,6 +389,7 @@ fn apply_direct_watches(
     for p in unwatched {
         ctx.table.active_recursive.remove(&p);
         ctx.table.active_parents.remove(&p);
+        ctx.stale_parents.remove(&p);
     }
     for res in results {
         let Some(info) = pending.remove(&res.path) else { continue };
@@ -532,16 +420,25 @@ fn apply_parent_watches(
     mut ctx: ReconcileCtx,
     verify_missing_after: Vec<(PathBuf, PathBuf)>,
     unwatched: Vec<PathBuf>,
-    results: Vec<WatchResult>,
+    results: Vec<ParentWatchResult>,
 ) -> Vec<WatcherEffect> {
     for p in unwatched {
         ctx.table.active_parents.remove(&p);
+        ctx.stale_parents.remove(&p);
     }
     let mut newly_watched = BTreeSet::new();
     for res in results {
+        ctx.stale_parents.remove(&res.path);
         if res.ok {
-            ctx.table.active_parents.insert(res.path.clone());
-            newly_watched.insert(res.path);
+            let verified = res.identity.is_some();
+            ctx.table.active_parents.insert(res.path.clone(), res.identity);
+            if verified {
+                newly_watched.insert(res.path);
+            } else {
+                ctx.failed_parents.insert(res.path);
+            }
+        } else {
+            ctx.failed_parents.insert(res.path);
         }
     }
     let verify_dirs: Vec<PathBuf> = verify_missing_after
@@ -553,7 +450,7 @@ fn apply_parent_watches(
             ctx,
             stage: ReconcileStage::Probes { phase: ProbePhase::VerifyMissing },
         };
-        return vec![WatcherEffect::ProbeDirs(verify_dirs)];
+        return vec![WatcherEffect::ProbeDirs { dirs: verify_dirs, parents: Vec::new() }];
     }
     settle(state, ctx)
 }
@@ -581,12 +478,14 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
                 table: WatchTable::new(desired.clone()),
                 origin: ReconcileOrigin::Initial,
                 dirty_pending: false,
+                stale_parents: BTreeSet::new(),
+                failed_parents: BTreeSet::new(),
             };
             start_reconcile(state, ctx, desired, BTreeSet::new())
         }
         (WatcherState::Watching { table }, WatcherEvent::FsEventBatch(batch)) => {
             let class = table.classify_events(&batch);
-            if class.probe_dirs.is_empty() {
+            if class.probe_dirs.is_empty() && class.force_parents.is_empty() {
                 *state = WatcherState::Watching { table };
                 return class.content_changed.then_some(WatcherEffect::NotifyDirty).into_iter().collect();
             }
@@ -594,6 +493,8 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
                 table,
                 origin: ReconcileOrigin::FromWatching,
                 dirty_pending: class.content_changed,
+                stale_parents: class.force_parents,
+                failed_parents: BTreeSet::new(),
             };
             start_reconcile(state, ctx, class.probe_dirs, class.force_recheck)
         }
@@ -607,6 +508,8 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
                 table,
                 origin: ReconcileOrigin::FromWatching,
                 dirty_pending: false,
+                stale_parents: BTreeSet::new(),
+                failed_parents: BTreeSet::new(),
             };
             start_reconcile(state, ctx, missing, BTreeSet::new())
         }
@@ -620,7 +523,13 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
             };
             let origin = ReconcileOrigin::FromDegraded { prev_attempt: retry_attempt, trigger };
             let probe_dirs = table.incomplete_dirs();
-            let ctx = ReconcileCtx { table, origin, dirty_pending: false };
+            let ctx = ReconcileCtx {
+                table,
+                origin,
+                dirty_pending: false,
+                stale_parents: BTreeSet::new(),
+                failed_parents: BTreeSet::new(),
+            };
             if probe_dirs.is_empty() {
                 return settle(state, ctx);
             }
@@ -628,7 +537,7 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
         }
         (WatcherState::Degraded { table, retry_attempt }, WatcherEvent::FsEventBatch(batch)) => {
             let class = table.classify_events(&batch);
-            if class.probe_dirs.is_empty() {
+            if class.probe_dirs.is_empty() && class.force_parents.is_empty() {
                 *state = WatcherState::Degraded { table, retry_attempt };
                 return class.content_changed.then_some(WatcherEffect::NotifyDirty).into_iter().collect();
             }
@@ -639,13 +548,15 @@ pub(super) fn step(state: &mut WatcherState, event: WatcherEvent) -> Vec<Watcher
                     trigger: DegradedTrigger::FsEvent,
                 },
                 dirty_pending: class.content_changed,
+                stale_parents: class.force_parents,
+                failed_parents: BTreeSet::new(),
             };
             start_reconcile(state, ctx, class.probe_dirs, class.force_recheck)
         }
         (
             WatcherState::Reconciling { ctx, stage: ReconcileStage::Probes { phase } },
-            WatcherEvent::DirsProbed(probes),
-        ) => apply_probes(state, ctx, phase, probes),
+            WatcherEvent::DirsProbed { dirs, parents },
+        ) => apply_probes(state, ctx, phase, dirs, parents),
         (
             WatcherState::Reconciling {
                 ctx,

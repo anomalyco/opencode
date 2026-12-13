@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod machine;
+#[cfg(not(target_arch = "wasm32"))]
+mod table;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -24,9 +26,9 @@ mod native {
     use notify::{RecursiveMode, Watcher as _};
     use rune::time::Instant;
 
-    use super::machine::{
-        DirIdentity, DirProbe, RegistrationStatus, WatchResult, WatcherEffect, WatcherEvent,
-        WatcherState, step,
+    use super::machine::{WatcherEffect, WatcherEvent, WatcherState, step};
+    use super::table::{
+        DirIdentity, DirProbe, ParentProbe, ParentWatchResult, RegistrationStatus, WatchResult,
     };
 
     const DEBOUNCE_MS: u64 = 40;
@@ -51,11 +53,11 @@ mod native {
         })
     }
 
-    fn nearest_existing_ancestor(dir: &Path) -> Option<PathBuf> {
+    fn nearest_existing_ancestor(dir: &Path) -> Option<(PathBuf, DirIdentity)> {
         let mut cur = dir.parent();
         while let Some(anc) = cur {
-            if anc.is_dir() {
-                return Some(anc.to_path_buf());
+            if let Some(id) = dir_identity(anc) {
+                return Some((anc.to_path_buf(), id));
             }
             cur = anc.parent();
         }
@@ -63,10 +65,15 @@ mod native {
     }
 
     fn probe_dir(dir: &Path) -> DirProbe {
+        let (parent, parent_identity) = match nearest_existing_ancestor(dir) {
+            Some((path, id)) => (Some(path), Some(id)),
+            None => (None, None),
+        };
         DirProbe {
             dir: dir.to_path_buf(),
             identity: dir_identity(dir),
-            parent: nearest_existing_ancestor(dir),
+            parent,
+            parent_identity,
         }
     }
 
@@ -80,6 +87,7 @@ mod native {
         watcher: Option<notify::RecommendedWatcher>,
         fs_tx: Sender<WatchMsg>,
         dirty: Arc<AtomicBool>,
+        all_registered: Arc<AtomicBool>,
         status: Arc<Mutex<RegistrationStatus>>,
         waker: Option<rune::Waker>,
         retry_deadline: Option<Instant>,
@@ -89,6 +97,7 @@ mod native {
         fn new(
             fs_tx: Sender<WatchMsg>,
             dirty: Arc<AtomicBool>,
+            all_registered: Arc<AtomicBool>,
             status: Arc<Mutex<RegistrationStatus>>,
             waker: Option<rune::Waker>,
         ) -> Self {
@@ -96,6 +105,7 @@ mod native {
                 watcher: None,
                 fs_tx,
                 dirty,
+                all_registered,
                 status,
                 waker,
                 retry_deadline: None,
@@ -123,11 +133,10 @@ mod native {
             self.watcher.as_mut()
         }
 
-        fn apply_watches(
+        fn apply_direct_watches(
             &mut self,
             unwatch: Vec<PathBuf>,
             watch: Vec<PathBuf>,
-            mode: RecursiveMode,
         ) -> (Vec<PathBuf>, Vec<WatchResult>) {
             if let Some(w) = self.watcher.as_mut() {
                 for p in &unwatch {
@@ -138,14 +147,45 @@ mod native {
                 watch
                     .into_iter()
                     .map(|path| WatchResult {
-                        ok: w.watch(&path, mode).is_ok(),
+                        ok: w.watch(&path, RecursiveMode::Recursive).is_ok(),
                         path,
+                    })
+                    .collect()
+            } else {
+                watch.into_iter().map(|path| WatchResult { path, ok: false }).collect()
+            };
+            (unwatch, results)
+        }
+
+        fn apply_parent_watches(
+            &mut self,
+            unwatch: Vec<PathBuf>,
+            watch: Vec<PathBuf>,
+        ) -> (Vec<PathBuf>, Vec<ParentWatchResult>) {
+            if let Some(w) = self.watcher.as_mut() {
+                for p in &unwatch {
+                    w.unwatch(p).ok();
+                }
+            }
+            let results = if let Some(w) = self.ensure_watcher() {
+                watch
+                    .into_iter()
+                    .map(|path| {
+                        let pre_id = dir_identity(&path);
+                        let ok = w.watch(&path, RecursiveMode::NonRecursive).is_ok();
+                        let identity = if ok {
+                            let post_id = dir_identity(&path);
+                            if pre_id.is_some() && pre_id == post_id { post_id } else { None }
+                        } else {
+                            None
+                        };
+                        ParentWatchResult { path, ok, identity }
                     })
                     .collect()
             } else {
                 watch
                     .into_iter()
-                    .map(|path| WatchResult { path, ok: false })
+                    .map(|path| ParentWatchResult { path, ok: false, identity: None })
                     .collect()
             };
             (unwatch, results)
@@ -153,21 +193,25 @@ mod native {
 
         fn execute(&mut self, effect: WatcherEffect) -> Option<WatcherEvent> {
             match effect {
-                WatcherEffect::ProbeDirs(dirs) => Some(WatcherEvent::DirsProbed(
-                    dirs.iter().map(|d| probe_dir(d)).collect(),
-                )),
+                WatcherEffect::ProbeDirs { dirs, parents } => Some(WatcherEvent::DirsProbed {
+                    dirs: dirs.iter().map(|d| probe_dir(d)).collect(),
+                    parents: parents
+                        .into_iter()
+                        .map(|path| ParentProbe { identity: dir_identity(&path), path })
+                        .collect(),
+                }),
                 WatcherEffect::ApplyDirectWatches { unwatch, watch } => {
-                    let (unwatched, results) =
-                        self.apply_watches(unwatch, watch, RecursiveMode::Recursive);
+                    let (unwatched, results) = self.apply_direct_watches(unwatch, watch);
                     Some(WatcherEvent::DirectWatchesApplied { unwatched, results })
                 }
                 WatcherEffect::ApplyParentWatches { unwatch, watch } => {
-                    let (unwatched, results) =
-                        self.apply_watches(unwatch, watch, RecursiveMode::NonRecursive);
+                    let (unwatched, results) = self.apply_parent_watches(unwatch, watch);
                     Some(WatcherEvent::ParentWatchesApplied { unwatched, results })
                 }
                 WatcherEffect::PublishStatus(next) => {
+                    let all_registered = next.all_registered;
                     *self.status.lock().unwrap_or_else(|e| e.into_inner()) = next;
+                    self.all_registered.store(all_registered, Ordering::Release);
                     None
                 }
                 WatcherEffect::ScheduleRetry { delay_ms } => {
@@ -204,6 +248,7 @@ mod native {
     pub(super) struct WorkerHandle {
         pub(super) cmd_tx: Sender<WatchMsg>,
         pub(super) dirty: Arc<AtomicBool>,
+        pub(super) all_registered: Arc<AtomicBool>,
         pub(super) status: Arc<Mutex<RegistrationStatus>>,
     }
 
@@ -212,14 +257,16 @@ mod native {
         waker: Option<rune::Waker>,
     ) -> Option<WorkerHandle> {
         let dirty = Arc::new(AtomicBool::new(false));
+        let all_registered = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(RegistrationStatus::default()));
         let (tx, rx) = channel::<WatchMsg>();
-        let (fs_tx, flag, status_thread) = (tx.clone(), dirty.clone(), status.clone());
+        let (fs_tx, flag, reg_thread, status_thread) =
+            (tx.clone(), dirty.clone(), all_registered.clone(), status.clone());
         std::thread::Builder::new()
             .name("pkg-dir-watch".to_owned())
-            .spawn(move || run_worker(desired, rx, fs_tx, flag, status_thread, waker))
+            .spawn(move || run_worker(desired, rx, fs_tx, flag, reg_thread, status_thread, waker))
             .ok()?;
-        Some(WorkerHandle { cmd_tx: tx, dirty, status })
+        Some(WorkerHandle { cmd_tx: tx, dirty, all_registered, status })
     }
 
     fn run_worker(
@@ -227,11 +274,12 @@ mod native {
         rx: Receiver<WatchMsg>,
         fs_tx: Sender<WatchMsg>,
         dirty: Arc<AtomicBool>,
+        all_registered: Arc<AtomicBool>,
         status: Arc<Mutex<RegistrationStatus>>,
         waker: Option<rune::Waker>,
     ) {
         let mut state = WatcherState::Starting;
-        let mut io = WorkerIo::new(fs_tx, dirty, status, waker);
+        let mut io = WorkerIo::new(fs_tx, dirty, all_registered, status, waker);
         drive(&mut state, WatcherEvent::Start { desired }, &mut io);
 
         while !matches!(state, WatcherState::Stopped) {
@@ -318,7 +366,9 @@ pub struct DirResyncWatcher {
     #[cfg(not(target_arch = "wasm32"))]
     dirty: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
-    status: std::sync::Arc<std::sync::Mutex<machine::RegistrationStatus>>,
+    all_registered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
+    status: std::sync::Arc<std::sync::Mutex<table::RegistrationStatus>>,
     #[cfg(target_arch = "wasm32")]
     _private: (),
 }
@@ -342,17 +392,15 @@ impl DirResyncWatcher {
         Some(Self {
             cmd_tx: handle.cmd_tx,
             dirty: handle.dirty,
+            all_registered: handle.all_registered,
             status: handle.status,
         })
     }
 
-    /// True when the watcher has settled with all required watches live (direct recursive watches
-    /// for existing directories and parent/fallback non-recursive watches).
+    /// Lock-free check for whether the watcher has settled with all required watches live (direct
+    /// recursive watches for existing directories and parent/fallback non-recursive watches).
     pub fn all_registered(&self) -> bool {
-        self.status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .all_registered
+        self.all_registered.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Snapshot of desired directories that currently have a live direct recursive watch.
