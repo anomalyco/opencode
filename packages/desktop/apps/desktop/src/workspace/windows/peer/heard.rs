@@ -67,10 +67,9 @@ pub fn heard(
     // cleared on `events` into `pending_unpolled` until `pending` actually drains empty.
     let mut dropped = Vec::new();
     {
-        let pre_batches = peer.stream.events.unpolled_batches();
         let mut pending = peer.stream.pending.borrow_mut();
         let mut drained_total = 0usize;
-        let mut emptied_events = false;
+        let mut cleared_batches = 0u64;
         loop {
             let chunk = if bounded {
                 DRAIN_CHUNK.min(max_raw_drain.saturating_sub(drained_total))
@@ -81,11 +80,10 @@ pub fn heard(
                 more |= peer.stream.events.has_pending();
                 break;
             }
-            let (n, has_more) = peer.stream.events.drain_coalesced_into(&mut pending, chunk, &mut dropped);
+            let (n, has_more, cleared) =
+                peer.stream.events.drain_coalesced_with_batches_into(&mut pending, chunk, &mut dropped);
             drained_total += n;
-            if n > 0 && !has_more {
-                emptied_events = true;
-            }
+            cleared_batches = cleared_batches.saturating_add(cleared);
             if !has_more || n == 0 {
                 break;
             }
@@ -94,11 +92,10 @@ pub fn heard(
                 break;
             }
         }
-        if drained_total > 0 && !pending.is_empty() && emptied_events {
-            let carried = pre_batches.max(1);
+        if cleared_batches > 0 && !pending.is_empty() {
             peer.stream
                 .pending_unpolled
-                .set(peer.stream.pending_unpolled.get().saturating_add(carried));
+                .set(peer.stream.pending_unpolled.get().saturating_add(cleared_batches));
         }
     }
     if dropped.iter().any(|m| {

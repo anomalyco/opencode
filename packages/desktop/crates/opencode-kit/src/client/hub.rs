@@ -238,11 +238,25 @@ impl EventReceiver {
         limit: usize,
         dropped: &mut Vec<Incoming>,
     ) -> (usize, bool) {
+        let (drained, more, _) = self.drain_coalesced_with_batches_into(dst, limit, dropped);
+        (drained, more)
+    }
+
+    /// Like [`Self::drain_coalesced_into`], also returning the `unpolled_batches` count cleared
+    /// atomically under the same queue lock when the drain empties this receiver (`0` if items
+    /// remain).
+    pub fn drain_coalesced_with_batches_into(
+        &self,
+        dst: &mut VecDeque<Incoming>,
+        limit: usize,
+        dropped: &mut Vec<Incoming>,
+    ) -> (usize, bool, u64) {
         let non_empty = self.has_pending();
         if limit == 0 || !non_empty {
-            return (0, non_empty);
+            return (0, non_empty, 0);
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let batches_before = q.unpolled_batches;
         let mut drained = 0usize;
         while drained < limit
             && let Some((item_gen, m)) = q.pop_front()
@@ -262,12 +276,15 @@ impl EventReceiver {
             }
         }
         let more = !q.items.is_empty();
-        if !more {
+        let cleared_batches = if !more {
             q.unpolled_batches = 0;
-        }
+            batches_before
+        } else {
+            0
+        };
         q.shrink_if_oversized();
         self.state.store(q.state_bits(), Ordering::Release);
-        (drained, more)
+        (drained, more, cleared_batches)
     }
 
     /// Discards every queued item, advancing the barrier generation so subsequent coalescing never

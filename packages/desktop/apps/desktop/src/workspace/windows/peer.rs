@@ -33,7 +33,7 @@ use rune::Tracked;
 mod heard;
 mod vault;
 
-pub use heard::{StreamGapStats, discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
+pub use heard::{discard_member_backlog, discard_server_backlog, heard, stream_gap_stats, take_resync_owed};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use vault::browser_rpc_ver;
