@@ -35,3 +35,31 @@ pub fn words(error: &WireError) -> &'static str {
         },
     }
 }
+
+/// Display-time translation for canonical outbox failure/wait reasons stored in SQLite.
+/// Unknown reasons (such as server-provided skill load messages) pass through unchanged.
+pub fn localize(why: &str) -> &str {
+    match why {
+        "the network sent it to a sign-in page" => opencode_i18n::t!("rune.sendFailed.reason.signInPage"),
+        "the network answered with a web page, not OpenCode" => opencode_i18n::t!("rune.sendFailed.reason.webPage"),
+        "the answer didn't come from OpenCode" => opencode_i18n::t!("rune.sendFailed.reason.notOpenCode"),
+        "couldn't load a skill" => opencode_i18n::t!("rune.sendFailed.reason.skillLoad"),
+        "sign in to OpenCode" => opencode_i18n::t!("rune.sendFailed.reason.signIn"),
+        "permission denied" => opencode_i18n::t!("rune.sendFailed.reason.permissionDenied"),
+        "session not found" => opencode_i18n::t!("rune.sendFailed.reason.sessionNotFound"),
+        "server timed out" => opencode_i18n::t!("rune.sendFailed.reason.serverTimedOut"),
+        "the session rejected this message" => opencode_i18n::t!("rune.sendFailed.reason.sessionRejected"),
+        "message is too large" => opencode_i18n::t!("rune.sendFailed.reason.tooLarge"),
+        "server is busy" => opencode_i18n::t!("rune.sendFailed.reason.serverBusy"),
+        "server error" => opencode_i18n::t!("rune.sendFailed.reason.serverError"),
+        "OpenCode rejected this message" => opencode_i18n::t!("rune.sendFailed.reason.rejected"),
+        "server didn't answer in time" => opencode_i18n::t!("rune.sendFailed.reason.noAnswerInTime"),
+        "can't reach OpenCode" => opencode_i18n::t!("rune.sendFailed.reason.unreachable"),
+        "connection interrupted" => opencode_i18n::t!("rune.sendFailed.reason.connectionInterrupted"),
+        NO_RECEIPT => opencode_i18n::t!("rune.sendFailed.reason.noReceipt"),
+        "waiting for connection" => opencode_i18n::t!("rune.sendFailed.reason.waitingConnection"),
+        "Couldn't read its attachment" => opencode_i18n::t!("rune.sendFailed.reason.attachmentUnreadable"),
+        "Ready to edit" => opencode_i18n::t!("rune.sendFailed.reason.readyToEdit"),
+        _ => why,
+    }
+}
