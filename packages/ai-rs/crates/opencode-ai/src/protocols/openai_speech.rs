@@ -53,7 +53,10 @@ impl From<OpenAiSpeechOptions> for NativeOptions {
 }
 
 #[derive(Debug, Default)]
-pub struct OpenAiSpeechProtocol;
+pub struct OpenAiSpeechProtocol {
+    /// OpenAI rejects `language`; a host that accepts it sends it.
+    language: bool,
+}
 
 fn supports_sse(model_id: &str) -> bool {
     !matches!(model_id, "tts-1" | "tts-1-hd")
@@ -175,7 +178,7 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
         let provider = request.model.provider();
         let route = request.model.api().name();
 
-        if request.language.is_some() {
+        if request.language.is_some() && !self.language {
             return Err(AiError::unsupported_for(
                 "media.language",
                 provider,
@@ -231,6 +234,9 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
             && let Some(num) = json_number_f64(speed.get())
         {
             body.insert("speed".into(), num);
+        }
+        if let Some(language) = &request.language {
+            body.insert("language".into(), Value::String(language.clone()));
         }
         if mode == MediaMode::Stream && supports_sse(request.model.id()) {
             body.insert("stream_format".into(), Value::String("sse".into()));
@@ -371,5 +377,51 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
 
 /// Construct the reusable OpenAI Speech [`Api`].
 pub fn api() -> Api {
-    Api::speech("openai-speech", Arc::new(OpenAiSpeechProtocol))
+    Api::speech("openai-speech", Arc::new(OpenAiSpeechProtocol::default()))
+}
+
+/// The OpenAI Speech [`Api`] for hosts whose `/audio/speech` also takes a `language`.
+pub fn api_with_language() -> Api {
+    Api::speech(
+        "openai-speech",
+        Arc::new(OpenAiSpeechProtocol { language: true }),
+    )
+}
+
+#[cfg(all(test, feature = "opencode", feature = "openai"))]
+mod tests {
+    use serde_json::Value;
+
+    use super::{MediaBody, MediaMode};
+    use crate::api::ApiImpl;
+    use crate::media::speech::SpeechRequest;
+    use crate::providers::{OpenAi, OpenCode};
+    use crate::{AiErrorReason, Model, Result};
+
+    fn encode(model: Model) -> Result<MediaBody> {
+        let ApiImpl::Speech(protocol) = &model.api().implementation else {
+            panic!("{} is not a speech API", model.api().name());
+        };
+        protocol.encode_request(
+            &SpeechRequest::new(model.clone(), "Hola").language("es"),
+            MediaMode::Generate,
+        )
+    }
+
+    #[test]
+    fn sends_a_language_to_zen_which_openai_rejects() {
+        let zen =
+            encode(OpenCode::from_env().speech("gpt-4o-mini-tts")).expect("Zen takes a language");
+        assert_eq!(
+            zen.json_object().and_then(|body| body.get("language")),
+            Some(&Value::from("es"))
+        );
+
+        let openai = encode(OpenAi::from_env().speech("gpt-4o-mini-tts"))
+            .expect_err("OpenAI rejects a language");
+        assert!(matches!(
+            openai.reason(),
+            AiErrorReason::Unsupported { operation, .. } if operation == "media.language"
+        ));
+    }
 }

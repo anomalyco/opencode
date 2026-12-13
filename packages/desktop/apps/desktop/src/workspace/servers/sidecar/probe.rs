@@ -121,6 +121,45 @@ pub(super) fn decide(service: &LocalService, required_version: Option<&str>) -> 
     }
 }
 
+/// Normalizes a local service URL identically to `opencode_kit::local_service::parse_service_json`
+/// (`0.0.0.0` / `localhost` -> `127.0.0.1`, `[::]` -> `[::1]`).
+fn normalize_local_base(raw: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(raw.trim()).ok()?;
+    match parsed.host_str() {
+        Some("0.0.0.0" | "localhost") => {
+            let _ = parsed.set_host(Some("127.0.0.1"));
+        }
+        Some("[::]" | "::") => {
+            let _ = parsed.set_host(Some("[::1]"));
+        }
+        _ => {}
+    }
+    let scheme = parsed.scheme();
+    let host = parsed.host_str()?;
+    match parsed.port() {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+/// Validates that `file` (`service.json`) registers the same local endpoint (`base`, `auth`)
+/// and exact `required_version`, so `launch::head_start` never adopts an outdated pre-update daemon.
+pub(super) fn registration_matches(
+    file: &Path,
+    base: &str,
+    auth: Option<&str>,
+    required_version: &str,
+) -> bool {
+    let Some(info) = read_info(file) else { return false };
+    if !matches_version(info.version.as_deref(), Some(required_version)) {
+        return false;
+    }
+    if auth_header(info.password.as_deref()).as_deref() != auth {
+        return false;
+    }
+    normalize_local_base(&info.url).as_deref() == Some(base)
+}
+
 /// Reads and parses `service.json`.
 pub(super) fn read_info(file: &Path) -> Option<Info> {
     let text = std::fs::read_to_string(file).ok()?;

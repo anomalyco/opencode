@@ -316,6 +316,7 @@ impl App {
         if self.peek_state().due().is_some() {
             tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
         }
+        self.on_docked_sidebar_toggled(tx);
         true
     }
 
@@ -448,20 +449,22 @@ impl App {
         let Some(tab) = self.tab(key).cloned() else { return self.open_mode(key, mode, tx) };
         crate::tabs::strip_motion::cancel_user_close(self, &tab.uid());
         let changing = self.current_tab().as_deref() != Some(tab.uid().as_str());
-        if changing && tab.server != *crate::servers::runtime::active(self) {
-            crate::shell::memory_reclaim::on_tab_switched(self, None);
-        }
-        // The window works against the tab's server from here on (`servers::runtime`).
+        // The window works against the tab's server from here on (`servers::runtime`); switching
+        // servers already parks the outgoing server's `MediaStore`, so `open_mode` / draft reclaim
+        // below runs once on the incoming server instead of duplicating `on_tab_switched`.
         crate::servers::runtime::switch(self, &tab.server);
         if !tab.is_draft() {
-            return self.open_mode(&tab.id, mode, tx);
+            self.open_mode(&tab.id, mode, tx);
+            let _ = self.sync_sidebar_width_hold();
+            return;
         }
+        let _ = self.clear_sidebar_width_hold();
         self.close_settings();
         self.close_picker(false);
         *self.opening = None;
-        *self.route = Route::Draft(tab.id);
+        *self.route = Route::Draft(tab.id.clone());
         self.pages.set_active(None);
-        crate::session::meta::open::cancel_pending_side_effects(self, tx);
+        crate::session::meta::open::arm_draft_side_effects(self, &tab.id, mode, tx);
         let _ = self.show_draft();
         if changing {
             crate::shell::memory_reclaim::on_tab_switched(self, None);

@@ -65,7 +65,8 @@ pub(super) fn open_tabs_sessions_stamp(s: &App, include_pins: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     crate::session_cost::sessions_lineage_version(s).hash(&mut h);
-    let here = crate::servers::runtime::active(s);
+    let here = s.checkout.active_untracked();
+    here.as_str().hash(&mut h);
     let hash_session = |sid: &str, h: &mut std::hash::DefaultHasher| {
         if let Some(i) = s.session_untracked(sid) {
             (
@@ -663,7 +664,7 @@ fn tab_face<'a>(s: &'a App, t: &'a crate::tabs::Tab) -> TabFace<'a> {
     if t.is_draft() {
         return TabFace { title: tab_title_cow(""), session_title: None, dir: &t.directory, project: None };
     }
-    if t.server != *crate::servers::runtime::active(s) {
+    if t.server != *s.checkout.active_untracked() {
         let known = s.checkout.known(&t.server, &t.id);
         return TabFace {
             title: tab_title_cow(&t.title),

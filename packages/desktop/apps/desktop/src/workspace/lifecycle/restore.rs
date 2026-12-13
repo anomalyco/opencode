@@ -434,6 +434,7 @@ impl RestoreHost for App {
     fn on_copy_received(&mut self, id: &str) {
         self.pages.sync.preview(id);
         if let Some(o) = &mut *self.opening && o.id == id { o.step(crate::session_pages::OpenEvent::Received); }
+        if rune::Tracked::untracked(&self.unsent).has_unresolved_for_session(id) { self.show_outbox(); }
     }
 
     fn restore_side_json(&mut self, value: &Value) {

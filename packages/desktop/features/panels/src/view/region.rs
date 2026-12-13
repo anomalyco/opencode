@@ -260,12 +260,6 @@ pub fn side_region<H: PanelsHost + 'static>(
     let scale = cx.env().scale;
     let chrome = host.panel_chrome();
     let slot_w = if col_open { side_slot_width(w) } else { 0.0 };
-    // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
-    // crossings (at most twice per toggle) instead of every `SIDE_SPRING` animation frame.
-    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
-    let sliding = !col_open
-        || cx.layout_with("side-region", move |r| r[2] + 0.5 < slot_w).unwrap_or(false);
-
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
     let resizing_split = side.split_resize.dragging();
@@ -277,12 +271,22 @@ pub fn side_region<H: PanelsHost + 'static>(
     let side_phase = side.live_size.side_slot_phase.get();
     let side_active = flight == PaneFlight::Owed
         || matches!(side_phase, SlotPhase::Arming { .. } | SlotPhase::Flying { .. });
+    // Project layout reads to discrete booleans so `view()` only rebuilds on threshold
+    // crossings (at most twice per toggle) instead of every `SIDE_SPRING` animation frame.
+    // When opening instantaneously without a pending or in-flight slide (for example switching
+    // from a closed-panel tab to an open-panel tab), `apply_slot_width` snaps directly to
+    // `slot_w`; skip reading the outgoing tab's stale `r[2] == 0.0` rect so Pass 1 keeps
+    // `clip_rounded = true` and reuses `side-body-{sid}` without a Pass 2 rebuild.
+    let shown = col_open || cx.layout_with("side-region", |r| r[2] > 0.5).unwrap_or(false);
+    let sliding = !col_open
+        || (side_active
+            && cx.layout_with("side-region", move |r| r[2] + 0.5 < slot_w).unwrap_or(false));
     let at_target = if !col_open {
         !shown
     } else if side_active {
         cx.layout_with("side-region", move |r| (r[2] - slot_w).abs() <= SLOT_EPS).unwrap_or(false)
     } else {
-        !sliding
+        true
     };
     let retarget_idle = match side_phase {
         SlotPhase::Arming { target: prev, .. } | SlotPhase::Flying { target: prev } => {

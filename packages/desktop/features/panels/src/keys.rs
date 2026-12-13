@@ -95,6 +95,16 @@ fn tabs_check_stamp(host: &dyn PanelsHost) -> u64 {
 /// Polls panel animations, stored-tab rekeying/pruning (when any tab/panel input moved),
 /// and empty-side New tab sync. Native panels and plugins run as their own scheduled systems.
 pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
+    poll_panels_deferred(host, tx, false)
+}
+
+/// Like [`poll_panels`], deferring synchronous `resolve_side_region` calls (`prune_stale_transient`
+/// and `sync_empty_side`) while `defer_route_settle` is true (route side effects armed).
+pub fn poll_panels_deferred(
+    host: &mut dyn PanelsHost,
+    tx: &mut Tx,
+    defer_route_settle: bool,
+) -> bool {
     // A subagent's page reached with a strip of its own from an older build.
     let (adopt, needs_shared_mount) = {
         let side = host.side();
@@ -150,6 +160,7 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
             let before_gen = host.side().resolved_gen.get();
             let mut mutated_side = false;
             let mut resolved_recomputed = false;
+            let mut deferred_transient = false;
             let panels = all_panels(host);
             let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
                 panels
@@ -173,46 +184,57 @@ pub fn poll_panels(host: &mut dyn PanelsHost, tx: &mut Tx) -> bool {
                     any_tab_key(&st.tab_state, |k| is_transient_key(k, &panels))
                 });
             if has_transient_tab {
-                let prev_reg = host
-                    .side()
-                    .resolved
-                    .borrow()
-                    .as_ref()
-                    .and_then(|(_, _, r)| r.clone());
-                let reg = resolve_side_region(host);
-                resolved_recomputed = !matches!((&prev_reg, &reg), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
-                drop(prev_reg);
-                if let Some(reg) = reg {
-                    let listed: HashSet<&str> = reg.entries.iter().map(|e| e.key.as_str()).collect();
-                    let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
-                        any_tab_key(&st.tab_state, |k| {
-                            !listed.contains(k) && is_transient_key(k, &panels)
-                        })
-                    });
-                    if needs_prune {
-                        mutated_side = true;
-                        if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                            changed |= prune_stale_transient(&mut st.tab_state, &listed, &panels);
+                if defer_route_settle {
+                    deferred_transient = true;
+                } else {
+                    let prev_reg = host
+                        .side()
+                        .resolved
+                        .borrow()
+                        .as_ref()
+                        .and_then(|(_, _, r)| r.clone());
+                    let reg = resolve_side_region(host);
+                    resolved_recomputed =
+                        !matches!((&prev_reg, &reg), (Some(a), Some(b)) if Rc::ptr_eq(a, b));
+                    drop(prev_reg);
+                    if let Some(reg) = reg {
+                        let listed: HashSet<&str> =
+                            reg.entries.iter().map(|e| e.key.as_str()).collect();
+                        let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
+                            any_tab_key(&st.tab_state, |k| {
+                                !listed.contains(k) && is_transient_key(k, &panels)
+                            })
+                        });
+                        if needs_prune {
+                            mutated_side = true;
+                            if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
+                                changed |=
+                                    prune_stale_transient(&mut st.tab_state, &listed, &panels);
+                            }
                         }
                     }
                 }
             }
-            let after = if !mutated_side
-                && !resolved_recomputed
-                && host.side().resolved_gen.get() == before_gen
-            {
-                stamp
-            } else {
-                tabs_check_stamp(host)
-            };
-            host.side().tabs_stamp.set(Some(after));
+            if !deferred_transient {
+                let after = if !mutated_side
+                    && !resolved_recomputed
+                    && host.side().resolved_gen.get() == before_gen
+                {
+                    stamp
+                } else {
+                    tabs_check_stamp(host)
+                };
+                host.side().tabs_stamp.set(Some(after));
+            }
         }
     }
     // A strip its last tab left (a terminal that exited) shows a New tab, as Desktop's does.
     // Fast-skip when `tabs.all` is non-empty and `empty_span` is already `Outside`
-    // (`sync_empty_side` would compute `open_empty = false` and return `false` without mutating).
-    if has_session && (changed || !has_all_tabs || !matches!(host.side().empty_span, EmptySpan::Outside)) {
-        changed |= sync_empty_side(host);
+    // (`sync_empty_side` would compute `open_empty = false` and return `false` without mutating),
+    // or when `defer_route_settle` is active and `empty_span` is already `Outside`.
+    let outside = matches!(host.side().empty_span, EmptySpan::Outside);
+    if has_session && !(defer_route_settle && outside) && (changed || !has_all_tabs || !outside) {
+        changed |= sync_empty_side(host, defer_route_settle);
     }
     changed
 }

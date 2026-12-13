@@ -387,7 +387,6 @@ pub(in crate::shell::view) fn composer_dock_hash(
     s: &App,
     p: &Pal,
     composer_surfaces_ver: u64,
-    pill_tip_ver: u64,
     known_session_chrome: Option<(&str, u64)>,
 ) -> ComposerDockStamp {
     let (session_id, is_child) = match rune::Tracked::untracked(&s.route) {
@@ -431,7 +430,6 @@ pub(in crate::shell::view) fn composer_dock_hash(
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
         composer_surfaces_ver,
-        pill_tip_ver,
         (is_child, missing, free_limited, session_chrome, queue_key, body_hash),
         (crate::go_limit::dock_stamp(s), pending_stamp, selected_badge),
     );
@@ -446,7 +444,6 @@ pub(in crate::shell::view) fn composer_dock(s: &App, p: &Pal) -> El {
         s,
         p,
         crate::plugin_host::composer_surfaces_version(s),
-        crate::plugin_host::ui::tooltip::slot_version_any(s, &["pill:"]),
         None,
     );
     composer_dock_with(s, p, stamp)

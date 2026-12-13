@@ -589,26 +589,69 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 
-/// What a window has read of its server and can show without it: its projects, sessions and
-/// loaded transcripts, copied out of the copy.
+/// What a window has read of its server and can show without it: its projects, sessions,
+/// loaded transcripts, and cold/unexhausted history provenance, copied out of the copy.
 pub struct Reading {
     recent_page: crate::recent_page::Page,
     projects: Vec<Project>,
     sessions: Vec<SessionInfo>,
     transcripts: HashMap<String, Transcript>,
+    /// Retained transcripts whose pagination history was not `History::Exhausted` before server
+    /// replacement (`session_id -> has_older` for `cold_transcripts`).
+    cold_transcripts: HashMap<String, bool>,
 }
 
 /// The window's reading of its server, before its half is replaced (the server signed us out,
 /// moved, or signed back in): what it read stays on screen instead of going with the copy.
 pub fn reading(s: &App) -> Reading {
-    Reading { recent_page: (*s.recent_page).clone(), projects: (*s.projects).clone(), sessions: (*s.sessions).clone(), transcripts: (*s.transcripts).clone() }
+    let transcripts = (*s.transcripts).clone();
+    let pages = Tracked::untracked(&s.pages);
+    let existing_cold = &Tracked::untracked(&s.launch).cold_transcripts;
+    let mut cold_transcripts = HashMap::new();
+    for (id, t) in &transcripts {
+        let exhausted = pages.first_read_done(id) && !pages.more_above(id);
+        if !exhausted {
+            let has_older = pages.more_above(id)
+                || t.has_cold()
+                || existing_cold.get(id).copied().unwrap_or(false);
+            cold_transcripts.insert(id.clone(), has_older);
+        }
+    }
+    Reading {
+        recent_page: (*s.recent_page).clone(),
+        projects: (*s.projects).clone(),
+        sessions: (*s.sessions).clone(),
+        transcripts,
+        cold_transcripts,
+    }
 }
 
-/// Puts `reading` into a fresh half's empty fields.
+/// Puts `reading` into a fresh half's empty fields, arming stream-gap anchors and restoring
+/// unexhausted history provenance so retained transcripts reconcile cleanly after server replacement.
 pub fn keep_reading(s: &mut App, reading: Reading) {
     if s.projects.is_empty() { *s.projects = reading.projects; }
     if s.sessions.is_empty() { *s.recent_page = reading.recent_page; *s.sessions = reading.sessions; }
-    for (id, t) in reading.transcripts { s.transcripts.entry(id).or_insert(t); }
+    let had_any = !reading.transcripts.is_empty();
+    for (id, t) in reading.transcripts {
+        if !Tracked::untracked(&s.transcripts).contains_key(&id) {
+            s.transcript_edits.edit_or_insert(&mut s.transcripts, &id, |dst, _| {
+                *dst = t;
+                (Some(0), ())
+            });
+        }
+    }
+    if had_any {
+        crate::reconnect::arm_stream_gaps(s);
+    }
+    for (id, has_older) in reading.cold_transcripts {
+        if Tracked::untracked(&s.transcripts).contains_key(&id) {
+            s.launch
+                .cold_transcripts
+                .entry(id)
+                .and_modify(|older| *older |= has_older)
+                .or_insert(has_older);
+        }
+    }
 }
 
 fn leave_server_inner(s: &mut App, touch: bool) {

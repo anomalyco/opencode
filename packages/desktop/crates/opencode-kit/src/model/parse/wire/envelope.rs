@@ -82,12 +82,12 @@ impl<'de> Visitor<'de> for EnvVisitor {
             _ => MessageStubKind::Other,
         };
         let sort_id = id.as_deref().map(SharedStr::new);
+        let sort_created = time.created_i();
         let stub = MessageStub {
             id: sort_id.clone().unwrap_or_default(),
             kind,
-            created: time.created.unwrap_or(0),
+            created: sort_created,
         };
-        let sort_created = time.created_i();
 
         let message = match ty.as_deref() {
             None => None,

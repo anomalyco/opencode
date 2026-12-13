@@ -280,7 +280,9 @@ fn code_card_overflows(
     let needed = widest + 24.0 + 2.0 * border_side;
     let max_w = content_w().max(0.0);
     let side_pad = sides();
-    rune::memo::layout_with(frame, move |r| (r[2] - side_pad).clamp(0.0, max_w) < needed)
+    let pred = move |r: [f32; 4]| (r[2] - side_pad).clamp(0.0, max_w) < needed;
+    rune::memo::layout_with("timeline-area", pred)
+        .or_else(|| rune::memo::layout_with(frame, pred))
         .unwrap_or(false)
 }
 
