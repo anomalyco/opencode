@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { eq } from "drizzle-orm"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -12,6 +13,7 @@ import { Global } from "@opencode/util/global"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
@@ -25,6 +27,7 @@ import { KV } from "@opencode/core/kv"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionTable } from "@opencode/core/session/sql"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -813,6 +816,119 @@ describe("SubagentTool", () => {
             agent: "fallback",
             model: childModel,
           })
+        }),
+      ),
+    ),
+  )
+
+  it.live("rejects a follow-up to a closed Code Mode agent child", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          const childID = Session.ID.create()
+          const child = yield* sessions.create({
+            id: childID,
+            parentID: parent.id,
+            title: "code mode review",
+            agent: Agent.ID.make("reviewer"),
+            model: parentModel,
+            metadata: { [CodeModeAgents.METADATA_KEY]: { childID, structured: false, kind: "agent" } },
+          })
+          yield* sessions.setMetadata({
+            sessionID: child.id,
+            metadata: CodeModeAgents.closedMetadata(child.id, child.metadata),
+          })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const call = (id: string) =>
+            executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call" as const,
+                id,
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "follow up", prompt: "continue", sessionID: child.id },
+              },
+            })
+          const closed = {
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: `Session ${child.id} is a closed Code Mode agent session and cannot be continued. Start a new subagent instead.`,
+            },
+          } as const
+
+          expect(yield* call("call-closed-child")).toEqual(closed)
+          expect(yield* call("call-closed-child-again")).toEqual(closed)
+          expect(yield* sessions.get(child.id)).toMatchObject({
+            agent: "reviewer",
+            model: parentModel,
+            metadata: CodeModeAgents.closedMetadata(child.id, undefined),
+          })
+          expect(yield* sessions.inbox(child.id)).toEqual([])
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+        }),
+      ),
+    ),
+  )
+
+  it.live("reports a Code Mode child that closes during a follow-up", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          const childID = Session.ID.create()
+          const child = yield* sessions.create({
+            id: childID,
+            parentID: parent.id,
+            title: "code mode review",
+            agent: Agent.ID.make("fallback"),
+            model: parentModel,
+            metadata: { [CodeModeAgents.METADATA_KEY]: { childID, structured: false, kind: "agent" } },
+          })
+          yield* withSubagent(parent.location)
+          const database = yield* Database.Service
+          const bus = yield* Bus.Service
+          // Close the child after the tool's first closed check, on the agent switch that follows it.
+          yield* bus.project(SessionEvent.AgentSelected, (event) =>
+            event.data.sessionID === child.id
+              ? database.db
+                  .update(SessionTable)
+                  .set({ metadata: CodeModeAgents.closedMetadata(child.id, child.metadata) })
+                  .where(eq(SessionTable.id, child.id))
+                  .run()
+                  .pipe(Effect.orDie, Effect.asVoid)
+              : Effect.void,
+          )
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+
+          expect(
+            yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-child-closes-during-follow-up",
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "follow up", prompt: "continue", sessionID: child.id },
+              },
+            }),
+          ).toEqual({
+            status: "error",
+            error: {
+              type: "tool.execution",
+              message: `Session ${child.id} is a closed Code Mode agent session and cannot be continued. Start a new subagent instead.`,
+            },
+          })
+          expect(yield* sessions.inbox(child.id)).toEqual([])
         }),
       ),
     ),
