@@ -499,8 +499,8 @@ export const ErrorPage: Component<ErrorPageProps> = (props) => {
               class="flex items-center text-text-interactive-base gap-1"
               onClick={() => platform.openExternal("https://opencode.ai/desktop-feedback")}
             >
-              <div>{language.t("error.page.report.discord")}</div>
-              <Icon name="discord" class="text-text-interactive-base" />
+              <div>{language.t("error.page.report.github")}</div>
+              <Icon name="github" class="text-text-interactive-base" />
             </button>
           </div>
           <Show when={platform.version}>

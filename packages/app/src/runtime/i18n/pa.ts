@@ -276,7 +276,7 @@ export const dict = {
   "error.page.action.updateTo": "\u2068{{version}}\u2069 تے اپ ڈیٹ کرو",
   "error.page.circular": "[چکری]",
   "error.page.report.prefix": "مہربانی کر کے اس غلطی دی اطلاع OpenCode ٹیم نوں دیو",
-  "error.page.report.discord": "Discord تے",
+  "error.page.report.github": "GitHub تے",
   "error.page.version": "ورژن: \u2068{{version}}\u2069",
   "error.dev.rootNotFound":
     "عنصر نئیں لبیا۔ کی تسی ایہنوں اپنے index.html چ شامل کرنا بھل گئے او؟ یا شاید id وصف غلط ہجے ہو گیا اے؟",
