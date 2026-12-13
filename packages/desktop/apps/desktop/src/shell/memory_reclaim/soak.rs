@@ -123,9 +123,203 @@ pub(super) fn collect_server_ancestor_holds(
     holds
 }
 
+fn window_keeps_on_server(s: &App, server: &ServerKey, sid: &str) -> bool {
+    Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == sid)
+        || matches!(Tracked::untracked(&s.route), Route::Session { server: srv, id } if srv == server && id == sid)
+        || Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
+            o.id == sid || matches!(&o.from, Route::Session { server: srv, id } if srv == server && id == sid)
+        })
+        || Tracked::untracked(&s.queue.starts).has(sid)
+}
+
+fn has_active_inbox_work(s: &App, server: &ServerKey, sid: &str) -> bool {
+    let unsent = Tracked::untracked(&s.unsent);
+    unsent.has_unresolved_for_session(sid)
+        || s.kernel
+            .slots
+            .try_untracked(&crate::queue::QUEUE_OPS)
+            .is_some_and(|q| q.has_active(server, sid))
+        || crate::queue::QueueHost::queue_runs(s).has_session(sid)
+}
+
+pub(crate) fn trim_inboxes_map(map: &mut std::collections::HashMap<String, opencode_kit::model::Inbox>) {
+    if map.is_empty() {
+        if map.capacity() > 0 {
+            *map = std::collections::HashMap::new();
+        }
+    } else if map.capacity() > map.len().saturating_mul(2).saturating_add(16) {
+        map.shrink_to(map.len());
+    }
+}
+
+/// Immediately drops an empty, unsynced inbox entry once an SSE delivery/cancel/revert drains it,
+/// unless `sid` is currently held by an open tab, route, opening hold, sibling window, or active write.
+pub(crate) fn prune_empty_inbox(s: &mut App, sid: &str) {
+    if !Tracked::untracked(&s.inboxes)
+        .get(sid)
+        .is_some_and(opencode_kit::model::Inbox::is_prunable)
+    {
+        return;
+    }
+    let server = crate::servers::runtime::active(s);
+    if window_keeps_on_server(s, server, sid) || has_active_inbox_work(s, server, sid) {
+        return;
+    }
+    let win_id = &Tracked::untracked(&s.window).id;
+    if windows::any_other_window_unreported(win_id)
+        || windows::other_windows_shown(win_id, server).iter().any(|r| r == sid)
+    {
+        return;
+    }
+    s.inboxes.remove(sid);
+    trim_inboxes_map(&mut s.inboxes);
+}
+
+/// Drops an empty inbox entry with no remaining in-flight list reads once a `Request::Inbox`
+/// settles (or is rolled back/cleared) if no window, running session, ancestor tab, or active
+/// inbox write still holds `sid`.
+pub(crate) fn prune_settled_inbox(s: &mut App, sid: &str) {
+    if !Tracked::untracked(&s.inboxes)
+        .get(sid)
+        .is_some_and(|ib| ib.is_empty() && !ib.has_pending_list_read())
+    {
+        return;
+    }
+    let server = crate::servers::runtime::active(s);
+    if has_active_inbox_work(s, server, sid) {
+        return;
+    }
+    let win_id = &Tracked::untracked(&s.window).id;
+    if windows::any_other_window_unreported(win_id) {
+        return;
+    }
+    let other_shown = windows::other_windows_shown(win_id, server);
+    let running = Tracked::untracked(&s.running);
+    let kept = s.ancestors(sid).any(|anc| {
+        window_keeps_on_server(s, server, anc)
+            || running.contains(anc)
+            || other_shown.iter().any(|r| r == anc)
+    });
+    if kept {
+        return;
+    }
+    s.inboxes.remove(sid);
+    trim_inboxes_map(&mut s.inboxes);
+}
+
+/// Cleans per-window queue reveal channels, idle queue state, and empty shared `s.inboxes` entries
+/// when `sid` closes on `server`.
+pub(super) fn on_tab_closed_session(s: &mut App, server: &ServerKey, sid: &str, prune_shared: bool) {
+    if !window_keeps_on_server(s, server, sid) {
+        if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
+            ops.forget_reveals_session(server, sid);
+        }
+        let drop_op = !crate::queue::QueueHost::queue_runs(s).has_session(sid)
+            && s.kernel
+                .slots
+                .try_untracked(&crate::queue::QUEUE_OPS)
+                .and_then(|ops| ops.for_server(server).get(sid))
+                .is_some_and(crate::queue::machine::Queue::is_prunable);
+        if drop_op {
+            crate::queue::QueueHost::queue_ops_mut(s).remove(sid);
+        }
+    }
+    if prune_shared
+        && Tracked::untracked(&s.inboxes)
+            .get(sid)
+            .is_some_and(|ib| ib.is_empty() && !ib.has_pending_list_read())
+        && !has_active_inbox_work(s, server, sid)
+    {
+        s.inboxes.remove(sid);
+        trim_inboxes_map(&mut s.inboxes);
+    }
+}
+
+/// Sweeps stale row reveals, idle `Queue` machines, and empty unkept `s.inboxes` entries on `server`.
+pub(super) fn prune_server_inboxes(
+    s: &mut App,
+    server: &ServerKey,
+    other_unreported: bool,
+    other_shown: &[String],
+    extra_keep: impl Fn(&str) -> bool,
+) {
+    if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
+        ops.retain_reveals_sessions(server, |sid| window_keeps_on_server(s, server, sid));
+    }
+    let drop_ops: Vec<String> = s
+        .kernel
+        .slots
+        .try_untracked(&crate::queue::QUEUE_OPS)
+        .map(|ops| {
+            ops.for_server(server)
+                .iter()
+                .filter(|(sid, q)| q.is_prunable() && !crate::queue::QueueHost::queue_runs(s).has_session(sid))
+                .map(|(sid, _)| sid.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    if !drop_ops.is_empty() {
+        let map = crate::queue::QueueHost::queue_ops_mut(s);
+        for sid in drop_ops {
+            map.remove(&sid);
+        }
+        if map.is_empty() && map.capacity() > 0 {
+            *map = std::collections::HashMap::new();
+        } else if map.capacity() > map.len().saturating_mul(2).saturating_add(16) {
+            map.shrink_to(map.len());
+        }
+    }
+    // A dropped job or reply never calls end_background_read. Reap it even
+    // when the inbox itself is kept open by this or another window.
+    if Tracked::untracked(&s.inboxes).values().any(|ib| ib.has_abandoned_reads()) {
+        for ib in s.inboxes.values_mut() {
+            ib.trim_reads();
+        }
+    }
+    if other_unreported {
+        return;
+    }
+    let keep_entry = |sid: &str, ib: &opencode_kit::model::Inbox| {
+        !ib.is_empty()
+            || ib.has_pending_list_read()
+            || window_keeps_on_server(s, server, sid)
+            || extra_keep(sid)
+            || other_shown.iter().any(|r| r == sid)
+            || has_active_inbox_work(s, server, sid)
+    };
+    let (drop_ids, needs_shrink) = {
+        let map = Tracked::untracked(&s.inboxes);
+        let drops: Vec<String> = map
+            .iter()
+            .filter(|(sid, ib)| !keep_entry(sid, ib))
+            .map(|(sid, _)| sid.clone())
+            .collect();
+        let over_cap = (map.is_empty() && map.capacity() > 0)
+            || map.capacity() > map.len().saturating_mul(2).saturating_add(16);
+        (drops, over_cap)
+    };
+    if !drop_ids.is_empty() {
+        for sid in drop_ids {
+            s.inboxes.remove(&sid);
+        }
+        trim_inboxes_map(&mut s.inboxes);
+    } else if needs_shrink {
+        trim_inboxes_map(&mut s.inboxes);
+    }
+}
+
 /// Retains session-scoped side tables on `Maintenance`, `FullRest`, or after transcript eviction,
 /// preserving every session in `kept_ids` and the active panel root.
 pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
+    let active_srv = crate::servers::runtime::active(s).clone();
+    let win_id = Tracked::untracked(&s.window).id.clone();
+    let other_unreported = windows::any_other_window_unreported(&win_id);
+    let other_shown = if other_unreported {
+        Vec::new()
+    } else {
+        windows::other_windows_shown(&win_id, &active_srv)
+    };
+    prune_server_inboxes(s, &active_srv, other_unreported, &other_shown, |id| kept_ids.contains(id));
     s.turn_diffs.retain(&|id| kept_ids.contains(id));
     s.timeline_fx.ends.retain_bounded(&|id| kept_ids.contains(id), 50);
     if Tracked::untracked(&s.timeline_fx.working).has_prunable_sessions(&|id| kept_ids.contains(id)) {

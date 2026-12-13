@@ -595,7 +595,7 @@ impl App {
     ) -> Vec<&'a str> {
         let max = persist::SIDE_REST_MAX_SESSIONS;
         if side.count_where(is_rest) <= max {
-            return side.select_keys_where(is_rest, max, |_, _| 0u8);
+            return side.select_keys_where(is_rest, max, |key, _| key);
         }
         let closed = rune::Tracked::untracked(&self.gestures.closed);
         let closed_sessions: Vec<&str> = closed

@@ -462,6 +462,8 @@ fn schedule_evs(s: &mut App, id: &str, at: f64, evs: Vec<Ev>) {
 fn settle(s: &mut App) {
     crate::stories::stage(s, crate::stories::session_view);
     s.finish_stream();
+    let id = sid(s);
+    s.running.insert(id);
 }
 
 fn open(s: &mut App, tx: &mut Play<App>) {
@@ -559,7 +561,9 @@ fn open_sends_gauntlet(s: &mut App, tx: &mut Play<App>, id: String) {
     use crate::session::inbox::send::SubmitMode::{Alternate, Default};
     // Clear the fixture's auto-reply script so we control exact turn/delivery timings deterministically.
     s.fixture_run.fixture["reply"] = json!([]);
-    s.running.remove(&id);
+    if s.running.remove(&id) {
+        tx.instant();
+    }
 
     for (t_type, t_send, msg, mode) in [
         (0.2, 0.6, "Can we add a quick retry test?", Default),
@@ -651,6 +655,7 @@ fn open_queue_delivery(s: &mut App, tx: &mut Play<App>, id: String) {
     s.fixture_run.fixture["reply"] = json!([]);
     s.leave_session_queue_edit(&id);
     crate::queue::QueueHost::queue_ops_mut(s).remove(&id);
+    crate::queue::QueueHost::queue_reveals(s).forget_session(&id);
     s.inboxes.remove(&id);
     s.running.insert(id.clone());
     let (id_enq, id_edit, live) = (id.clone(), id.clone(), id);

@@ -50,25 +50,15 @@ impl Log {
     /// this copy doesn't hold yet come in, keeping `Open` whenever either side already loaded
     /// this server's rows and merging any in-flight reads so nothing stays stuck in `Reading`.
     pub fn absorb(&mut self, from: Log) {
+        self.restores.extend(from.restores);
         for s in from.sent {
-            if !self.sent.iter().any(|x| x.id == s.id) {
+            if !self.store.cancelled(&s.id) && !self.sent.iter().any(|x| x.id == s.id) {
                 self.sent.push(s);
             }
         }
+        self.sent.retain(|s| !from.store.cancelled(&s.id));
         self.sent.sort_by_key(|s| s.seq);
-        self.store = match (std::mem::take(&mut self.store), from.store) {
-            (Store::Memory, other) => other,
-            (Store::Reading { server, .. }, Store::Open { server: other }) if server == other => {
-                Store::Open { server: other }
-            }
-            (Store::Reading { server, mut reads }, Store::Reading { server: other, reads: more })
-                if server == other =>
-            {
-                reads.extend(more);
-                Store::Reading { server, reads }
-            }
-            (current, _) => current,
-        };
+        self.store.absorb(from.store);
         self.listened_token.set(None);
     }
 }
@@ -92,9 +82,8 @@ pub fn open_outbox(host: &mut dyn SendFailedHost) {
     if !host.persists() { return; }
     let window = host.window_id().to_owned();
     store::listen(&base, waker);
-    let (pending, op) = store::read_op(&base, &window);
     if has_waker { note_listened(host.unsent_untracked(), &base, token); }
-    host.unsent_mut().store = Store::Reading { server: base, reads: vec![pending] };
+    let op = host.unsent_mut().store.start_read(base, &window);
     host.with_storage(op);
 }
 
@@ -165,7 +154,7 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
             // server is still in flight (never downgrade an already-open store).
             let fell_back = {
                 let unsent = host.unsent_mut();
-                let can_fallback = matches!(&unsent.store, Store::Reading { server: s, reads } if s.as_str() == server && reads.is_empty());
+                let can_fallback = matches!(&unsent.store, Store::Reading { server: s, load } if s.as_str() == server && load.reads.is_empty());
                 if can_fallback {
                     eprintln!("opencode-rune: outbox not readable, kept in memory: {e}");
                     unsent.store = Store::Memory;
@@ -229,7 +218,7 @@ pub fn show_outbox(host: &mut dyn SendFailedHost) {
                 .flatten();
             let inbox = host.inboxes_mut().entry(s.session.clone()).or_default();
             match later_pos {
-                Some(at) => inbox.items.insert(at, item),
+                Some(at) => inbox.insert_at(at, item),
                 None => inbox.upsert(item),
             }
             opencode_kit::model::set_user_files(&s.id, s.files.clone());
@@ -525,6 +514,7 @@ fn release_lease_if_idle(host: &dyn SendFailedHost) {
 /// leaves; an in-flight or unconfirmed prompt blocks only its own session, even when a
 /// queue-first prompt was inserted ahead of it. Queue rewrites retain the same session fence.
 pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
+    crate::queue::restore::retire_restores(host);
     if host.is_reconnect_down() || matches!(host.unsent().store, Store::Reading { .. }) || !host.live_allow_send() {
         if let Some(server) = host.unsent_untracked().store.server() {
             opencode_storage::release_outbox_lease(server);
@@ -538,10 +528,11 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
         return false;
     };
     super::check_sends_if_idle(host);
-    let sent = &host.unsent().sent;
+    let log = host.unsent();
+    let sent = &log.sent;
     let mut blocked: std::collections::HashSet<&str> = sent.iter()
         .filter(|s| s.journaled && matches!(s.phase, Phase::Sending { .. } | Phase::Unconfirmed { .. }))
-        .map(|s| s.session.as_str()).collect();
+        .map(|s| s.session.as_str()).chain(log.restores.iter().map(|r| r.session.as_str())).collect();
     let ready: Vec<_> = sent.iter().filter(|s| {
         s.journaled && matches!(s.phase, Phase::Waiting { .. })
             && !host.is_queue_busy(&s.session) && blocked.insert(&s.session)
@@ -732,9 +723,20 @@ pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
 /// Takes prompt `id` out of the outbox and the timeline; an Edit puts its words in the
 /// composer, after anything already there.
 fn remove_from_outbox(host: &mut dyn SendFailedHost, id: &str, action: AfterCheck) {
+    let Some(s) = take_from_outbox(host, id) else { return };
+    if let Some(i) = host.inboxes_mut().get_mut(&s.session) {
+        i.remove(id);
+    }
+    if action == AfterCheck::Edit {
+        edit_in_composer(host, s);
+    }
+}
+
+/// The queue owns inbox removal for a server cancellation. Only retire the send and its echo.
+pub(super) fn take_from_outbox(host: &mut dyn SendFailedHost, id: &str) -> Option<Sent> {
     let (s, delete_op) = {
         let unsent = host.unsent_mut();
-        let Some(at) = unsent.sent.iter().position(|s| s.id == id) else { return };
+        let at = unsent.sent.iter().position(|s| s.id == id)?;
         let mut s = unsent.sent.remove(at);
         let op = unsent.forget_op(&mut s);
         (s, op)
@@ -745,13 +747,11 @@ fn remove_from_outbox(host: &mut dyn SendFailedHost, id: &str, action: AfterChec
     if let Some(t) = host.transcripts_mut().get_mut(&s.session) {
         t.messages.retain(|m| m.id() != id);
     }
-    if let Some(i) = host.inboxes_mut().get_mut(&s.session) {
-        i.remove(id);
-    }
     host.retain_echoes_without(id);
-    if action != AfterCheck::Edit {
-        return;
-    }
+    Some(s)
+}
+
+fn edit_in_composer(host: &mut dyn SendFailedHost, s: Sent) {
     let mut draft = Entry::of(host.composer());
     if draft.text != s.draft.text {
         if !draft.text.is_empty() {

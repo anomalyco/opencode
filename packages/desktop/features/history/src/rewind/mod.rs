@@ -159,8 +159,7 @@ fn undo_target(host: &dyn RewindHost, session: &str) -> Option<String> {
         .inbox(session)
         .into_iter()
         .flat_map(|i| i.items.iter().map(|i| i.id.as_str()))
-        .filter(|id| boundary.is_none_or(|b| *id < b))
-        .last();
+        .rfind(|id| boundary.is_none_or(|b| *id < b));
     if let Some(id) = waiting {
         return Some(id.to_owned());
     }
@@ -429,7 +428,7 @@ pub fn commit_staged_revert(host: &mut dyn RewindHost, session: &str) -> bool {
     host.set_session_revert(session, None);
     step_revert(host, session, Event::Committed);
     if let Some(inbox) = host.inbox_mut(session) {
-        inbox.items.retain(|i| i.id < boundary);
+        inbox.retain_items(|i| i.id < boundary);
     }
     if let Some(t) = host.transcript_mut(session) {
         let keep = t.visible_len(Some(&boundary));

@@ -737,7 +737,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         }
                         Request::Worktrees { project, root } => send_res(server.get(&format!("/api/worktree?projectID={}", encode_component(&project))).map(|v| Incoming::Worktrees { project, directories: model::parse_worktrees(&v, &root), managed: model::parse_managed_worktrees(&v, &root) })),
                         Request::Branches { directory, search } => { let result = server.branches(&directory, &search); send(Incoming::Branches { directory, search, result }) }
-                        Request::Inbox(id) => send_res(server.read_media_refs(&format!("/api/session/{id}/inbox")).map(|v| Incoming::Inbox { session: id, items: list(&v) })),
+                        Request::Inbox { session: id, since } => { let result = server.read_media_refs(&format!("/api/session/{id}/inbox")).map(|v| list(&v)); send(Incoming::Inbox { session: id, since, result }) }
                         // As Desktop's family sync, a failed read leaves the family as it was.
                         Request::Children(id) => server.fetch_children(&id).map_or(true, |sessions| send(Incoming::Children { parent: id, sessions })),
                     };

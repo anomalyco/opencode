@@ -528,6 +528,7 @@ fn inboxes_bytes(map: &HashMap<String, Inbox>, seen_bytes: &mut HashSet<usize>) 
         total = total
             .saturating_add(k.capacity())
             .saturating_add(inbox.compaction.as_ref().map_or(0, String::capacity))
+            .saturating_add(inbox.revision_bytes())
             .saturating_add(vec_bytes(&inbox.items));
         for item in &inbox.items {
             total = total

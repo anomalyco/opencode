@@ -610,15 +610,31 @@ pub fn keep_reading(s: &mut App, reading: Reading) {
 fn leave_server_inner(s: &mut App, touch: bool) {
     if let Some(peer) = s.store.peer.clone() {
         let token = s.store.token;
+        let server = crate::servers::runtime::active(s).clone();
+        let win_id = Tracked::untracked(&s.window).id.clone();
         let mut vault = peer.vault.borrow_mut();
+        let mut dirty = false;
         if vault.at == (At::Out { token }) {
             vault.data.swap(s);
             vault.at = At::Home;
-            // Its writes and shared reconnect reads still out answer no window now.
-            if vault.data.unsent.release(token) | vault.data.stops.active_sync.release_owner(token) {
-                s.store.edit = Edit::Dirty;
-            }
+            // Its writes, shared reconnect reads, and inbox list reads still out answer no window now.
+            let states = Tracked::untracked(&s.services.session_states);
+            dirty |= vault.data.unsent.release(token)
+                | vault.data.stops.active_sync.release_owner(token)
+                | vault.data.release_list_reads(token, &win_id, &server, states);
             sync_rpc_home(&mut vault, &peer);
+        } else if vault.at == At::Home {
+            let states = Tracked::untracked(&s.services.session_states);
+            if vault.data.unsent.release(token)
+                | vault.data.stops.active_sync.release_owner(token)
+                | vault.data.release_list_reads(token, &win_id, &server, states)
+            {
+                dirty = true;
+                sync_rpc_home(&mut vault, &peer);
+            }
+        }
+        if dirty {
+            s.store.edit = Edit::Dirty;
         }
         drop(vault);
         if touch {
@@ -628,10 +644,14 @@ fn leave_server_inner(s: &mut App, touch: bool) {
         peer.members.borrow_mut().retain(|m| m.token != token);
         peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).retain(|(t, _)| *t != token);
         finish_dirty(s, &peer, token);
-    } else if touch {
-        stash(s);
-        Tracked::untracked(&s.store).touch_server_data();
-        unstash(s);
+    } else {
+        s.clear_inbox_list_reads();
+        Tracked::untracked(&s.store).local.borrow_mut().clear_list_reads();
+        if touch {
+            stash(s);
+            Tracked::untracked(&s.store).touch_server_data();
+            unstash(s);
+        }
     }
 }
 
@@ -664,6 +684,10 @@ pub fn waker(s: &App) -> Option<rune::Waker> {
 /// This window among its server's windows (0 before it joins one): whose writer a prompt went
 /// out through (`send_failed::Phase::Sending`).
 pub fn token(s: &App) -> u64 { s.store.token }
+
+/// True before this server half has joined a shared [`ServerPeer`].
+#[inline]
+pub(crate) fn is_unjoined(s: &App) -> bool { Tracked::untracked(&s.store).peer.is_none() }
 
 /// Non-swapping O(1) readiness probe on `link`'s own peer stream and member `heard` queue.
 #[inline]

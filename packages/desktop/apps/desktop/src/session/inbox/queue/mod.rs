@@ -5,14 +5,12 @@ pub use opencode_feature_inbox::queue::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod story;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use opencode_feature_inbox::send_failed::SendFailedHost;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::client::{PathAttachment, Prompt, Write};
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_kit::model::InboxItem;
 use opencode_kit::model::{Attachment, Delivery, Inbox, PromptComment, Transcript};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
@@ -25,6 +23,7 @@ use crate::{App, Route, Source};
 #[derive(Default)]
 pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
+    reveals: RefCell<HashMap<ServerKey, RowReveals>>,
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
@@ -41,6 +40,26 @@ impl ServerQueues {
 
     pub(crate) fn has(&self, app: &App, session: &str) -> bool {
         self.for_server(app.checkout.active_untracked()).contains_key(session)
+    }
+
+    pub(crate) fn has_active(&self, server: &ServerKey, session: &str) -> bool {
+        self.for_server(server).get(session).is_some_and(|q| !q.is_prunable())
+    }
+
+    fn with_reveals(&self, server: &ServerKey, f: impl FnOnce(&RowReveals)) {
+        let mut map = self.reveals.borrow_mut();
+        if let Some(rev) = map.get(server) {
+            f(rev);
+            if rev.is_empty() { map.remove(server); }
+        }
+    }
+
+    pub(crate) fn forget_reveals_session(&self, server: &ServerKey, session: &str) {
+        self.with_reveals(server, |r| r.forget_session(session));
+    }
+
+    pub(crate) fn retain_reveals_sessions(&self, server: &ServerKey, keep: impl FnMut(&str) -> bool) {
+        self.with_reveals(server, |r| r.retain_sessions(keep));
     }
 
     pub(crate) fn edit_any(&self, session: &str) -> Option<&machine::Edit> {
@@ -151,6 +170,16 @@ impl QueueHost for App {
     fn queue_runs_mut(&mut self) -> &mut run::Runs {
         let key = self.checkout.active_untracked().clone();
         self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.entry(key).or_default()
+    }
+
+    fn queue_reveals(&self) -> RowReveals {
+        let key = self.checkout.active_untracked();
+        let mut map = self.kernel.slots.untracked(&QUEUE_OPS).reveals.borrow_mut();
+        map.get(key).cloned().unwrap_or_else(|| {
+            let r = RowReveals::default();
+            map.insert(key.clone(), r.clone());
+            r
+        })
     }
 
     fn is_fixture(&self) -> bool {
@@ -438,6 +467,74 @@ impl App {
         inbox_for(self, session)
     }
 
+    /// Dispatches `Request::Inbox` for `session` on the active live request channel, recording an
+    /// owner-scoped pending read only when `r.send(...)` succeeds (rolling back and pruning on failure).
+    pub(crate) fn send_inbox_request(&mut self, session: &str) -> bool {
+        let Source::Live { requests: Some(r), .. } = rune::Tracked::untracked(&self.source) else {
+            return false;
+        };
+        let r = r.clone();
+        let owner = crate::windows::peer::token(self);
+        let since = self
+            .inboxes
+            .entry(session.to_owned())
+            .or_default()
+            .begin_list_read(owner);
+        if r.send(opencode_kit::client::Request::Inbox { session: session.to_owned(), since }).is_ok() {
+            true
+        } else {
+            if let Some(ib) = self.inboxes.get_mut(session) {
+                ib.end_list_read(owner, since);
+            }
+            crate::shell::memory_reclaim::prune_settled_inbox(self, session);
+            false
+        }
+    }
+
+    /// Releases this window's read. Only current replies may promote a start or merge rows.
+    pub(crate) fn settle_inbox_read(
+        &mut self,
+        session: &str,
+        since: u64,
+        rows: Option<&[serde_json::Value]>,
+        tx: &mut Tx,
+    ) -> bool {
+        let owner = crate::windows::peer::token(self);
+        let accepted = rune::Tracked::untracked(&self.inboxes)
+            .get(session)
+            .is_some_and(|ib| ib.accepts_list_read(owner, since));
+        if accepted && let Some(items) = rows {
+            if self.queue.starts.has(session) {
+                self.promote_start(session, None, tx);
+            }
+            self.inbox_listed(session, items, since);
+        }
+        if let Some(ib) = self.inboxes.get_mut(session) {
+            ib.end_list_read(owner, since);
+        }
+        crate::shell::memory_reclaim::prune_settled_inbox(self, session);
+        accepted
+    }
+
+    /// Clears all pending `Request::Inbox` reads across `self.inboxes` on connection reset,
+    /// immediately pruning any drained unkept entries.
+    pub(crate) fn clear_inbox_list_reads(&mut self) {
+        if !rune::Tracked::untracked(&self.inboxes)
+            .values()
+            .any(Inbox::has_pending_list_read)
+        {
+            return;
+        }
+        let cleared: Vec<String> = self
+            .inboxes
+            .iter_mut()
+            .filter_map(|(sid, ib)| ib.clear_list_reads().then(|| sid.clone()))
+            .collect();
+        for sid in &cleared {
+            crate::shell::memory_reclaim::prune_settled_inbox(self, sid);
+        }
+    }
+
     pub fn admit(&mut self, session: &str, prompt: Prompt, delivery: Delivery) {
         admit(self, session, prompt, delivery);
     }
@@ -491,22 +588,25 @@ impl App {
     }
 
     pub(crate) fn forget_server_queues(&mut self, server: &ServerKey) {
-        if let Some(mut runs) = self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.remove(server) {
-            runs.abort_all();
+        if *server == *self.checkout.active_untracked() && crate::windows::peer::is_unjoined(self) {
+            self.clear_inbox_list_reads();
         }
-        if let Some(ops) = self.kernel.slots.get_mut(&QUEUE_OPS).by_server.remove(server) {
-            for (session, mut queue) in ops {
-                leave_removed_queue(self, &session, &mut queue);
-            }
+        if let Some(mut runs) = self.kernel.slots.get_mut(&QUEUE_RUNS).by_server.remove(server) { runs.abort_all(); }
+        let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
+        slot.reveals.borrow_mut().remove(server);
+        if let Some(ops) = slot.by_server.remove(server) {
+            for (session, mut queue) in ops { leave_removed_queue(self, &session, &mut queue); }
         }
         self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.remove(server);
     }
 
     pub(crate) fn forget_session_queues(&mut self, ids: &[String]) {
+        let server = self.checkout.active_untracked().clone();
         for id in ids {
             leave_edit(self, id);
             self.queue_runs_mut().abort_session(id);
             self.queue_ops_mut().remove(id);
+            if let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) { ops.forget_reveals_session(&server, id); }
         }
     }
 
@@ -518,8 +618,8 @@ impl App {
         inbox_landed(self, ty, data, sid)
     }
 
-    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value]) {
-        inbox_listed(self, sid, rows);
+    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) {
+        inbox_listed(self, sid, rows, since);
     }
 
     pub fn settle_inbox(&mut self, session: &str, fetched: &[String]) {
@@ -658,92 +758,4 @@ impl Feature<App> for InboxFeature {
     }
 }
 
-/// The `queue*` scenes: the open session busy with `n` prompts queued, over the question dock
-/// when `ask`.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn scene(s: &mut App, n: usize, ask: bool) {
-    crate::scenes::busy_scene(s);
-    let Route::Session { id, .. } = (*s.route).clone() else { return };
-    let words = ["Then write up what changed in the PR description", "And keep the retry budget as it is", "Bump the version and tag it"];
-    for k in 0..n {
-        let item = InboxItem { id: format!("msg_zzqueued{k}"), text: words[k % words.len()].into(), delivery: Delivery::Queue, files: Vec::new() };
-        s.inboxes.entry(id.clone()).or_default().upsert(item);
-    }
-    if ask {
-        let q = s.fixture_run.fixture["question"].clone();
-        s.apply_event("form.created", &q);
-    }
-}
 
-#[cfg(not(target_arch = "wasm32"))]
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    // Busy with prompts queued above the composer or above the question dock;
-    // `queue-question-morph` answers the question at 1.5 s and asks again at 2.5 s.
-    ("queue", |s| scene(s, 1, false)),
-    ("queue-3", |s| scene(s, 3, false)),
-    // SCALE's queue sizes (harness/scale `queued_prompts`): a long queue over the composer.
-    ("queue-5", |s| scene(s, 5, false)),
-    ("queue-25", |s| scene(s, 25, false)),
-    ("queue-50", |s| scene(s, 50, false)),
-    ("queue-question", |s| scene(s, 1, true)),
-    ("queue-question-3", |s| scene(s, 3, true)),
-    ("queue-question-morph", |s| {
-        scene(s, 1, true);
-        let q = s.fixture_run.fixture["question"].clone();
-        let replied = serde_json::json!({ "id": q["id"], "sessionID": q["sessionID"] });
-        *s.fixture_run.playback = [(1.5, "form.replied".into(), replied), (2.5, "form.created".into(), q)].into();
-    }),
-]);
-
-/// Timeline › Sends behind waiting steers: two steers wait, the run stops, and two more sends
-/// join them under Working, in the order the server delivers them all.
-#[cfg(not(target_arch = "wasm32"))]
-mod behind_story {
-    use rune::Play;
-    use serde_json::json;
-
-    use crate::App;
-    use crate::stories::{Trigger, emit, replay, sid};
-
-    const WORDS: [&str; 4] = ["or did he give me stuff?", "can you check", "this is really weird", "what"];
-
-    const KEYS: &[Trigger] = &[
-        replay(open),
-        Trigger { key: 's', label: "Send", run: send },
-        Trigger { key: 'x', label: "Stop the run", run: stop },
-        Trigger { key: 'd', label: "Deliver the oldest", run: deliver },
-    ];
-
-    fn open(s: &mut App, tx: &mut Play<App>) {
-        s.finish_stream();
-        let id = sid(s);
-        s.running.insert(id);
-        tx.after(0.4, send);
-        tx.after(1.0, send);
-        tx.after(1.8, stop);
-        tx.after(2.4, send);
-        tx.after(3.0, send);
-        for k in 0..4 {
-            tx.after(4.2 + 0.1 * k as f64, deliver);
-        }
-    }
-
-    fn send(s: &mut App, tx: &mut Play<App>) {
-        let sent = s.inbox_for(&sid(s)).map_or(0, |i| i.items.len());
-        *s.composer = rune::TextEdit::new(WORDS[sent % WORDS.len()]);
-        s.send(tx);
-    }
-
-    fn stop(s: &mut App, tx: &mut Play<App>) {
-        emit(s, "session.execution.interrupted", json!({ "reason": "user" }), tx);
-    }
-
-    fn deliver(s: &mut App, tx: &mut Play<App>) {
-        let Some(id) = s.inbox_for(&sid(s)).and_then(|i| i.steering().next()).map(|i| i.id.clone()) else { return };
-        emit(s, "session.inbox.delivered", json!({ "inboxID": id }), tx);
-    }
-
-    rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
-        crate::stories::Story::session("Timeline/Sends behind waiting steers", KEYS),
-    ]);
-}

@@ -98,10 +98,8 @@ impl crate::App {
     /// Requests a fresh inbox listing after `session.revert.committed` when pending items existed:
     /// non-monotonic IDs (such as automation prompts `msg_aut_*`) may sort past `to` in either
     /// direction (`opencode#68219`).
-    pub(crate) fn reread_inbox(&self, sid: &str) {
-        if let crate::Source::Live { requests: Some(r), .. } = &*self.source {
-            r.send(opencode_kit::client::Request::Inbox(sid.to_owned())).ok();
-        }
+    pub(crate) fn reread_inbox(&mut self, sid: &str) {
+        self.send_inbox_request(sid);
     }
 
     /// Resets stored pagination cursors after server-confirmed revert or compaction events and

@@ -474,10 +474,12 @@ impl App {
             self.confirm_start_turn(id);
         }
         crate::session_state::known(self, id, tx);
-        if let Source::Live { requests: Some(r), .. } = &*self.source {
-            if !had_info { r.send(Request::Info(id.to_owned())).ok(); }
-            if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
-            r.send(Request::Inbox(id.to_owned())).ok();
+        if matches!(&*self.source, Source::Live { requests: Some(_), .. }) {
+            if let Source::Live { requests: Some(r), .. } = &*self.source {
+                if !had_info { r.send(Request::Info(id.to_owned())).ok(); }
+                if !self.pages.has_pool() { r.send(Request::Session(id.to_owned())).ok(); }
+            }
+            self.send_inbox_request(id);
             self.list_children(id);
             self.window_opened(id);
             if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {

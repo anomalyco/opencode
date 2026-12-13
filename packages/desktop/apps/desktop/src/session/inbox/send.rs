@@ -68,11 +68,8 @@ impl App {
                             tx.animated();
                             tx.motion(opencode_ui::roll::SLIDE);
                             tx.follow_edge();
-                            if let crate::queue::ConfirmedEdit::Queued { row_key, also_full } = other {
-                                tx.launch(from.as_str(), format!("{row_key}/edit"));
-                                if also_full {
-                                    tx.launch(from.as_str(), format!("{row_key}/full/words"));
-                                }
+                            if let crate::queue::ConfirmedEdit::Queued { target } = other {
+                                tx.launch(from.as_str(), target);
                             }
                         } else {
                             tx.instant();

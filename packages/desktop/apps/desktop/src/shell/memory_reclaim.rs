@@ -26,6 +26,7 @@ use self::maintenance::{
     run_tail_hooks, sweep_media_store, take_periodic_mode, take_rested_due,
     trim_media_after_tab_close,
 };
+pub(crate) use self::soak::{prune_empty_inbox, prune_settled_inbox, trim_inboxes_map};
 use self::sweep::{
     InputActivity, InputEvent, MemorySweep, SweepEffect, SweepEvent, step_input_activity,
     step_sweep,
@@ -42,6 +43,8 @@ use crate::{App, Route, files, windows};
 /// auto-scavenging (PR #2814).
 #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
 mod linux_purge;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub(crate) use self::linux_purge::bound_glibc_arenas;
 
 /// Process-wide (UI-thread) gate for Windows `SegmentHeap` compaction on all-windows idle.
 /// Tracking the two most recent distinct window tags yields exact `max { t : tag != resting }`
@@ -450,6 +453,7 @@ pub(crate) fn on_tab_closed(
                     s.context_windows.forget(active_server.as_str(), &sid);
                     if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&sid) { s.launch.cold_transcripts.remove(&sid); }
                 }
+                soak::on_tab_closed_session(s, &active_server, &sid, !other_unreported);
                 dropped_ids.push(sid);
             }
         }
@@ -476,6 +480,9 @@ pub(crate) fn on_tab_closed(
         && !matches!(&*s.route, Route::Session { server: srv, id: rid } if srv == server && *rid == id)
     {
         crate::restore::clear_boot_preview(s, server, &id);
+        if let Some(ops) = s.kernel.slots.try_untracked(&crate::queue::QUEUE_OPS) {
+            ops.forget_reveals_session(server, &id);
+        }
         if Tracked::untracked(&s.services.session_states).get(server.as_str(), &id).is_some() {
             s.services.session_states.forget(server.as_str(), &id);
         }
@@ -665,7 +672,7 @@ fn sweep_current_server(
     } else {
         HashSet::new()
     };
-    let (any_tab_here, route_here, draft_route_here, opening_here, gone) = {
+    let (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
         let any_tab_here = tabs.iter().any(|t| t.server == active_server);
         let route_here = matches!(route, Route::Session { server, .. } if *server == active_server);
@@ -749,7 +756,12 @@ fn sweep_current_server(
                 }
             }
         }
-        (any_tab_here, route_here, draft_route_here, opening_here, gone)
+        let kept_inboxes: Vec<String> = Tracked::untracked(&s.inboxes)
+            .keys()
+            .filter(|id| keep.is_kept(id) || extra_kept.contains(*id))
+            .cloned()
+            .collect();
+        (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes)
     };
     if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
         s.composer_ext.pickers.catalog.clear_inactive_lru();
@@ -764,6 +776,9 @@ fn sweep_current_server(
     }
     #[cfg(not(target_arch = "wasm32"))]
     offload_transcripts(dropped_transcripts);
+    soak::prune_server_inboxes(s, &active_server, other_unreported, &other_shown, |id| {
+        kept_inboxes.iter().any(|k| k == id)
+    });
     if mode.is_rest_or_maintenance() && !other_unreported {
         let parked_zero_tab =
             !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
@@ -771,23 +786,4 @@ fn sweep_current_server(
     }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
-}
-
-/// Bounds glibc's per-thread C-library arenas at startup on Linux/glibc before worker threads
-/// spawn, unless the caller explicitly configured `MALLOC_ARENA_MAX` or `GLIBC_TUNABLES`.
-/// Four arenas accommodate concurrent Mesa/Vulkan shader-compile, GLib/GIO, and fontconfig
-/// threads without letting 30+ app threads allocate unbounded 64 MiB glibc arenas.
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-#[allow(unsafe_code)]
-pub(crate) fn bound_glibc_arenas() {
-    const MAX_ARENAS: libc::c_int = 4;
-    if std::env::var_os("MALLOC_ARENA_MAX").is_some()
-        || std::env::var_os("GLIBC_TUNABLES")
-            .is_some_and(|v| v.to_string_lossy().contains("glibc.malloc.arena_max"))
-    {
-        return;
-    }
-    // SAFETY: `mallopt(M_ARENA_MAX, 4)` is a standard glibc tuning call invoked once at startup
-    // before worker threads spawn; failure is harmless and ignored.
-    unsafe { let _ = libc::mallopt(libc::M_ARENA_MAX, MAX_ARENAS); }
 }

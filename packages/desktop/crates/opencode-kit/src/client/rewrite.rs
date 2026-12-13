@@ -98,6 +98,18 @@ impl Server {
     /// re-admitting the suffix behind it, as a reorder does. Once it's in, a failed move leaves
     /// it last rather than out.
     pub fn restore_queued(&self, session: &str, id: &str, body: &Value, at: usize) -> Result<(), WireError> {
+        self.restore_queued_with_progress(session, id, body, at, &mut |_| {})
+    }
+
+    /// Like [`Self::restore_queued`], reporting the suffix rewrite even if it only partly succeeds.
+    pub fn restore_queued_with_progress(
+        &self,
+        session: &str,
+        id: &str,
+        body: &Value,
+        at: usize,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<(), WireError> {
         if let Err(e) = self.admit(session, id, body)
             && !self.holds_prompt(session, id)
         {
@@ -118,7 +130,7 @@ impl Server {
         let restored = order.remove(now);
         order.insert(at, restored);
         // In and kept even if the move fails: last in the queue beats lost.
-        self.rewrite_queue(session, Some(&order), None, &AtomicBool::new(false), &mut |_| {}).or(Ok(()))
+        self.rewrite_queue(session, Some(&order), None, &AtomicBool::new(false), progress).or(Ok(()))
     }
 
     /// Moves queued prompt `id` ahead of the session's queued prompts — or immediately after the
@@ -265,7 +277,9 @@ impl Server {
         }
         progress(Progress::Admitted);
         // Cancelling is a no-op once the original is gone, so one retry is safe.
-        self.cancel_inbox(session, original).or_else(|_| self.cancel_inbox(session, original))
+        self.cancel_inbox(session, original).or_else(|_| self.cancel_inbox(session, original))?;
+        progress(Progress::Hidden(original.to_owned()));
+        Ok(())
     }
 }
 

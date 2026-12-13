@@ -140,7 +140,7 @@ pub enum Incoming {
     Sessions(Vec<SessionInfo>),
     Info(SessionInfo),
     LookupMissing(String),
-    Inbox { session: String, items: Vec<Value> },
+    Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
     /// Every worktree, and those of them OpenCode made (`managed`).
     Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
     Branches { directory: String, search: String, result: Result<Vec<String>, WireError> },
@@ -273,12 +273,19 @@ impl Incoming {
                 s.capacity()
             }
             Self::SessionWrite { data, .. } => crate::json::value_heap_bytes_capped(data, 65_536),
-            Self::Inbox { session, items } => {
-                let items_bytes = items.capacity().saturating_mul(std::mem::size_of::<Value>());
-                let vals = items
-                    .iter()
-                    .fold(0usize, |a, v| a.saturating_add(crate::json::value_heap_bytes_capped(v, 4096)));
-                session.capacity().saturating_add(items_bytes).saturating_add(vals)
+            Self::Inbox { session, result, .. } => {
+                let payload = match result {
+                    Ok(items) => items
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<Value>())
+                        .saturating_add(
+                            items
+                                .iter()
+                                .fold(0usize, |a, v| a.saturating_add(crate::json::value_heap_bytes_capped(v, 4096))),
+                        ),
+                    Err(e) => e.path.capacity(),
+                };
+                session.capacity().saturating_add(payload)
             }
             _ => 0,
         }
@@ -329,8 +336,8 @@ pub enum Request {
     /// `Incoming::Info`, or `Incoming::LookupMissing` when the server can't give it.
     Lookup(String),
     Pending { session: String, directory: Option<String>, epoch: u64 },
-    /// A session's undelivered items (`Incoming::Inbox`).
-    Inbox(String),
+    /// A session's undelivered items (`Incoming::Inbox`), stamped with the inbox's start revision.
+    Inbox { session: String, since: u64 },
     /// Which sessions are running (`/api/session/active`).
     Active,
     /// A project's worktree inventory (`GET /api/worktree?projectID=`), the project's `root`

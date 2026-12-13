@@ -111,3 +111,17 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
         },
     )
 }
+
+pub(in crate::timeline) fn stack_turn_key<'a>(buf: &'a mut [u8; 160], owned: &'a mut String, session: &str, run: &str) -> &'a str {
+    let total = session.len().saturating_add(1).saturating_add(run.len());
+    if total <= buf.len() {
+        let n = session.len();
+        buf[..n].copy_from_slice(session.as_bytes());
+        buf[n] = 0;
+        buf[n + 1..total].copy_from_slice(run.as_bytes());
+        std::str::from_utf8(&buf[..total]).unwrap_or("")
+    } else {
+        *owned = format!("{session}\u{0}{run}");
+        owned.as_str()
+    }
+}

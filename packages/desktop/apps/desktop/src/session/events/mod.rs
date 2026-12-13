@@ -448,20 +448,20 @@ impl App {
             if let Some(to) = data["to"].as_str() {
                 self.note_unloaded_revert(sid, to);
                 if let Some(inbox) = self.inboxes.get_mut(sid) && !inbox.items.is_empty() {
-                    let before = inbox.items.len();
-                    inbox.items.retain(|i| i.id.as_str() < to);
-                    changed |= inbox.items.len() != before;
+                    changed |= inbox.retain_items(|i| i.id.as_str() < to);
                     reread_inbox = true;
                 }
             }
-            self.prune_empty_inbox(sid);
+            if !reread_inbox {
+                self.prune_empty_inbox(sid);
+            }
         }
         (changed, reread_inbox)
     }
 
     /// Drops an empty, unsynced inbox map entry once drained so `self.inboxes` does not grow monotonically.
     fn prune_empty_inbox(&mut self, sid: &str) {
-        if self.inboxes.get(sid).is_some_and(opencode_kit::model::Inbox::is_prunable) { self.inboxes.remove(sid); }
+        crate::shell::memory_reclaim::prune_empty_inbox(self, sid);
     }
 
     /// Whether `sid`'s transcript is on screen: the open session's family (its page, agent

@@ -187,7 +187,10 @@ impl ServerData {
             }
         }
         for (id, inbox) in std::mem::take(&mut *from.inboxes) {
-            self.inboxes.entry(id).or_insert(inbox);
+            match self.inboxes.entry(id) {
+                std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().absorb_pending_list_reads(&inbox),
+                std::collections::hash_map::Entry::Vacant(v) => { v.insert(inbox); }
+            }
         }
         self.unsent.absorb(std::mem::take(&mut *from.unsent));
     }
@@ -203,6 +206,83 @@ impl ServerData {
             )
             .collect()
     }
+
+    pub(super) fn release_list_reads(
+        &mut self,
+        token: u64,
+        win_id: &str,
+        server: &opencode_kit::servers::ServerKey,
+        states: &crate::session_state::States,
+    ) -> bool {
+        if !Tracked::untracked(&self.inboxes)
+            .values()
+            .any(|ib| ib.has_pending_list_read_for(token))
+        {
+            return false;
+        }
+        let released: Vec<String> = self
+            .inboxes
+            .iter_mut()
+            .filter_map(|(sid, ib)| ib.release_list_reads(token).then(|| sid.clone()))
+            .collect();
+        if !super::super::any_other_window_unreported(win_id) {
+            let other_shown = super::super::other_windows_shown(win_id, server);
+            let sessions = Tracked::untracked(&self.sessions);
+            let running = Tracked::untracked(&self.running);
+            let unsent = Tracked::untracked(&self.unsent);
+            let mut removed = false;
+            for sid in &released {
+                let drop_entry = Tracked::untracked(&self.inboxes)
+                    .get(sid)
+                    .is_some_and(|ib| ib.is_empty() && !ib.has_pending_list_read())
+                    && !unsent.has_unresolved_for_session(sid)
+                    && !vault_ancestor_kept(sessions, states, server.as_str(), running, &other_shown, sid);
+                if drop_entry {
+                    removed |= self.inboxes.remove(sid).is_some();
+                }
+            }
+            if removed {
+                crate::shell::memory_reclaim::trim_inboxes_map(&mut self.inboxes);
+            }
+        }
+        !released.is_empty()
+    }
+
+    pub(super) fn clear_list_reads(&mut self) {
+        if !Tracked::untracked(&self.inboxes).values().any(Inbox::has_pending_list_read) {
+            return;
+        }
+        for ib in self.inboxes.values_mut() {
+            ib.clear_list_reads();
+        }
+    }
+}
+
+fn vault_ancestor_kept<'a>(
+    sessions: &'a [SessionInfo],
+    states: &'a crate::session_state::States,
+    srv: &str,
+    running: &HashSet<String>,
+    other_shown: &[String],
+    sid: &'a str,
+) -> bool {
+    let mut seen = [""; 33];
+    let mut len = 0usize;
+    let mut cur = sid;
+    while len < seen.len() {
+        if running.contains(cur) || other_shown.iter().any(|r| r == cur) {
+            return true;
+        }
+        seen[len] = cur;
+        len += 1;
+        let parent = match sessions.iter().find(|x| x.id == cur) {
+            Some(info) => info.parent.as_deref(),
+            None => states.parent(srv, cur),
+        };
+        let Some(p) = parent.filter(|p| !p.is_empty() && !seen[..len].contains(p)) else { break };
+        cur = p;
+    }
+    false
 }
 
 /// The peer's half of the copy's trade with the window whose turn it is. A turn trades `data`

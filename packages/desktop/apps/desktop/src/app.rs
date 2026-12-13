@@ -385,6 +385,7 @@ impl App {
         }
         *self.fixture_run.fixture = v;
         *self.source = Source::Fixture;
+        self.clear_inbox_list_reads();
         self.init_used_projects(None);
         self.sort_projects();
         if arg("--directory").is_none() && let Some(p) = self.projects.first() {
@@ -508,6 +509,7 @@ impl App {
         *self.now_ms = *self.fixture_run.base_ms;
         let allow_send = !flag("--read-only") && attended();
         *self.source = Source::Live { server, requests: None, writes: None, allow_send };
+        self.clear_inbox_list_reads();
         self.open_outbox();
         // A window whose server answers after its first frame lists what that server last listed.
         if deferred && !local_disabled {

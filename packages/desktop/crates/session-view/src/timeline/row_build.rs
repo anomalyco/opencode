@@ -9,7 +9,7 @@ mod pending;
 mod stream_key;
 mod turn;
 mod turn_text;
-pub(super) use stream_key::reasoning_scan_and_meta;
+pub(super) use stream_key::{reasoning_scan_and_meta, stack_turn_key};
 pub(super) use turn_text::scan_may_have_ui;
 
 use std::hash::Hash;
@@ -34,20 +34,6 @@ fn interrupted_divider<S: TimelineHost>(s: &S, p: &Pal, run: crate::compaction::
 pub(super) fn hold_math_if<S: TimelineHost>(s: &S, has_math: bool) {
     if has_math && let Some(m) = s.math_client() {
         m.hold();
-    }
-}
-
-pub(super) fn stack_turn_key<'a>(buf: &'a mut [u8; 160], owned: &'a mut String, session: &str, run: &str) -> &'a str {
-    let total = session.len().saturating_add(1).saturating_add(run.len());
-    if total <= buf.len() {
-        let n = session.len();
-        buf[..n].copy_from_slice(session.as_bytes());
-        buf[n] = 0;
-        buf[n + 1..total].copy_from_slice(run.as_bytes());
-        std::str::from_utf8(&buf[..total]).unwrap_or("")
-    } else {
-        *owned = format!("{session}\u{0}{run}");
-        owned.as_str()
     }
 }
 

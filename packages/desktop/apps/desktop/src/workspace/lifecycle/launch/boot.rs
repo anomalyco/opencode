@@ -705,6 +705,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         .filter(|id| !s.sessions.iter().any(|x| x.id == *id))
         .collect();
     s.set_media_fetch();
+    if crate::windows::peer::is_unjoined(s) {
+        s.clear_inbox_list_reads();
+    }
     if let (Source::Live { server, requests, writes, .. }, Some(waker)) = (&mut *s.source, (*s.waker).clone()) {
         s.pages.set(session_pages::Pages::live(server.clone(), waker.clone(), s.launch.early_page.take(), s.composer_ext.attach.store.image_cache()));
         let inbox_wake = s.launch.inbox_wake.clone().unwrap_or(waker);

@@ -486,9 +486,17 @@ pub(in crate::shell::view) fn composer_dock_with(
                 let body_key =
                     super::super::session::stack_region_key(&mut body_buf, &mut body_owned, "composer-body-", target);
                 rune::memo(body_key, body_ver, || {
-                    col()
+col()
+                        .transition(Transition::none())
                         .w_full()
-                        .child(col().key("composer-body").w_full().center().child(composer(s, p)))
+                        .child(
+                            col()
+                                .key("composer-body")
+                                .transition(Transition::none())
+                                .w_full()
+                                .center()
+                                .child(composer(s, p)),
+                        )
                 })
             };
             col()

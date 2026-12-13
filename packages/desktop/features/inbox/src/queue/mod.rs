@@ -8,11 +8,11 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use opencode_kit::client::{AgentInput, FileInput, PathAttachment, Prompt, SkillInput, Write};
-use opencode_kit::model::{self, Attachment, Delivery, Inbox, InboxChange, InboxItem, Message, PromptComment, Transcript};
+use opencode_kit::model::{self, Attachment, Delivery, Inbox, InboxItem, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
+use opencode_ui::prompt_history::Entry;
 use rune::machine::Attempt;
 use rune::{TextEdit, Tx};
-use opencode_ui::prompt_history::Entry;
 
 pub mod delivery;
 pub mod drag;
@@ -20,6 +20,7 @@ pub mod edit;
 pub mod machine;
 pub mod restore;
 pub mod run;
+mod sync;
 pub mod transfer;
 pub mod view;
 
@@ -27,8 +28,10 @@ pub use delivery::{TimelineEnds, delivered_ends, ends_for};
 pub use edit::{ConfirmedEdit, base_rows, composer_draft, confirm_edit, edit_queued, editing, key, leave_edit, leave_edits, leave_removed_queue, park_edit, resume_edit, rows};
 pub use restore::{Removed, RestoreTask, execute_restore, unwithdraw};
 pub use run::{QueueJob, QueueReply, RewriteTask, Run, Runs, apply_reply, execute_rewrite};
+pub use sync::{apply_inbox, inbox_landed, inbox_listed, prompt_delivered, prompt_delivered_landed, settle_inbox};
+pub(crate) use sync::sync_queue;
 pub use transfer::{Descent, flush as flush_descents};
-pub use view::{alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key, row_key_id};
+pub use view::{RowReveals, alternate_hint, alternate_hint_for_room, launch_row_steer, panel, pending_label, row_key, row_key_id};
 
 use crate::send_failed::{self, SendFailedHost, Sent, State as SendState};
 use machine::{Effect, Event, Operation, Stage};
@@ -58,8 +61,7 @@ pub enum Offered {
 }
 
 /// Object-safe host boundary for the session prompt queue strip, edit-in-composer workflow,
-/// drag-to-reorder, and inbox SSE/listing reconciliation. Every state transition, timer poll,
-/// key handler, and inbox event handler operates on `&dyn QueueHost` / `&mut dyn QueueHost`.
+/// drag-to-reorder, and inbox SSE/listing reconciliation.
 pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Per-session server inbox items and waiting notices.
     fn inboxes(&self) -> &HashMap<String, Inbox>;
@@ -86,6 +88,9 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// Mutable in-flight rewrite registry.
     fn queue_runs_mut(&mut self) -> &mut run::Runs;
 
+    /// Per-window, per-server persistent `Live<f32>` row reveal channels for this server checkout.
+    fn queue_reveals(&self) -> RowReveals;
+
     /// Whether the app is running against an offline fixture (mutates locally without a server).
     fn is_fixture(&self) -> bool { false }
     /// A story holds a fixture's reply to show a change while the server has not answered it.
@@ -100,13 +105,11 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> { None }
     /// Sends a server write; returns `false` when the write could not be queued.
     fn write(&mut self, write: Write) -> bool;
-    /// [`Self::write`] without the host's own toast when the write can't go: the queue machine
-    /// says so itself, once.
+    /// [`Self::write`] without the host's own toast when the write can't go.
     fn write_quiet(&mut self, write: Write) -> Offered {
         if self.write(write) { Offered::Sent } else { Offered::NoWriter }
     }
-    /// Whether a steered row in `session` flies out of the tray into its bubble (Smooth timeline
-    /// while pinned at the tail so scrolled-up timelines never fly a bubble downward over the composer).
+    /// Whether a steered row in `session` flies out of the tray into its bubble.
     fn queue_flights(&self, _session: &str) -> bool { false }
     /// Optional flight gate holding `Pending` invisible while a steered bubble flies into place.
     fn pending_launch_gate(&self, _prompt: &str) -> Option<rune::Live<f32>> { None }
@@ -150,11 +153,11 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn take_composer_comments(&mut self) -> Vec<PromptComment> { Vec::new() }
     /// Clears pending code/diff line comments for `session` on admission.
     fn clear_line_comments(&mut self, _session: &str) {}
-    /// Whether the active composer currently holds `session`'s draft (even mid-close before `show_draft` swaps).
+    /// Whether the active composer currently holds `session`'s draft.
     fn composer_holds_session(&self, session: &str) -> bool {
         self.active_session_id() == Some(session)
     }
-    /// Replaces the saved/parked draft of a non-shown `session` (e.g. restoring an edit stash).
+    /// Replaces the saved/parked draft of a non-shown `session`.
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
         let _ = (session, draft);
     }
@@ -194,13 +197,11 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// Marks shared server peer data dirty so sibling windows repaint.
     fn on_peer_touch(&mut self) {}
-    /// Offers an undo toast for a removed queued prompt, whose Undo hands `removed` to
-    /// [`unwithdraw`].
+    /// Offers an undo toast for a removed queued prompt.
     fn offer_undo_removed(&mut self, session: &str, removed: Removed) {
         let _ = (session, removed);
     }
-    /// Whether a prompt queued to `session` now would wait its turn (a turn is running) rather
-    /// than run at once.
+    /// Whether a prompt queued to `session` now would wait its turn rather than run at once.
     fn queue_can_wait(&self, session: &str) -> bool {
         let _ = session;
         false
@@ -225,15 +226,12 @@ pub fn inbox_for<'a>(host: &'a dyn QueueHost, session: &str) -> Option<&'a Inbox
     host.inboxes().get(session).filter(|i| !i.items.is_empty() || i.waiting_notices().next().is_some())
 }
 
-/// Admits a prompt sent while the session is busy: shown at once, as Desktop does, and
-/// replaced by the server's copy when `session.inbox.enqueued` echoes it. A steer shows at
-/// once where it rests, flying nowhere, and the queue panel rises from behind the composer.
+/// Admits a prompt sent while the session is busy.
 pub fn admit(host: &mut dyn QueueHost, session: &str, prompt: Prompt, delivery: Delivery) {
     admit_with(host, session, prompt, delivery, false);
 }
 
-/// Like [`admit`], with `first = true` for `Alt+Enter` queue-first (`#63109`): queues the prompt
-/// at the front of the durable outbox and moves it ahead of existing queued prompts once admitted.
+/// Like [`admit`], with `first = true` for `Alt+Enter` queue-first (`#63109`).
 pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, delivery: Delivery, first: bool) -> bool {
     prompt.delivery = Some(delivery);
     let id = prompt.id.clone().unwrap_or_default();
@@ -283,15 +281,12 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
     if delivery == Delivery::Steer {
         host.on_steered(session, &id);
     } else if first && !journaled {
-        // Fixtures and non-journaled hosts admit synchronously, so move to front at once.
         first_queued(host, session, &id, Vec::new(), false);
     }
     true
 }
 
-/// Moves an admitted queued prompt ahead of existing queued prompts (`Alt+Enter`, `#63109`),
-/// keeping it behind any still-queued `after` anchors from earlier queue-first prompts in the
-/// same offline drain.
+/// Moves an admitted queued prompt ahead of existing queued prompts (`Alt+Enter`, `#63109`).
 pub fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Vec<String>, force: bool) {
     let reverted = host.has_staged_revert(session);
     let now = host.clock();
@@ -299,7 +294,6 @@ pub fn first_queued(host: &mut dyn QueueHost, session: &str, id: &str, after: Ve
 }
 
 /// Steers the first queued prompt when the normal-mode composer is empty (`Mod+Enter`, `#63111`).
-/// Only acts while the queue is idle so a second press never skips a busy first row.
 pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
     let Some(first) = first_steerable(host, session) else {
         return;
@@ -316,8 +310,7 @@ pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
     step_queue(host, session, Event::SteerFirstRequested { now });
 }
 
-/// The row [`steer_first`] would steer: the strip's first, unless it is pending or a change is
-/// on its way. A flight launched for it lands; with none, nothing flies.
+/// The row [`steer_first`] would steer.
 pub fn first_steerable(host: &dyn QueueHost, session: &str) -> Option<machine::Row> {
     if host.queue_ops().get(session).is_some_and(|q| !matches!(q.state, machine::State::Idle)) {
         return None;
@@ -330,8 +323,7 @@ pub fn steer_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
     queue_op(host, session, Operation::Steer { id: id.to_owned() });
 }
 
-/// Moves a pending steer back to the queue (its menu's Move to queue). The tray row and the
-/// departing bubble share this commit, so `tx` can fly the face down as the tray opens.
+/// Moves a pending steer back to the queue (its menu's Move to queue).
 pub fn queue_pending(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) {
     queue_op(host, session, Operation::Requeue { id: id.to_owned() });
     if !host.queue_flights(session) {
@@ -348,11 +340,9 @@ pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) 
     transfer::flush(host, tx);
 }
 
-/// Withdraws a queued prompt into the composer, after anything already typed there, once the
-/// server lets it go; until then its row shows it pending.
+/// Withdraws a queued prompt into the composer.
 pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
     let Some(item) = host.inboxes().get(session).and_then(|i| i.items.iter().find(|i| i.id == id)).cloned() else { return };
-    // An item listed by the server has its files only on the item.
     let files = model::user_files(&item.id);
     let files = if files.is_empty() { item.files } else { files.to_vec() };
     let (shell, now) = (host.composer_shell(), host.clock());
@@ -366,12 +356,10 @@ pub fn reorder_queued(host: &mut dyn QueueHost, session: &str, ids: Vec<String>)
     step_queue(host, session, Event::ReorderRequested { ids, reverted, rows: current, now });
 }
 
-/// Fixture runs act locally, as if the server agreed.
 fn inbox_write(host: &mut dyn QueueHost, w: Write) -> bool {
     host.is_fixture() || host.write(w)
 }
 
-/// Asks `session`'s queue machine for `operation`.
 fn queue_op(host: &mut dyn QueueHost, session: &str, operation: Operation) {
     let now = host.clock();
     step_queue(host, session, Event::Requested { operation, now });
@@ -391,10 +379,10 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
     for effect in effects {
         let Some(effect) = edit::apply_draft_effect(host, session, effect) else { continue };
         match effect {
+            Effect::Rollback(pose) => run::apply_rollback(host, session, pose),
             Effect::Run { attempt, operation } => run::run_queue_op(host, session, attempt, operation),
             Effect::Abort { attempt } => host.queue_runs().abort(session, attempt),
             Effect::Failed(Some(e)) => host.toast_failed_wire(opencode_i18n::t!("rune.queue.changeFailed"), &e),
-            // Never sent: read-only keeps our read-only words; no writer says not connected.
             Effect::Failed(None) if host.is_read_only() => host.toast_fail(
                 opencode_i18n::t!("rune.send.nothingSent").into(),
                 opencode_i18n::t!("rune.jobs.readOnly").into(),
@@ -417,8 +405,7 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
     }
 }
 
-/// `Incoming::Settled` for a queue change of `session`. A change the server took shows at
-/// once, as its event will say; one it refused says why (none when it was never sent).
+/// `Incoming::Settled` for a queue change of `session`.
 pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, result: Result<(), Option<WireError>>, tx: Option<&mut Tx>) {
     let (attempt, now) = (Attempt(attempt), host.clock());
     let Some((a, active)) = host.queue_ops().get(session).and_then(|q| q.running()).map(|(a, o)| (a, o.clone())) else { return };
@@ -453,6 +440,10 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
         }
         if let Some(removed) = removed_for_undo { host.offer_undo_removed(session, removed); }
         if let Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } = &active {
+            // The HTTP reply is final even without an SSE echo. Succeeded can pump the outbox.
+            if let Some(sf) = host.send_failed_mut() {
+                send_failed::drop_cancelled(sf, session, id);
+            }
             model::set_user_files(id, Vec::new());
         }
         if host.is_fixture() && let Operation::Steer { id } = &active { host.on_steered(session, id); }
@@ -465,14 +456,11 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
         after_settle(host, session, tx);
         return;
     }
-    run::rollback_optimistic_op(host, session, &active, false);
     step_queue(host, session, Event::Failed { attempt, hidden: Vec::new(), why: why.flatten(), now });
     sync_queue(host, session, None);
     after_settle(host, session, tx);
 }
 
-/// A reply landed: a moved row that no longer stands as the move left it drops its face, and a
-/// Requeue this reply admitted may now fly.
 fn after_settle(host: &mut dyn QueueHost, session: &str, tx: Option<&mut Tx>) {
     transfer::reconcile(host, session);
     if let Some(tx) = tx {
@@ -486,8 +474,7 @@ pub fn poll_timers(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
     poll_timers_inner(host, tx, true)
 }
 
-/// Like [`poll_timers`] for a parked background server checkout (whose deadlines wake via
-/// `Half::parked_readiness` without overwriting the active server's keyed wake).
+/// Like [`poll_timers`] for a parked background server checkout.
 pub fn poll_timers_parked(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
     poll_timers_inner(host, tx, false)
 }
@@ -513,17 +500,17 @@ fn poll_timers_inner(host: &mut dyn QueueHost, tx: &mut Tx, arm_wake: bool) -> b
     for session in due {
         let running = host.queue_ops().get(&session).and_then(|q| q.running()).map(|(a, o)| (a, o.clone()));
         let (stage, hidden) = match &running {
-            // An undo's cancel goes out at once, so it waits for its answer (`committed`).
             Some((_, Operation::Undo { .. })) => (Stage::Committed, Vec::new()),
             Some((attempt, _)) => host.queue_runs().progress(&session, *attempt),
             None => (Stage::Running, Vec::new()),
         };
+        // A settled rewrite can finish here while its listing is still in flight.
+        run::retire_cancelled(host, &session, &hidden);
         step_queue(host, &session, Event::Tick { now, stage, hidden });
         if !matches!(stage, Stage::Committed | Stage::Settled)
-            && let Some((attempt, op)) = running
+            && let Some((attempt, _)) = running
             && host.queue_ops().get(&session).and_then(|q| q.running()).is_none_or(|(a, _)| a != attempt)
         {
-            run::rollback_optimistic_op(host, &session, &op, false);
             sync_queue(host, &session, None);
             transfer::reconcile(host, &session);
         }
@@ -562,229 +549,4 @@ fn arm_timers_wake(host: &dyn QueueHost, now: f64, scale: f32, tx: &mut Tx) {
     }
     armed.set(Some(at));
     tx.wake_at_key(QUEUE_TIMERS_WAKE_KEY, at);
-}
-
-/// `session.inbox.*` in the server's copy (`App::apply_shared`): a delivered prompt joins
-/// the end of the transcript, where the server puts it.
-pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
-    // SSE can admit our prompt before its write reply. Only our sends get the
-    // composer's recency; compactions and other clients' prompts also arrive here.
-    let accepted = if ty == "session.inbox.enqueued"
-        && data["item"]["type"] == "user"
-        && let Some(id) = data["inboxID"].as_str()
-        && (host.send_failed().is_some_and(|sf| sf.unsent().state(id).is_some()) || host.is_fixture())
-    {
-        host.on_prompt_accepted(sid, id)
-    } else {
-        false
-    };
-    if ty != "session.inbox.enqueued" {
-        let id = data["inboxID"].as_str().unwrap_or("");
-        // Delivered: its raw payload is no longer read, whichever window holds the inbox.
-        if ty == "session.inbox.delivered" {
-            model::forget_inbox_payload(id);
-        }
-        let relevant = host.inboxes().get(sid).is_some_and(|inbox| {
-            inbox.items.iter().any(|i| i.id == id)
-                || inbox.waiting_notices().any(|n| n.id == id)
-                || inbox.compaction.as_deref() == Some(id)
-        });
-        if !relevant {
-            return accepted;
-        }
-    }
-    let change = host.inboxes_mut().entry(sid.to_owned()).or_default().apply(ty, data);
-    finish_inbox(host, sid, change) || accepted
-}
-
-fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxChange) -> bool {
-    // The server admits every prompt to its inbox, a send to an idle session too. That one
-    // already shows as its prompt, which is where it stays, so it never waits as a steer.
-    let seen: Vec<String> = match (host.inboxes().get(sid), host.transcripts().get(sid)) {
-        (Some(inbox), Some(t)) => inbox
-            .items
-            .iter()
-            .map(|i| i.id.as_str())
-            .chain(inbox.waiting_notices().map(|n| n.id.as_str()))
-            .filter(|id| t.contains_id(id))
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    };
-    let delivered = {
-        let Some(inbox) = host.inboxes_mut().get_mut(sid) else { return false };
-        if !seen.is_empty() {
-            inbox.items.retain(|i| !seen.iter().any(|id| id == &i.id));
-            inbox.settle_notices(|id| seen.iter().any(|s| s == id));
-            for id in &seen {
-                model::forget_inbox_payload(id);
-            }
-        }
-        inbox.take_notice_effects()
-    };
-    // A background shell or subagent's notice the server delivered keeps its row as a message.
-    let notices = !delivered.is_empty();
-    for model::NoticeEffect::ToTranscript(n) in delivered {
-        if let Some(t) = host.transcripts_mut().get_mut(sid)
-            && !t.contains_id(&n.id)
-        {
-            t.messages.push(Message::Notice(n));
-        }
-    }
-    let changed = match change {
-        InboxChange::None => notices,
-        InboxChange::Changed => true,
-        InboxChange::Delivered(item) => {
-            if !item.files.is_empty() {
-                model::set_user_files(&item.id, item.files);
-            }
-            if let Some(t) = host.transcripts_mut().get_mut(sid)
-                && !t.contains_id(&item.id)
-            {
-                t.messages.push(Message::User { id: item.id, text: item.text.into() });
-            }
-            true
-        }
-    };
-    // A face in the air whose row the server delivered or withdrew lands locally instead.
-    transfer::reconcile(host, sid);
-    changed
-}
-
-/// After `apply_inbox`, in each window: its own sends the event admits or delivers.
-pub fn inbox_landed(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
-    let id = data["inboxID"].as_str().unwrap_or("");
-    let admitted = match (ty, host.send_failed_mut()) {
-        ("session.inbox.enqueued", Some(sf)) => send_failed::admitted_send(sf, id),
-        ("session.inbox.delivered", Some(sf)) => send_failed::accept_send(sf, id),
-        _ => false,
-    };
-    let queued_now = !id.is_empty()
-        && ((ty == "session.inbox.delivery.changed" && Delivery::parse(&data["delivery"]) == Some(Delivery::Queue))
-            || (ty == "session.inbox.enqueued"
-                && data["item"]["type"] == "user"
-                && Delivery::parse(&data["item"]["delivery"]) == Some(Delivery::Queue)));
-    // The server's own word that the prompt is queued is authoritative for an optimistic
-    // Requeue: it confirms the pose and ends the waiting change, so a late or lost ticket
-    // reply can't roll it back afterwards.
-    if queued_now
-        && let Some((attempt, Operation::Requeue { id: qid })) = host.queue_ops().get(sid).and_then(|q| q.running()).map(|(a, o)| (a, o.clone()))
-        && qid == id
-    {
-        let now = host.clock();
-        step_queue(host, sid, Event::Succeeded { attempt, now });
-    }
-    sync_queue(host, sid, queued_now.then(|| id.to_owned()));
-    admitted || queued_now
-}
-
-/// Replaces `sid`'s inbox with a freshly listed server snapshot and reconciles pending sends.
-pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Value]) {
-    let inflight = host.queue_ops().get(sid).and_then(|q| q.running()).map(|(a, o)| (a, o.clone()));
-    let rewrite_live = inflight.as_ref().is_some_and(|(a, _)| host.queue_runs().has(sid, *a));
-    let already_delivered = |id: &str| host.transcripts().get(sid).is_some_and(|t| t.contains_id(id));
-    let mut keep_steer_edit = None;
-    if rewrite_live
-        && let Some((_, Operation::Edit(e))) = &inflight
-        && e.delivery == Delivery::Steer
-    {
-        let id = e.moved_id.clone();
-        if !already_delivered(&id) {
-            keep_steer_edit = Some(InboxItem {
-                id,
-                text: e.text.clone(),
-                delivery: Delivery::Steer,
-                files: e.prompt.files.clone(),
-            });
-        }
-    }
-    let dropped: Vec<InboxItem> = {
-        let inbox = host.inboxes_mut().entry(sid.to_owned()).or_default();
-        let previous = std::mem::take(&mut inbox.items);
-        inbox.replace(rows);
-        if let Some((_, Operation::Steer { id })) = &inflight {
-            inbox.set_delivery(id, Delivery::Steer);
-        }
-        // A Requeue the server has not echoed yet keeps its optimistic tray pose across a list.
-        if let Some((_, Operation::Requeue { id })) = &inflight {
-            inbox.set_delivery(id, Delivery::Queue);
-        }
-        if let Some(item) = keep_steer_edit {
-            inbox.upsert(item);
-        }
-        previous.into_iter().filter(|o| !inbox.items.iter().any(|i| i.id == o.id)).collect()
-    };
-    let kept = host.send_failed().map(|sf| sf.unsent().keep_in_inbox(sid, dropped)).unwrap_or_default();
-    if !kept.is_empty() {
-        let inbox = host.inboxes_mut().entry(sid.to_owned()).or_default();
-        for item in kept {
-            if !inbox.items.iter().any(|i| i.id == item.id) {
-                inbox.upsert(item);
-            }
-        }
-    }
-    finish_inbox(host, sid, InboxChange::Changed);
-    host.on_peer_touch();
-    let ids: Vec<_> = rows.iter().filter_map(|i| i["id"].as_str().map(str::to_owned)).collect();
-    if let Some(sf) = host.send_failed_mut() {
-        send_failed::judge_sends_by_inbox(sf, sid, &ids);
-        send_failed::check_sends(sf);
-    }
-    transfer::reconcile(host, sid);
-    sync_queue(host, sid, None);
-}
-
-pub(crate) fn sync_queue(host: &mut dyn QueueHost, sid: &str, show: Option<String>) {
-    // The queue hears the server's queued prompts whenever they change (`inbox.synced`).
-    if let Some(queue) = host.queue_ops().get(sid) {
-        let ids = host.inboxes().get(sid).map(|i| i.queued().map(|i| i.id.clone()).collect()).unwrap_or_default();
-        let delivered = queue.doubted().is_some_and(|d| host.transcripts().get(sid).is_some_and(|t| t.messages.iter().any(|m| m.id() == d)));
-        step_queue(host, sid, Event::Synced { ids, delivered, show });
-    }
-    host.on_inbox_changed(sid);
-}
-
-/// Reconciles `sid`'s shared inbox when `session.user.message` or `session.prompted` delivers
-/// `id` into the transcript ahead of `session.inbox.delivered` (covering both pending steers and
-/// queued prompts), returning the removed item so callers can react by delivery kind.
-pub fn prompt_delivered(host: &mut dyn QueueHost, sid: &str, id: &str) -> Option<InboxItem> {
-    let removed = host.inboxes_mut().get_mut(sid).and_then(|i| i.remove(id));
-    if let Some(item) = &removed {
-        if !item.files.is_empty() {
-            model::set_user_files(id, item.files.clone());
-        }
-        model::forget_inbox_payload(id);
-    }
-    transfer::reconcile(host, sid);
-    removed
-}
-
-/// Window-local counterpart to [`prompt_delivered`]: settles durable-outbox state, active
-/// transfers, and any open/invalid queue edit when `id` lands in `sid`'s transcript.
-pub fn prompt_delivered_landed(host: &mut dyn QueueHost, sid: &str, id: &str, had_inbox: bool) {
-    if !id.is_empty()
-        && let Some(sf) = host.send_failed_mut()
-    {
-        send_failed::accept_send(sf, id);
-    }
-    transfer::reconcile(host, sid);
-    if had_inbox || host.queue_ops().contains_key(sid) {
-        sync_queue(host, sid, None);
-    }
-}
-
-/// A fetched page that already has a prompt means its delivery event was missed.
-pub fn settle_inbox(host: &mut dyn QueueHost, session: &str, fetched: &[String]) {
-    let mut removed = false;
-    if let Some(inbox) = host.inboxes_mut().get_mut(session) {
-        let before = inbox.items.len();
-        inbox.items.retain(|i| !fetched.contains(&i.id));
-        removed = inbox.items.len() != before;
-        inbox.settle_notices(|id| fetched.iter().any(|f| f == id));
-        inbox.take_notice_effects();
-    }
-    transfer::reconcile(host, session);
-    if removed && host.queue_ops().contains_key(session) {
-        sync_queue(host, session, None);
-    }
 }

@@ -10,6 +10,7 @@
 //! mailbox for the next window that polls that server.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -79,6 +80,12 @@ impl Drop for ReadReply {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Load {
+    pub(super) reads: Vec<PendingRead>,
+    cancelled: HashSet<Box<str>>,
+}
+
 /// Where the outbox's prompts are kept.
 #[derive(Debug, Default)]
 pub(crate) enum Store {
@@ -87,12 +94,37 @@ pub(crate) enum Store {
     Memory,
     /// Server `server`'s rows are being read. New prompts are written meanwhile; none is handed
     /// over until the older ones are in, so the outbox keeps their order.
-    Reading { server: String, reads: Vec<PendingRead> },
+    Reading { server: String, load: Box<Load> },
     /// Read: every change lands in the database.
     Open { server: String },
 }
 
 impl Store {
+    pub(super) fn start_read(&mut self, server: String, window: &str) -> StorageOp {
+        let (pending, op) = read_op(&server, window);
+        let load = Box::new(Load { reads: vec![pending], cancelled: HashSet::new() });
+        *self = Self::Reading { server, load };
+        op
+    }
+
+    pub(super) fn cancelled(&self, id: &str) -> bool {
+        matches!(self, Self::Reading { load, .. } if load.cancelled.contains(id))
+    }
+
+    pub(super) fn absorb(&mut self, from: Self) {
+        match (&mut *self, from) {
+            (Self::Memory, other) => *self = other,
+            (Self::Reading { server, .. }, Self::Open { server: other }) if *server == other => {
+                *self = Self::Open { server: other };
+            }
+            (Self::Reading { server, load }, Self::Reading { server: other, load: more }) if *server == other => {
+                load.reads.extend(more.reads);
+                load.cancelled.extend(more.cancelled);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn server(&self) -> Option<&str> {
         match self {
             Store::Memory => None,
@@ -106,24 +138,53 @@ impl Store {
 
     pub(super) fn has_ready_read(&self) -> bool {
         match self {
-            Store::Reading { reads, .. } => reads.iter().any(PendingRead::is_ready),
+            Store::Reading { load, .. } => load.reads.iter().any(PendingRead::is_ready),
             Store::Memory | Store::Open { .. } => false,
         }
     }
 
     pub(super) fn take_ready_reads(&mut self) -> Vec<Result<Vec<Sent>, String>> {
-        let Store::Reading { reads, .. } = self else { return Vec::new() };
+        let Store::Reading { load, .. } = self else { return Vec::new() };
+        let Load { reads, cancelled } = &mut **load;
         let mut ready = Vec::new();
         let mut i = 0;
         while i < reads.len() {
             if reads[i].is_ready() {
-                ready.push(reads.swap_remove(i).take());
+                // Filter every peer's snapshot before the first success switches us to Open.
+                let mut result = reads.swap_remove(i).take();
+                if let Ok(rows) = &mut result {
+                    rows.retain(|s| !cancelled.contains(s.id.as_str()));
+                }
+                ready.push(result);
             } else {
                 i += 1;
             }
         }
         ready
     }
+}
+
+/// Delete by the journal's (server, id) key now, even if the snapshot hasn't reached the UI.
+/// A read already in flight can still contain the row, so fence it until that read ends.
+pub(super) fn cancel_loading(host: &mut dyn super::SendFailedHost, id: &str, deleting: bool) {
+    let Store::Reading { server, load } = &mut host.unsent_mut().store else { return };
+    if !load.cancelled.insert(id.into()) { return; }
+    let server = server.clone();
+    // On an unusually large cancellation burst, replace the snapshot behind the deletes
+    // rather than evicting any ID that the old snapshot might still contain.
+    let refresh = load.cancelled.len() >= 256 || id.len() > 256;
+    if !deleting {
+        host.with_storage(delete_op(server.clone(), id.to_owned()));
+    }
+    if refresh {
+        let window = host.window_id().to_owned();
+        let op = host.unsent_mut().store.start_read(server, &window);
+        host.with_storage(op);
+    }
+}
+
+fn delete_op(server: String, id: String) -> StorageOp {
+    Box::new(move |st: &Storage| st.outbox().delete(&server, &id, None))
 }
 
 /// Whether a prompt has a row in the database.
@@ -277,7 +338,7 @@ pub(super) fn take(server: &str) -> Vec<Mail> {
 /// Builds a storage-thread read of server `base`'s prompts, taking in the rows an import left
 /// under the file hash of its journal (`outbox-<sha256>.json`: this server's, or an older build's
 /// per-window one, `window`'s).
-pub(super) fn read_op(base: &str, window: &str) -> (PendingRead, StorageOp) {
+fn read_op(base: &str, window: &str) -> (PendingRead, StorageOp) {
     let adopt = [format!("server\n{base}"), format!("{window}\n{base}")]
         .map(|scope| format!("sha256:{}", opencode_storage::chunk::blob_id(scope.as_bytes())))
         .to_vec();
@@ -325,8 +386,7 @@ impl Log {
         }
         if s.phase == super::Phase::Accepted {
             if std::mem::take(&mut s.row) == Row::Written {
-                let id = id.to_owned();
-                return Some(Box::new(move |st: &Storage| st.outbox().delete(&server, &id, None)));
+                return Some(delete_op(server, id.to_owned()));
             }
             return None;
         }
@@ -378,8 +438,7 @@ impl Log {
     pub(super) fn forget_op(&mut self, s: &mut Sent) -> Option<StorageOp> {
         let server = self.store.server().map(str::to_owned)?;
         if std::mem::take(&mut s.row) == Row::Written {
-            let id = s.id.clone();
-            return Some(Box::new(move |st: &Storage| st.outbox().delete(&server, &id, None)));
+            return Some(delete_op(server, s.id.clone()));
         }
         None
     }
