@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "5438178b83",
-  "post_1114_commit_count": 1886,
-  "post_1114_in_ledger": 587,
+  "rune_desktop_head": "2e354d1404",
+  "post_1114_commit_count": 1887,
+  "post_1114_in_ledger": 588,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,9 +18,9 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 608,
+  "total_ledger_rows": 609,
   "status_counts": {
-    "have it": 426,
+    "have it": 427,
     "not applicable": 175,
     "differs on purpose": 1,
     "partly": 2,
@@ -16909,6 +16909,35 @@
       ],
       "status_evidence": "Ported in #4012 (5438178b83): cleanly reverts #3973 (0365e6845f) and #3974 (5719d22959), removing balance_twins and go_first in crates/session-view/src/pickers/order.rs; removing Item::balance and go_first wrapping in crates/session-view/src/pickers/mod.rs and crates/session-view/src/pickers/host/models.rs; removing the Balance badge, row memo hash field, and accessible description tag in crates/session-view/src/pickers/dialog.rs and crates/session-view/src/pickers/drawer.rs; removing the model.balance.description notice and separator in crates/session-view/src/pickers/flyout.rs; removing model.tag.balance and model.balance.description across all 63 crates/opencode-i18n/locales/official/*.json catalogs; and removing the model-picker-balance-twin preview scene in apps/desktop/src/dialogs/model_picker/story.rs. TUI dialog wiring, SolidJS Components Lab previews, and JS/Playwright tests are N/A on Rune desktop.",
       "depends_on": "UP-582, UP-583",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-588",
+      "window": "post-1120",
+      "pr": 70524,
+      "sha": "d58ab5d78c",
+      "title": "fix(app): auto-select a Go model the workspace region allows",
+      "merged": "2026-12-13",
+      "packages": [
+        "app",
+        "tui",
+        "util"
+      ],
+      "main_files": [
+        "packages/util/src/go-models.ts",
+        "packages/app/src/onboarding/go-machine.ts",
+        "packages/tui/src/component/dialog-go-upsell.tsx"
+      ],
+      "summary": "Skips OpenCode Go models that require Global regions when Go onboarding auto-selects a default model after activation, preserves an existing Go selection, and offers the Go model picker when no default-region Go model exists in the catalog.",
+      "size": "S",
+      "status": "have it",
+      "rune_files": [
+        "features/connect/src/go_onboarding/machine.rs",
+        "features/connect/src/go_onboarding/driver.rs"
+      ],
+      "status_evidence": "Ported in #4017 (2e354d1404): adds GLOBAL_REGION_MODELS and updates first_go_model in features/connect/src/go_onboarding/machine.rs to skip Global-region-only Go models (alongside existing !m.is_speed() check and parse-time deprecated filtering in crates/session-view/src/pickers/mod.rs:parse_model_list); updates select_go_model and GoState::Active.needs_model_choice docs; and adds has_go_model so try_complete_activation in features/connect/src/go_onboarding/driver.rs dispatches GoEvent::ModelsSynced once any non-speed Go model arrives instead of stalling until MODEL_SYNC_TIMEOUT_MS when all Go models need Global regions. TUI dialog wiring (dialog-go-upsell.tsx) and JS/TS tests are N/A on Rune desktop.",
+      "depends_on": "UP-570",
       "risks": "none",
       "workstream": "N/A"
     }
