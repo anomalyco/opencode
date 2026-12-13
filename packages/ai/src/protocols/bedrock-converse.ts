@@ -48,6 +48,7 @@ type BedrockToolResultContentItem =
   | { readonly text: string }
   | { readonly json: unknown }
   | BedrockMedia.ImageBlock
+  | BedrockMedia.VideoBlock
   | BedrockMedia.DocumentBlock
 
 type BedrockToolResultBlock = {
@@ -61,6 +62,7 @@ type BedrockToolResultBlock = {
 type BedrockUserBlock =
   | BedrockTextBlock
   | BedrockMedia.ImageBlock
+  | BedrockMedia.VideoBlock
   | BedrockMedia.DocumentBlock
   | BedrockToolResultBlock
   | BedrockCache.CachePointBlock

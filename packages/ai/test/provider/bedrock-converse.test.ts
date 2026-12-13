@@ -1982,6 +1982,66 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
+  it.effect("sends inline and S3 video in user messages and native tool results", () =>
+    Effect.gen(function* () {
+      const uri = "s3://example-bucket/clip.mov"
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: AmazonBedrock.amazonBedrock({ region: "us-east-1", apiKey: "fixture" }).model(
+            "us.amazon.nova-pro-v1:0",
+          ),
+          cache: "none",
+          messages: [
+            Message.user([
+              { type: "text", text: "Compare these clips." },
+              { type: "media", media: Media.bytes(new Uint8Array([1, 2, 3]), "video/mp4") },
+              { type: "media", media: Media.url(uri, { mediaType: "video/quicktime" }) },
+            ]),
+            Message.assistant([ToolCallPart.make({ id: "clip", name: "read", input: {} })]),
+            Message.tool({
+              id: "clip",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "Third clip" },
+                { type: "file", mime: "video/3gpp", uri: "data:video/3gpp;base64,BAUG" },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0].content).toEqual([
+        { text: "Compare these clips." },
+        { video: { format: "mp4", source: { bytes: "AQID" } } },
+        { video: { format: "mov", source: { s3Location: { uri } } } },
+      ])
+      expect(prepared.body.messages[2].content).toEqual([
+        {
+          toolResult: {
+            toolUseId: "clip",
+            status: "success",
+            content: [{ text: "Third clip" }, { video: { format: "three_gp", source: { bytes: "BAUG" } } }],
+          },
+        },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported video formats, invalid base64 and non-S3 URLs", () =>
+    Effect.gen(function* () {
+      for (const media of [
+        Media.base64("AQID", "video/x-msvideo"),
+        Media.base64("not base64!", "video/mp4"),
+        Media.url("https://example.com/clip.mp4", { mediaType: "video/mp4" }),
+      ]) {
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user({ type: "media", media })] }),
+        ).pipe(Effect.flip)
+        expect(error.reason._tag).toBe("InvalidRequest")
+      }
+    }),
+  )
+
   it.effect("lowers image media into Bedrock image blocks", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(

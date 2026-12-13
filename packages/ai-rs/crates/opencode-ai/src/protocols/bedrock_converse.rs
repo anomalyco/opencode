@@ -551,6 +551,21 @@ fn image_format(mime: &str) -> Option<&'static str> {
     }
 }
 
+fn video_format(mime: &str) -> Option<&'static str> {
+    match mime {
+        "video/x-matroska" => Some("mkv"),
+        "video/quicktime" => Some("mov"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/x-flv" => Some("flv"),
+        "video/mpeg" => Some("mpeg"),
+        "video/mpg" => Some("mpg"),
+        "video/x-ms-wmv" => Some("wmv"),
+        "video/3gpp" => Some("three_gp"),
+        _ => None,
+    }
+}
+
 fn document_format(mime: &str) -> Option<&'static str> {
     match mime {
         "application/pdf" => Some("pdf"),
@@ -633,6 +648,15 @@ fn lower_media_blocks(
             "Bedrock Converse does not support image media type {}",
             part.media.media_type
         )));
+    }
+    if let Some(format) = video_format(&mime) {
+        let source = match part.media.remote_url() {
+            Some(uri) if uri.starts_with("s3://") => json!({ "s3Location": { "uri": uri } }),
+            _ => json!({ "bytes": inline_validated_base64(&part.media)? }),
+        };
+        return Ok(vec![
+            json!({ "video": { "format": format, "source": source } }),
+        ]);
     }
     if let Some(fmt) = document_format(&mime) {
         let name = sanitize_document_name(part.filename.as_deref(), document_names);
