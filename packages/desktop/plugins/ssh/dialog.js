@@ -15,11 +15,12 @@ dialog.create = function create(id, config, promptOnly) {
     const target = config ? config.target : "";
     const name = config ? config.name : "";
     if (promptOnly) {
-        return { status: "active", id, mode: "prompt", target, name, prompted: true, challenge: null };
+        return { status: "active", id, freshId: id, mode: "prompt", target, name, prompted: true, challenge: null };
     }
     return {
         status: "idle",
         id,
+        freshId: id,
         mode: config ? "connect" : "add",
         target,
         name,
@@ -76,17 +77,24 @@ dialog.transition = function transition(s, e) {
         if (isBusy(s, e.snapshot) || s.target.trim().length === 0 || (s.status === "active" && s.challenge)) {
             return [s, []];
         }
+        const nextId = s.mode === "add" ? e.resolvedId || s.freshId : s.id;
+        const effects = [];
+        if (s.status !== "idle" && s.id !== nextId) {
+            effects.push({ type: "cancel", id: s.id });
+        }
         // Each start forgets the prompts shown before it.
         const nextState = {
             status: "active",
-            id: s.id,
+            id: nextId,
+            freshId: s.freshId,
             mode: s.mode,
             target: s.target,
             name: s.name,
             prompted: false,
             challenge: null,
         };
-        return [nextState, [{ type: "connect", config: { id: s.id, target: s.target, name: s.name } }]];
+        effects.push({ type: "connect", config: { id: nextId, target: s.target, name: s.name } });
+        return [nextState, effects];
     }
     if (s.status === "idle") {
         return [s, []];

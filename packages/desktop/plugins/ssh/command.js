@@ -242,6 +242,20 @@ command.parseTarget = function parseTarget(input) {
     return { host: dest.host, args };
 };
 
+// Canonical identity for an SSH target so equivalent forms (`ssh example`, `example`,
+// `user@host:2222`, `ssh -p 2222 user@host`) resolve to the same key.
+command.targetKey = function targetKey(input) {
+    const trimmed = typeof input === "string" ? input.trim() : "";
+    if (trimmed.length === 0) {
+        return "";
+    }
+    const parsed = command.parseTarget(trimmed);
+    if (!parsed) {
+        return trimmed;
+    }
+    return JSON.stringify([parsed.host, parsed.args]);
+};
+
 command.hasOption = function hasOption(args, name) {
     const wanted = name.toLowerCase();
     for (let i = 0; i < args.length; i += 1) {
