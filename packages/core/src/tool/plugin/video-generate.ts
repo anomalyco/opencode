@@ -22,7 +22,7 @@ import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
-import { startedHint } from "../wait-guidance.js"
+import { startedHint, waitOffered } from "../wait-guidance.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
@@ -77,7 +77,7 @@ export const Input = Schema.Struct({
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
-      'NEVER set this unless the user explicitly asks for a particular video model. The value is written as "providerID/modelID". Do not guess the ID: look it up with the models tool using type: "video", filtering to your own provider first.',
+      'NEVER set this unless the user explicitly asks for a particular video model or variant. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant. Do not guess the ID: look it up with the models tool using type: "video", filtering to your own provider first.',
   }),
   path: Schema.optionalKey(Schema.String).annotate({
     description:
@@ -253,25 +253,39 @@ export const Plugin = {
       if (!input) {
         // A configured default that isn't available falls back to the automatic pick.
         const configured = configuredModel(yield* config.entries())
+        const preferred = configured
+          ? available.find((model) => model.providerID === configured.providerID && model.id === configured.model)
+          : undefined
+        const variantMissing =
+          configured?.variant !== undefined &&
+          preferred !== undefined &&
+          !preferred.variants.some((variant) => variant.id === configured.variant)
+        if (preferred && !variantMissing) return { model: preferred, variant: configured?.variant }
         const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
-        const model =
-          (configured &&
-            available.find((model) => model.providerID === configured.providerID && model.id === configured.model)) ??
-          available.find((model) => model.providerID === providerID) ??
-          available[0]
+        const model = available.find((model) => model.providerID === providerID) ?? available[0]
         if (!model) return yield* new ToolFailure({ message: "No video model is available." })
-        return model
+        return { model }
       }
       const ref = yield* Effect.try({
         try: () => Model.Ref.parse(input),
-        catch: () => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".` }),
+        catch: () =>
+          new ToolFailure({
+            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
+          }),
       })
       const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
       if (model === undefined)
         return yield* new ToolFailure({
           message: `Model "${ref.providerID}/${ref.id}" is not an available video model. Use the models tool with type: "video" to see what is available.`,
         })
-      return model
+      if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
+        return yield* new ToolFailure({
+          message:
+            model.variants.length === 0
+              ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
+              : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
+        })
+      return { model, variant: ref.variant }
     })
 
     // URLs go to the provider as they are, which most video APIs prefer; local files are read and sent inline.
@@ -344,14 +358,16 @@ export const Plugin = {
         if (!enabled || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const model = yield* resolveModel(input.model, context.sessionID)
-              const ref = `${model.providerID}/${model.id}`
+              const resolved = yield* resolveModel(input.model, context.sessionID)
+              const model = resolved.model
+              const variant = resolved.variant
+              const ref = `${model.providerID}/${model.id}${variant ? `#${variant}` : ""}`
               if (input.aspect !== undefined && !Schema.is(VideoAspectRatio)(input.aspect))
                 return yield* new ToolFailure({
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
@@ -395,7 +411,11 @@ export const Plugin = {
               // Submitting runs in the foreground so a rejected request fails the call; the wait runs as a job.
               const started = yield* videos.start(
                 {
-                  model: Model.Ref.make({ providerID: model.providerID, id: model.id }),
+                  model: Model.Ref.make({
+                    providerID: model.providerID,
+                    id: model.id,
+                    ...(variant ? { variant } : {}),
+                  }),
                   prompt: input.prompt,
                   start,
                   end,
@@ -443,7 +463,7 @@ export const Plugin = {
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
-                  startedHint(flags.current().full_codemode.enabled),
+                  startedHint(waitOffered(flags)),
                 ].join("\n"),
                 metadata: { path: file, model: ref, jobID: id },
               }

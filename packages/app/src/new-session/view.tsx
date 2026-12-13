@@ -25,7 +25,6 @@ import type { useNewSessionLocationDialog } from "@/new-session/location/dialog"
 import { useLanguage } from "@/runtime/i18n/language"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import { createProviderTip, ProviderTip } from "@/providers/connect/tip"
-import { createGoFirstRun, GoFirstRun } from "@/onboarding/first-run"
 import { NEW_SESSION_CONTENT_WIDTH } from "@/new-session/layout"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { Persistence } from "@/runtime/persistence/schema"
@@ -67,8 +66,6 @@ export function NewSessionView(props: {
   )
 
   const settings = useSettings()
-  const sdk = useWorkspaceLocation()
-  const start = createGoFirstRun(() => sdk().directory)
 
   const [wordmark, setWordmark] = createSignal(createWordmarkState(false))
   const [logo, setLogo] = createSignal<HTMLDivElement>()
@@ -133,13 +130,6 @@ export function NewSessionView(props: {
               <Show when={props.project.empty()}>
                 <PromptProjectAddButton controller={props.project} />
               </Show>
-              <Show when={start.visible()}>
-                <GoFirstRun
-                  start={start}
-                  selection={props.composer.model.selection}
-                  onDone={props.composer.restoreFocus}
-                />
-              </Show>
             </div>
           </div>
         </div>
@@ -165,9 +155,7 @@ export function NewSessionView(props: {
             />
           )}
         </Show>
-        <Show when={!start.visible()}>
-          <NewSessionTips selection={props.composer.model.selection} onDone={props.composer.restoreFocus} />
-        </Show>
+        <NewSessionTips selection={props.composer.model.selection} onDone={props.composer.restoreFocus} />
       </div>
     </div>
   )

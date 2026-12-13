@@ -404,6 +404,39 @@ describe("Bun", () => {
     ])
   })
 
+  test("BunFile.arrayBuffer copies only the visible bytes and both write APIs accept it", async () => {
+    await using tmp = await tmpdir()
+    await Bun.write(path.join(tmp.path, "data.bin"), new Uint8Array([1, 0, 255, 2]))
+    // Model a driver returning a view into larger storage, even for an empty range.
+    const services = codeModeServices(tmp.path, undefined, undefined, (files) => ({
+      read: (file, range) =>
+        files.read(file).pipe(
+          Effect.map((result) => ({
+            ...result,
+            bytes: range ? result.bytes.subarray(range.offset, range.offset + range.length) : result.bytes,
+          })),
+        ),
+    }))
+    expect(
+      await run(
+        tmp.path,
+        `const file = Bun.file("data.bin")
+         const full = await file.arrayBuffer()
+         const part = await file.slice(1, 3).arrayBuffer()
+         const empty = await file.slice(1, 1).arrayBuffer()
+         const writer = Bun.file("part.bin").writer()
+         const count = writer.write(part)
+         await writer.end()
+         return [full instanceof ArrayBuffer, [...new Uint8Array(full)], part instanceof ArrayBuffer,
+           part.byteLength, new DataView(part).getUint16(0), empty instanceof ArrayBuffer, empty.byteLength,
+           count, await Bun.write("copy.bin", part), [...await Bun.file("part.bin").bytes()],
+           [...await Bun.file("copy.bin").bytes()]]`,
+        allowAll,
+        services,
+      ),
+    ).toEqual([true, [1, 0, 255, 2], true, 2, 255, true, 0, 2, 2, [0, 255], [0, 255]])
+  })
+
   test("Bun.write writes text, bytes and copies, and a writer replaces then appends", async () => {
     await using tmp = await tmpdir()
     await Bun.write(path.join(tmp.path, "notes.txt"), "hello")
@@ -732,7 +765,8 @@ describe("streaming fetch", () => {
       const bytes = await (await fetch(res.url)).bytes()
       const buffer = await (await fetch(res.url)).arrayBuffer()
       const empty = await fetch(res.url, { method: "HEAD" })
-      return [res.headers.get("Content-Type"), before, number, res.bodyUsed, second, [...bytes], [...buffer], empty.body === null]
+      return [res.headers.get("Content-Type"), before, number, res.bodyUsed, second, bytes instanceof Uint8Array,
+        [...bytes], buffer instanceof ArrayBuffer, [...new Uint8Array(buffer)], empty.body === null]
     `,
       ),
     )
@@ -742,10 +776,27 @@ describe("streaming fetch", () => {
       42,
       true,
       "TypeError",
+      true,
       [52, 50],
+      true,
       [52, 50],
       true,
     ])
+  })
+
+  test("a response ArrayBuffer can be sent back as the request body", async () => {
+    await using server = Bun.serve({
+      port: 0,
+      fetch: async (req) => new Response(req.method === "POST" ? await req.arrayBuffer() : new Uint8Array([255, 0])),
+    })
+    const result = await Effect.runPromise(
+      run(
+        server.url,
+        `const echo = await fetch(res.url, { method: "POST", body: await res.arrayBuffer() })
+        return [...await echo.bytes()]`,
+      ),
+    )
+    expect(JSON.parse(result.output.output)).toEqual([255, 0])
   })
 
   test("discards a redirect body before reading the destination", async () => {

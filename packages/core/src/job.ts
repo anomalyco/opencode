@@ -18,7 +18,7 @@ import {
 } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Event } from "@opencode/schema/job"
-import type { Info as JobInfo } from "@opencode/schema/job"
+import type { Info as JobInfo, Progress as JobProgress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
@@ -77,6 +77,7 @@ export type Info = {
   completed_at?: number
   output?: string
   error?: string
+  progress?: JobProgress
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
   /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
@@ -181,6 +182,8 @@ export type BackgroundAllInput = {
 
 export interface Interface {
   readonly get: (id: string) => Effect.Effect<Info | undefined>
+  /** Record generic live progress for a running job and publish its updated listing when changed. */
+  readonly progress: (id: string, progress: JobProgress) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
@@ -216,9 +219,33 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Job") {}
 
+function cloneProgress(progress: JobProgress): JobProgress {
+  return {
+    ...progress,
+    ...(progress.previews ? { previews: [...progress.previews] } : {}),
+  }
+}
+
+function progressEqual(a: JobProgress | undefined, b: JobProgress | undefined): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.progress !== b.progress ||
+    a.total !== b.total ||
+    a.message !== b.message ||
+    a.phase !== b.phase ||
+    a.etaSeconds !== b.etaSeconds
+  )
+    return false
+  const pa = a.previews ?? []
+  const pb = b.previews ?? []
+  return pa.length === pb.length && pa.every((value, index) => value === pb[index])
+}
+
 function snapshot(job: Active): Info {
   return {
     ...job.info,
+    ...(job.info.progress ? { progress: cloneProgress(job.info.progress) } : {}),
     ...(job.info.metadata ? { metadata: { ...job.info.metadata } } : {}),
   }
 }
@@ -395,6 +422,24 @@ export const make = Effect.gen(function* () {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
     if (!job) return undefined
     return snapshot(job)
+  })
+
+  const progress: Interface["progress"] = Effect.fnUntraced(function* (id, nextProgress) {
+    const clean = cloneProgress(nextProgress)
+    const result = yield* SynchronizedRef.modify(
+      state.jobs,
+      (
+        jobs,
+      ): readonly [{ readonly info: Info; readonly recovery?: Recovery; readonly changed: boolean } | undefined, Map<string, Active>] => {
+        const job = jobs.get(id)
+        if (!job || job.info.status !== "running") return [undefined, jobs]
+        if (progressEqual(job.info.progress, clean)) return [{ info: snapshot(job), changed: false }, jobs]
+        const next = { ...job, info: { ...job.info, progress: clean } }
+        return [{ info: snapshot(next), recovery: job.recovery, changed: true }, new Map(jobs).set(id, next)]
+      },
+    )
+    if (result?.changed) yield* updated(listed(result.info, result.recovery))
+    return result?.info
   })
 
   const start: Interface["start"] = Effect.fnUntraced(function* (input) {
@@ -882,6 +927,7 @@ export const make = Effect.gen(function* () {
 
   return Service.of({
     get,
+    progress,
     start,
     wait,
     block,

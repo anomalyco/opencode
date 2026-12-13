@@ -52,7 +52,6 @@ const subscriptionCatalog = (lists: { current: Record<string, readonly string[]>
         },
       ]),
     refresh: () => Effect.void,
-    killed: () => Effect.succeed(new Set()),
   })
 
 const addGithubCopilotPlugin = Effect.fn(function* () {

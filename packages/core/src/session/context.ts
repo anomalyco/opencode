@@ -11,6 +11,7 @@ import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
 import { BlobStore } from "../blob-store.js"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
@@ -46,6 +47,7 @@ import { SessionStore } from "./store.js"
 import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
+import { SubagentDepth } from "./subagent-depth.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -112,6 +114,7 @@ const layer = Layer.effect(
     const entries = yield* InstructionEntry.Service
     const flags = yield* Flag.Service
     const blobs = yield* BlobStore.Service
+    const config = yield* Config.Service
     const environment = yield* Environment.Service
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
@@ -213,6 +216,11 @@ const layer = Layer.effect(
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      const delegate =
+        !Permission.Policy.isActionDenied(policy, "subagent") &&
+        (yield* SubagentDepth.reached(session, store, config)) === undefined
+      if (!delegate) available.hidden.add("subagent")
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -223,7 +231,7 @@ const layer = Layer.effect(
         ).pipe(Context.add(Location.Service, location)),
         agents: agentRunner,
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
-        tools: modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full }),
+        tools: available,
       })
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
@@ -248,10 +256,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(
-            codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
-          ),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -278,12 +283,7 @@ const layer = Layer.effect(
 
     const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
       const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
-      const history = yield* SessionHistory.entriesForRunner(
-        db,
-        selection.session.id,
-        selection.instructions,
-        model,
-      )
+      const history = yield* SessionHistory.entriesForRunner(db, selection.session.id, selection.instructions, model)
       const messages = history.entries.map((entry) => entry.message)
       return {
         session: selection.session,
@@ -323,6 +323,7 @@ export const node = makeLocationNode({
     BlobStore.node,
     CodeModeAgents.node,
     CodeModeApi.node,
+    Config.node,
     Model.node,
     Database.node,
     Environment.node,

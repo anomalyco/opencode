@@ -18,6 +18,7 @@ export const registry = {
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
   full_codemode: "Enable the full Code Mode work in progress.",
+  codemode_wait: "Offer the wait tool for background jobs. Requires full Code Mode and explicit opt-in on every channel.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_shell_timeout:
@@ -49,33 +50,13 @@ export const registry = {
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
   env_secrets:
     "Store write-only environment secrets, inject them into shell commands and scrub them from tool output. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=env_secrets or experimental.env_secrets: true.",
-  go_onboarding:
-    'In the desktop and web app, offer OpenCode Go natively: a first-run choice between Go, free models and your own provider; Go listed in the provider picker before it\'s connected; sign-in and browser checkout with in-app activation, automatic Go model selection and a "You\'re on Go" confirmation.',
-  desktop_go_onboarding_kill: "Remote kill switch for the desktop Go onboarding A/B: forces the control arm.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = [
-  "full_codemode",
-  "mcp_apps",
-  "env_secrets",
-  "sidebar_multi_select",
-  "go_onboarding",
-  "desktop_go_onboarding_kill",
-]
-export type UiKey = (typeof ui)[number]
+export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select"]
 
-/**
- * Off unless named explicitly in `OPENCODE_FLAGS` or `experimental.<key>`: flags that stay off in every build until
- * opted into, and the remote kill switch that only models.dev can turn on.
- */
-export const optInOnly: ReadonlySet<Key> = new Set([
-  "todo",
-  "env_secrets",
-  "model_speeds",
-  "desktop_go_onboarding_kill",
-])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "codemode_wait", "env_secrets", "model_speeds"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set(["opencode_api"])

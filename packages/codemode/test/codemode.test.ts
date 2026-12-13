@@ -1655,7 +1655,7 @@ describe("CodeMode typed arrays", () => {
     })
   })
 
-  test("refuses passing typed arrays to tools", async () => {
+  test("refuses passing ArrayBuffers and typed arrays to tools", async () => {
     const echo = Tool.make({
       description: "Echo input",
       input: Schema.Struct({ v: Schema.Unknown }),
@@ -1664,6 +1664,7 @@ describe("CodeMode typed arrays", () => {
     })
     const runtime = CodeMode.make({ tools: { echo } })
     for (const [expr, expected] of [
+      ["new ArrayBuffer(2)", "An ArrayBuffer cannot cross to a tool"],
       ["new Uint8Array([1, 2])", "A Uint8Array cannot cross to a tool"],
       ["new Float32Array([1, 2])", "A Float32Array cannot cross to a tool"],
       ["new Int32Array([1, 2])", "An Int32Array cannot cross to a tool"],

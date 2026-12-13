@@ -363,8 +363,8 @@ export function make<
       modules: Object.assign({}, ...picked.map((extension) => extension.modules ?? {})),
       // psychoscript's maximum; real JSON such as accessibility trees nests past its default of 32.
       limits: { timeoutMs: limits.timeoutMs, maxOutputBytes: limits.maxOutputBytes, maxValueDepth: 256 },
-      // Arguments cross as JSON would carry them: functions are left out and promises are awaited.
-      translate: { functions: "drop", promises: "await" },
+      // Tool arguments are checked separately for JSON compatibility.
+      translate: { functions: "drop", promises: "await", arrayBuffers: "preserve" },
       // Sessions get a real `globalThis`: a name nothing declares reads and writes its own properties, as in a script.
       globalObject: globalObject ? { name: "globalThis" } : undefined,
     }) as unknown as Language.Runtime<R>
