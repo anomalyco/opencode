@@ -167,8 +167,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} modellir eru ikki tøkir longur.",
   "model.tag.free": "Ókeypis",
   "model.tag.latest": "Nýggjasta",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Gjalda eftir nýtslu, tikið av saldoinum hjá tær",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

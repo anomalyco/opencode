@@ -176,8 +176,6 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "{{provider}}の切断に失敗しました。",
   "model.tag.free": "無料",
   "model.tag.latest": "最新",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "従量課金、残高から引き落とし",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

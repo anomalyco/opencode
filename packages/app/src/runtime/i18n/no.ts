@@ -381,8 +381,6 @@ export const dict = {
 
   "model.tag.free": "Gratis",
   "model.tag.latest": "Nyeste",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Betal etter bruk, trekkes fra saldoen din",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

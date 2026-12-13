@@ -167,8 +167,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} მოდელები აღარ არის ხელმისაწვდომი.",
   "model.tag.free": "უფასო",
   "model.tag.latest": "უახლესი",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "გადახდა მოხმარების მიხედვით, ჩამოიჭრება ბალანსიდან",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

@@ -191,8 +191,6 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "無法中斷 {{provider}} 的連線。",
   "model.tag.free": "免費",
   "model.tag.latest": "最新",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "按量計費，從餘額中扣除",
 
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",

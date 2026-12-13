@@ -175,8 +175,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "\u2068{{provider}}\u2069 ماڈلز اب دستیاب نہیں ہیں۔",
   "model.tag.free": "مفت",
   "model.tag.latest": "تازہ ترین",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "جتنا استعمال، اتنی ادائیگی، آپ کے بیلنس سے کٹے گا",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",
