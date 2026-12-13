@@ -96,12 +96,18 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         options_scroll(s, &f.id, tab, col().shrink().min_h(0.0).ml(-10.0).mr(-6.0), answers)
     });
 
+    let allow_custom = has_custom(field);
+    let footer_h = if !minimized && allow_custom {
+        rune::memo::layout_with("question-footer", |r| (r[3].round() + 8.0).max(FOOTER_H)).unwrap_or(FOOTER_H)
+    } else {
+        FOOTER_H
+    };
     // `question-body` (`question-answer-composer.css:21`, `packages/session-ui/src/components/question-prompt.css:23`).
     let body = wrap_body_card(
         s, p, header, options, None,
         [if minimized { 12.0 } else { 10.0 }, 12.0, if minimized { 12.0 } else { 6.0 }, 16.0],
         if minimized { 0.0 } else if first_has_desc { 4.0 } else { 2.0 },
-        max.map(|m| if minimized { m } else { (m - FOOTER_H).max(0.0) }),
+        max.map(|m| if minimized { m } else { (m - footer_h).max(0.0) }),
     );
     if minimized {
         return Some(vec![body]);
@@ -109,7 +115,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
 
     // Bottom composer card & kept faint draft + custom mark (`question-answer-composer.css:70-75,139-171,216-262`,
     // `session-question-dock-classic.tsx:195-200,689-700,1031-1047,1096-1120`, `opencode#67990`, `opencode#67999`, `opencode#68047`).
-    let (allow_custom, on) = (has_custom(field), s.dock().custom_on(&k));
+    let on = s.dock().custom_on(&k);
     let empty_edit = TextEdit::new("");
     let shown_edit = s.dock().typed.get(&k).unwrap_or(&empty_edit);
     let has_text = !shown_edit.text.trim().is_empty();
@@ -181,7 +187,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         }
     });
     let input_pl = if n == 0 { 8.0 } else if mark_shown { 6.0 } else { 4.0 };
-    let input_wrap = row().key("q-field").grow(1.0).shrink().min_w(0.0).min_h(28.0).pl(input_pl).py(4.0).frame_motion(mark_ease).child(input);
+    let input_wrap = col().key("q-field").grow(1.0).shrink().min_w(0.0).min_h(28.0).pl(input_pl).py(4.0).frame_motion(mark_ease).child(input);
 
     let last = f.last(tab);
     let advance_label = if last { opencode_i18n::t!("ui.promptInput.send") } else { opencode_i18n::t!("ui.common.next") };
@@ -429,8 +435,8 @@ fn typed_key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let n = rows(&f.fields[tab]).len();
     if ev.key == Key::Up && !ev.mods.shift && !ev.mods.alt && n > 0 {
-        let at_top = s.dock().typed.get(&f.key(tab)).is_none_or(|t| !t.is_composing() && t.anchor == t.focus && t.text[..t.focus].rfind('\n').is_none());
-        if at_top {
+        let collapsed = s.dock().typed.get(&f.key(tab)).is_none_or(|t| !t.is_composing() && t.anchor == t.focus);
+        if collapsed && tx.input_at_visual_edge("q-input", true) == Some(true) {
             s.dock().note_interacted(&f.id);
             stop_typing(s, &f, tab);
             highlight_option(s, &f, tab, n - 1, false, tx);

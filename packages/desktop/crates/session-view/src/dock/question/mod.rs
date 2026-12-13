@@ -216,8 +216,7 @@ pub(super) fn focused_option(focused: Option<&str>, n: usize, has_custom: bool) 
 }
 
 /// `question-custom-input` (`question-prompt.css:398-409`, `question-prompt-experimental.css`): 6 lines max.
-pub(super) const FIELD_LINE: f32 = 18.0;
-pub(super) const FIELD_MAX_H: f32 = 6.0 * FIELD_LINE;
+pub(super) const FIELD_MAX_LINES: f32 = 6.0;
 
 /// `QuestionSubmitKey` (`question-keys.ts:24`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

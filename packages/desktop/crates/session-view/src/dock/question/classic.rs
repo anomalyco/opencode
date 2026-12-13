@@ -154,7 +154,10 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usi
         .spellcheck(s.composer_spellcheck())
         .label(spec.label)
         .dir(rune::Direction::Auto)
+        .dir_by_paragraph()
+        .wrap_anywhere()
         .w_full()
+        .animate_edit_layout()
         .color(spec.ink)
         .placeholder(spec.label, spec.placeholder_ink)
         .caret(p.text, p.selection)
@@ -179,7 +182,13 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usi
     } else {
         input = input.disabled(true).focusable(false);
     }
-    crate::scroller::scroller(format!("q-input-scroll-{tab}")).build::<S>(p, col().grow(1.0).min_w(0.0).max_h(FIELD_MAX_H), input)
+    let line_h = spec.font.line_px();
+    let max_h = FIELD_MAX_LINES * line_h;
+    // Size to content up to 6 lines (`w_full()`, not `.grow(1.0)`): a vertical scrollport with
+    // `.grow(1.0)` sets `flex-basis: 0` on its inner viewport inside `wrap_scroll_area`, which
+    // collapses the field to its 1-line `min_h`.
+    crate::scroller::scroller(format!("q-input-scroll-{tab}"))
+        .build::<S>(p, col().w_full().min_w(0.0).min_h(line_h).max_h(max_h), input)
 }
 
 fn footer_btn<S: DockHost>(p: &Pal, key: &'static str, label: &'static str, variant: Variant, keys: Vec<String>, live: bool, action: fn(&mut S, &Form, &mut Tx)) -> El {
@@ -516,7 +525,7 @@ fn custom<S: DockHost>(s: &S, p: &Pal, f: &Form, tab: usize, multi: bool, editin
             on_key: typed_key::<S>,
         },
     );
-    let field_box = row().key("q-field").grow(1.0).min_w(0.0).min_h(28.0).pt(5.0).pb(5.0);
+    let field_box = col().key("q-field").grow(1.0).min_w(0.0).min_h(28.0).pt(5.0).pb(5.0);
     let input = if editing {
         field_box
             .px(8.0)
