@@ -138,13 +138,48 @@ pub fn restore_places(host: &mut dyn RestoreHost) {
     *kept.preview_due.borrow_mut() = None;
 }
 
+/// O(1) negative probe via `TranscriptIndex`: returns `true` only when `row` definitely names a
+/// hot transcript message ID absent from `t`, avoiding `timeline_has_row` / projection work while
+/// older pages are still loading. Never rejects rows that may live in a pending inbox (`u-`, `ui-`,
+/// `n-`) or key off tool-call IDs.
+fn transcript_definitely_lacks_row(t: &opencode_kit::model::Transcript, row: &str) -> bool {
+    let is_digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let missing = |mid: &str| t.hot_index_of(mid).is_none();
+    if let Some(id) = row
+        .strip_prefix("e-")
+        .or_else(|| row.strip_prefix("d-"))
+        .or_else(|| row.strip_prefix("td-"))
+    {
+        return missing(id);
+    }
+    if let Some(id) = row.strip_prefix("tail-") {
+        return !id.is_empty() && missing(id);
+    }
+    if let Some(rest) = row.strip_prefix("cmp-") {
+        return rest
+            .rsplit_once('-')
+            .is_some_and(|(id, piece)| matches!(piece, "quiet" | "start" | "end" | "error") && missing(id));
+    }
+    if let Some(rest) = row.strip_prefix("t-").or_else(|| row.strip_prefix("th-")) {
+        return rest
+            .rsplit_once('-')
+            .is_some_and(|(id, n)| is_digits(n) && missing(id) && missing(""));
+    }
+    false
+}
+
 /// Puts session `id`'s place back in this commit if its transcript has the place's row
 /// (`session_view::returning`); false while the row hasn't come.
 pub fn land_place(host: &mut dyn RestoreHost, id: &str, tx: &mut Tx) -> bool {
-    let Some(row) = host.place_due_row(id).map(str::to_owned) else {
+    let Some(row) = host.place_due_row(id) else {
         return false;
     };
-    if !host.timeline_has_row(id, &row) {
+    if let Some(t) = host.transcript(id)
+        && transcript_definitely_lacks_row(t, row)
+    {
+        return false;
+    }
+    if !host.timeline_has_row(id, row) {
         return false;
     }
     host.land_place(id, tx);

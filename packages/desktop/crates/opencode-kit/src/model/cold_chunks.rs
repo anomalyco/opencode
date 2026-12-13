@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) use self::codec::{
     read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction,
@@ -54,11 +54,7 @@ fn live_cold_users() -> &'static Mutex<HashMap<Box<str>, usize>> {
 pub(crate) fn store_bytes() -> usize {
     let Some(lock) = LIVE_COLD_USERS.get() else { return 0 };
     let map = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut total = map.capacity().saturating_mul(size_of::<Box<str>>() + size_of::<usize>() + 1);
-    for id in map.keys() {
-        total = total.saturating_add(id.len());
-    }
-    total
+    map.keys().fold(map.capacity().saturating_mul(size_of::<Box<str>>() + size_of::<usize>() + 1), |a, id| a.saturating_add(id.len()))
 }
 
 fn register_user_ids(ids: &[Box<str>]) {
@@ -160,11 +156,7 @@ impl ColdChunk {
 
     fn for_each_id(&self, mut f: impl FnMut(&str)) {
         let mut r = R::new(&self.0.ids_packed);
-        while let Some(raw) = r.raw() {
-            if let Ok(id) = std::str::from_utf8(raw) {
-                f(id);
-            }
-        }
+        while let Some(raw) = r.raw() { if let Ok(id) = std::str::from_utf8(raw) { f(id); } }
     }
 
     fn decode(&self) -> Option<Vec<Message>> {
@@ -204,16 +196,21 @@ impl PreparedColdPack {
     /// [`ColdChunk`]. Safe to run on any background worker thread; allocates no persistent TLS
     /// zstd context and registers `user_ids` atomically with `ColdChunkInner` ownership.
     pub fn compress(self) -> ColdChunk {
-        let Self {
-            first_id, last_id, min_id, max_id, min_created, max_created, has_untimestamped,
-            ids_packed, user_ids, msg_count, raw_len, raw_hash, raw,
-        } = self;
-        let payload = compress_or_raw(raw);
+        let payload = compress_or_raw(self.raw);
+        Self::finish(self.first_id, self.last_id, self.min_id, self.max_id, self.min_created, self.max_created, self.has_untimestamped, self.ids_packed, self.user_ids, self.msg_count, self.raw_len, self.raw_hash, payload)
+    }
+
+    /// Stores the binary-encoded payload directly as `ChunkPayload::Raw` with zero UI-thread
+    /// compression cost while registering `user_ids` atomically with `ColdChunkInner` ownership.
+    fn into_raw_chunk(self) -> ColdChunk {
+        let payload = ChunkPayload::Raw(self.raw.into_boxed_slice());
+        Self::finish(self.first_id, self.last_id, self.min_id, self.max_id, self.min_created, self.max_created, self.has_untimestamped, self.ids_packed, self.user_ids, self.msg_count, self.raw_len, self.raw_hash, payload)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish(first_id: Box<str>, last_id: Box<str>, min_id: Box<str>, max_id: Box<str>, min_created: i64, max_created: i64, has_untimestamped: bool, ids_packed: Box<[u8]>, user_ids: Box<[Box<str>]>, msg_count: u16, raw_len: u32, raw_hash: u64, payload: ChunkPayload) -> ColdChunk {
         register_user_ids(&user_ids);
-        ColdChunk(Arc::new(ColdChunkInner {
-            first_id, last_id, min_id, max_id, min_created, max_created, has_untimestamped,
-            ids_packed, user_ids, msg_count, raw_len, raw_hash, payload,
-        }))
+        ColdChunk(Arc::new(ColdChunkInner { first_id, last_id, min_id, max_id, min_created, max_created, has_untimestamped, ids_packed, user_ids, msg_count, raw_len, raw_hash, payload }))
     }
 }
 
@@ -236,7 +233,7 @@ pub enum Packing {
 }
 
 /// Events accepted by [`Packing::step`].
-pub enum PackEvent { PushChunk(ColdChunk), PopLatest, TakeFrom(usize), TakeAll, Clear }
+pub enum PackEvent { PushChunk(ColdChunk), PrependChunks(Vec<ColdChunk>), PopLatest, TakeFrom(usize), TakeAll, Clear }
 
 /// Effects returned by [`Packing::step`].
 pub enum PackEffect { None, Released(Vec<ColdChunk>) }
@@ -244,29 +241,19 @@ pub enum PackEffect { None, Released(Vec<ColdChunk>) }
 fn index_cold_chunk(id_index: &mut FxHashMap<Box<str>, usize>, chunk: &ColdChunk, idx: usize) -> bool {
     let mut dup = false;
     chunk.for_each_id(|id| {
-        if let Some(slot) = id_index.get_mut(id) {
-            *slot = idx;
-            dup = true;
-        } else {
-            id_index.insert(Box::from(id), idx);
-        }
+        if let Some(slot) = id_index.get_mut(id) { *slot = idx; dup = true; }
+        else { id_index.insert(Box::from(id), idx); }
     });
     dup
 }
 
 fn rebuild_cold_index(cold: &[ColdChunk], id_index: &mut FxHashMap<Box<str>, usize>) -> bool {
     id_index.clear();
-    let mut dup = false;
-    for (ci, c) in cold.iter().enumerate() {
-        dup |= index_cold_chunk(id_index, c, ci);
-    }
-    dup
+    cold.iter().enumerate().fold(false, |dup, (ci, c)| dup | index_cold_chunk(id_index, c, ci))
 }
 
 fn shrink_cold_index(id_index: &mut FxHashMap<Box<str>, usize>) {
-    if id_index.capacity() > id_index.len().saturating_mul(2).saturating_add(64) {
-        id_index.shrink_to_fit();
-    }
+    if id_index.capacity() > id_index.len().saturating_mul(2).saturating_add(64) { id_index.shrink_to_fit(); }
 }
 
 impl Packing {
@@ -285,6 +272,30 @@ impl Packing {
                         let idx = cold.len();
                         *has_duplicates |= index_cold_chunk(id_index, &chunk, idx);
                         cold.push(chunk);
+                    }
+                }
+                PackEffect::None
+            }
+            PackEvent::PrependChunks(mut prefix) => {
+                if prefix.is_empty() { return PackEffect::None; }
+                match self {
+                    Self::Hot => {
+                        let cap: usize = prefix.iter().map(ColdChunk::msg_count).sum();
+                        let mut id_index = FxHashMap::with_capacity_and_hasher(cap, Default::default());
+                        let has_duplicates = rebuild_cold_index(&prefix, &mut id_index);
+                        *self = Self::Tiered { cold: prefix, id_index, has_duplicates };
+                    }
+                    Self::Tiered { cold, id_index, has_duplicates } => {
+                        let added = prefix.len();
+                        for v in id_index.values_mut() { *v += added; }
+                        for (ci, chunk) in prefix.iter().enumerate() {
+                            chunk.for_each_id(|id| match id_index.get_mut(id) {
+                                Some(slot) => { *has_duplicates = true; if ci > *slot { *slot = ci; } }
+                                None => { id_index.insert(Box::from(id), ci); }
+                            });
+                        }
+                        prefix.append(cold);
+                        *cold = prefix;
                     }
                 }
                 PackEffect::None
@@ -514,43 +525,46 @@ impl Transcript {
         let avail = self.packable_turn_prefix(keep_tail)?;
         let (count, raw) = encode_turns_prefix(&self.messages[..avail]);
         if count == 0 { return None; }
-        let raw_len = u32::try_from(raw.len()).ok()?;
-        let raw_hash = hash_raw_bytes(&raw);
-        let slice = &self.messages[..count];
-        let first_id: Box<str> = slice[0].id().into();
-        let last_id: Box<str> = slice[count - 1].id().into();
-        let (mut min_s, mut max_s) = (slice[0].id(), slice[0].id());
-        let (mut min_created, mut max_created, mut has_untimestamped) = (0i64, 0i64, false);
-        let mut ids_w = W::with_capacity(count.saturating_mul(32));
-        let mut user_ids = Vec::new();
-        for m in slice {
-            let id = m.id();
-            if id < min_s { min_s = id; }
-            if id > max_s { max_s = id; }
-            if let Some(ts) = super::transcript::order::own_created(m) {
-                min_created = if min_created == 0 { ts } else { min_created.min(ts) };
-                max_created = max_created.max(ts);
-            } else {
-                has_untimestamped = true;
-            }
-            ids_w.s(id);
-            if let Message::User { id, .. } = m { user_ids.push(id.as_str().into()); }
+        build_prepared_chunk(&self.messages[..count], raw)
+    }
+
+    /// Prepends strictly older disjoint history `messages` before `self.cold.chunks()[0]` as raw
+    /// cold chunk(s) without decompressing any existing cold chunk on the UI thread. Returns `false`
+    /// if incoming IDs are duplicate/empty, overlap any cold/hot message, or fail strict chronological
+    /// separation (`ts < earliest_existing`), so callers fall back to ordered merge.
+    pub fn prepend_cold_messages(&mut self, messages: &[Message]) -> bool {
+        if !self.has_cold() || messages.is_empty() { return false; }
+        let mut earliest_ts = i64::MAX;
+        for c in self.cold.chunks() {
+            if c.has_untimestamped() || c.min_created() <= 0 { return false; }
+            earliest_ts = earliest_ts.min(c.min_created());
         }
-        Some(PreparedColdPack {
-            first_id,
-            last_id,
-            min_id: min_s.into(),
-            max_id: max_s.into(),
-            min_created,
-            max_created,
-            has_untimestamped,
-            ids_packed: ids_w.into_inner().into_boxed_slice(),
-            user_ids: user_ids.into_boxed_slice(),
-            msg_count: count as u16,
-            raw_len,
-            raw_hash,
-            raw,
-        })
+        for m in &self.messages {
+            let Some(ts) = super::transcript::order::own_created(m) else { return false };
+            earliest_ts = earliest_ts.min(ts);
+        }
+        if earliest_ts == i64::MAX || earliest_ts <= 0 { return false; }
+        let mut seen = FxHashSet::with_capacity_and_hasher(messages.len(), Default::default());
+        for m in messages {
+            let id = m.id();
+            let Some(ts) = super::transcript::order::own_created(m) else { return false };
+            if id.is_empty() || ts >= earliest_ts || !seen.insert(id) || self.contains_id(id) { return false; }
+        }
+        let mut chunks = Vec::new();
+        let mut offset = 0usize;
+        while offset < messages.len() {
+            let end = offset.saturating_add(usize::from(u16::MAX)).min(messages.len());
+            let (count, raw) = encode_turns_prefix(&messages[offset..end]);
+            if count == 0 { return false; }
+            let Some(prepared) = build_prepared_chunk(&messages[offset..offset + count], raw) else { return false };
+            chunks.push(prepared.into_raw_chunk());
+            offset += count;
+        }
+        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
+        self.cold.step(PackEvent::PrependChunks(chunks));
+        self.advance_structural_rev();
+        self.index.get_mut().on_meta_only(was_synced, &self.messages, self.structural_rev);
+        true
     }
 
     /// Step 3 of two-phase off-UI cold packing: validates `(count, first_id, last_id)`, turn
@@ -558,14 +572,7 @@ impl Transcript {
     /// of `self.messages[..count]`, then commits `chunk`, updates `append_proofs`, drains
     /// `..count`, and trims excess `Vec` capacity down to `cushion`. Discards stale `chunk`
     /// harmlessly if any message in the prefix mutated in flight.
-    pub fn apply_compressed_chunk(
-        &mut self,
-        chunk: ColdChunk,
-        first_id: &str,
-        last_id: &str,
-        count: usize,
-        cushion: usize,
-    ) -> bool {
+    pub fn apply_compressed_chunk(&mut self, chunk: ColdChunk, first_id: &str, last_id: &str, count: usize, cushion: usize) -> bool {
         if count == 0
             || count >= self.messages.len()
             || chunk.msg_count() != count
@@ -628,17 +635,10 @@ impl Transcript {
     /// containing `id` (or one chunk earlier when `id` sits at that chunk's start so preceding
     /// turns remain visible immediately) through the newest cold chunk, keeping older chunks cold.
     pub fn unpack_to_id_for_revert(&mut self, id: &str) -> usize {
-        if !self.has_cold() {
-            return 0;
-        }
-        if let Some(pos) = self.hot_index_of(id) {
-            return if pos == 0 { self.unpack_latest_cold() } else { 0 };
-        }
+        if !self.has_cold() { return 0; }
+        if let Some(pos) = self.hot_index_of(id) { return if pos == 0 { self.unpack_latest_cold() } else { 0 }; }
         match self.cold.chunk_index_of(id) {
-            Some(idx) => {
-                let from = if idx > 0 && self.cold.chunks()[idx].first_id() == id { idx - 1 } else { idx };
-                self.unpack_from(from)
-            }
+            Some(idx) => self.unpack_from(if idx > 0 && self.cold.chunks()[idx].first_id() == id { idx - 1 } else { idx }),
             None => self.unpack_all(),
         }
     }
@@ -745,6 +745,34 @@ impl Transcript {
         drop(released);
         added
     }
+}
+
+fn build_prepared_chunk(slice: &[Message], raw: Vec<u8>) -> Option<PreparedColdPack> {
+    let count = slice.len();
+    if count == 0 || count > usize::from(u16::MAX) { return None; }
+    let raw_len = u32::try_from(raw.len()).ok()?;
+    let raw_hash = hash_raw_bytes(&raw);
+    let (mut min_s, mut max_s) = (slice[0].id(), slice[0].id());
+    let (mut min_created, mut max_created, mut has_untimestamped) = (0i64, 0i64, false);
+    let mut ids_w = W::with_capacity(count.saturating_mul(32));
+    let mut user_ids = Vec::new();
+    for m in slice {
+        let id = m.id();
+        if id < min_s { min_s = id; }
+        if id > max_s { max_s = id; }
+        if let Some(ts) = super::transcript::order::own_created(m) {
+            min_created = if min_created == 0 { ts } else { min_created.min(ts) };
+            max_created = max_created.max(ts);
+        } else { has_untimestamped = true; }
+        ids_w.s(id);
+        if let Message::User { id, .. } = m { user_ids.push(id.as_str().into()); }
+    }
+    Some(PreparedColdPack {
+        first_id: slice[0].id().into(), last_id: slice[count - 1].id().into(),
+        min_id: min_s.into(), max_id: max_s.into(), min_created, max_created, has_untimestamped,
+        ids_packed: ids_w.into_inner().into_boxed_slice(), user_ids: user_ids.into_boxed_slice(),
+        msg_count: count as u16, raw_len, raw_hash, raw,
+    })
 }
 
 fn compress_or_raw(raw: Vec<u8>) -> ChunkPayload {

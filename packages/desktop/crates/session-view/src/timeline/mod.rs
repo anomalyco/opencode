@@ -50,20 +50,15 @@ pub use tls::tls_cache_bytes;
 thread_local! {
     pub static ROW_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static EAGER_ROWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> =
-        std::cell::RefCell::new(lru::SessionLru::new());
+    static FULLY_PROJECTED: std::cell::RefCell<lru::SessionLru<lru::OwnedSessionKey, (), 32>> = std::cell::RefCell::new(lru::SessionLru::new());
 }
 
 /// Whether `session`'s transcript is already fully projected (no unprojected tail slicing pending).
 /// Used to gate `at_end` in `timeline_fx_stamp` so scrolling 1 px off/onto bottom on a settled,
 /// already-projected transcript invalidates zero `fade_inputs` bits.
 pub fn is_fully_projected<S: TimelineHost>(s: &S, session: &str) -> bool {
-    if projection::is_climbing() {
-        return false;
-    }
-    if s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true) {
-        return true;
-    }
+    if projection::is_climbing() { return false; }
+    if s.with_transcript(session, |t| t.messages.len() <= 300) == Some(true) { return true; }
     let lookup = (s.transcript_source_id(), session);
     FULLY_PROJECTED.with_borrow(|m| m.get(&lookup as &dyn lru::SessionKey).is_some())
 }
@@ -84,9 +79,7 @@ thread_local! {
     };
 }
 
-pub fn take_reply_scans() -> ReplyScans {
-    REPLY_SCANS.take()
-}
+pub fn take_reply_scans() -> ReplyScans { REPLY_SCANS.take() }
 
 fn record_reply_scan(start: usize, len: usize) {
     let mut scans = REPLY_SCANS.get();
@@ -97,13 +90,9 @@ fn record_reply_scan(start: usize, len: usize) {
     REPLY_SCANS.set(scans);
 }
 
-pub fn timeline_reset_row_builds() {
-    ROW_BUILDS.set(0);
-}
+pub fn timeline_reset_row_builds() { ROW_BUILDS.set(0); }
 
-pub fn timeline_row_builds() -> usize {
-    ROW_BUILDS.get()
-}
+pub fn timeline_row_builds() -> usize { ROW_BUILDS.get() }
 
 /// One timeline row's content, before it becomes a growth-stack child.
 #[derive(Clone, PartialEq)]
@@ -279,9 +268,7 @@ pub(crate) struct UserShells<'a> {
 }
 
 impl<'a> UserShells<'a> {
-    pub(crate) fn new(messages: &'a [Message]) -> Self {
-        Self { messages, ids: None }
-    }
+    pub(crate) fn new(messages: &'a [Message]) -> Self { Self { messages, ids: None } }
 
     pub(crate) fn echoes(&mut self, n: &model::Notice) -> bool {
         let Some(shell_id) = finished_shell_id(n) else { return false };
@@ -404,11 +391,8 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     if let Some(t) = t {
         let lookup = (s.transcript_source_id(), t.session.as_str());
         FULLY_PROJECTED.with_borrow_mut(|m| {
-            if projection::is_climbing() {
-                m.remove(&lookup as &dyn lru::SessionKey);
-            } else {
-                m.insert_or_evict(lru::OwnedSessionKey(lookup.0, t.session.clone()), ());
-            }
+            if projection::is_climbing() { m.remove(&lookup as &dyn lru::SessionKey); }
+            else { m.insert_or_evict(lru::OwnedSessionKey(lookup.0, t.session.clone()), ()); }
         });
     }
     let fade_floor = parts::fade_floor(s, &specs, lane);
@@ -418,11 +402,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     // Follow the live split. The start-edge hold in packages/app/src/session/timeline/virtualizer.tsx
     // makes end-aligned bubbles jump and would offset rows a second time on close.
     let mut stack = col()
-        .key("timeline")
-        .w_full()
-        .center()
-        .px(crate::style::sides() / 2.0)
-        .pt(crate::style::timeline_top())
+        .key("timeline").w_full().center().px(crate::style::sides() / 2.0).pt(crate::style::timeline_top())
         // Constant: Working's clearance over the activity pill lives in the run's turn's tail
         // (`RowContent::TurnTail`), which glides, so the room under the timeline never snaps.
         .pb(((if crate::style::hover_none() { 104.0 } else { TAIL }) - crate::working::LANE).max(fade_floor))
@@ -431,13 +411,11 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         // extend it (Rune's `selection_extend_key`, as a browser's page). No caret browsing: a
         // click in a reply drew a text caret there, as if the reply could be typed into, while
         // typing went to the composer.
-        .selection_group(true)
-        .tab_index(-1).no_focus_ring()
+        .selection_group(true).tab_index(-1).no_focus_ring()
         .on_selection_change(move |s: &mut S, change: &rune::SelectionChange, tx: &mut Tx| on_selection_change(s, &select_key, change, tx))
         // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
         // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
-        .whole_rows()
-        .growth(GrowthSpec { spring: growth_spring, edge: e });
+        .whole_rows().growth(GrowthSpec { spring: growth_spring, edge: e });
     let eager = EAGER_ROWS.get();
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
@@ -477,38 +455,22 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         // ticks, unchanged warm tab returns) for hosts that expose a transcript version.
         // Unversioned hosts (e.g. storyboards) omit the stamps and keep per-commit scanning.
         let has_version = s.transcript_version(id).is_some();
-        let heights_ver = has_version
-            .then(|| row_height::heights_version(s, id, &specs, &marks, layout));
-        let estimates_ver = has_version
-            .then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
+        let heights_ver = has_version.then(|| row_height::heights_version(s, id, &specs, &marks, layout));
+        let estimates_ver = has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
-            id: Box::from(id),
-            focus_key: shared_focus_key,
-            specs,
-            marks: std::rc::Rc::clone(&marks),
-            row_ctx,
-            pal: *p,
-            sticky,
-            layout,
-            est,
+            id: Box::from(id), focus_key: shared_focus_key, specs, marks: std::rc::Rc::clone(&marks),
+            row_ctx, pal: *p, sticky, layout, est,
         });
-        let env_vis = std::rc::Rc::clone(&env);
-        let env_key = std::rc::Rc::clone(&env);
-        let env_row = std::rc::Rc::clone(&env);
-        let env_h = std::rc::Rc::clone(&env);
+        let (env_vis, env_key, env_row, env_h) = (std::rc::Rc::clone(&env), std::rc::Rc::clone(&env), std::rc::Rc::clone(&env), std::rc::Rc::clone(&env));
         stack = stack
             .on_visible_rows(move |_: &mut S, shown| {
                 env_vis.marks.set_at_top(shown.start == 0);
-                env_vis.marks.shown(
-                    (shown.start.min(env_vis.specs.len())..shown.end.min(env_vis.specs.len()))
-                        .filter_map(|i| env_vis.specs.get(i).filter(|r| !matches!(r.content, RowContent::Gap { .. })).map(|r| r.key.as_str())),
-                );
+                env_vis.marks.shown((shown.start.min(env_vis.specs.len())..shown.end.min(env_vis.specs.len()))
+                    .filter_map(|i| env_vis.specs.get(i).filter(|r| !matches!(r.content, RowContent::Gap { .. })).map(|r| r.key.as_str())));
                 false
             })
-            .virtual_rows_key_with(
-                n,
-                80.0,
+            .virtual_rows_key_with(n, 80.0,
                 move |_: &S, i, emit| emit(env_key.specs.get(i).map_or("", |r| r.key.as_str())),
                 move |s: &S, i| {
                     // Rows build after this returns, maybe beside another timeline's.
@@ -518,9 +480,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                     let _render_tier = env_row.row_ctx.table_knobs.apply();
                     let Some(r) = env_row.specs.get(i) else { return col() };
                     if matches!(r.content, RowContent::Gap { .. }) {
-                        return s
-                            .with_transcript(&env_row.id, |t| r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, None, None))
-                            .unwrap_or_else(el);
+                        return s.with_transcript(&env_row.id, |t| r.build_with(s, &env_row.pal, t, &env_row.specs, &env_row.row_ctx, None, None)).unwrap_or_else(el);
                     }
                     // A row that leaves the mounted range takes its focused control with it: the
                     // viewport takes focus then, without scrolling, so the scroll keys keep working
@@ -528,20 +488,15 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                     // somewhere else.
                     let highlighted = env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
                     let make_shell = |shape: Option<u64>| row_build::RowShell {
-                        highlighted,
-                        marks: &env_row.marks,
-                        shaped: shape.is_some(),
-                        mark_id: env_row.marks.prepare_row(&r.key, shape),
-                        focus_key: &env_row.focus_key,
+                        highlighted, marks: &env_row.marks, shaped: shape.is_some(),
+                        mark_id: env_row.marks.prepare_row(&r.key, shape), focus_key: &env_row.focus_key,
                     };
                     s.with_transcript(&env_row.id, |t| {
                         let settle_eligible = i < env_row.specs.stamp_settled_rows && !r.streaming && !r.is_live_turn_row(&env_row.specs) && !EAGER_ROWS.get();
                         if settle_eligible {
                             let find_ver = s.find_row_version(&r.key);
                             if let Some(hit) = stamp_cache::lookup(s, t, r, &env_row.specs, &env_row.row_ctx, find_ver) {
-                                if hit.hold_math && let Some(m) = s.math_client() {
-                                    m.hold();
-                                }
+                                if hit.hold_math && let Some(m) = s.math_client() { m.hold(); }
                                 let shell = make_shell(hit.shape);
                                 let combined = stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
                                 return rune::memo(r.key.as_str(), combined, || {
@@ -576,9 +531,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                 let r = env_h.specs.get(i)?;
                 // A gap is fixed height, not measured: answer it exactly instead of letting the
                 // list fall back to its 80 pt uniform estimate for an unmounted row.
-                if let RowContent::Gap { height, divider } = &r.content {
-                    return Some(RowSpec::gap_height(s, *height, *divider));
-                }
+                if let RowContent::Gap { height, divider } = &r.content { return Some(RowSpec::gap_height(s, *height, *divider)); }
                 s.with_transcript(&env_h.id, |t| {
                     env_h.marks.height_for(&r.key, || {
                         if env_h.specs.stable_rows >= env_h.specs.len() { row_height::shape(s, t, r, env_h.layout) }
@@ -586,28 +539,20 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
                     })
                 }).flatten()
             });
-        if let Some(hv) = heights_ver {
-            stack = stack.virtual_row_heights_version(hv);
-        }
+        if let Some(hv) = heights_ver { stack = stack.virtual_row_heights_version(hv); }
         // Unmeasured-only conservative lower-bound estimates for cold opens (`rune#4183`): never
         // clears `measured[r]`, skips already-measured rows, and sits strictly below `known[r]`.
         if has_est {
             stack = stack.virtual_row_estimates(move |s: &S, i| {
                 let (col_w, settling_row) = env.est.as_ref()?;
-                let (col_w, settling_row) = (*col_w, settling_row.as_deref());
-                if i >= env.specs.stable_rows {
-                    return None;
-                }
+                if i >= env.specs.stable_rows { return None; }
                 let r = env.specs.get(i)?;
                 let _paused = rune::tracked::Paused::new();
                 s.with_transcript(&env.id, |t| {
-                    row_height::estimate(s, t, r, col_w, env.row_ctx.fold_user, env.row_ctx.wrap_code, settling_row)
-                })
-                .flatten()
+                    row_height::estimate(s, t, r, *col_w, env.row_ctx.fold_user, env.row_ctx.wrap_code, settling_row.as_deref())
+                }).flatten()
             });
-            if let Some(ev) = estimates_ver {
-                stack = stack.virtual_row_estimates_version(ev);
-            }
+            if let Some(ev) = estimates_ver { stack = stack.virtual_row_estimates_version(ev); }
         }
     }
     if t.is_none() {
@@ -626,13 +571,7 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
         if let Some(why) = s.loading_error(id) {
             let session = id.to_owned();
             stack = stack.child(
-                row()
-                    .key("loading")
-                    .w_full()
-                    .max_w(crate::style::content_w())
-                    .h(40.0)
-                    .gap(8.0)
-                    .center()
+                row().key("loading").w_full().max_w(crate::style::content_w()).h(40.0).gap(8.0).center()
                     .child(text(why).font(UI).color(p.faint))
                     .child(
                         row().key("loading-retry").role("button").focusable(true).label_static(opencode_i18n::t!("common.retry")).px(8.0).min_h(28.0).center().radius(6.0).hover(p.hover).fill(p.layer2)
@@ -646,49 +585,22 @@ fn timeline_inner<S: TimelineHost>(s: &S, p: &Pal, id: &str, t: Option<&Transcri
     let nested = t.is_none() && s.partial_output(id).is_some();
     let has_inline_header = header.is_some();
     // Record the scrollport's structure for the fast-scroll probe and composer launches.
-    let mut facts = crate::recall::ScrollFacts::timeline(
-        top > 0.0 || has_inline_header,
-        has_inline_header,
-        t.map(|_| eager),
-        nested,
-        more_above,
-    );
-    if lane > 0.0 {
-        facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE;
-    }
+    let mut facts = crate::recall::ScrollFacts::timeline(top > 0.0 || has_inline_header, has_inline_header, t.map(|_| eager), nested, more_above);
+    if lane > 0.0 { facts.0 |= crate::recall::ScrollFacts::ACTIVITY_LANE; }
     marks.set_scroll_facts(facts);
     let top_slot = header.or_else(|| {
-        (top > 0.0).then(|| {
-            el().key("header-spacer")
-                .w_full()
-                .h(crate::style::HEADER_H)
-                .shrink_by(0.0)
-                .inert()
-                .a11y_hidden()
-        })
+        (top > 0.0).then(|| el().key("header-spacer").w_full().h(crate::style::HEADER_H).shrink_by(0.0).inert().a11y_hidden())
     });
     let near_id = id.to_owned();
     marks.view(col())
-        .key(scroll_key)
-        .grow(1.0)
-        .shrink()
-        .min_h(0.0)
-        .w_full()
+        .key(scroll_key).grow(1.0).shrink().min_h(0.0).w_full()
         .scroll(ScrollSpec { stick_bottom: true })
         // On touch devices, dragging the conversation dismisses the software keyboard (iOS Messages UX).
-        .keyboard_dismiss_mode(if crate::style::touch_controls() {
-            KeyboardDismissMode::OnDrag
-        } else {
-            KeyboardDismissMode::None
-        })
+        .keyboard_dismiss_mode(if crate::style::touch_controls() { KeyboardDismissMode::OnDrag } else { KeyboardDismissMode::None })
         // It scrolls with the keys once a click focuses it but is no Tab stop, as Desktop's
         // `ScrollView` (`tabIndex={-1}` and its own `onKeyDown`, `scroll-view.tsx`,
         // opencode#65758), with no ring: the rows inside show focus (opencode#65690).
-        .focusable(true)
-        .tab_index(-1)
-        .role("region")
-        .label_static(opencode_i18n::t!("ui.scrollView.ariaLabel"))
-        .no_focus_ring()
+        .focusable(true).tab_index(-1).role("region").label_static(opencode_i18n::t!("ui.scrollView.ariaLabel")).no_focus_ring()
         .on_key(S::on_timeline_key)
         // Either a legacy inline header or the non-sticky `HEADER_H` spacer preserving scroll
         // coordinates while the stationary overlay header sits outside `scroll-{id}` (`rune#6503`).
@@ -738,8 +650,91 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
     }
 }
 
-/// Whether transcript `t` has a row keyed `key`.
+/// Projects only the single prompt-bounded span around hot message `mi` (`O(1 turn)`) instead of
+/// forcing a full-transcript `projection::rows(s, t)` during `session_pages.poll` / `land_place`.
+fn has_row_in_span<S: TimelineHost>(s: &S, t: &Transcript, mi: usize, key: &str) -> bool {
+    let inp = span::Inputs::read(s, t);
+    if mi >= inp.shown { return false; }
+    let msgs = &t.messages[..inp.shown];
+    let mut start = t.prev_user_at_or_before(mi).unwrap_or(0);
+    while start > 0 && !span::boundary(msgs, start) {
+        start = t.prev_user_at_or_before(start - 1).unwrap_or(0);
+    }
+    let mut end = t.first_user_in(mi + 1..inp.shown).unwrap_or(inp.shown);
+    while end < inp.shown && !span::boundary(msgs, end) {
+        end = t.first_user_in(end + 1..inp.shown).unwrap_or(inp.shown);
+    }
+    span::project(s, t, &inp, start..end, end == inp.shown).chunks.iter().any(|c| c.iter().any(|r| r.key == key))
+}
+
+/// Whether transcript `t` has a row keyed `key`: answers unambiguous message-keyed rows (`u-`,
+/// `ui-`, `d-`, `cmp-`, `t-`, `e-`, `td-`, `th-`, `tail-`, non-switch `n-`) via `TranscriptIndex`
+/// in O(1) or a single local turn span, falling back to authoritative `rows(s, t)` for switch
+/// notices (which can collapse across blank prompts) and ambiguous tool-call / `c-*` keys.
 pub fn has_row<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> bool {
+    let revert = s.session_revert(&t.session);
+    let shown = t.visible_len(revert);
+    let is_digits = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit());
+    if let Some(id) = key.strip_prefix("u-") {
+        if let Some(i) = t.hot_index_of(id) {
+            return i < shown && matches!(t.messages.get(i), Some(Message::User { id, text }) if !text.is_blank() || !model::user_comments(id).is_empty());
+        }
+        return revert.is_none() && s.inbox_for(&t.session).is_some_and(|inbox| {
+            inbox.steering().any(|it| it.id == id && (!it.text.trim().is_empty() || !model::user_comments(&it.id).is_empty() || !attachments::any(&it.id)))
+        });
+    }
+    if let Some(id) = key.strip_prefix("ui-") {
+        if t.hot_index_of(id).is_some_and(|i| i < shown && matches!(t.messages.get(i), Some(Message::User { .. }))) {
+            return attachments::any(id);
+        }
+        return revert.is_none() && s.inbox_for(&t.session).is_some_and(|i| i.steering().any(|it| it.id == id)) && attachments::any(id);
+    }
+    if let Some(id) = key.strip_prefix("d-") {
+        return t.hot_index_of(id).is_some_and(|i| {
+            i + 1 < shown
+                && matches!(t.messages.get(i), Some(Message::Assistant(a)) if a.failure().is_some_and(|f| interrupted(&f.kind)))
+                && matches!(t.messages.get(i + 1), Some(Message::Assistant(_)))
+        });
+    }
+    if let Some(rest) = key.strip_prefix("cmp-") {
+        let Some((id, _)) = rest.rsplit_once('-') else { return false };
+        return t.hot_index_of(id).is_some_and(|i| {
+            i < shown && matches!(t.messages.get(i), Some(Message::Compaction(c)) if crate::compaction::pieces(c).iter().any(|p| p.key(id) == key))
+        });
+    }
+    if let Some(rest) = key.strip_prefix("t-") && let Some((id, n_str)) = rest.rsplit_once('-') && let Ok(n) = n_str.parse::<usize>() {
+        if let Some(mi) = t.hot_index_of(id) {
+            if mi >= shown { return false; }
+            let step = match t.messages.get(mi) { Some(Message::Assistant(a)) => a, Some(Message::Note { step, .. }) => &**step, _ => return false };
+            let Some((pi, text)) = step.parts.iter().enumerate().filter_map(|(pi, p)| match p { Part::Text { text } => Some((pi, text)), _ => None }).nth(n) else { return false };
+            if text.is_blank() { return false; }
+            if s.timeline_detail().placement(crate::detail::Category::Commentary) == crate::detail::Placement::Separate || step.text_phase(pi) == Some(model::TextPhase::FinalAnswer) { return true; }
+            return has_row_in_span(s, t, mi, key);
+        }
+        if t.hot_index_of("").is_none() { return false; }
+    }
+    if let Some(id) = key.strip_prefix("e-").or_else(|| key.strip_prefix("td-")) {
+        return t.hot_index_of(id).is_some_and(|mi| mi < shown && has_row_in_span(s, t, mi, key));
+    }
+    if let Some(id) = key.strip_prefix("tail-") && !id.is_empty() {
+        return t.hot_index_of(id).is_some_and(|mi| mi < shown && has_row_in_span(s, t, mi, key));
+    }
+    if let Some(rest) = key.strip_prefix("th-") && let Some((id, n)) = rest.rsplit_once('-') && is_digits(n) {
+        if let Some(mi) = t.hot_index_of(id) { return mi < shown && has_row_in_span(s, t, mi, key); }
+        if t.hot_index_of("").is_none() { return false; }
+    }
+    if let Some(id) = key.strip_prefix("n-") {
+        if let Some(mi) = t.hot_index_of(id) {
+            if mi >= shown { return false; }
+            let is_switch = matches!(t.messages.get(mi), Some(Message::Notice(n)) if matches!(n.kind, model::NoticeKind::Agent { .. } | model::NoticeKind::Model { .. } | model::NoticeKind::Moved { .. }));
+            if !is_switch { return has_row_in_span(s, t, mi, key); }
+        } else {
+            let detail = s.timeline_detail();
+            return revert.is_none() && s.inbox_for(&t.session).is_some_and(|i| {
+                i.waiting_notices().any(|n| n.id == id && !echoes_user_shell_in(t, shown, n) && crate::detail::notice_placement(n, &detail) != crate::detail::Placement::Hidden && turns::notice_row_key(n, &detail) == key)
+            });
+        }
+    }
     rows(s, t).iter().any(|r| r.key == key)
 }
 

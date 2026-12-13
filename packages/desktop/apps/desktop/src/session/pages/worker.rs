@@ -3,14 +3,16 @@
 //! back to zero OS threads) across all connected servers, frees the raw JSON tree before decoding
 //! scaled thumbnails, and collects the worker's mimalloc heap before parking.
 
-use std::sync::{Arc, mpsc::Sender};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use opencode_kit::model::WireMessagePage;
+use opencode_kit::model::{Transcript, WireMessagePage};
 use rune::Waker;
 use rune::time::Instant;
 
-use super::{DeliveredPage, ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, Page, QueueEvent, QueueState, Shared, bridge, now};
+use super::{DeliveredOutcome, DeliveredPage, ENTRIES, Fetch, FetchOpts, Job, Lane, LaneHealthEvent, MEMORY_BYTES, OwnedPage, Page, QueueEvent, QueueState, Shared, bridge, now};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::{SharedQueue, WorkerIo};
@@ -199,7 +201,10 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
         let parsing = Instant::now();
         let cursor = effective_next_cursor(wire.next_cursor, wire.stubs.len(), asked, job.one);
         let stubs = if job.one { Vec::new() } else { wire.stubs };
-        let messages = wire.messages;
+        let mut messages = wire.messages;
+        // Shrink excess parser slack off the UI thread so initial adoption and merges never reallocate.
+        messages.shrink_to_fit();
+        let msg_count = messages.len();
         let preparing = Instant::now();
         // Decode thumbnails eagerly only while this foreground job is still the active routed
         // session, never for speculative prefetches (`WARM` / hover) or tabs already left behind.
@@ -210,34 +215,59 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                 QueueState::Stopped => return,
             }
         };
-        let prepared = if still_active { crate::attachments::prepare_images(&messages, images) } else { vec![] };
-        let done = Instant::now();
-        (read.parse, read.images, read.messages) = (Some((parsing, preparing)), Some((preparing, done)), messages.len());
+        let prepared_imgs = if still_active { crate::attachments::prepare_images(&messages, images) } else { vec![] };
         (read.inline_images, read.inline_image_bytes) = crate::attachments::inline_images(&messages);
-        read.prepared = prepared.iter().map(|p| p.handle()).collect();
+        read.prepared = prepared_imgs.iter().map(|p| p.handle()).collect();
         read.thread = std::thread::current().name().unwrap_or("").to_owned();
-        let wire = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + messages.len() * 1024 };
-        let page = Arc::new(Page {
-            epoch: job.epoch,
-            explicit_open,
-            key: job.key.clone(), messages, stubs, asked,
-            cursor, history: job.cursor.is_some(), read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
-            bytes: wire + prepared.iter().map(|p| p.weight()).sum::<usize>(),
-            images: prepared,
-            read,
-        });
-        {
-            let mut state = q.lock_mut();
-            if let QueueState::Running(inner) = &mut *state {
-                if job.epoch == inner.epoch && !page.history && super::ready::should_store(&inner.ready, &page) {
-                    super::ready::insert_loaded(&mut inner.ready, &inner.protected_tabs, page.clone(), ENTRIES, MEMORY_BYTES);
-                }
-                // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
-                inner.active.remove(&job.active_key());
+        let wire_bytes = if read.bytes > 0 { read.bytes } else { read.inline_image_bytes + msg_count * 1024 };
+        let img_weight: usize = prepared_imgs.iter().map(|p| p.weight()).sum();
+        let history = job.cursor.is_some();
+        // Pre-restamp and pre-build the `Send` `TranscriptIndex` off-UI for newest pages so
+        // initial adoption moves `Vec<Message>` + `TranscriptIndex` into `App::transcripts` in O(1).
+        let (messages, prepared_transcript) = if !history {
+            match Transcript::prepare_page(job.key.id.clone(), messages) {
+                Ok(t) => (Vec::new(), Some(t)),
+                Err(m) => (m, None),
             }
-        }
+        } else {
+            (messages, None)
+        };
+        let done = Instant::now();
+        (read.parse, read.images, read.messages) = (Some((parsing, preparing)), Some((preparing, done)), msg_count);
+        let owned = Box::new(OwnedPage {
+            page: Page {
+                epoch: job.epoch,
+                explicit_open,
+                key: job.key.clone(), messages, stubs, asked,
+                cursor, history, read_of: bridge::ReadOf::of(job.cursor.as_deref(), job.one),
+                bytes: wire_bytes + img_weight,
+                images: prepared_imgs,
+                read,
+            },
+            prepared: prepared_transcript,
+        });
+        let mut evicted = Vec::new();
+        let outcome = {
+            let mut state = q.lock_mut();
+            let QueueState::Running(inner) = &mut *state else { return };
+            // Clear active before waking the UI thread so an immediate re-enqueue cannot race.
+            inner.active.remove(&job.active_key());
+            if job.epoch == inner.epoch && !owned.page.history && super::ready::should_store(&inner.ready, &owned.page) {
+                super::ready::insert_awaiting(
+                    &mut inner.ready,
+                    &inner.protected_tabs,
+                    owned,
+                    ENTRIES,
+                    MEMORY_BYTES,
+                    &mut evicted,
+                )
+            } else {
+                DeliveredOutcome::Direct(owned)
+            }
+        };
+        drop(evicted);
         let flight = job.flight.take();
-        if out.send(((job.epoch, Ok(page)), flight)).is_ok() { wake(); }
+        if out.send(((job.epoch, outcome), flight)).is_ok() { wake(); }
     };
     let mut effective_limit = job.limit.max(1);
     let first = foreground && job.cursor.is_none();
@@ -448,7 +478,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
             }
             let read_of = bridge::ReadOf::of(job.cursor.as_deref(), job.one);
             let flight = job.flight.take();
-            if out.send(((job.epoch, Err((job.key.clone(), read_of, explicit_open, error))), flight)).is_ok() { wake(); }
+            if out.send(((job.epoch, DeliveredOutcome::Err((job.key.clone(), read_of, explicit_open, error))), flight)).is_ok() { wake(); }
         }
     }
     true

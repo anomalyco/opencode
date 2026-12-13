@@ -14,7 +14,7 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use rune::time::Instant;
 
 use super::machines::{Bridge, BridgeEffect, BridgeEvent, HistoryEvent};
-use super::{Job, Key, Page};
+use super::{Job, Key, OwnedMessages, OwnedPage, Page};
 use crate::{App, Route};
 
 /// Which read a page answers.
@@ -96,39 +96,25 @@ impl super::State {
 const REFRESH: usize = 16;
 
 impl App {
-    /// Shows an owned `Arc<Page>` delivered directly from the worker (`from_cache = false`).
-    pub(super) fn show_page_arc(&mut self, page: std::sync::Arc<Page>, tx: &mut rune::Tx) {
-        self.show_page_cached(page, false, tx);
-    }
-
-    /// Shows an owned `Arc<Page>`, first releasing any matching `Pages::ready` `Loaded` slot
-    /// without inserting `Adopted` yet so `Arc::try_unwrap` moves `page.messages` with zero clone
-    /// while `merge_joined` records the freshness stub only once the page actually merges.
-    pub(super) fn show_page_cached(&mut self, page: std::sync::Arc<Page>, from_cache: bool, tx: &mut rune::Tx) {
+    /// Shows a sole-owner [`OwnedPage`] delivered from the worker or taken from `Pages::ready`,
+    /// moving its messages (or worker-prepared `Transcript`) directly with zero `Vec<Message>` clone.
+    pub(super) fn show_page_owned(&mut self, owned: OwnedPage, from_cache: bool, tx: &mut rune::Tx) {
         rune::Tracked::untracked(&self.pages).sync_protected_tabs(
             rune::Tracked::version(&self.tabs),
             crate::servers::runtime::active(self),
             rune::Tracked::untracked(&self.tabs),
         );
-        if let Some(pool) = &self.pages.pool {
-            pool.release_loaded(&page);
-        }
-        match std::sync::Arc::try_unwrap(page) {
-            Ok(mut p) => {
-                let msgs = std::mem::take(&mut p.messages);
-                self.show_page_with(&p, Some(msgs), from_cache, tx);
-            }
-            Err(p) => self.show_page_with(&p, None, from_cache, tx),
-        }
+        let (page, msgs) = owned.into_parts();
+        self.show_page_with(&page, Some(msgs), from_cache, tx);
     }
 
     /// A page landed: into the transcript, unless it has to wait for the pages between it and
     /// the loaded messages.
-    pub(super) fn merge_page(&mut self, page: &Page, owned: Option<Vec<Message>>, from_cache: bool, tx: &mut rune::Tx) {
+    pub(super) fn merge_page(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = page.key.id.clone();
         match &page.read_of {
             ReadOf::One => {
-                let messages = owned.unwrap_or_else(|| page.messages.clone());
+                let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
                 self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
                     let from = t.merge_from(messages);
                     ((from != usize::MAX).then_some(from), ())
@@ -137,7 +123,7 @@ impl App {
             ReadOf::Before(cursor) if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(cursor)) => {
                 self.pages.cursor_recovered.remove(&id);
                 let Some(held) = self.pages.remove_bridge(&id) else { return };
-                let mut messages = owned.unwrap_or_else(|| page.messages.clone());
+                let mut messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
                 messages.extend(held.messages);
                 let meets = self.transcripts.get(&id).is_none_or(|t| !self.is_apart(&id, t, &messages));
                 self.step_bridge(Some(&held.bridge), held.newest, messages, BridgeEvent::Landed { meets, cursor: page.cursor.clone() }, tx);
@@ -158,7 +144,7 @@ impl App {
                 let stale_cache = !page.explicit_open
                     || (from_cache && (page.epoch != cur_epoch || self.page_key(&id).updated > page.key.updated));
                 let revert_stale = if stale_cache { None } else { self.pages.revert_replace.remove(&id) };
-                let slice = owned.as_deref().unwrap_or(&page.messages);
+                let slice = owned.as_ref().map_or(page.messages.as_slice(), OwnedMessages::as_slice);
                 if let Some(drop_ids) = revert_stale {
                     let fresh_ids: std::collections::HashSet<&str> = slice.iter().map(Message::id).collect();
                     self.transcript_edits.edit(&mut self.transcripts, &id, |t| {
@@ -169,7 +155,7 @@ impl App {
                         ((had_cold || t.messages.len() != before).then_some(0), ())
                     });
                 } else if !cold && !stale_cache && self.transcripts.get(&id).is_some_and(|t| self.is_apart(&id, t, slice)) {
-                    let messages = owned.unwrap_or_else(|| page.messages.clone());
+                    let messages = owned.map_or_else(|| page.messages.clone(), OwnedMessages::into_vec);
                     let meta = Page {
                         epoch: page.epoch,
                         explicit_open: page.explicit_open,
@@ -267,7 +253,7 @@ impl App {
             t.bump_structural_rev();
         }
         let first_id = messages.first().map(|m| m.id().to_owned());
-        self.merge_joined(&newest, Some(messages), false, tx);
+        self.merge_joined(&newest, Some(OwnedMessages::Raw(messages)), false, tx);
         if replace {
             // Older pages continue above the last one read; the timeline is at its end.
             let event = match (above, failed_at) {

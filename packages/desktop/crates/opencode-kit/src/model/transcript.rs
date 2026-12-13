@@ -184,12 +184,63 @@ impl Transcript {
         }
     }
 
-    /// [`Transcript::merge`] after a dropped stream (which, like any page read, keeps the text a
-    /// step shows where the page's copy is only a start of it): an open step this page brings
-    /// that the drop hid joins the barrier, and a step the page says ended leaves it.
-    pub fn merge_caught(&mut self, fresh: Vec<Message>, gapped: &mut HashSet<String>) {
+    /// Builds a ready-to-adopt [`Transcript`] off the UI thread (on a page worker): shrinks
+    /// `messages` to exact capacity, restamps assistant/note part generations, and pre-builds the
+    /// incremental [`TranscriptIndex`] (`Send`) so initial adoption via [`Self::adopt_prepared`]
+    /// moves `messages` and `index` directly with zero UI-thread `HashMap` rebuild or reallocation.
+    /// Returns `Err(messages)` (still shrunk to exact capacity) when `messages` is empty or holds
+    /// duplicate/empty IDs.
+    pub fn prepare_page(session: String, mut messages: Vec<Message>) -> Result<Self, Vec<Message>> {
+        messages.shrink_to_fit();
+        if messages.is_empty() || !all_unique_non_empty(&messages) {
+            return Err(messages);
+        }
+        for m in &mut messages {
+            restamp_message(m);
+        }
+        Ok(Self::new(session, messages))
+    }
+
+    /// Adopts a worker-prepared [`Transcript`] (from [`Self::prepare_page`]): when `self` is
+    /// empty and hot and `prepared`'s pre-built index is still synced, moves `messages`,
+    /// `structural_rev`, and `index` in O(1) without rebuilding the index or reallocating `Vec`.
+    /// Otherwise falls back to [`Self::merge_from`].
+    pub fn adopt_prepared(&mut self, mut prepared: Self) -> usize {
+        if !self.has_cold()
+            && self.messages.is_empty()
+            && !prepared.has_cold()
+            && !prepared.messages.is_empty()
+            && prepared.index.get_mut().is_synced(&prepared.messages, prepared.structural_rev)
+        {
+            clear_streaming_transcript(&prepared.messages);
+            self.append_proofs.step(AppendEvent::ClearAll);
+            self.messages = prepared.messages;
+            self.advance_structural_rev();
+            self.index = prepared.index;
+            self.index.get_mut().on_meta_only(true, &self.messages, self.structural_rev);
+            return 0;
+        }
+        self.merge_from(prepared.messages)
+    }
+
+    /// Prepends deduplicated older hot `prefix` messages before `self.messages[0]`, updating the
+    /// incremental index in place via `on_prepend` instead of invalidating and rebuilding it.
+    pub fn prepend_hot_messages(&mut self, mut prefix: Vec<Message>) -> usize {
+        if prefix.is_empty() { return 0; }
+        let added = prefix.len();
+        let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
+        let mut combined = Vec::with_capacity(added.saturating_add(self.messages.len()));
+        combined.append(&mut prefix);
+        combined.append(&mut self.messages);
+        self.messages = combined;
+        self.advance_structural_rev();
+        self.index.get_mut().on_prepend(was_synced, added, &self.messages, self.structural_rev);
+        added
+    }
+
+    fn update_gapped_from_page(&self, fresh: &[Message], gapped: &mut HashSet<String>) {
         let unseen = gapped.remove(UNSEEN);
-        for m in &fresh {
+        for m in fresh {
             let Message::Assistant(new) = m else { continue };
             let open = new.completed.is_none() && !new.has_error();
             // An open step this page brings that the drop hid: what streams next is its middle.
@@ -201,7 +252,21 @@ impl Transcript {
             }
         }
         clear_streaming_messages(gapped);
+    }
+
+    /// [`Transcript::merge`] after a dropped stream (which, like any page read, keeps the text a
+    /// step shows where the page's copy is only a start of it): an open step this page brings
+    /// that the drop hid joins the barrier, and a step the page says ended leaves it.
+    pub fn merge_caught(&mut self, fresh: Vec<Message>, gapped: &mut HashSet<String>) {
+        self.update_gapped_from_page(&fresh, gapped);
         self.merge(fresh);
+    }
+
+    /// Like [`Self::merge_caught`], adopting a worker-prepared [`Transcript`] via
+    /// [`Self::adopt_prepared`].
+    pub fn merge_caught_prepared(&mut self, prepared: Self, gapped: &mut HashSet<String>) -> usize {
+        self.update_gapped_from_page(&prepared.messages, gapped);
+        self.adopt_prepared(prepared)
     }
 
     pub fn merge(&mut self, fresh: Vec<Message>) { self.merge_from(fresh); }
@@ -213,11 +278,11 @@ impl Transcript {
         let unpacked = self.unpack_for_merge(&fresh) > 0;
         if !unpacked && !self.has_cold() && self.messages.is_empty() && all_unique_non_empty(&fresh) {
             if fresh.is_empty() { return usize::MAX; }
+            clear_streaming_transcript(&fresh);
             for m in &mut fresh {
-                if matches!(m, Message::Assistant(_)) { clear_streaming_message(m.id()); }
                 restamp_message(m);
             }
-            fresh.shrink_to_fit();
+            if fresh.capacity() > fresh.len() { fresh.shrink_to_fit(); }
             self.append_proofs.step(AppendEvent::ClearAll);
             self.messages = fresh;
             self.advance_structural_rev();
