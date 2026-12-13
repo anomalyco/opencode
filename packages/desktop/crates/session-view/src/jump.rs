@@ -229,7 +229,7 @@ impl Ends {
     }
 
     /// A timeline that mounts afresh starts on its end.
-    pub fn forget(&mut self, id: &str) { self.reset_follow(id); self.recall.forget(id); }
+    pub fn forget(&mut self, id: &str) { if self.due(id) { self.returning = Returning::Idle; } self.reset_follow(id); self.recall.forget(id); }
 
     fn reset_follow(&mut self, id: &str) {
         self.follow.remove(id);

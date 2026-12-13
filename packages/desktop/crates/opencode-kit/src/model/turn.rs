@@ -644,7 +644,9 @@ impl TranscriptIndex {
         if let Some((ref cached_b, cached_len)) = self.cached_visible_len && cached_b.as_ref() == b {
             return cached_len;
         }
-        let len = messages.iter().position(|m| m.id() >= b).unwrap_or(messages.len());
+        let len = (0..messages.len())
+            .find(|&i| super::transcript::order::on_or_after_unloaded_boundary(messages, i, b))
+            .unwrap_or(messages.len());
         self.cached_visible_len = Some((Box::from(b), len));
         len
     }

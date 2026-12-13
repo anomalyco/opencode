@@ -4,10 +4,10 @@ pub use opencode_feature_projects::*;
 
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::{Request, Server};
-use opencode_kit::model::{LocationInfo, Project, SessionInfo, Transcript};
+use opencode_kit::model::{LocationInfo, Project, SessionInfo};
 use opencode_kit::servers::{Route as KitRoute, ServerKey};
 use opencode_servers::ServerConn;
-use rune::{FileDialogOptions, Tx};
+use rune::{FileDialogOptions, Tracked, Tx};
 
 use crate::pickers::PickerHost as _;
 use crate::{App, Route, Source};
@@ -48,9 +48,11 @@ impl ProjectsHost for App {
     );
 
     fn ensure_transcript(&mut self, session_id: &str) {
-        self.transcripts
-            .entry(session_id.to_owned())
-            .or_insert_with(|| Transcript::new(session_id.to_owned(), Vec::new()));
+        if self.live() || Tracked::untracked(&self.transcripts).contains_key(session_id) {
+            return;
+        }
+        self.transcript_edits
+            .edit_or_insert(&mut self.transcripts, session_id, |_, _| (None, ()));
     }
 
     fn default_selection(&self) -> DefaultSelection {
@@ -284,7 +286,11 @@ impl ProjectsHost for App {
     }
 
     fn open_session_now(&mut self, id: &str, tx: &mut Tx) {
-        self.open_now(id, tx);
+        if self.live() {
+            self.open(id, tx);
+        } else {
+            self.open_now(id, tx);
+        }
     }
 
     fn spawn_job(&mut self, job: ProjectsJob) {

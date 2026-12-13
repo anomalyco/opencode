@@ -234,7 +234,7 @@ impl RestoreHost for App {
         fn leave_queue_edits(&mut self);
         fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
         fn suggest_drop(&mut self);
-        fn read_toward_place(&mut self, id: &str, tx: &mut Tx);
+        fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool;
         fn load_persisted_terminals(&mut self, server: &str);
     }
     crate::kernel::forward_stateless_to!(crate::storage =>

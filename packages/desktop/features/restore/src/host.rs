@@ -292,7 +292,7 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Settles timeline jump positioning after an offline copy lands (`session_view::jump::settle`).
     fn settle_timeline_jump(&mut self, _tx: &mut Tx) {}
     /// Loads older transcript pages toward session `id`'s saved timeline place (`read_toward_place`).
-    fn read_toward_place(&mut self, _id: &str, _tx: &mut Tx) {}
+    fn read_toward_place(&mut self, _id: &str, _tx: &mut Tx) -> bool { false }
     /// Whether session `id`'s paged transcript currently has an unfilled gap below a place preview.
     fn has_pages_gap(&self, _id: &str) -> bool { false }
     /// Notifies an opening session page state machine that a cached copy arrived.

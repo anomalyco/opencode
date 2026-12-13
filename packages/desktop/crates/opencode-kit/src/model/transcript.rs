@@ -2,6 +2,7 @@
 
 mod append_proof;
 mod eq;
+pub(super) mod order;
 mod retained;
 mod streaming;
 mod tool_events;
@@ -21,6 +22,9 @@ use self::streaming::{
 };
 
 use self::eq::message_eq;
+use self::order::{
+    all_unique_non_empty, merge_open_assistant_parts, new_stream_part, restamp_message, slot,
+};
 use super::{
     Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolStatus,
     compaction, intern_agent, model_of, notice, s, set_user_created, strings, tool,
@@ -223,7 +227,8 @@ impl Transcript {
         self.index.get_mut().ensure_synced(&self.messages, self.structural_rev);
         let mut changed = if unpacked { 0 } else { usize::MAX };
         let mut prev_idx: Option<usize> = None;
-        for mut m in fresh {
+        let mut iter = fresh.into_iter();
+        while let Some(mut m) = iter.next() {
             let is_assistant = matches!(m, Message::Assistant(_));
             let after = prev_idx;
             let hit_idx = after
@@ -237,54 +242,9 @@ impl Transcript {
                 // Keep live-streamed text when the fetched copy is behind.
                 if let (Message::Assistant(old), Message::Assistant(new)) = (&*slot, &mut m)
                     && new.completed.is_none()
+                    && !merge_open_assistant_parts(old, new, &mut keep_streaming)
                 {
-                    if old.parts.len() > new.parts.len() { continue; }
-                    let both_open = old.completed.is_none() && !old.has_error() && !new.has_error();
-                    let (mut text_ord, mut reasoning_ord) = (0usize, 0usize);
-                    // OpenCode writes a part's text when the part ends: a page read mid-reply has
-                    // it empty or short, and taking it would wipe what streamed (and the deltas
-                    // after would run on from nothing). Retain any existing streaming mark only
-                    // for unfinished parts whose local text survived intact (#2482, `opencode#68097`).
-                    new.parts.update_each(|idx, fresh_part| {
-                        let shown = old.parts.get(idx);
-                        match fresh_part {
-                            Part::Text { text: f } => {
-                                let ord = text_ord;
-                                text_ord += 1;
-                                if let Some(Part::Text { text: o }) = shown && o.starts_with_prose(f) {
-                                    if both_open { keep_streaming.push((true, ord)); }
-                                    let mut changed = false;
-                                    if o.len() > f.len() { *f = o.clone(); changed = true; }
-                                    f.ensure_live();
-                                    return changed;
-                                }
-                                false
-                            }
-                            Part::Reasoning { text: f, completed: f_done, .. } => {
-                                let ord = reasoning_ord;
-                                reasoning_ord += 1;
-                                if let Some(Part::Reasoning { text: o, completed: o_done, .. }) = shown && o.starts_with_reasoning(f) {
-                                    if both_open && f_done.is_none() && o_done.is_none() { keep_streaming.push((false, ord)); }
-                                    let mut changed = false;
-                                    if f_done.is_none() && o_done.is_some() {
-                                        *f_done = *o_done;
-                                        changed = true;
-                                    }
-                                    if o.len() > f.len() {
-                                        *f = o.clone();
-                                        changed = true;
-                                    }
-                                    if f_done.is_some() { f.settle(); } else { f.ensure_live(); }
-                                    return changed;
-                                }
-                                false
-                            }
-                            Part::Tool(_) => false,
-                        }
-                    });
-                    for &(idx, phase) in old.text_phases() {
-                        if new.text_phase(idx).is_none() { new.set_text_phase(idx, phase); }
-                    }
+                    continue;
                 }
                 // Nor rewind a compaction that ended to a copy read while it ran.
                 if let (Message::Compaction(old), Message::Compaction(new)) = (&*slot, &m)
@@ -309,8 +269,23 @@ impl Transcript {
                     clear_streaming_message(m.id());
                     self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: m.id() });
                 }
-                // After the page's previous message, so a steered prompt stays where the server put it.
-                let at = after.map_or_else(|| self.messages.partition_point(|o| o.id() < m.id()), |a| a + 1);
+                // Place chronologically between the page's previous anchor and the earliest
+                // loaded subsequent neighbor in this page (O(1) fast path for tail appends).
+                let lower = after.map_or(0, |a| a + 1);
+                let at = if lower >= self.messages.len() {
+                    self.messages.len()
+                } else {
+                    let upper = {
+                        let idx = self.index.get_mut();
+                        iter.as_slice()
+                            .iter()
+                            .filter_map(|next| idx.hot_index_of(next.id()))
+                            .filter(|&i| i >= lower)
+                            .min()
+                            .unwrap_or(self.messages.len())
+                    };
+                    order::insert_pos_between(&m, &self.messages, lower, upper)
+                };
                 restamp_message(&mut m);
                 self.messages.insert(at, m);
                 self.index.get_mut().on_insert(at, &self.messages, self.structural_rev);
@@ -588,6 +563,8 @@ impl Transcript {
                 }
                 if is_text {
                     self.index.get_mut().on_assistant_text_changed(true, msg_at, &self.messages, self.structural_rev);
+                } else {
+                    self.index.get_mut().on_meta_only(true, &self.messages, self.structural_rev);
                 }
                 Some(msg_at)
             }
@@ -631,6 +608,8 @@ impl Transcript {
                 }
                 if want_text {
                     self.index.get_mut().on_assistant_text_changed(true, msg_at, &self.messages, self.structural_rev);
+                } else {
+                    self.index.get_mut().on_meta_only(true, &self.messages, self.structural_rev);
                 }
                 Some(msg_at)
             }
@@ -677,6 +656,8 @@ impl Transcript {
                 }
                 if want_text {
                     self.index.get_mut().on_assistant_text_changed(true, msg_at, &self.messages, self.structural_rev);
+                } else {
+                    self.index.get_mut().on_meta_only(true, &self.messages, self.structural_rev);
                 }
                 Some(msg_at)
             }
@@ -717,7 +698,7 @@ impl Transcript {
             }
             "session.revert.committed" => {
                 let Some(to) = d["to"].as_str() else { return None };
-                let unpacked = self.has_cold() && !self.contains_hot_id(to) && self.unpack_to_id_for_revert(to) > 0;
+                let unpacked = self.has_cold() && self.unpack_to_id_for_revert(to) > 0;
                 // Message IDs do not sort in transcript order, so cut only at the boundary itself;
                 // an unloaded boundary is replaced on the next head read (`opencode#68219`).
                 let Some(at) = self.hot_index_of(to) else {
@@ -737,50 +718,5 @@ impl Transcript {
             }
             _ => None,
         }
-    }
-}
-
-fn new_stream_part(is_text: bool, text: String, started: i64, completed: OptTimestamp) -> Part {
-    if is_text {
-        let text = if completed.is_some() {
-            super::ProseText::settled(&text)
-        } else {
-            super::ProseText::live(text)
-        };
-        Part::Text { text }
-    } else {
-        let text = if completed.is_some() {
-            super::ReasoningText::settled(&text)
-        } else {
-            super::ReasoningText::live(text)
-        };
-        Part::Reasoning { text, started, completed }
-    }
-}
-
-/// Where a step's text or reasoning part with `ordinal` sits in its mixed `parts`. The server
-/// counts each kind on its own (a step's first thought and first answer are both 0), so it's
-/// the ordinal-th part of that kind. Without an ordinal, the last part if it's that kind.
-fn slot(parts: &[Part], text: bool, ordinal: Option<usize>) -> Option<usize> {
-    let kind = |p: &Part| if text { matches!(p, Part::Text { .. }) } else { matches!(p, Part::Reasoning { .. }) };
-    match ordinal {
-        Some(o) => parts.iter().enumerate().filter(|(_, p)| kind(p)).nth(o).map(|(i, _)| i),
-        None => parts.last().filter(|p| kind(p)).map(|_| parts.len() - 1),
-    }
-}
-
-fn all_unique_non_empty(messages: &[Message]) -> bool {
-    if messages.len() <= 32 {
-        return messages.iter().enumerate().all(|(i, m)| !m.id().is_empty() && messages[..i].iter().all(|o| o.id() != m.id()));
-    }
-    let mut seen = HashSet::with_capacity(messages.len());
-    messages.iter().all(|m| !m.id().is_empty() && seen.insert(m.id()))
-}
-
-fn restamp_message(m: &mut Message) {
-    match m {
-        Message::Assistant(a) => a.restamp_parts(),
-        Message::Note { step, .. } => step.restamp_parts(),
-        _ => {}
     }
 }

@@ -14,6 +14,9 @@
 //! has no machine for a place that outlives it.
 
 /// How long a place waits for its row after the last page that came without it, in seconds.
+pub const PAGE_WAIT: f64 = 1.5;
+
+/// Hard unresettable total cap on how long a returning place holds its loading mask, in seconds.
 pub const WAIT: f64 = 3.0;
 
 /// Whether a place is coming back, and which.
@@ -22,8 +25,8 @@ pub enum Returning {
     #[default]
     Idle,
     /// Session `session`'s row `row`, `at` below the viewport's top.
-    Due { session: String, row: String, at: f32 },
-    Waiting { session: String, row: String, at: f32, since: f64 },
+    Due { session: String, row: String, at: f32, started: Option<f64> },
+    Waiting { session: String, row: String, at: f32, since: f64, started: f64 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +67,12 @@ pub fn step(state: &mut Returning, event: Event) -> Option<Effect> {
     match event {
         Event::Reopen { session, place } => {
             *state = match place {
-                Some((row, at)) => Returning::Due { session: session.to_owned(), row: row.to_owned(), at },
+                Some((row, at)) => Returning::Due {
+                    session: session.to_owned(),
+                    row: row.to_owned(),
+                    at,
+                    started: None,
+                },
                 None => Returning::Idle,
             };
             None
@@ -74,19 +82,33 @@ pub fn step(state: &mut Returning, event: Event) -> Option<Effect> {
             Returning::Idle => None,
         },
         Event::Missing { session, now } if ours(session) => match std::mem::take(state) {
-            Returning::Due { session, row, at } => {
-                *state = Returning::Waiting { session, row, at, since: now };
-                Some(Effect::ReadOn)
+            Returning::Due { session, row, at, started } => {
+                let started = started.unwrap_or(now);
+                if now - started >= WAIT {
+                    Some(Effect::GiveUp)
+                } else {
+                    *state = Returning::Waiting { session, row, at, since: now, started };
+                    Some(Effect::ReadOn)
+                }
             }
-            Returning::Waiting { since, .. } if now - since >= WAIT => Some(Effect::GiveUp),
+            Returning::Waiting { since, started, .. }
+                if now - since >= PAGE_WAIT || now - started >= WAIT =>
+            {
+                Some(Effect::GiveUp)
+            }
             waiting => {
                 *state = waiting;
                 Some(Effect::ReadOn)
             }
         },
         Event::Page { session } if ours(session) => {
-            if let Returning::Waiting { session, row, at, .. } = state {
-                *state = Returning::Due { session: std::mem::take(session), row: std::mem::take(row), at: *at };
+            if let Returning::Waiting { session, row, at, started, .. } = state {
+                *state = Returning::Due {
+                    session: std::mem::take(session),
+                    row: std::mem::take(row),
+                    at: *at,
+                    started: Some(*started),
+                };
             }
             None
         }
