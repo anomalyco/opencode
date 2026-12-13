@@ -677,6 +677,8 @@ extensions.renderToolbarMenu = function (items, i18n, view, onSelect, onManage) 
         role: "list",
         label: i18n.T("settings.extensions.title"),
         w: 220,
+        maxH: 192,
+        scrollY: true,
         pad: 4,
         gap: 2,
         radius: 6,
