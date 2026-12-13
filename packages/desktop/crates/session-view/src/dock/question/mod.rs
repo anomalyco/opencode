@@ -413,21 +413,42 @@ pub fn can_insert_text<S: DockHost>(s: &S) -> bool {
 /// Focused custom-answer field marked active for external insertion (`packages/app/src/session/requests/question-machine.ts:204-209`).
 pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
     let (f, tab) = active_input(s)?;
+    Some(prepare_input(s, &f, tab))
+}
+
+/// Finish a delayed insertion into the original answer, even after the user changed tabs.
+pub fn answer_input_mut<'a, S: DockHost>(s: &'a mut S, form: &str, field: &str) -> Option<&'a mut TextEdit> {
+    let f = asking(s)?;
+    if f.id != form || busy(s, &f) { return None; }
+    let tab = f.fields.iter().position(|item| item.key == field && has_custom(item))?;
+    Some(prepare_input(s, &f, tab))
+}
+
+fn prepare_input<'a, S: DockHost>(s: &'a mut S, f: &Form, tab: usize) -> &'a mut TextEdit {
     let k = f.key(tab);
-    let clear_kept = !classic(s) && !s.dock().custom_on(&k) && has_typed_text(s, &f, tab, false);
-    let d = dock(s, &f);
+    let clear_kept = !classic(s) && !s.dock().custom_on(&k) && has_typed_text(s, f, tab, false);
+    let d = s.dock_mut();
+    let focused = d.focused_field(&f.id, &f.fields) == Some(f.fields[tab].key.as_str());
     if clear_kept {
         let e = d.typed_mut(&f.id, &f.fields[tab].key);
         *e = TextEdit::new("");
-        e.focused = true;
+        e.focused = focused;
     }
-    mark_custom_active(d, &k, f.multi(tab));
-    Some(d.typed_mut(&f.id, &f.fields[tab].key))
+    if focused {
+        mark_custom_active(d, &k, f.multi(tab));
+    } else {
+        mark_custom(d, &k, f.multi(tab));
+    }
+    d.typed_mut(&f.id, &f.fields[tab].key)
 }
 
 pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
-    d.custom.insert(k.to_owned());
     step(&mut d.state, Event::ActiveOption(None));
+    mark_custom(d, k, multi);
+}
+
+fn mark_custom(d: &mut Dock, k: &str, multi: bool) {
+    d.custom.insert(k.to_owned());
     if !multi {
         d.picks.remove(k);
     }

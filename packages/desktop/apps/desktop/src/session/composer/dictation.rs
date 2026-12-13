@@ -112,6 +112,15 @@ fn matched_dictate_chord(ev: &KeyEvent, tx: &Tx) -> Option<Chord> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn dock_visible(s: &App) -> bool {
+    !s.plugins.window_blurred.get() && crate::plugin_host::services::app_meta::window_visible(s)
+        && !s.window.is_settings() && !s.settings_open()
+        && !crate::servers::connect_screen::should_show(s)
+        && (!s.narrow() || s.narrow_view() == crate::narrow::CONVERSATION)
+        && !crate::plugin_host::services::ui::any_dialog_open(s)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl DictationHost for App {
     fn dictation(&self) -> &Dictation {
         self.kernel.slots.get(&DICTATION)
@@ -121,30 +130,25 @@ impl DictationHost for App {
         self.kernel.slots.get_mut(&DICTATION)
     }
 
-    fn dictation_target(&self) -> Option<DictationTarget<'_>> {
+    fn dictation_target(&self, tx: &Tx) -> Option<DictationTarget<'_>> {
         use opencode_kit::model::Pending;
         use session_view::dock::DockHost as _;
 
-        if self.plugins.window_blurred.get() || !crate::plugin_host::services::app_meta::window_visible(self)
-            || self.window.is_settings() || self.settings_open()
-            || (self.narrow() && self.narrow_view() != crate::narrow::CONVERSATION)
-            || self.plugins.overlay.is_open() || crate::plugin_host::services::ui::any_dialog_open(self)
-        {
+        if !dock_visible(self) || crate::keys::covers_input(self) {
             return None;
         }
         let route = rune::Tracked::version(&self.route);
         // A child session may have a question even though it has no prompt.
         if let Some(request) = self.dock_request() {
             let Pending::Form { id, fields, secret: None, .. } = request else { return None };
-            if self.dock_busy(id) {
+            if self.dock_busy(id) || (tx.text_focused() && tx.focused() != Some("q-input")) {
                 return None;
             }
             let field = self.dock().focused_field(id, fields)?;
             return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
         }
-        if !self.composer_mounted() || crate::location_missing::replaces_composer(self)
-            || crate::free_limit::replaces_composer(self)
-            || self.kernel.slots.get(&crate::suggestions::SUGGEST).state.is_history()
+        if !self.composer_mounted() || !self.takes_stray_keys()
+            || (tx.text_focused() && tx.focused() != Some("prompt"))
         {
             return None;
         }
@@ -174,11 +178,22 @@ impl DictationHost for App {
         }
     }
 
-    fn dictation_editor(&mut self) -> Option<&mut TextEdit> {
-        if self.dock_shown() {
-            session_view::dock::question::active_input_mut(self)
-        } else {
-            Some(&mut self.composer)
+    fn dictation_can_deliver(&self, target: &DictationTarget<'_>, tx: &Tx) -> bool {
+        use session_view::dock::DockHost as _;
+        match target {
+            DictationTarget::Prompt { .. } => self.dictation_target(tx).as_ref() == Some(target),
+            // A question can receive its own answer after focus or the selected tab moved.
+            DictationTarget::Question { form, .. } => dock_visible(self)
+                && self.dock_face_str() == Some(form.as_ref()) && !self.dock_busy(form),
+        }
+    }
+
+    fn dictation_editor(&mut self, target: &DictationTarget<'_>) -> Option<&mut TextEdit> {
+        match target {
+            DictationTarget::Prompt { .. } => Some(&mut self.composer),
+            DictationTarget::Question { form, field, .. } => {
+                session_view::dock::question::answer_input_mut(self, form, field)
+            }
         }
     }
 
@@ -277,7 +292,7 @@ mod stories {
             run: |s, tx| {
                 tx.instant();
                 s.kernel.slots.get_mut(&super::DICTATION).set_fake_prepare(0.0);
-                start(s);
+                start(s, tx);
             },
         },
         Trigger {
@@ -287,7 +302,7 @@ mod stories {
                 tx.instant();
                 cancel(s);
                 s.kernel.slots.get_mut(&super::DICTATION).slow_fake();
-                start(s);
+                start(s, tx);
             },
         },
         Trigger {
@@ -297,7 +312,7 @@ mod stories {
                 tx.instant();
                 if !s.kernel.slots.get(&super::DICTATION).recording() {
                     s.kernel.slots.get_mut(&super::DICTATION).set_fake_prepare(0.0);
-                    start(s);
+                    start(s, tx);
                 }
                 s.kernel.slots.get_mut(&super::DICTATION).push_fake_heard([
                     Heard::Ready,
@@ -348,7 +363,7 @@ mod stories {
     fn story_open(s: &mut App, tx: &mut rune::Play<App>) {
         *s.kernel.slots.get_mut(&super::DICTATION) = Dictation::fake();
         *s.composer = rune::TextEdit::new("Looks right. Before you merge,");
-        start(s);
+        start(s, tx);
         tx.after(1.6, |s, tx| {
             tx.instant();
             stop(s);

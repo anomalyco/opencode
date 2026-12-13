@@ -165,12 +165,13 @@ impl DictationTarget<'_> {
 pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation(&self) -> &Dictation;
     fn dictation_mut(&mut self) -> &mut Dictation;
-    /// None when a request covers the prompt without an editable answer.
-    fn dictation_target(&self) -> Option<DictationTarget<'_>>;
+    /// Editor that can start a take or handle its keys right now.
+    fn dictation_target(&self, tx: &Tx) -> Option<DictationTarget<'_>>;
     /// Whether the original editor still exists, independent of focus and covers.
     fn dictation_target_valid(&self, target: &DictationTarget<'_>) -> bool;
-    /// Called only after revalidating the recording's target.
-    fn dictation_editor(&mut self) -> Option<&mut TextEdit>;
+    /// Delivery can outlive focus, but never the owner.
+    fn dictation_can_deliver(&self, target: &DictationTarget<'_>, tx: &Tx) -> bool;
+    fn dictation_editor(&mut self, target: &DictationTarget<'_>) -> Option<&mut TextEdit>;
     /// If `ev` matches the host's configured Dictate shortcut (default ⇧⌘M), returns the exact
     /// primary key of the chord that matched so push-to-talk tracks only that key on release.
     fn dictate_bind_key(&self, ev: &KeyEvent, tx: &Tx) -> Option<HoldKey>;
@@ -354,25 +355,25 @@ fn cancel_stale(host: &mut dyn DictationHost) -> bool {
     true
 }
 
-fn owner_covered(host: &dyn DictationHost) -> bool {
-    host.dictation().target().is_some_and(|owner| host.dictation_target().as_ref() != Some(owner))
+fn owner_covered(host: &dyn DictationHost, tx: &Tx) -> bool {
+    host.dictation().target().is_some_and(|owner| host.dictation_target(tx).as_ref() != Some(owner))
 }
 
-fn press(host: &mut dyn DictationHost, now: f64, hold: Option<HoldKey>) -> bool {
+fn press(host: &mut dyn DictationHost, tx: &Tx, hold: Option<HoldKey>) -> bool {
+    let now = tx.clock();
     if host.dictation().active() {
         return run(host, Event::Stop { now });
     }
-    let Some(target) = host.dictation_target().map(DictationTarget::into_owned) else { return false };
+    let Some(target) = host.dictation_target(tx).map(DictationTarget::into_owned) else { return false };
     run(host, Event::Start { now, hold, target: Box::new(target) })
 }
 
-pub fn start(host: &mut dyn DictationHost) {
+pub fn start(host: &mut dyn DictationHost, tx: &Tx) {
     cancel_stale(host);
     if host.dictation().active() {
         return;
     }
-    let now = host.clock();
-    press(host, now, None);
+    press(host, tx, None);
 }
 
 /// Stops the microphone; the words land at the caret when Hex has them.
@@ -392,7 +393,7 @@ pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     cancel_stale(host);
     tx.follow_edge();
     let now = tx.clock();
-    press(host, now, None);
+    press(host, tx, None);
     sync_wake(host.dictation(), now, tx);
 }
 
@@ -480,7 +481,7 @@ pub fn submit(host: &mut dyn DictationHost, kind: SubmitKind, tx: &mut Tx) -> bo
     }
     // A submit routed through a cover must neither arm a hidden prompt nor fall
     // through to the ordinary send path. A send already latched stays latched.
-    if owner_covered(host) {
+    if owner_covered(host, tx) {
         return true;
     }
     // Send collapses an active status line (Preparing… to the finishing one, or a failure
@@ -539,7 +540,7 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if ev.key == Key::Escape && host.dictation().active() {
         // A covering question gets its own Escape, even if Dictate is bound to it.
-        if owner_covered(host) { return false; }
+        if owner_covered(host, tx) { return false; }
         tx.follow_edge();
         cancel(host);
         sync_wake(host.dictation(), tx.clock(), tx);
@@ -549,7 +550,7 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !tx.key_repeat() {
             tx.follow_edge();
             let now = tx.clock();
-            let took = press(host, now, Some(hold_key));
+            let took = press(host, tx, Some(hold_key));
             sync_wake(host.dictation(), now, tx);
             return took;
         }
@@ -564,10 +565,10 @@ pub fn window_left(host: &mut dyn DictationHost, hidden: bool, tx: &mut Tx) {
     if !host.dictation().recording() { return; }
     let now = tx.clock();
     if !cancel_stale(host) {
-        if hidden || matches!(host.dictation().phase, Phase::Starting { hold: Some(_), .. } | Phase::Listening { hold: Some(_), .. }) {
+        if hidden {
             run(host, Event::Stop { now });
         } else {
-            cover(host, now);
+            cover(host, now, tx);
         }
     }
     sync_wake(host.dictation(), now, tx);
@@ -660,7 +661,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     }
     let mut changed = cancel_stale(host);
     if host.dictation().recording() {
-        changed |= cover(host, now);
+        changed |= cover(host, now, tx);
     }
     if host.dictation().rec().is_some() {
         changed |= poll_recording(host, now);
@@ -674,11 +675,13 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     presence_changed || changed || delivered
 }
 
-/// One deadline per continuous cover. A brief interruption keeps the mic and its hold intact.
-fn cover(host: &mut dyn DictationHost, now: f64) -> bool {
+/// A cover can swallow key-up even if it closes immediately. Finish a held take
+/// on interruption; a tapped mic gets one deadline per continuous cover.
+fn cover(host: &mut dyn DictationHost, now: f64, tx: &Tx) -> bool {
     let Some(rec) = host.dictation().rec() else { return false };
-    let hidden = owner_covered(host);
-    if hidden && rec.covered_until.is_some_and(|end| now >= end) {
+    let hidden = owner_covered(host, tx);
+    let held = matches!(host.dictation().phase, Phase::Starting { hold: Some(_), .. } | Phase::Listening { hold: Some(_), .. });
+    if hidden && (held || rec.covered_until.is_some_and(|end| now >= end)) {
         return run(host, Event::Stop { now });
     }
     if hidden != rec.covered_until.is_some()
