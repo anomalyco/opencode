@@ -197,6 +197,8 @@ struct Model {
     moves: u64,
     /// The move the older page loading serves.
     older_move: u64,
+    /// The reader reached the loaded top while an older page loaded: it lands for them, whoever asked for it.
+    older_waiting: bool,
     /// The loaded messages stop short of the newest, at the last render: the window's end is not the tail.
     detached: bool,
     /// Message navigation or its slack holds the view, so the bottom it reaches is not the tail.
@@ -2017,6 +2019,9 @@ impl Inner {
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
             bind!(self.this, |inner, _, result| {
+                if inner.model.borrow().older_waiting {
+                    return inner.older_landed(result);
+                }
                 inner.model.borrow_mut().loading_older = false;
                 if let Err(error) = result {
                     log::error!("Failed to load older messages: {error}");
@@ -2250,9 +2255,9 @@ impl Inner {
         let keep = self.keep(tui);
         let mut model = self.model.borrow_mut();
         if !prefetch {
-            // A page already loading mounts when it lands, also one an earlier window asked for.
+            // A page already loading mounts when it lands, also one an earlier window or a group boundary asked for.
             model.start = Start::Top;
-            model.older_move = model.moves;
+            (model.older_move, model.older_waiting) = (model.moves, true);
             self.hint.visible(true);
         }
         if std::mem::replace(&mut model.loading_older, true) {
@@ -2262,26 +2267,30 @@ impl Inner {
         drop(model);
         tui.app.spawn(
             tui.data.message_load_more(&session, LoadMore { keep, ..LoadMore::default() }),
-            bind!(self.this, |inner, _, result| {
-                let mut model = inner.model.borrow_mut();
-                model.loading_older = false;
-                // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
-                if model.moves != model.older_move {
-                    return;
-                }
-                drop(model);
-                inner.hint.visible(false);
-                let Some(tui) = inner.tui.upgrade() else { return };
-                match result {
-                    Ok(_) => {
-                        inner.complete_group_boundary(&tui);
-                        inner.drop_below_later(&tui);
-                    }
-                    Err(error) => tui.toasts.error(error.tui_message()),
-                }
-            }),
+            bind!(self.this, |inner, _, result| inner.older_landed(result)),
         );
         true
+    }
+
+    /// Ends an older-page load the reader asked for, or reached the loaded top during: its page mounts, the history
+    /// hint hides and the rows far below drop.
+    fn older_landed(&self, result: Result<(), opencode_store::Error>) {
+        let mut model = self.model.borrow_mut();
+        (model.loading_older, model.older_waiting) = (false, false);
+        // `Home` or `End` moved the window meanwhile, and owns the hint and the rows now.
+        if model.moves != model.older_move {
+            return;
+        }
+        drop(model);
+        self.hint.visible(false);
+        let Some(tui) = self.tui.upgrade() else { return };
+        match result {
+            Ok(_) => {
+                self.complete_group_boundary(&tui);
+                self.drop_below_later(&tui);
+            }
+            Err(error) => tui.toasts.error(error.tui_message()),
+        }
     }
 
     /// Loads the next newer page while the loaded messages stop short of the tail, or waits for the one loading, then

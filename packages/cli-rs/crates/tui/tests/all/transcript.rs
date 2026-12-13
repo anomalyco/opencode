@@ -599,10 +599,17 @@ fn the_footer_spans_a_turn_whose_prompt_is_on_an_older_page() {
             );
         }
         let h = open(100, 30, "ses_t", messages.clone(), Info::default());
+        if steered {
+            // The reader reaches the loaded top while the boundary's page waits: it lands for them, hint and all.
+            h.wait_for("Both streams play again.");
+            h.app.press("pageup");
+            h.wait_for("Loading session history…");
+        }
         h.gate.add_permits(10);
         // 1,450,269 ms from the prompt; the last step alone took 5.7s.
         let screen = h.wait_for("Build · provider/model · 24m 10s");
         assert!(!screen.contains("5.7s"), "{screen}");
+        h.wait_gone("Loading session history…");
         assert_eq!(h.older.load(Ordering::SeqCst), 1);
     }
 }

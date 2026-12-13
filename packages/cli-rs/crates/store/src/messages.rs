@@ -81,8 +81,9 @@ pub struct Transcript {
     streaming: HashSet<(MessageKey, StreamPart)>,
     /// An idle marker was among the items since they were read.
     seen_idle: bool,
-    /// When the turn of the oldest items started, by the item a trim cut at, once the trim dropped the turn's prompt.
-    front: Option<(MessageKey, f64)>,
+    /// The item a trim cut at, whose turn started among the items the trim dropped, and when that turn's prompt was
+    /// created if it was among them too.
+    front: Option<(MessageKey, Option<f64>)>,
 }
 
 impl Transcript {
@@ -99,6 +100,12 @@ impl Transcript {
     /// When the prompt of the turn the oldest items belong to was created, after a trim dropped it: until an older page
     /// brings the idle marker before them, that turn starts before the items.
     pub fn front_start(&self) -> Option<f64> {
+        self.front_turn().flatten()
+    }
+
+    /// The oldest items' turn started before them, where a trim cut: `Some`, with when its prompt was created if the
+    /// trim dropped it, until an older page brings an idle marker before them.
+    fn front_turn(&self) -> Option<Option<f64>> {
         let (key, start) = self.front?;
         let position = self.position(key)?;
         (!self.items[..position].iter().any(is_idle)).then_some(start)
@@ -249,11 +256,11 @@ impl Transcript {
         Some(position)
     }
 
-    /// Drops the first `count` items. When the prompt of the first kept item's turn goes with them, it remembers when
-    /// that turn started, if they show it: after an idle marker, or from the session's first message (`first`).
+    /// Drops the first `count` items. When they show where the first kept item's turn started (after an idle marker, or
+    /// at the session's first message, `first`), it remembers that, and when the turn's prompt was created if it goes
+    /// with them.
     fn drain_front(&mut self, count: usize, first: bool) {
-        let start = self.turn_start(count, first);
-        self.front = self.keys.get(count).copied().zip(start);
+        self.front = self.keys.get(count).copied().zip(self.turn_start(count, first));
         for (item, key) in self.items.drain(..count).zip(self.keys.drain(..count)) {
             self.positions[key.0 as usize] = u32::MAX;
             self.index.remove(item.id());
@@ -262,19 +269,21 @@ impl Transcript {
         self.reindex(0);
     }
 
-    /// When the turn of item `at` started, if its prompt is among the items before it and they show where the turn
-    /// began. A session without idle markers (legacy) starts a turn at each prompt, and none is remembered.
-    fn turn_start(&self, at: usize, first: bool) -> Option<f64> {
+    /// Whether the turn of item `at` started before it, as the items before it or an earlier trim show, with when its
+    /// prompt was created if it is before it too. A session without idle markers (legacy) starts a turn at each prompt,
+    /// and none is remembered.
+    fn turn_start(&self, at: usize, first: bool) -> Option<Option<f64>> {
         let before = &self.items[..at];
-        let from = match before.iter().rposition(is_idle) {
-            Some(idle) => idle + 1,
-            None if first && self.seen_idle => 0,
-            None => return self.front_start(),
+        // Past an earlier trim's cut, every item before `at` is of the turn it cut: no idle marker is among them.
+        let (from, start) = match before.iter().rposition(is_idle) {
+            Some(idle) => (idle + 1, None),
+            None if first && self.seen_idle => (0, None),
+            None => (0, self.front_turn()?),
         };
         let prompt = before[from..]
             .iter()
             .find(|item| matches!(item, SessionMessageInfo::User(_) | SessionMessageInfo::Synthetic(_)));
-        prompt.map(MessageExt::created)
+        Some(start.or(prompt.map(MessageExt::created)))
     }
 
     /// Drops every item from `position` on.
@@ -1943,6 +1952,15 @@ mod tests {
         transcript.drain_front(1, false);
         assert_eq!(seen(&transcript), (true, Some(1000.0)));
         transcript.prepend(vec![item("i2", "idle", 1)]);
+        assert_eq!(seen(&transcript), (true, None));
+        // A trim that ends at the idle marker leaves the prompt to the next one, which still knows the turn started.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.drain_front(2, false);
+        assert_eq!(seen(&transcript), (true, Some(1000.0)));
+        // An older page with an idle marker after a prompt shows that prompt is of an earlier turn.
+        let mut transcript = trimmed(&turn, 1, false);
+        transcript.prepend(vec![item("z", "user", 50), item("i2", "idle", 60)]);
+        transcript.drain_front(1, false);
         assert_eq!(seen(&transcript), (true, None));
 
         let (mut state, session) = (State::default(), SessionID::from("ses_a"));
