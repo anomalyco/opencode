@@ -38,8 +38,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     // strip or a thumbnail has no such one-to-one handoff.
     let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
     let delivery = if single && !s.reduced_motion() {
-        let working = s.working_state();
-        working.fades.file_delivery(id, working.poll_clock())
+        s.working_state().fades.file_delivery(id, s.clock())
     } else { None };
     let arrive = |card: El| match &delivery {
         Some(d) => card.live_opacity(&d.card),

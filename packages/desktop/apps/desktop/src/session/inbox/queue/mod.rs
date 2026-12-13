@@ -219,7 +219,10 @@ impl QueueHost for App {
                 && w > 0.0 && h > 0.0 && opacity > 0.0
             {
                 let scale = QueueHost::time_scale(s);
-                session_view::TimelineHost::working_state(s).fades.deliver_files(prompt, scale, tx.clock());
+                // A deferred read can run on Rune's merged frame Tx, whose clock
+                // is zero. Use the same app clock as the attachment row.
+                let now = session_view::TimelineHost::clock(s);
+                session_view::TimelineHost::working_state(s).fades.deliver_files(prompt, scale, now);
             }
         });
     }
