@@ -1,18 +1,9 @@
-//! A tool call's row inside a turn's open group, as Desktop draws it
-//! (`session-ui/src/tools/tool-renderer.tsx`, `components/basic-tool.tsx`): a one-line trigger
-//! (title, subtitle, `key=value` args), and under it, once pressed open, what the call did:
-//! a shell's console, an edit's diff, a search's results, a failure's message.
+//! A call's trigger and expandable body (`session-ui/src/tools/tool-renderer.tsx`,
+//! `components/basic-tool.tsx`). [`Display`] tracks five phases. Only shell and execute can
+//! open while running (`allowOpenWhilePending`); bodies use the group's fold spring.
+//! [`TimelineHost::tool_row_action`] adds the host's side-panel button.
 //!
-//! Each call shows in one of five phases, collapsed or expanded ([`Display`]). A call opens
-//! while it runs only where Desktop lets it (`allowOpenWhilePending`: shell and execute), and
-//! only when it has something to show. What it shows folds open and shut on the group's fold
-//! spring (`disclosure::reveal`), the rows below sliding with it.
-//! The host may add a button beside a row that opens what the call touched in its side panel
-//! ([`TimelineHost::tool_row_action`]).
-//!
-//! A row builds again only when its call, its open parts or its look change ([`memo`]): the
-//! console's text, a diff's lines and their colours are worked out once per change, not once
-//! per commit.
+//! [`memo`] rebuilds only when the call, its open parts or its appearance changes.
 
 pub mod codemode;
 mod console;
@@ -285,13 +276,17 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// Like [`view`]; `after_changes` moves a flat `execute` script's Output row after its file
 /// changes (`opencode#66509`).
 pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool) -> El {
+    view_in(s, p, cx, c, after_changes, 0.0)
+}
+
+pub(crate) fn view_in<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_changes: bool, inset: f32) -> El {
     // A shell command run from the composer runs whether or not its session does: its title
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
     let is_shell_msg = c.summary().shell_message;
     let cx = if is_shell_msg { Ctx { live: true, ..cx } } else { cx };
     let build = || {
         if c.shows_error_card() {
-            return error::card(s, p, cx.session, c);
+            return error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset);
         }
         match c.name {
             "wait" => console::job_result(s, p, cx, c),
@@ -317,7 +312,7 @@ pub fn view_with<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, after_chang
             _ => lists::generic(s, p, cx, c),
         }
     };
-    cached_with(s, p, cx, &[*c], after_changes, (0, 0), build)
+    cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), build)
 }
 
 /// A shell command run from the composer (`SessionShellMessage`): its shell call, and under it
@@ -350,6 +345,10 @@ fn shell_message<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
 /// buttons, the host's buttons beside them or the look changes.
 pub fn cached<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], build: impl FnOnce() -> El) -> El {
     cached_with(s, p, cx, calls, false, (0, 0), build)
+}
+
+pub(crate) fn cached_reads<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], inset: f32) -> El {
+    cached_tag(s, p, cx, calls, (b'r', inset.to_bits() as u64), || lists::read_group_in(s, p, cx, calls, inset))
 }
 
 pub(super) fn cached_tag<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call], tag: (u8, u64), build: impl FnOnce() -> El) -> El {

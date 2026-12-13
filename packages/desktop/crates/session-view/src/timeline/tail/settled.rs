@@ -21,21 +21,22 @@ pub(super) fn footer<S: TimelineHost>(
 ) -> El {
     let leaving = mask.is_some_and(|m| m[2]);
     let label = interrupted || mask.is_some_and(|m| m[1]);
-    let mut meta = reply.filter(|_| shown || leaving || label).map_or_else(Vec::new, |i| reply_meta(s, t, i));
+    // Put the persistent label before the hover-only controls. Copy may still be
+    // waiting for the last text, or hidden on an older reply.
+    let mut tail = row().key("tail").h(COPY).frame_motion(INSTANT);
+    if label { tail = tail.child(interrupted_label(p)); }
     let mut items = row().key("reply-footer-items").h(COPY).gap(4.0).center_y().frame_motion(INSTANT);
     if let Some(i) = reply {
         let chip = sources.filter(|_| shown || leaving).map(|c| crate::sources_chip::chip(s, p, c));
         let button = copy_button(s, p, &t.session, t.messages[i].id(), shown);
-        let mut content = row().key("actions").h(COPY).gap(4.0).center_y()
-            .child(button.ml(if chip.is_some() { 4.0 } else { COPY_AT.0 }));
-        if !label && !meta.is_empty() {
-            content = content.child(meta_row(p, std::mem::take(&mut meta)));
+        let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
+        let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
+        if shown || leaving {
+            let meta = reply_meta(s, t, i);
+            if !meta.is_empty() { content = content.child(meta_row(p, meta)); }
         }
         items = items.children(chip).child(if keep_copy { content } else { crate::style::hover_reveal(content) });
     }
-    let mut tail = if label { interrupted_tail(p, meta) } else { row().key("tail").h(COPY) };
-    // Meta arriving with the terminal event must not resize the opacity owner.
-    tail = tail.grow(1.0).min_w(0.0).frame_motion(INSTANT);
     if let Some(f) = tracks {
         items = items.live_opacity(f.footer.binding_after_fade());
         tail = tail.live_opacity(f.interrupted.binding_after_fade());
@@ -45,8 +46,8 @@ pub(super) fn footer<S: TimelineHost>(
     }
     if !shown { items = items.inert().a11y_hidden(); }
     if !interrupted { tail = tail.inert().a11y_hidden(); }
-    row().key("reply-footer").h(COPY).gap(if reply.is_some() { 4.0 } else { 0.0 }).center_y()
-        .frame_motion(INSTANT).child(items).child(tail).pin(Some(0.0), Some(y), Some(0.0), None)
+    row().key("reply-footer").h(COPY).gap(if label && reply.is_some() { 4.0 } else { 0.0 }).center_y()
+        .frame_motion(INSTANT).child(tail).child(items).pin(Some(0.0), Some(y), Some(0.0), None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,19 +100,6 @@ pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &s
         .size(COPY, COPY).center().radius(4.0)
         .child(crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted));
     if enabled { copy_press(s, p, button, session, id, copy_key) } else { button.inert().a11y_hidden() }
-}
-
-/// The "Interrupted · Model · 3s" group on a stopped turn: Interrupted leads, snug beside Copy,
-/// and the "· Model · 3s" meta reveals to its right on hover, so nothing floats in a gap left of
-/// the label (`opencode#68044`). Hidden meta keeps its width, so hover never shifts the row.
-pub(super) fn interrupted_tail(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> El {
-    let mut end = row().key("tail").h(COPY).gap(4.0).center_y().child(interrupted_label(p));
-    if !items.is_empty() {
-        let sep = crate::style::hover_reveal(text("\u{00b7}").key("sep-interrupted").font(META).color(p.faint));
-        let meta = row().key("late-meta").h(COPY).gap(4.0).center_y().child(sep).child(meta_row(p, items));
-        end = end.child(meta);
-    }
-    end
 }
 
 /// The footer's "Model · 1s", faint, with optional sent-time tooltip on duration (`opencode#67995`).

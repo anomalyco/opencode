@@ -14,7 +14,7 @@ use crate::TimelineHost;
 use crate::composer::attachments::{card, card_slot, path_card, secret_card, type_label};
 use crate::images::{Fetched, OUTLINE_PHOTO, Strip, opens};
 use crate::palette::Pal;
-use crate::style::{BUBBLE_MAX, UI};
+use crate::style::{UI, bubble_max};
 
 /// All image states share one footprint (OpenCode 26f2522e60, `message-part.css`, `message-content.tsx`).
 const THUMB: (f32, f32) = (132.0, 88.0);
@@ -33,7 +33,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     if files.is_empty() && refs.is_empty() && secrets.is_empty() {
         return None;
     }
-    let mut items = row().key("attachments").w_frac(0.82).max_w(BUBBLE_MAX).gap(8.0).flex_wrap().justify_end().items_start();
+    let mut items = row().key("attachments").w_frac(0.82).max_w(bubble_max()).gap(8.0).flex_wrap().justify_end().items_start();
     // One tray count and one text-bearing card share an origin. A mixed
     // strip or a thumbnail has no such one-to-one handoff.
     let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());

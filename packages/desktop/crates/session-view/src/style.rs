@@ -708,7 +708,7 @@ pub fn markdown_with_highlights<S: TimelineHost>(
     markdown_styled::<S, _>(p, src, fade, streaming, markdown_style(p, color, width), highlights, copied, media, chips, tentative, code_links)
 }
 
-/// A stopped turn's tail: Desktop's quiet Interrupted, the last item of its reply footer
+/// A stopped turn's tail: Desktop's quiet Interrupted, leading the reply footer
 /// (`text-part-meta`: 12/18 at 440, tracking 0.05, faint; `message-part.css:608-623`). It rises
 /// out of Working's place as Working goes, so the stop reads as the run settling (Kit's).
 pub fn interrupted_label(p: &Pal) -> El {
