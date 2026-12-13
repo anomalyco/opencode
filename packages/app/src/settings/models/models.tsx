@@ -1,22 +1,16 @@
+import { useDialog } from "@opencode/ui/context/dialog"
 import { useFilteredList } from "@opencode/ui/hooks"
+import { Icon } from "@opencode/ui/icon"
+import { IconButton } from "@opencode/ui/icon-button"
 import { Switch } from "@opencode/ui/switch"
-import {
-  batch,
-  type Component,
-  createEffect,
-  createSignal,
-  For,
-  type JSX,
-  onCleanup,
-  Show,
-  untrack,
-} from "solid-js"
+import { batch, type Component, createEffect, createSignal, For, type JSX, onCleanup, Show, untrack } from "solid-js"
 
 import { Schema } from "effect"
 import { Persistence } from "@/runtime/persistence/schema"
 import { useLanguage } from "@/runtime/i18n/language"
 import { isFreeModel, useModels } from "@/providers/models/models"
 import { useServerSDK } from "@/runtime/server/client"
+import { useData } from "@/runtime/server/current"
 import { popularProviders } from "@/providers/catalog/providers"
 import { Persist, persisted } from "@/runtime/persistence/storage"
 import { SettingsList } from "@/settings/list"
@@ -25,6 +19,12 @@ import { ProviderModelSections } from "@/providers/models/provider-group"
 import { SettingsSearchEmpty } from "@/settings/search-empty"
 import { SettingsSearchField } from "@/settings/search-field"
 import { settingsScroller } from "@/settings/scroller"
+import { useConfigModels } from "./config-models"
+import { useConfigEdit } from "./config-edit"
+import { useModelTests } from "./model-test"
+import { ProviderActions } from "./provider-actions"
+import { DialogProviderModels } from "./provider-dialog"
+import { ModelTestIndicator } from "./test-indicator"
 import {
   createModelsRevealState,
   revealingModelProvider,
@@ -53,8 +53,21 @@ export const SettingsModels: Component<{
   headerAction?: JSX.Element
 }> = (props) => {
   const language = useLanguage()
+  const dialog = useDialog()
   const models = useModels()
   const serverSdk = useServerSDK()
+  const data = useData()
+  const tests = useModelTests()
+  const config = useConfigModels()
+  const edits = useConfigEdit(config)
+
+  // The flag endpoint is location-scoped and nothing else on this page asks for it, so the tools read it themselves.
+  createEffect(() => {
+    if (serverSdk.connection.status() !== "connected") return
+    void data.location.flags.sync().catch(() => undefined)
+  })
+
+  const modelTools = () => data.location.flag("provider_model_tools")
 
   const [store, setStore] = persisted(
     Persist.serverGlobal(serverSdk.scope, "settings-v2.models.providers"),
@@ -106,17 +119,53 @@ export const SettingsModels: Component<{
         <For each={props.items}>
           {(item) => {
             const key = { providerID: item.provider.id, modelID: item.id }
+            const failure = () => {
+              const result = tests.result(key)
+              return result?.type === "failed" ? result.message : undefined
+            }
 
             return (
-              <SettingsRow title={item.name} description="">
-                <div data-model-paint-key={modelPaintKey(key)}>
-                  <Switch
-                    checked={models.visible(key)}
-                    onChange={(checked) => models.setVisibility(key, checked)}
-                    hideLabel
-                  >
+              <SettingsRow
+                title={
+                  <span class="model-row-title">
                     {item.name}
-                  </Switch>
+                    <ModelTestIndicator running={tests.running(key)} result={tests.result(key)} />
+                  </span>
+                }
+                description={failure() ? <span class="model-test-error">{failure()}</span> : ""}
+              >
+                <div class="model-row-controls">
+                  <Show when={modelTools()}>
+                    <IconButton
+                      variant="ghost-muted"
+                      size="small"
+                      icon={<Icon name="flask" />}
+                      aria-label={language.t("settings.models.test.model", { model: item.name })}
+                      title={language.t("settings.models.test.model", { model: item.name })}
+                      disabled={tests.running(key)}
+                      onClick={() => tests.run([key])}
+                    />
+                  </Show>
+                  <Show when={modelTools() && config.models(item.provider.id).has(item.id)}>
+                    <IconButton
+                      variant="ghost-muted"
+                      size="small"
+                      icon={<Icon name="trash" />}
+                      aria-label={language.t("dialog.providerModels.remove", { model: item.name })}
+                      title={language.t("dialog.providerModels.remove", { model: item.name })}
+                      disabled={edits.writing()}
+                      onClick={() => edits.remove(item.provider.id, item.id)}
+                    />
+                  </Show>
+                  <div data-model-paint-key={modelPaintKey(key)}>
+                    <Switch
+                      checked={models.visible(key)}
+                      onChange={(checked) => models.setVisibility(key, checked)}
+                      hideLabel
+                    >
+                      {item.name}
+                    </Switch>
+                  </div>
                 </div>
               </SettingsRow>
             )
@@ -130,6 +179,21 @@ export const SettingsModels: Component<{
     visible: models.visible,
     setVisibility: models.setVisibility,
   })
+
+  const providerActions = (group: { items: ModelItem[] }) => {
+    const provider = group.items[0].provider
+
+    return (
+      <ProviderActions
+        provider={provider}
+        tests={tests}
+        configured={() => config.models(provider.id)}
+        onSettings={() =>
+          void dialog.show(() => <DialogProviderModels provider={provider} config={config} edits={edits} />)
+        }
+      />
+    )
+  }
 
   const [reveal, setReveal] = createSignal(createModelsRevealState())
   let revealTimer: ReturnType<typeof setTimeout> | undefined
@@ -264,6 +328,7 @@ export const SettingsModels: Component<{
               disabled={searching()}
               onExpandedChange={(key, value) => setStore("collapsed", key, !value)}
               onSetVisibility={setProviderVisibility}
+              action={modelTools() ? providerActions : undefined}
               ref={(providerID, element) => {
                 sections.set(providerID, element)
                 // A ref runs before the section joins the document.

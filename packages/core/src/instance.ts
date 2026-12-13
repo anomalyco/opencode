@@ -6,6 +6,7 @@ import { Artifact } from "./artifact.js"
 import { AISDK } from "./aisdk.js"
 import { Model } from "./model.js"
 import { Provider } from "./provider.js"
+import { ProviderModels } from "./provider-models.js"
 import { Command } from "./command.js"
 import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
 import { CodeModeWarmup } from "./codemode/warmup.js"
@@ -84,6 +85,7 @@ const nodes = [
   WebSearch.node,
   Integration.node,
   Provider.node,
+  ProviderModels.node,
   Model.node,
   ModelResolver.node,
   AISDK.node,

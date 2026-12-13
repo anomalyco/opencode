@@ -1544,7 +1544,11 @@ export interface ModelApi<E = never> {
   readonly default: ModelDefaultOperation<E>
 }
 
-export type ExperimentalGenerateTextInput = { readonly prompt: string; readonly model?: Model.Ref | undefined }
+export type ExperimentalGenerateTextInput = {
+  readonly prompt: string
+  readonly model?: Model.Ref | undefined
+  readonly maxTokens?: number | undefined
+}
 export type ExperimentalGenerateTextOutput = { readonly text: string }
 export type ExperimentalGenerateTextOperation<E = never> = (
   input: ExperimentalGenerateTextInput,
@@ -2860,6 +2864,18 @@ export type ExperimentalMachineFileListOperation<E = never> = (
   input: ExperimentalMachineFileListInput,
 ) => Effect.Effect<ExperimentalMachineFileListOutput, E>
 
+export type ExperimentalProviderModelsInput = {
+  readonly providerID: Provider.ID
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type ExperimentalProviderModelsOutput = {
+  readonly location: Location.PublicRef
+  readonly data: ReadonlyArray<Provider.RemoteModel>
+}
+export type ExperimentalProviderModelsOperation<E = never> = (
+  input: ExperimentalProviderModelsInput,
+) => Effect.Effect<ExperimentalProviderModelsOutput, E>
+
 export type ExperimentalPushGetOutput = Push.Info
 export type ExperimentalPushGetOperation<E = never> = () => Effect.Effect<ExperimentalPushGetOutput, E>
 
@@ -3050,6 +3066,7 @@ export interface ExperimentalApi<E = never> {
       readonly list: ExperimentalMachineFileListOperation<E>
     }
   }
+  readonly provider: { readonly models: ExperimentalProviderModelsOperation<E> }
   readonly push: {
     readonly get: ExperimentalPushGetOperation<E>
     readonly device: {
@@ -3343,6 +3360,75 @@ export type ExperimentalConfigUpdateInput = {
   readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
   readonly experimental?:
     | { readonly mcp_apps?: boolean | null | undefined; readonly env_secrets?: boolean | null | undefined }
+    | undefined
+  readonly providers?:
+    | {
+        readonly [x: string]: {
+          readonly models: {
+            readonly [x: string]: {
+              readonly modelID?: string
+              readonly type?: Model.Type
+              readonly family?: string
+              readonly name?: string
+              readonly releaseDate?: string
+              readonly compatibility?: Model.Compatibility
+              readonly package?: string
+              readonly settings?: {
+                readonly compaction?: Provider.Compaction
+                readonly cache?: Provider.Cache
+                readonly encoding?: Provider.Encoding
+              } & { readonly [x: string]: Schema.Json | undefined }
+              readonly headers?: { readonly [x: string]: string }
+              readonly body?: { readonly [x: string]: Schema.Json }
+              readonly capabilities?: {
+                readonly tools?: boolean
+                readonly freeform?: ReadonlyArray<"text" | "regex" | "lark">
+                readonly input?: ReadonlyArray<string>
+                readonly output?: ReadonlyArray<string>
+                readonly temperature?: boolean
+                readonly reasoning?:
+                  | { readonly supported: false }
+                  | {
+                      readonly supported: true
+                      readonly toggle?: boolean
+                      readonly effort?: ReadonlyArray<string>
+                      readonly budget?: { readonly min?: number; readonly max?: number }
+                    }
+              }
+              readonly variants?: ReadonlyArray<{
+                readonly id: string
+                readonly settings?: {
+                  readonly compaction?: Provider.Compaction
+                  readonly encoding?: Provider.Encoding
+                } & { readonly [x: string]: Schema.Json | undefined }
+                readonly headers?: { readonly [x: string]: string }
+                readonly body?: { readonly [x: string]: Schema.Json }
+              }>
+              readonly cost?:
+                | {
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: Money.USDPerMillionTokens
+                    readonly output: Money.USDPerMillionTokens
+                    readonly cache?: {
+                      readonly read?: Money.USDPerMillionTokens
+                      readonly write?: Money.USDPerMillionTokens
+                    }
+                  }
+                | ReadonlyArray<{
+                    readonly tier?: { readonly type: "context"; readonly size: number }
+                    readonly input: Money.USDPerMillionTokens
+                    readonly output: Money.USDPerMillionTokens
+                    readonly cache?: {
+                      readonly read?: Money.USDPerMillionTokens
+                      readonly write?: Money.USDPerMillionTokens
+                    }
+                  }>
+              readonly disabled?: boolean
+              readonly limit?: { readonly context?: number; readonly input?: number; readonly output?: number }
+            } | null
+          }
+        }
+      }
     | undefined
 }
 export type ExperimentalConfigUpdateOutput = void
