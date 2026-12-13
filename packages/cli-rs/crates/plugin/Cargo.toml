@@ -23,13 +23,29 @@ opencode-api-types.workspace = true
 url.workspace = true
 ring.workspace = true
 psychoscript = { workspace = true, optional = true }
+psychoscript-std = { workspace = true, optional = true }
+oxc_allocator = { workspace = true, optional = true }
+oxc_ast = { workspace = true, optional = true }
+oxc_ast_visit = { workspace = true, optional = true }
+oxc_parser = { workspace = true, optional = true }
+oxc_regular_expression = { workspace = true, optional = true }
+oxc_span = { workspace = true, optional = true }
 
 [features]
 # Disable the JS host at runtime with `OPENCODE_PLUGIN_JS=0`.
 default = ["ts", "script"]
 ts = []
 # Disable script plugins at runtime with `OPENCODE_PLUGIN_SCRIPT=0`.
-script = ["dep:psychoscript"]
+script = [
+    "dep:psychoscript",
+    "dep:psychoscript-std",
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_parser",
+    "dep:oxc_regular_expression",
+    "dep:oxc_span",
+]
 
 [target.'cfg(unix)'.dependencies]
 # Who owns the approvals file, and opening it without following a link.

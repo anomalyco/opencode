@@ -25,6 +25,9 @@ pub enum Kind {
     Reasoning,
     Exploration,
     Instructions,
+    /// Consecutive delegations at Low verbosity, one `→ Launched N agents` / `→ Script: …` line
+    /// instead of a count inside `+ N tools`.
+    Agents,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Self::Reasoning => "reasoning",
             Self::Exploration => "exploration",
             Self::Instructions => "instructions",
+            Self::Agents => "agents",
         }
     }
 }
@@ -249,7 +253,8 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
 }
 
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
-/// of their group, keeping the order otherwise, and records the waiting rows of exploration and activity groups.
+/// of their group, keeping the order otherwise, and records the waiting rows of exploration, activity and agent
+/// groups, so a blocked `subagent` call shows outside a closed `→ Launched` line.
 pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Messages<'_>) {
     let blocked = |spec: &Spec| {
         matches!(spec, Spec::Part { message, part: part @ Part::Tool(_) }
@@ -257,7 +262,7 @@ pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Mes
     };
     for spec in specs {
         let Spec::Group(group) = spec else { continue };
-        if !matches!(group.kind, Kind::Exploration | Kind::Activity) {
+        if !matches!(group.kind, Kind::Exploration | Kind::Activity | Kind::Agents) {
             continue;
         }
         if group.kind == Kind::Exploration {
@@ -330,6 +335,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 kind,
                 Some(ToolKind::Read | ToolKind::Glob | ToolKind::Grep | ToolKind::WebFetch | ToolKind::WebSearch)
             );
+            let delegates = matches!(part, Part::Tool(_)) && tool(index, *message, part).is_some_and(delegation);
             let path: &[Kind] = match part {
                 Part::Text(_) => &[],
                 Part::Tool(_) if kind == Some(ToolKind::Question) => &[],
@@ -337,6 +343,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 Part::Reasoning(_) => &[Kind::Reasoning],
                 Part::Tool(_) if exploration && low => &[Kind::Activity, Kind::Exploration],
                 Part::Tool(_) if exploration => &[Kind::Exploration],
+                Part::Tool(_) if low && delegates => &[Kind::Agents],
                 Part::Tool(_) if low => &[Kind::Activity],
                 Part::Tool(_) => &[],
             };
@@ -344,6 +351,30 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
         }
         _ => (&[], true),
     }
+}
+
+/// A `subagent` call, or an `execute` whose script started sessions (`agent()`, `agent.start()`, `subagent`).
+pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
+    match ToolKind::of_ignore_ascii_case(&tool.name) {
+        ToolKind::Subagent => true,
+        ToolKind::Execute => script_counts(tool).0 + script_counts(tool).1 > 0,
+        _ => false,
+    }
+}
+
+/// An `execute`'s `agent()`, `agent.start()` and `llm()` calls (and `subagent` tool calls, as agents).
+fn script_counts(tool: &SessionMessageAssistantTool) -> (usize, usize, usize) {
+    let metadata = tool_metadata(&tool.state);
+    let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return (0, 0, 0) };
+    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold(
+        (0, 0, 0),
+        |(agents, workers, llm), name| match name {
+            "agent" | "subagent" | "task" => (agents + 1, workers, llm),
+            "agent.start" => (agents, workers + 1, llm),
+            "llm" => (agents, workers, llm + 1),
+            _ => (agents, workers, llm),
+        },
+    )
 }
 
 fn tool<'a>(index: Messages<'a>, message: MessageKey, part: &Part) -> Option<&'a SessionMessageAssistantTool> {
@@ -695,6 +726,7 @@ impl GroupView {
             Kind::Exploration => self.exploration(cx, group, completed, expanded, grouped, pending),
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
+            Kind::Agents => self.agents(cx, group, expanded, pending),
         };
         inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
@@ -842,6 +874,77 @@ impl GroupView {
             label,
             spinner: !expanded && active,
             color: HeaderColor::Muted,
+        };
+        (Some(header), expanded.then_some(Mode::Normal))
+    }
+
+    /// `→ Launched 3 agents  Background`, `→ Script: 50 agents, 40 llm`: one line for consecutive delegations.
+    /// The rows waiting on a permission show outside the line, so it neither counts nor spins for them.
+    fn agents(
+        &self,
+        cx: &Context<'_>,
+        group: &Group,
+        expanded: bool,
+        pending: &[Spec],
+    ) -> (Option<Header>, Option<Mode>) {
+        let tools: Vec<&SessionMessageAssistantTool> = group
+            .entries()
+            .into_iter()
+            .filter(|spec| !pending.contains(spec))
+            .filter_map(|spec| match spec {
+                Spec::Part { message, part } => match part.resolve(cx.assistant(*message)?)? {
+                    SessionMessageAssistantContentItem::Tool(tool) => Some(tool),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if tools.is_empty() {
+            return (None, None);
+        }
+        let launched =
+            tools.iter().filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Subagent).count();
+        let (agents, workers, llm) = tools
+            .iter()
+            .filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Execute)
+            .map(|tool| script_counts(tool))
+            .fold((0, 0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1, sum.2 + counts.2));
+        let plural = |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
+        let mut parts = Vec::new();
+        if launched > 0 {
+            parts.push(format!("Launched {}", plural(launched, "agent")));
+        }
+        if agents + workers + llm > 0 {
+            let counts: Vec<String> = [(agents, "agent"), (workers, "worker")]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, noun)| plural(count, noun))
+                .chain((llm > 0).then(|| format!("{llm} llm")))
+                .collect();
+            parts.push(format!("Script: {}", counts.join(", ")));
+        }
+        let running = |tool: &&SessionMessageAssistantTool| {
+            matches!(
+                tool.state,
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
+            )
+        };
+        // Detached: a subagent's call returned while its child still works.
+        let background = tools.iter().any(|tool| {
+            let metadata = tool_metadata(&tool.state);
+            let child = metadata.get("sessionID").or(metadata.get("sessionId")).and_then(Value::as_str);
+            !running(tool)
+                && child.is_some_and(|child| cx.state.status(child) == opencode_store::SessionStatus::Running)
+        });
+        let mut label = parts.join(" · ");
+        if background {
+            label.push_str("  Background");
+        }
+        let header = Header {
+            icon: if expanded { "−" } else { "→" },
+            label,
+            spinner: !expanded && tools.iter().any(running),
+            color: HeaderColor::Base,
         };
         (Some(header), expanded.then_some(Mode::Normal))
     }

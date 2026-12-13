@@ -494,6 +494,8 @@ test("context closes the side region only when its button opened it", async ({ p
   await toggle.click()
   await expect(toggle).toHaveAttribute("aria-expanded", "true")
   await expect(context).toHaveAttribute("aria-selected", "true")
+  // Reopening moves focus into the panel once its motion lands; wait for it so the menu opens after that.
+  await expect(panel).toBeFocused()
   // "+" opens the contextual launcher menu without adding a New tab; picking Review opens it directly.
   const newTab = panel.getByRole("tab", { name: "New tab", exact: true })
   await panel.getByRole("button", { name: "Add tab", exact: true }).click()
@@ -1268,7 +1270,10 @@ test("Markdown and DOCX sheets stay aligned when switching at wide and narrow pr
       return { left: rect.left, right: rect.right, inset: rect.left - scrollport.getBoundingClientRect().left }
     })
 
+  // Wait for each document to open before the next link, so a later click cannot cancel a pending open.
   await page.getByRole("link", { name: "Markdown", exact: true }).click()
+  await expect(panel.getByRole("tab", { name: "notes.md", exact: true })).toBeVisible()
+  await expect(markdown.getByRole("heading", { name: "Document spacing", exact: true })).toBeVisible()
   await page.getByRole("link", { name: "Word", exact: true }).click()
   await expect(toolbar.getByText("sample.docx", { exact: true })).toBeVisible()
   // The real Office engine may need a cold WASM initialization before its text layer is ready.

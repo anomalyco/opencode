@@ -1,5 +1,7 @@
 import { gzipSync } from "node:zlib"
 import { describe, expect, setSystemTime, test } from "bun:test"
+import { gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -8,6 +10,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -166,6 +169,7 @@ interface MockState {
   body: string
   status: number
   etag?: string
+  killed?: string
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
@@ -188,7 +192,10 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         request,
         new Response(s.status === 304 ? null : s.body, {
           status: s.status,
-          headers: s.etag ? { etag: s.etag } : {},
+          headers: {
+            ...(s.etag ? { etag: s.etag } : {}),
+            ...(s.killed === undefined ? {} : { "x-opencode-killed": s.killed }),
+          },
         }),
       )
     }),
@@ -249,7 +256,8 @@ const provided = <A, E>(
   state: Ref.Ref<MockState>,
   cache: MockCache,
   eff: Effect.Effect<A, E, ModelsDev.Service | Bus.Service | Scope.Scope>,
-) => eff.pipe(Effect.provide(buildLayer(state, cache)))
+  options: ModelsDev.Options = { fetch: false },
+) => eff.pipe(Effect.provide(buildLayer(state, cache, options)))
 
 const initialState: MockState = {
   body: JSON.stringify(fixture),
@@ -677,6 +685,122 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("ignores promotion dates that aren't days without failing the catalog", () =>
+    Effect.gen(function* () {
+      const priced = (id: string, lte: string) =>
+        sourceModel(id, {
+          cost: {
+            text: { input: { price: 2 }, output: { price: 10 } },
+            multipliers: [{ when: { date: { lte } }, factor: 0.5 }],
+          },
+        })
+      const other = { ...fixture.acme, id: "other", name: "Other" }
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            invalid: priced("invalid", "not-a-date"),
+            // The last day a Date can hold has no next day.
+            overflow: priced("overflow", "+275760-09-13"),
+            free: priced("free", "2998-12-31"),
+          },
+        },
+        other,
+      })
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify({ other }))
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      const compiled = yield* ModelsDev.decodeSnapshotForCompile(catalog)
+      const acme = snapshots.find((snapshot) => snapshot.info.id === "acme")
+
+      expect(acme?.models.map((model) => [String(model.id), model.experimental?.promotion])).toEqual([
+        ["invalid", undefined],
+        ["overflow", undefined],
+        ["free", { factor: 0.5, until: "2999-01-01" }],
+      ])
+      expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+      expect(compiled.snapshots.map((snapshot) => snapshot.info.id)).toEqual(
+        snapshots.map((snapshot) => snapshot.info.id),
+      )
+    }),
+  )
+
+  it.effect("keeps the v2 providers of a catalog that also lists a v1 provider", () =>
+    Effect.gen(function* () {
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify(fixture))
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          ...fixture,
+          legacy: {
+            id: "legacy",
+            name: "Legacy",
+            env: ["LEGACY_API_KEY"],
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://api.legacy.test/v1",
+            models: { "legacy-1": { id: "legacy-1", name: "Legacy One", release_date: "2026-01-01", tool_call: true } },
+          },
+        }),
+      )
+
+      expect(snapshots.find((snapshot) => snapshot.info.id === "acme")).toEqual(baseline)
+      expect(
+        snapshots.find((snapshot) => snapshot.info.id === "legacy")?.models.map((model) => String(model.id)),
+      ).toEqual(["legacy-1"])
+    }),
+  )
+
+  propTest(
+    "decodes any priced dates and factors without affecting other providers",
+    { seed: 20261211, maxRuns: 100 },
+    () =>
+      property(
+        gen.array(
+          gen.record({
+            key: gen.constantFrom("lt", "lte", "gt", "gte"),
+            day: gen.oneOf(
+              gen.constantFrom("not-a-date", "+275760-09-13", "-271821-04-20", "2026-02-30", "9999-12-31", ""),
+              gen.string({ maxLength: 16 }),
+            ),
+            factor: gen.int({ min: -2, max: 4 }),
+            tier: gen.constantFrom(undefined, "flex", "priority"),
+          }),
+          { minLength: 1, maxLength: 4 },
+        ),
+        (rules) => {
+          const other = { ...fixture.acme, id: "other", name: "Other" }
+          const catalog = JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: {
+                    tools: { supported: true },
+                    reasoning: { supported: false },
+                    service_tier: ["flex", "priority"],
+                  },
+                  cost: {
+                    text: { input: { price: 2 }, output: { price: 10 } },
+                    multipliers: rules.map((rule) => ({
+                      when: {
+                        date: { [rule.key]: rule.day },
+                        ...(rule.tier ? { service_tier: { equals: rule.tier } } : {}),
+                      },
+                      factor: rule.factor,
+                    })),
+                  },
+                  experimental: { modes: { flex: {}, priority: {} } },
+                }),
+              },
+            },
+            other,
+          })
+          const [baseline] = Effect.runSync(ModelsDev.decodeSnapshot(JSON.stringify({ other })))
+          const snapshots = Effect.runSync(ModelsDev.decodeSnapshot(catalog))
+          Effect.runSync(ModelsDev.decodeSnapshotForCompile(catalog))
+          expect(snapshots.find((snapshot) => snapshot.info.id === "acme")?.models.length).toBeGreaterThan(0)
+          expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+        },
+      ),
+  )
   it.effect("keeps the ID of a mode the catalog lists for a service tier", () =>
     Effect.gen(function* () {
       const catalog = JSON.stringify({
@@ -862,6 +986,93 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("keeps google/images as default while routing explicit or sole interactions-images entries", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          google: {
+            id: "google",
+            name: "Google",
+            doc: "https://ai.google.dev",
+            env: ["GEMINI_API_KEY"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-3": sourceModel("gemini-nano-banana-3", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-explicit": sourceModel("gemini-nano-banana-explicit", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                recommended_api: "interactions",
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+          "google-vertex": {
+            id: "google-vertex",
+            name: "Vertex",
+            doc: "https://cloud.google.com/vertex-ai",
+            env: ["GOOGLE_VERTEX_PROJECT"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url:
+                      "https://${GOOGLE_VERTEX_ENDPOINT}/v1beta1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}",
+                    sdk: { opencodeai: "@opencode/ai/providers/google-vertex/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+      )
+      const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
+      const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
+      expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
+        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
+        [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
+      ])
+      expect(vertex?.models[0]?.package ?? vertex?.info.package).toBe(
+        "@opencode/ai/providers/google-vertex/interactions-images",
+      )
+      expect(vertex?.info.settings?.baseURL).toBeUndefined()
+      expect(vertex?.models[0]?.settings?.baseURL).toBeUndefined()
+    }),
+  )
+
   it.effect("lists realtime models by type, those that answer in speech and call tools also as voice models", () =>
     Effect.gen(function* () {
       const realtime = (id: string, input: Record<string, unknown> = {}) =>
@@ -901,7 +1112,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("keeps embedding models at their embeddings entrypoint and transcription models at their protocol", () =>
+  it.effect("keeps embedding and transcription models at their entrypoints and skips ones this build can't load", () =>
     Effect.gen(function* () {
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
@@ -923,7 +1134,17 @@ describe("ModelsDev Service", () => {
                 api: {
                   transcriptions: {
                     base_url: "https://api.acme.test/v1",
-                    sdk: { opencodeai: "@opencode/ai/protocols/openai-transcription" },
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/transcriptions" },
+                  },
+                },
+              }),
+              // A media-only provider module, not a loadable entrypoint.
+              "transcribe-unloadable": sourceModel("transcribe-unloadable", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/elevenlabs" },
                   },
                 },
               }),
@@ -939,7 +1160,7 @@ describe("ModelsDev Service", () => {
       expect(acme?.models.map((item) => [item.id, item.type, item.package])).toEqual([
         ["chat", "chat", undefined],
         ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
-        ["transcribe", "transcription", "@opencode/ai/protocols/openai-transcription"],
+        ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
       ])
     }),
   )
@@ -1114,7 +1335,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -1149,6 +1370,34 @@ describe("ModelsDev Service", () => {
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
     }),
+  )
+
+  it.live("serves the bundled catalog and repairs malformed JSON despite fresh metadata", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const digest = bodyDigest(initialState.body)
+      yield* database.db.run(`INSERT INTO kv VALUES ('${cacheKey}', '{"digest":"\\&"}', 0, 0)`)
+      yield* kv.set(metaKey, { updatedAt: Date.now(), digest, version: "unknown", etag: "old" })
+      const state = yield* Ref.make<MockState>({ ...initialState, etag: "new" })
+      const layer = AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+        KV.node.replace(Layer.succeed(KV.Service, kv)),
+        LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+      ])
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const models = yield* ModelsDev.Service
+        const refreshed = yield* bus
+          .subscribe(ModelsDev.Event.Refreshed)
+          .pipe(Stream.runHead, Effect.forkChild({ startImmediately: true }))
+        expect((yield* models.get()).length).toBeGreaterThan(1)
+        yield* Fiber.join(refreshed)
+        expect(yield* models.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(layer))
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(yield* kv.get(cacheKey)).toMatchObject({ digest, base: expect.any(String) })
+      expect(yield* kv.get(metaKey)).toMatchObject({ digest, etag: "new" })
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([KV.node, Database.node])))),
   )
 
   it.live("get() recovers from a corrupted KV entry by fetching a fresh catalog", () =>
@@ -1197,7 +1446,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
       )
     }),
   )
@@ -1472,6 +1721,120 @@ describe("ModelsDev Service", () => {
       if (unrequested304?.status._tag === "Ended") {
         expect(Exit.isFailure(unrequested304.status.exit)).toBe(true)
       }
+    }),
+  )
+
+  it.live("reads the keys a successful response kills and caches them", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding, other" })
+      const killed = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.refresh(true)
+          return yield* svc.killed()
+        }),
+        { fetch: true },
+      )
+      expect(killed).toEqual(new Set(["desktop-go-onboarding", "other"]))
+      expect(cache.values.get("models-dev:v1:killed")).toBe(JSON.stringify(["desktop-go-onboarding", "other"]))
+    }),
+  )
+
+  it.live("honours a cached kill before the first fetch after a restart", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      cache.values.set("models-dev:v1:killed", JSON.stringify(["desktop-go-onboarding"]))
+      const state = yield* Ref.make(initialState)
+      const killed = yield* provided(
+        state,
+        cache,
+        Effect.flatMap(ModelsDev.Service, (svc) => svc.killed()),
+      )
+      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
+      expect((yield* Ref.get(state)).calls).toEqual([])
+    }),
+  )
+
+  it.live("keeps the last kill when a refresh fails", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
+      const killed = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.refresh(true)
+          yield* Ref.update(state, (s) => ({ ...s, status: 500 }))
+          yield* svc.refresh(true)
+          return yield* svc.killed()
+        }),
+        { fetch: true },
+      )
+      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
+    }),
+  )
+
+  it.live("clears the kill when a later response omits the header, telling clients to resync", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
+      const killed = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.refresh(true)
+          const bus = yield* Bus.Service
+          const event = yield* bus.subscribe(ModelsDev.Event.Killed).pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkScoped,
+          )
+          yield* Effect.yieldNow
+          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
+          yield* svc.refresh(true)
+          const events = yield* Fiber.join(event)
+          return { killed: yield* svc.killed(), received: events.length, payload: events[0]?.data.killed }
+        }),
+        { fetch: true },
+      )
+      expect(killed).toEqual({ killed: new Set(), received: 1, payload: [] })
+    }),
+  )
+
+  it.live("reads the kill switch from a 304 revalidation and clears it when the header goes away", () =>
+    Effect.gen(function* () {
+      const cache = makeCache()
+      writeCache(cache, fixture)
+      const entry = cache.values.get(cacheKey) as { updatedAt: number }
+      cache.values.set(cacheKey, { ...entry, updatedAt: Date.now() - 10 * 60 * 1000, etag: 'W/"v1"' })
+      const state = yield* Ref.make<MockState>({
+        ...initialState,
+        status: 304,
+        killed: "desktop-go-onboarding",
+        etag: 'W/"v1"',
+      })
+      const result = yield* provided(
+        state,
+        cache,
+        Effect.gen(function* () {
+          const svc = yield* ModelsDev.Service
+          yield* svc.refresh()
+          const withHeader = yield* svc.killed()
+          const meta = cache.values.get(metaKey) as { updatedAt: number }
+          cache.values.set(metaKey, { ...meta, updatedAt: Date.now() - 10 * 60 * 1000 })
+          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
+          yield* svc.refresh()
+          return { withHeader, withoutHeader: yield* svc.killed() }
+        }),
+      )
+      expect(result.withHeader).toEqual(new Set(["desktop-go-onboarding"]))
+      expect(result.withoutHeader).toEqual(new Set())
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual(['W/"v1"', 'W/"v1"'])
     }),
   )
 

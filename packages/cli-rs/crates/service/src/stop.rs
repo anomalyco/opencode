@@ -27,9 +27,11 @@ pub struct Poll {
 }
 
 impl Default for Poll {
-    /// 50 ms × 100 (`stopPollInterval`, `stopPollAttempts`).
+    /// 50 ms apart for the service's whole shutdown deadline (`stopPollInterval`, `stopPollAttempts`): after
+    /// SIGTERM it tears down for up to 10 s and flushes its logs for 1.5 s (`shutdownDeadline`,
+    /// `shutdownLogFlush`), which SIGKILL must not cut short.
     fn default() -> Self {
-        Self { interval: Duration::from_millis(50), attempts: 100 }
+        Self { interval: Duration::from_millis(50), attempts: (10_000 + 1_500) / 50 }
     }
 }
 

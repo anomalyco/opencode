@@ -180,14 +180,16 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     Effect.gen(function* () {
       const calls: Array<Call> = []
       const raw: unknown = id
-      const statuses = yield* Effect.forEach(["queued", "running", "succeeded", "failed", "cancelled", "expired"], (status) =>
-        ai.video
-          .status(h3, raw)
-          .pipe(
-            Effect.provide(
-              layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, task({ status }))))),
+      const statuses = yield* Effect.forEach(
+        ["queued", "running", "succeeded", "failed", "cancelled", "expired"],
+        (status) =>
+          ai.video
+            .status(h3, raw)
+            .pipe(
+              Effect.provide(
+                layer((input) => observe(calls, input).pipe(Effect.map(() => json(input, task({ status }))))),
+              ),
             ),
-          ),
       )
       expect(statuses).toEqual([
         { status: "running" },
@@ -240,16 +242,17 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
 
   for (const terminal of [
     {
+      // Also how the OpenCode gateway stores a poll MiniMax refused with a 422: the status code in `code`.
       body: task({
         status: "failed",
         error: { code: "1026", message: "video description contains sensitive content" },
       }),
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "MiniMax Video generation failed (1026): video description contains sensitive content",
     },
     {
       body: task({ status: "failed", error: { code: "1027", message: "output contains sensitive content" } }),
-      tag: "ContentPolicy",
+      tag: "ContentFilter",
       message: "MiniMax Video generation failed (1027): output contains sensitive content",
     },
     {
@@ -264,7 +267,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     },
     {
       body: task({ status: "failed", error: { code: "constructor", message: "future" } }),
-      tag: "ProviderInternal",
+      tag: "Provider",
       message: "MiniMax Video generation failed (constructor): future",
     },
     {
@@ -274,7 +277,7 @@ describe("MiniMax Video / H3 status, result and cancel", () => {
     },
     {
       body: task({ status: "succeeded" }),
-      tag: "InvalidProviderOutput",
+      tag: "InvalidOutput",
       message: "MiniMax Video completed without a video URL",
     },
   ]) {

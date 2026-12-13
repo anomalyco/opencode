@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
+import { ai, CacheHint, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 describe("OpenRouter", () => {
   it.effect("prepares OpenRouter models through the OpenAI-compatible Chat route", () =>
@@ -121,17 +122,20 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages.at(-1)).toMatchObject({
         role: "tool",
         tool_call_id: "call_1",
-        content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral" } }],
+        content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral" } }],
       })
     }),
   )
 
-  it.effect("places breakpoints for any upstream when compatibility declares the cache format", () =>
+  it.effect("places breakpoints for any upstream when the model declares cache markers", () =>
     Effect.gen(function* () {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("vendor/claude-proxy")
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, { compatibility: { cacheFormat: "anthropic" } }),
+          model: languageModel({
+            ...model,
+            capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
+          }),
           system: "Base agent",
           tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object", properties: {} } }],
           prompt: "Hello",
@@ -239,7 +243,7 @@ describe("OpenRouter", () => {
         },
         {
           role: "tool",
-          content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral", ttl: "1h" } }],
+          content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral", ttl: "1h" } }],
         },
       ])
     }),
@@ -267,7 +271,7 @@ describe("OpenRouter", () => {
     }),
   )
 
-  it.effect("does not emit text cache markers on reasoning-only assistant messages", () =>
+  it.effect("omits reasoning-only assistant messages without emitting cache markers", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -277,11 +281,7 @@ describe("OpenRouter", () => {
         }),
       )
 
-      expect(prepared.body.messages).toMatchObject([
-        { role: "user", content: "Think" },
-        { role: "assistant", content: "" },
-      ])
-      expect(prepared.body.messages[1]).not.toHaveProperty("cache_control")
+      expect(prepared.body.messages).toEqual([{ role: "user", content: "Think" }])
     }),
   )
 
@@ -511,7 +511,7 @@ describe("OpenRouter", () => {
         Effect.flip,
       )
 
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain("Provider disconnected")
     }),
   )
@@ -536,6 +536,7 @@ describe("OpenRouter", () => {
                 text: "Thinking",
                 native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
               },
+              { type: "text", text: "Hello" },
             ]),
           ],
         }),
@@ -544,7 +545,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "Thinking",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -565,19 +566,22 @@ describe("OpenRouter", () => {
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
           messages: [
-            Message.assistant({
-              type: "reasoning",
-              text: "Thinking",
-              native: {
-                openrouter: {
-                  reasoningField: "reasoning",
-                  reasoningDetails: [
-                    { type: "reasoning.future", format: "provider-v2", state: { opaque: true } },
-                    ...details,
-                  ],
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "Thinking",
+                native: {
+                  openrouter: {
+                    reasoningField: "reasoning",
+                    reasoningDetails: [
+                      { type: "reasoning.future", format: "provider-v2", state: { opaque: true } },
+                      ...details,
+                    ],
+                  },
                 },
               },
-            }),
+              { type: "text", text: "Hello" },
+            ]),
           ],
         }),
       )
@@ -585,7 +589,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "Thinking",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -606,11 +610,14 @@ describe("OpenRouter", () => {
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
           messages: [
-            Message.assistant({
-              type: "reasoning",
-              text: "AB",
-              native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
-            }),
+            Message.assistant([
+              {
+                type: "reasoning",
+                text: "AB",
+                native: { openrouter: { reasoningField: "reasoning", reasoningDetails: details } },
+              },
+              { type: "text", text: "Hello" },
+            ]),
           ],
         }),
       )
@@ -618,7 +625,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: "AB",
           reasoning_content: undefined,
           reasoning_details: details,
@@ -634,14 +641,19 @@ describe("OpenRouter", () => {
         ai.request({
           model: OpenRouter.openrouter({ apiKey: "test-key" }).model("anthropic/claude-sonnet-4.6"),
           cache: "none",
-          messages: [Message.assistant({ type: "reasoning", text: "Thinking" })],
+          messages: [
+            Message.assistant([
+              { type: "reasoning", text: "Thinking" },
+              { type: "text", text: "Hello" },
+            ]),
+          ],
         }),
       )
 
       expect(prepared.body.messages).toEqual([
         {
           role: "assistant",
-          content: "",
+          content: "Hello",
           reasoning: undefined,
           reasoning_content: undefined,
           reasoning_details: undefined,

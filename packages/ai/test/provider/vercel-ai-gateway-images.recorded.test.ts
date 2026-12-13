@@ -27,7 +27,7 @@ describe("Vercel AI Gateway Images recorded", () => {
 
       expect(response.images).toHaveLength(1)
       expect(response.images[0].mediaType).toBe("image/webp")
-      expect(new TextDecoder().decode((yield* response.images[0].bytes()).subarray(8, 12))).toBe("WEBP")
+      expect(new TextDecoder().decode((yield* ai.bytes(response.images[0])).subarray(8, 12))).toBe("WEBP")
       expect(model.provider).toBe("vercel-ai-gateway")
       expect(response.usage?.native).toHaveProperty("vercel-ai-gateway")
       expect(response.native).toHaveProperty("vercel-ai-gateway")
@@ -49,7 +49,7 @@ describe("Vercel AI Gateway Images recorded", () => {
           resolution: "1K",
         })
 
-        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1280, height: 720 })
+        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1280, height: 720 })
       }),
     { timeout: 120_000 },
   )

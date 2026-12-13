@@ -2,6 +2,7 @@ export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import type { VideoStatus } from "@opencode/ai/effect"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -11,6 +12,7 @@ import {
   type VideoJob,
   type VideoRunning,
 } from "@opencode/schema/generate"
+import type { Progress as JobProgress } from "@opencode/schema/job"
 import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -19,6 +21,7 @@ import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
+import { Job as JobService } from "./job.js"
 import { KV } from "./kv.js"
 import { LeaderLease } from "./kv/lease.js"
 import { KVTable } from "./kv/sql.js"
@@ -118,6 +121,48 @@ const decode = Schema.decodeUnknownOption(Job)
 const encode = Schema.encodeSync(Job)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
+function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
+  const refining = status.phase?.toLowerCase() === "refining"
+  if (refining) {
+    if (status.refineStep !== undefined && status.refineTotal !== undefined)
+      return `Refining ${Math.round(status.refineStep)} of ${Math.round(status.refineTotal)}`
+    return "Refining"
+  }
+  const parts: string[] = []
+  if (status.renderedSeconds !== undefined) parts.push(`${Math.round(status.renderedSeconds)}s rendered`)
+  if (status.window !== undefined && status.totalWindows !== undefined)
+    parts.push(`Window ${Math.round(status.window)}/${Math.round(status.totalWindows)}`)
+  if (parts.length > 0) return parts.join(" · ")
+  if (status.phase) return status.phase.charAt(0).toUpperCase() + status.phase.slice(1)
+  return undefined
+}
+
+export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): JobProgress | undefined {
+  const refining = status.phase?.toLowerCase() === "refining"
+  let progress = status.progress
+  let total: number | undefined
+  if (progress === undefined) {
+    if (refining && status.refineStep !== undefined && status.refineTotal !== undefined && status.refineTotal > 0) {
+      progress = status.refineStep
+      total = status.refineTotal
+    } else if (status.window !== undefined && status.totalWindows !== undefined && status.totalWindows > 0) {
+      progress = status.window
+      total = status.totalWindows
+    }
+  }
+  const message = formatVideoMessage(status)
+  const previews = status.previewUrls && status.previewUrls.length > 0 ? status.previewUrls : undefined
+  const out: JobProgress = {
+    ...(progress === undefined ? {} : { progress }),
+    ...(total === undefined ? {} : { total }),
+    ...(message === undefined ? {} : { message }),
+    ...(status.phase === undefined ? {} : { phase: status.phase }),
+    ...(status.etaSeconds === undefined ? {} : { etaSeconds: status.etaSeconds }),
+    ...(previews === undefined ? {} : { previews }),
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
+
 /**
  * Each job is a record in kv under `video:<id>`, written once the provider accepted it, so a restart resumes polling.
  * Every 5 seconds each server drops records 24 hours after their job finished, and while jobs are running, tries for
@@ -130,6 +175,7 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const blobs = yield* BlobStore.Service
     const kv = yield* KV.Service
+    const jobs = Option.getOrUndefined(yield* Effect.serviceOption(JobService.Service))
     const db = (yield* Database.Service).db
     const scope = yield* Effect.scope
     const owner = randomUUID()
@@ -233,7 +279,11 @@ const layer = Layer.effect(
           ),
         ),
       )
-      if (status.status === "running") return
+      if (status.status === "running") {
+        const next = toJobProgress(status)
+        if (next && jobs) yield* jobs.progress(id, next)
+        return
+      }
       if (status.status === "failed")
         return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
       if (status.status !== "completed")
@@ -374,5 +424,5 @@ export const unsupportedLayer = Layer.succeed(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Service,
   layer,
-  deps: [BlobStore.node, Database.node, Global.node, KV.node, LocationServiceMap.node],
+  deps: [BlobStore.node, Database.node, Global.node, JobService.node, KV.node, LocationServiceMap.node],
 })

@@ -24,7 +24,8 @@ export type FeedbackKind = Schema.Schema.Type<typeof FeedbackKind>
 const Mode = Schema.Literals(["light", "dark"])
 export type Mode = Schema.Schema.Type<typeof Mode>
 
-const HexColor = Schema.String.check(Schema.isPattern(/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i))
+// Patterns carry only the `u` flag: the published JSON Schema (script/schema.ts) keeps a pattern only then.
+const HexColor = Schema.String.check(Schema.isPattern(/^#(?:[\da-fA-F]{3}|[\da-fA-F]{4}|[\da-fA-F]{6}|[\da-fA-F]{8})$/u))
 
 const ColorValue = Schema.Union([
   HexColor,
@@ -38,12 +39,16 @@ export const CategoricalDefinition = Schema.Array(HueName).check(Schema.isMinLen
 export type CategoricalDefinition = Schema.Schema.Type<typeof CategoricalDefinition>
 const HueColorValue = Schema.Union([
   HexColor,
-  Schema.String.check(Schema.isPattern(/^\$hue\..+\.(?:100|200|300|400|500|600|700|800|900)$/)),
+  Schema.String.check(Schema.isPattern(/^\$hue\..+\.(?:100|200|300|400|500|600|700|800|900)$/u)),
 ])
 
-const HueScaleDefinition = Schema.Record(HueStep, HexColor)
+// Keyed by the steps as strings, as JSON object keys are: JSON Schema output rejects numeric property names.
+const HueScaleDefinition = Schema.Record(
+  Schema.Literals(["100", "200", "300", "400", "500", "600", "700", "800", "900"]),
+  HexColor,
+)
 const HueValueDefinition = Schema.Union([
-  Schema.String.check(Schema.isPattern(/^\$hue\..+$/)),
+  Schema.String.check(Schema.isPattern(/^\$hue\..+$/u)),
   HueScaleDefinition,
 ])
 type HueValueDefinition = Schema.Schema.Type<typeof HueValueDefinition>
@@ -304,6 +309,8 @@ export const ModeDefinition = Schema.Struct({
   "@dialog": Schema.optional(DialogTokensDefinition),
 })
 export type ModeDefinition = Schema.Schema.Type<typeof ModeDefinition>
+
+export const SchemaURL = "https://opencode.ai/theme.json"
 
 const FileMetadata = {
   $schema: Schema.optional(Schema.String),

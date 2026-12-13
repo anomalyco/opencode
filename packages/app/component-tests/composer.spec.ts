@@ -233,8 +233,12 @@ test(
     await input.fill("")
     await input.press("ArrowUp")
     await expect(input).toHaveText("Explain the latest changes")
-    await component.getByRole("button", { name: "Add images and files", exact: true }).click()
+    const add = component.getByRole("button", { name: "Add images and files", exact: true })
+    await add.click()
     await page.getByRole("menuitem", { name: /^Images and files/ }).click()
+    // The closing menu returns focus to its trigger; navigate only after that, or the focus return can take the key.
+    await expect(page.getByRole("menu")).toHaveCount(0)
+    await expect(add).toBeFocused()
     await input.press("ArrowDown")
     await expect(input).toBeEmpty()
   },

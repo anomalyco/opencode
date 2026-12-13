@@ -12,16 +12,26 @@ import { readInitial, readUpdate } from "../lib/instructions"
 
 const echo: CodeModeCatalog.Tool = {
   type: "tool",
-  name: "notes.echo",
+  name: "echo",
   description: "Echo text",
   signature: "tools.notes.echo({\n  text: string,\n}): Promise<string>",
 }
-
-const lookup: CodeModeCatalog.Tool = {
-  type: "tool",
-  name: "orders.lookup",
-  description: "Look up an order",
-  signature: "tools.orders.lookup({\n  id: string,\n}): Promise<unknown>",
+const notes = (pinned = false): CodeModeCatalog.Namespace => ({
+  type: "namespace",
+  name: "notes",
+  tools: [{ ...echo, pinned }],
+})
+const orders: CodeModeCatalog.Namespace = {
+  type: "namespace",
+  name: "orders",
+  tools: [
+    {
+      type: "tool",
+      name: "lookup",
+      description: "Look up an order",
+      signature: "tools.orders.lookup({\n  id: string,\n}): Promise<unknown>",
+    },
+  ],
 }
 
 describe("CodeModeInstructions", () => {
@@ -33,39 +43,34 @@ describe("CodeModeInstructions", () => {
       )
 
       // The empty notice never explained Code Mode, so the first tools restate the whole catalog.
-      const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), initialized)
-      expect(added.text).toContain("This catalog supersedes the previous Code Mode tool catalog.")
-      expect(added.text).toContain("- notes (1 tool, none shown)")
+      const added = yield* readUpdate(CodeModeInstructions.make({ tools: [notes()] }), initialized)
+      expect(added.text).toContain("Code Mode catalog updated. This catalog replaces the previous one:\n\n# Code Mode")
+      expect(added.text).toContain("\n- notes")
 
       expect(yield* readUpdate(CodeModeInstructions.make({ tools: [] }), { values: added.values })).toMatchObject({
         text:
-          "The Code Mode tool catalog has changed. This catalog supersedes the previous Code Mode tool catalog.\n\n" +
+          "Code Mode catalog updated. This catalog replaces the previous one:\n\n" +
           "No Code Mode tools are currently available. Later Code Mode catalog updates may add or remove tools. Do not call `execute` unless there is at least one available Code Mode tool.",
       })
     }),
   )
 
-  it.effect("renders the initial catalog, semantic deltas, and removal", () =>
+  it.effect("renders the initial catalog, block deltas, and removal", () =>
     Effect.gen(function* () {
-      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
+      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [notes()] }))
       expect(initialized.text).toContain(
-        "The tools listed below, and `search`, cannot be called directly: they only work as JavaScript inside the `execute` tool.",
+        "The tools and namespaces below, and `search`, cannot be called directly: they only work as JavaScript inside `execute`.",
       )
-      expect(initialized.text).toContain("The catalog is partial.")
-      expect(initialized.text).toContain("## Code Mode tools (call only inside `execute`)")
-      expect(initialized.text).toContain("- notes (1 tool, none shown)")
+      expect(initialized.text).toContain("## Namespaces\n\nA namespace is not a tool.")
       expect(initialized.text).not.toContain(echo.signature)
 
-      const added = yield* readUpdate(CodeModeInstructions.make({ tools: [echo, lookup] }), initialized)
+      const added = yield* readUpdate(CodeModeInstructions.make({ tools: [notes(), orders] }), initialized)
       expect(added.text).toBe(
-        "The Code Mode tool catalog has changed.\n\nNew tools are available:\n- orders (1 tool, none shown)",
+        "Code Mode catalog updated.\n\nAdded or updated namespaces (replaces any earlier entry):\n- orders",
       )
 
-      const removed = yield* readUpdate(CodeModeInstructions.make({ tools: [echo] }), { values: added.values })
-      expect(removed.text).toBe(
-        "The Code Mode tool catalog has changed.\n\n" +
-          "The following tool namespaces are no longer available and must not be used: `orders`.",
-      )
+      const removed = yield* readUpdate(CodeModeInstructions.make({ tools: [notes()] }), { values: added.values })
+      expect(removed.text).toBe("Code Mode catalog updated.\n\nNamespaces no longer available (do not call): `orders`.")
 
       expect(yield* readUpdate(CodeModeInstructions.make(), initialized)).toMatchObject({
         text: "The `execute` tool is no longer available. Permitted tools are now available as direct tool calls.",
@@ -73,16 +78,40 @@ describe("CodeModeInstructions", () => {
     }),
   )
 
-  it.effect("reports an existing tool's listing once it becomes pinned", () =>
+  it.effect("lists a tool once it is pinned and retracts it once it is not", () =>
     Effect.gen(function* () {
-      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [echo] }))
-      expect(initialized.text).toContain("- notes (1 tool, none shown)")
-
-      const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [{ ...echo, pinned: true }] }), initialized)
+      const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [notes()] }))
+      const pinned = yield* readUpdate(CodeModeInstructions.make({ tools: [notes(true)] }), initialized)
       expect(pinned.text).toBe(
-        "The Code Mode tool catalog has changed.\n\n" +
-          "Changed tool listings supersede the previously listed ones:\n" +
-          `  - ${echo.signature} // ${echo.description}`,
+        "Code Mode catalog updated.\n\n" +
+          `Added or updated tools (replaces any earlier signature):\n- ${echo.signature} // ${echo.description}`,
+      )
+      const unpinned = yield* readUpdate(CodeModeInstructions.make({ tools: [notes()] }), pinned)
+      expect(unpinned.text).toBe(
+        "Code Mode catalog updated.\n\n" +
+          "Signatures removed (search before calling; the tool may be gone): tools.notes.echo.",
+      )
+    }),
+  )
+
+  it.effect("moves a session stored before blocks to the new layout with one small update", () =>
+    Effect.gen(function* () {
+      const legacy = {
+        values: {
+          "core/codemode": {
+            total: 2,
+            namespaces: [
+              { name: "notes", tools: ["notes.echo"], entries: [] },
+              { name: "orders", tools: ["orders.lookup"], entries: [] },
+            ],
+          },
+        },
+      }
+      // The stored catalog already shows what a fresh one does, so nothing is said.
+      expect((yield* readUpdate(CodeModeInstructions.make({ tools: [notes(), orders] }), legacy)).text).toBe("")
+      expect((yield* readUpdate(CodeModeInstructions.make({ tools: [notes(true), orders] }), legacy)).text).toBe(
+        "Code Mode catalog updated.\n\n" +
+          `Added or updated tools (replaces any earlier signature):\n- ${echo.signature} // ${echo.description}`,
       )
     }),
   )
@@ -146,7 +175,7 @@ describe("CodeModeInstructions", () => {
         }),
       )
 
-      expect(initialized.text).toContain("- tools (2 tools, none shown) // Project utilities")
+      expect(initialized.text).toContain("- tools // Project utilities")
       expect(reordered.changed).toBe(false)
       expect(reordered.text).toBe("")
     }).pipe(Effect.provide(layer))

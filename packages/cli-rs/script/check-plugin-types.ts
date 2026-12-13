@@ -1,5 +1,6 @@
 // Type-checks every script plugin in packages/cli-rs with `tsc` (@typescript/native) against `opencode-plugin.d.ts`
-// and psychoscript's `GLOBALS_DTS` (written by `opencode-native plugin types`), and checks `script/script-expect/*.ts`.
+// and psychoscript's globals, `psychoscript.d.ts` (written by `opencode-native plugin types`), and checks
+// `script/script-expect/*.ts`.
 //
 // Script plugins are JavaScript: each plugin is checked at its `init.js` (or an `entry` ending in `.js`) with
 // `allowJs` and `checkJs`. A directory the loader routes to its Luau carrier is skipped, not refused, and the

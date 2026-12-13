@@ -5,6 +5,7 @@ import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Sche
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
+import { ConfigHost } from "@opencode/core/config/host"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -451,6 +452,42 @@ describe("Config", () => {
         ),
       ),
     ).toEqual({ share: "disabled" })
+  })
+
+  test("reads the Config value from reg.exe output", () => {
+    expect(
+      ConfigHost.parseRegistryConfig(
+        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {\r\n  "share": "disabled"\r\n}\r\n\r\n',
+      ),
+    ).toBe('{\r\n  "share": "disabled"\r\n}')
+    expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
+  })
+
+  // Writes HKLM, so it runs only on Windows CI runners, never on a developer's machine.
+  describe.skipIf(process.platform !== "win32" || !process.env.CI)("Windows policy registry", () => {
+    test("reads the Config value in the Bun and Node builds", async () => {
+      const native = await import("@opencode/core/config/host.bun")
+      const reg = (...args: string[]) =>
+        Bun.spawnSync([path.join(native.ConfigHost.windowsDirectory(), "System32", "reg.exe"), ...args])
+      const remove = () => reg("delete", "HKLM\\SOFTWARE\\Policies\\opencode", "/f", "/reg:64")
+      const write = (text: string) =>
+        expect(
+          reg("add", "HKLM\\SOFTWARE\\Policies\\opencode", "/v", "Config", "/t", "REG_SZ", "/d", text, "/f", "/reg:64")
+            .exitCode,
+        ).toBe(0)
+      remove()
+      try {
+        expect(await native.ConfigHost.registryConfig()).toBeUndefined()
+        expect(await ConfigHost.registryConfig()).toBeUndefined()
+        write('{"username":"Zoë 日本"}')
+        expect(await native.ConfigHost.registryConfig()).toBe('{"username":"Zoë 日本"}')
+        // reg.exe writes in the console code page, so the Node build reads non-ASCII text inexactly.
+        write('{"username":"Zoe"}')
+        expect(await ConfigHost.registryConfig()).toBe('{"username":"Zoe"}')
+      } finally {
+        remove()
+      }
+    })
   })
 
   it.live("loads explicit file and content overrides in priority order", () =>

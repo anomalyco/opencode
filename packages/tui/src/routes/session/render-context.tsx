@@ -14,11 +14,7 @@ export type PendingAction = "steer" | "queue" | "cancel"
 export const context = createContext<{
   /** Content width: terminal width minus vertical tabs, sidebar, and padding. */
   width: number
-  /**
-   * Shared reactive terminal size. Transcript-row components must read this
-   * instead of calling useTerminalDimensions(), which registers one renderer
-   * resize listener per mounted component and grows with transcript length.
-   */
+  /** Shared reactive terminal size for transcript rows. */
   terminal: { width: number; height: number }
   sessionID: string
   anchors: ReturnType<typeof createTimelineAnchors>

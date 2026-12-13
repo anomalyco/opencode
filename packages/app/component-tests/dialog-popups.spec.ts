@@ -47,3 +47,16 @@ test("a toast shown from a dialog is announced", async ({ page }) => {
   await settled(page)
   await expect(page.getByRole("listitem").filter({ hasText: "Saved" })).toBeVisible()
 })
+
+// Firefox's retained display list can drop sibling fixed boxes from a hover repaint, hiding the dialog (#63156).
+test("a dialog and its backdrop share one fixed box and the backdrop still dismisses", async ({ page }) => {
+  const dialog = page.getByRole("dialog", { name: "Popups" })
+  const portal = page.locator("[data-dialog-portal]").filter({ has: dialog })
+  await expect(portal).toHaveCSS("position", "fixed")
+  await expect(portal.locator("[data-dialog-backdrop]")).toHaveCSS("position", "absolute")
+  await expect(portal.locator("[data-dialog-layer]")).toHaveCSS("position", "absolute")
+  await expect(portal.locator('[data-component="dialog-v2"]')).toHaveCSS("position", "absolute")
+
+  await portal.locator("[data-dialog-backdrop]").click({ position: { x: 4, y: 4 } })
+  await expect(dialog).toBeHidden()
+})

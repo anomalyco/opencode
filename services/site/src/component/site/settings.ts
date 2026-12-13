@@ -1185,6 +1185,7 @@ if (import.meta.env.DEV && !isServer) {
       consoleSection,
       consoleHeight,
       heroText,
+      announcementStyle,
       stats,
       ossProof,
       avatarLink,

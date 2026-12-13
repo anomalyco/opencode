@@ -10,7 +10,7 @@ export const TAB_POSITIONS = ["top", "side"] as const
 export type TabPosition = (typeof TAB_POSITIONS)[number]
 
 /** Sessions list grouping. Groups you make always show first, whatever this says; tabs only use those. */
-export const GROUP_BYS = ["none", "status", "project", "server"] as const
+export const GROUP_BYS = ["none", "status", "project", "server", "date"] as const
 
 export type GroupBy = (typeof GROUP_BYS)[number]
 
@@ -240,6 +240,8 @@ export type ViewInput = {
   /** Keys of the sessions and drafts open as tabs in this window, in tab order. Never decides what the list shows. */
   open: RowKey[]
   now: number
+  /** The first day of the week for Group by Date, 0 for Sunday to 6 for Saturday. Defaults to Monday. */
+  weekStart?: number
   /** In display order: Group by Server follows it. */
   servers: NavServer[]
   projects: NavProject[]
@@ -289,6 +291,14 @@ export const STATUS_SECTIONS = ["attention", "running", "recent"] as const
 export type StatusSection = (typeof STATUS_SECTIONS)[number]
 
 /**
+ * Group by Date: calendar days by last activity, from local midnight, with the week starting where the locale says.
+ * Empty ones don't show, so a Monday has no Earlier this week and the 1st no Earlier this month.
+ */
+export const DATE_SECTIONS = ["today", "yesterday", "week", "lastWeek", "month", "older"] as const
+
+export type DateSection = (typeof DATE_SECTIONS)[number]
+
+/**
  * What a section header says. The view stays free of copy; the list maps each to an i18n key (`navigation.section.*`)
  * or to the data's own name. Undefined for headerless sections (drafts, the ungrouped main list).
  */
@@ -298,6 +308,7 @@ export type SectionHeading =
   /** `projectID` undefined is "No project". `name` falls back to the project id. */
   | { type: "project"; server: ServerConnection.Key; projectID: string | undefined; name: string }
   | { type: "server"; server: ServerConnection.Key; name: string }
+  | { type: "date"; date: DateSection }
   | { type: "group"; group: NavigationGroup }
   | { type: "running" }
   | { type: "archived" }

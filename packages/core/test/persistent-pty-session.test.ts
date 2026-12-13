@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { Clock, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -32,7 +32,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 const transport = Layer.succeed(
   SessionModelTransport.Service,
   SessionModelTransport.Service.of({
-    bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+    context: () => Context.empty(),
     close: () => Effect.void,
     closeAll: Effect.void,
   }),

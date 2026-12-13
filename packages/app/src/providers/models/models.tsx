@@ -2,7 +2,10 @@ import { type Accessor, createMemo } from "solid-js"
 import { createSimpleContext } from "@opencode/ui/context"
 import { useProviders } from "@/providers/catalog/providers"
 import { useGlobal } from "@/runtime/server/runtime"
+import { isFreeModel } from "./free"
 import type { Speed } from "./presets"
+
+export { isFreeModel } from "./free"
 
 type ModelKey = { providerID: string; modelID: string }
 
@@ -16,9 +19,6 @@ const sixMonths = 6 * 30.436875 * 24 * 60 * 60 * 1000
 function modelKey(model: ModelKey) {
   return `${model.providerID}:${model.modelID}`
 }
-
-export const isFreeModel = (model: { provider: { id: string }; cost?: { input: number } }) =>
-  model.provider.id === "opencode" && (!model.cost || model.cost.input === 0)
 
 // The newest release of each family per provider. A free model shares its family and release date with its paid twin,
 // so the two are grouped apart. A tie keeps the first model listed.

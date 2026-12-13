@@ -1,7 +1,9 @@
 import {
+  DATE_SECTIONS,
   effectiveGroupBy,
   navigationKey,
   SUBAGENT_LIMIT,
+  type DateSection,
   type DraftRow,
   type FamilyRequest,
   type ListView,
@@ -204,9 +206,16 @@ export function navigationView(input: ViewInput, settings: NavigationSettings): 
     ),
   ]
 
-  const finished = specs.flatMap((item) =>
-    item.entries.length > 0 || item.heading?.type === "group" ? [finish(item, input, settings)] : [],
-  )
+  const dates = dateWindow(grouped, input, settings)
+
+  // A date section outside Show's window lists only what must show, and drops out when that's nothing.
+  const finished = specs.flatMap((item) => {
+    if (item.entries.length === 0 && item.heading?.type !== "group") return []
+
+    const section = finish(item, input, settings, dates.get(item.id))
+
+    return dates.get(item.id)?.open === false && section.rows.length === 0 ? [] : [section]
+  })
 
   // A project or server with nothing in Show's window drops out, and projects get no Show more, unless none of them
   // would keep a row; then they all stay, with Show more, so older sessions stay reachable. Pinned, the Running tray
@@ -398,6 +407,19 @@ function groupedSpecs(
     )
   }
 
+  if (groupBy === "date") {
+    const sectionOf = dateSectioner(input.now, input.weekStart ?? 1)
+
+    return DATE_SECTIONS.map((date) =>
+      spec(
+        `date:${date}`,
+        "group",
+        { type: "date", date },
+        entries(sessions.filter((session) => sectionOf(session.activity) === date)),
+      ),
+    )
+  }
+
   const bucketOf = bucketer(input, groupBy)
 
   const tagged = sessions.map((session) => ({ session, bucket: bucketOf(session) }))
@@ -453,14 +475,17 @@ function bucketer(input: ViewInput, groupBy: "project" | "server"): (session: Na
   }
 }
 
-function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Section {
-  const collapsible = item.heading !== undefined
+function finish(item: Spec, input: ViewInput, settings: NavigationSettings, date?: DateWindow): Section {
+  // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
+  const collapsible = item.heading !== undefined && !(item.heading.type === "date" && item.heading.date === "today")
 
   const collapsed = collapsible && input.view.collapsed[item.id] === true
 
   const rows = collapsed
     ? item.entries.filter((entry) => entry.row.selected).map((entry) => entry.row)
-    : limited(item, input, settings)
+    : date?.open
+      ? item.entries.map((entry) => entry.row)
+      : limited(item, input, settings, date ? Infinity : undefined)
 
   const rendered = new Set<string>(rows.map((row) => row.key))
 
@@ -473,7 +498,7 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
     collapsible,
     collapsed,
     rows,
-    more: collapsed ? 0 : hidden.length,
+    more: collapsed ? 0 : (date?.more ?? hidden.length),
     hiddenMark: collapsed ? hiddenMark(hidden) : undefined,
     unread: sessionKeys(item, (status) => status === "unread" || status === "failed"),
     read: sessionKeys(item, (status) => status === "idle"),
@@ -482,8 +507,8 @@ function finish(item: Spec, input: ViewInput, settings: NavigationSettings): Sec
 }
 
 /** The rows inside the window, plus every row that is selected, needs you or is running, each with its parents. */
-function limited(item: Spec, input: ViewInput, settings: NavigationSettings) {
-  const since = sectionSince(item, input, settings)
+function limited(item: Spec, input: ViewInput, settings: NavigationSettings, from?: number) {
+  const since = from ?? sectionSince(item, input, settings)
 
   if (since === undefined) return item.entries.map((entry) => entry.row)
 
@@ -528,6 +553,98 @@ function sectionSince(item: Spec, input: ViewInput, settings: NavigationSettings
   const days = [base, ...reveals][Math.min(input.view.expanded[item.id] ?? 0, reveals.length)]
 
   return days === Infinity ? undefined : input.now - days * DAY
+}
+
+type DateWindow = { open: boolean; more: number }
+
+/**
+ * Group by Date shows whole sections: every one with a session inside Show's window lists all of it, or the newest
+ * one when none has. Each Show more, under the last open section, opens the next. The others list only what must show.
+ */
+function dateWindow(specs: Spec[], input: ViewInput, settings: NavigationSettings) {
+  const dates = specs.filter((item) => item.heading?.type === "date")
+
+  const days = showWindowDays(settings)
+
+  const since = days === Infinity ? -Infinity : input.now - days * DAY
+
+  const optional = (item: Spec) => item.entries.filter((entry) => !forced(entry.row))
+
+  const held = dates.filter((item) => optional(item).length > 0)
+
+  const reached = held.filter((item) =>
+    optional(item).some((entry) => entry.row.kind === "session" && entry.row.session.activity >= since),
+  ).length
+
+  const extra = dates.reduce((sum, item) => sum + (input.view.expanded[item.id] ?? 0), 0)
+
+  const count = Math.min(held.length, Math.max(reached, Math.min(1, held.length)) + extra)
+
+  const open = new Set(held.slice(0, count).map((item) => item.id))
+
+  const later = held.slice(count).reduce((sum, item) => sum + optional(item).length, 0)
+
+  return new Map<string, DateWindow>(
+    dates.map((item) => [item.id, { open: open.has(item.id), more: item.id === held[count - 1]?.id ? later : 0 }]),
+  )
+}
+
+/** Which date section an activity time falls in, from local midnight and the week start (0 Sunday … 6 Saturday). */
+export function dateSectioner(now: number, weekStart: number) {
+  const day = (offset: number, from = now) => {
+    const date = new Date(from)
+
+    date.setHours(0, 0, 0, 0)
+    date.setDate(date.getDate() + offset)
+
+    return date.getTime()
+  }
+
+  const today = day(0)
+
+  const yesterday = day(-1)
+
+  const week = day(-((new Date(today).getDay() - weekStart + 7) % 7))
+
+  const lastWeek = day(-7, week)
+
+  const month = new Date(today).setDate(1)
+
+  return (activity: number): DateSection => {
+    if (activity >= today) return "today"
+
+    if (activity >= yesterday) return "yesterday"
+
+    if (activity >= week) return "week"
+
+    if (activity >= lastWeek) return "lastWeek"
+
+    if (activity >= month) return "month"
+
+    return "older"
+  }
+}
+
+/**
+ * Week info, which TypeScript's lib doesn't declare yet: `getWeekInfo()` in current Chromium and Safari, a `weekInfo`
+ * getter in older ones, and neither in Firefox.
+ */
+type WeekLocale = Intl.Locale & { getWeekInfo?: () => { firstDay: number }; weekInfo?: { firstDay: number } }
+
+/** The locale's first day of the week, 0 for Sunday … 6 for Saturday; Monday where the browser can't tell. */
+export function localeWeekStart(locale: string) {
+  const value = weekLocale(locale)
+
+  return ((value?.getWeekInfo?.() ?? value?.weekInfo)?.firstDay ?? 1) % 7
+}
+
+// Some Linux webviews report `navigator.language` as "", "C" or "C.UTF-8", which `Intl.Locale` rejects with a RangeError.
+function weekLocale(locale: string): WeekLocale | undefined {
+  try {
+    return new Intl.Locale(locale)
+  } catch {
+    return undefined
+  }
 }
 
 function sessionKeys(item: Spec, matches: (status: Status) => boolean) {

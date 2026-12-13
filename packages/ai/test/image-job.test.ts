@@ -1,6 +1,7 @@
-import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { describe, expect, test } from "bun:test"
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AI, ai } from "../src/effect.js"
+import { AI as PromiseAI } from "../src/index.js"
 import { Google } from "../src/providers/google.js"
 import { it } from "./lib/effect.js"
 import { dynamicResponse, json, observe, settle, type Call } from "./lib/http.js"
@@ -85,7 +86,7 @@ describe("ai.image.start / status / result / cancel", () => {
       const error = yield* ai.image
         .cancel(queued(false), "job_1")
         .pipe(Effect.flip, Effect.provide(layer(() => Effect.die("cancel reached the network"))))
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect("operation" in error.reason && error.reason.operation).toBe("image.cancel")
     }),
   )
@@ -129,12 +130,76 @@ describe("ai.image.start / status / result / cancel", () => {
       )
       expect(errors.map((error) => [error.reason._tag, "operation" in error.reason && error.reason.operation])).toEqual(
         [
-          ["UnsupportedOperation", "image.start"],
-          ["UnsupportedOperation", "image.status"],
-          ["UnsupportedOperation", "image.result"],
-          ["UnsupportedOperation", "image.cancel"],
+          ["Unsupported", "image.start"],
+          ["Unsupported", "image.status"],
+          ["Unsupported", "image.result"],
+          ["Unsupported", "image.cancel"],
         ],
       )
     }).pipe(Effect.provide(layer(() => Effect.die("an unsupported job call reached the network")))),
   )
+
+  it.effect("cancels the upstream job when ai.image.generate is interrupted during polling", () =>
+    Effect.gen(function* () {
+      const calls: Array<Call> = []
+      const polled = yield* Deferred.make<void>()
+      const fiber = yield* ai.image
+        .generate({ model, prompt: "A lighthouse" }, { poll: { interval: "10 seconds" } })
+        .pipe(
+          Effect.provide(
+            layer((input) =>
+              observe(calls, input).pipe(
+                Effect.flatMap(({ call }) => {
+                  if (call.method === "POST") return Effect.succeed(json(input, { id: "job_1" }))
+                  if (call.method === "DELETE") return Effect.succeed(json(input, {}))
+                  return Deferred.succeed(polled, undefined).pipe(Effect.as(json(input, { status: "pending" })))
+                }),
+              ),
+            ),
+          ),
+          Effect.forkChild({ startImmediately: true }),
+        )
+      yield* Deferred.await(polled)
+      yield* Fiber.interrupt(fiber)
+
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true)
+      expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([
+        "POST https://queued.test/jobs",
+        "GET https://queued.test/jobs/job_1",
+        "DELETE https://queued.test/jobs/job_1",
+      ])
+    }),
+  )
+
+  test("cancels the upstream job when Promise ai.image.generate is aborted via AbortSignal without masking the abort", async () => {
+    const calls: Array<string> = []
+    const polled = Promise.withResolvers<void>()
+    const client = PromiseAI.make({
+      fetch: async (input, init) => {
+        const request = input instanceof Request ? input : new Request(input, init)
+        calls.push(`${request.method} ${request.url}`)
+        if (request.method === "POST") return Response.json({ id: "job_abort" })
+        if (request.method === "DELETE") return new Response("upstream error", { status: 500 })
+        polled.resolve()
+        return Response.json({ status: "pending" })
+      },
+    })
+    try {
+      const controller = new AbortController()
+      const reason = new Error("user cancelled")
+      const pending = client.image
+        .generate({ model, prompt: "A lighthouse" }, { poll: { interval: 60_000 }, signal: controller.signal })
+        .catch((error: unknown) => error)
+      await polled.promise
+      controller.abort(reason)
+      expect(await pending).toBe(reason)
+      expect(calls).toEqual([
+        "POST https://queued.test/jobs",
+        "GET https://queued.test/jobs/job_abort",
+        "DELETE https://queued.test/jobs/job_abort",
+      ])
+    } finally {
+      await client.dispose()
+    }
+  })
 })

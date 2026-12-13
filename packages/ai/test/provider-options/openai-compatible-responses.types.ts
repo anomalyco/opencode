@@ -1,7 +1,9 @@
 import { ai } from "../../src/effect.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
 
-const model = OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("model")
+const model = OpenAICompatible.openaiCompatible({ baseURL: "https://example.com" }).model("model", {
+  api: "responses",
+})
 
 ai.request({ model, prompt: "Hello", native: { reasoningSummary: "detailed" } })
 ai.request({ model, prompt: "Hello", native: { reasoningEffort: "high" } })

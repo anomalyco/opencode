@@ -2,7 +2,7 @@ export * as ConvertClaudeStream from "./convert-claude-stream.js"
 
 import type { LanguageModelV3FunctionTool, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import type { SDKMessage, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk"
-import { AIError, QuotaExceededError } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Provider } from "@opencode/schema/provider"
 import { ClaudeUsage } from "./usage.js"
 import { ToolNames } from "../tools/names.js"
@@ -30,7 +30,7 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
         {
           type: "error",
           error: new AIError({
-            reason: new QuotaExceededError({ message: error.message, retryAfterMs: error.retryAfterMs }),
+            reason: new AIError.QuotaExceeded({ message: error.message, retryAfterMs: error.retryAfterMs }),
           }),
         },
       ]

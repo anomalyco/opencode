@@ -144,6 +144,11 @@ fn an_outside_cli_json_edit_reloads() {
     std::fs::rename(&temp, &file).unwrap();
     assert!(app.wait_until(WAIT, || !Tabs::enabled(&tui)), "the edit never reloaded");
     assert_eq!(tui.settings.info().to_value()["tabs"], json!({ "mode": "off" }));
+    // A partial save keeps the last good config, and the next valid edit applies. A reload takes about 50 ms.
+    std::fs::write(&file, "{ \"tabs\":").unwrap();
+    assert!(!app.wait_until(Duration::from_millis(500), || Tabs::enabled(&tui)), "a partial save reset the config");
+    std::fs::write(&file, "{}").unwrap();
+    assert!(app.wait_until(WAIT, || Tabs::enabled(&tui)), "the next edit never reloaded");
 }
 
 #[test]

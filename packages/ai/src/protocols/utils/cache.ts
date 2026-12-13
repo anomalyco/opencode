@@ -7,7 +7,9 @@ export interface Breakpoints {
   dropped: number
 }
 
-export const newBreakpoints = (cap: number): Breakpoints => ({ remaining: cap, dropped: 0 })
+export const MAX_BREAKPOINTS = 4
+
+export const newBreakpoints = (cap = MAX_BREAKPOINTS): Breakpoints => ({ remaining: cap, dropped: 0 })
 
 // Spends one breakpoint, or records it as dropped once the budget is gone.
 export const take = (breakpoints: Breakpoints) => {
@@ -27,7 +29,7 @@ export const warnDropped = (breakpoints: Breakpoints, protocol: string, cap: num
       )
 
 export const cacheControl = () => {
-  const breakpoints = newBreakpoints(4)
+  const breakpoints = newBreakpoints()
   return (cache: CacheHint | undefined) => {
     if (cache === undefined || !take(breakpoints)) return undefined
     return { type: "ephemeral" as const, ttl: cache.ttl }

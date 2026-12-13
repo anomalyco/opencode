@@ -1,0 +1,492 @@
+---
+title: "Video-API"
+description: "Opprett, poll og last ned asynkrone videojobber gjennom Console-inferens med xAI-, OpenRouter- og Google-modeller."
+---
+
+Videogenerering er en jobb. En opprettelsesforespørsel returnerer en jobb-ID med en gang, og videoen kommer fra en
+senere poll når leverandøren er ferdig. Opprettelsesforespørsler returnerer aldri videodata. [Bilde-API](/console/api/images)
+svarer i stedet i én forespørsel.
+
+Eksemplene bruker betalte modeller fra OpenCode Models. Videojobber trekkes fra arbeidsområdets saldo. JSON-verdiene for
+modellene i eksemplene er illustrative. [Modellkatalogen](/console/models#video-models) viser xAI-videomodellene og
+prisene deres. Den [oppdaterte modellisten](/console/api/models#inference-model-lists) returnerer alle videomodeller og
+`api`-oppføringen deres.
+
+## Autentisering
+
+Send en [personlig API-nøkkel](/console/api#personal-api-keys) eller en [tjenestekontonøkkel](/console/api#service-accounts) som et bearer-token.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google godtar også `x-goog-api-key`. Eksemplene bruker bearer-headeren for alle leverandører.
+
+## Endepunkter
+
+Alle stier starter med `https://opencode.ai/inference`. Leverandørdelene nedenfor oppgir modellene sine og viser hver forespørsel.
+
+| Familie    | Opprett                            | Poll                                   |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google avbryter en kjørende interaksjon på `POST /google/v1beta/interactions/{id}/cancel`. Console har ingen endepunkter for å avbryte eller slette xAI- eller OpenRouter-jobber.
+
+Modellene er `grok-imagine-video-1.5` og `grok-imagine-video-1.5-lite` på xAI, `seedance-2.5`, `seedance-2.5-flash`, `veo-3.1` og `veo-3.1-fast` på OpenRouter, og `gemini-omni-1.2-flash` på Google. Den [oppdaterte modellisten](/console/api/models#inference-model-lists) returnerer det gjeldende settet med `api`-oppføringen til hver modell.
+
+## Jobblivssyklus
+
+1. Send en opprettelsesforespørsel med modellen, prompten og eventuelle frames eller referanser.
+2. Ta vare på jobb-ID-en som returneres, og poll den til statusen er terminal.
+3. Les videoen fra det terminale svaret. xAI og OpenRouter returnerer en nedlastings-URL, og Google returnerer inline base64.
+
+Poll hvert par sekunder. Gatewayen slutter å følge en jobb som fortsatt er aktiv etter 24 timer, rapporterer den som feilet og fakturerer den ikke. Pollen returnerer da `200` med en feilet status og en `task_stale`-årsak. xAI- og OpenRouter-jobber kan fortsette å kjøre oppstrøms fordi de ikke har noe endepunkt for avbrudd. En jobb som er feilet, avbrutt eller utløpt faktureres heller ikke.
+
+Gatewayen oppbevarer en jobboppføring i 7 dager etter opprettelsen og 55 dager for en Google Omni-interaksjon. En poll etter det returnerer `404`.
+
+| Familie    | Aktive statuser          | Terminale statuser                                                  |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` er utfaset, og gatewayen behandler den som fullført. Stoppet etter 24 timer er ikke en `expired`-status. xAI beholder `error.code: "task_stale"`, OpenRouter returnerer meldingen i `error`, og Google returnerer en `errors[]`-oppføring der koden projiseres som `api_error` og meldingen er `Upstream request failed: [task_stale] Video task did not finish within 24 hours`.
+
+## xAI
+
+Grok Imagine-API-et til xAI kjører en jobb og rapporterer fremdriften helt til jobben når `done`. Console har ingen endepunkter for å avbryte eller slette xAI-jobber, så en kjørende jobb fullfører av seg selv; gatewayen slutter å følge den ved 24-timersfristen.
+
+### Opprett en xAI-jobb
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Felt               | Påkrevd | Noter                                                                                 |
+| ------------------ | ------- | ------------------------------------------------------------------------------------- |
+| `model`            | Ja      | `grok-imagine-video-1.5` eller `grok-imagine-video-1.5-lite`.                         |
+| `prompt`           | Ja      | En ikke-tom beskrivelse av videoen.                                                   |
+| `image`            | Nei     | Et objekt med en `url`; se eksempelet på formen nedenfor.                             |
+| `last_frame`       | Nei     | Et objekt med en `url`; se eksempelet på formen nedenfor.                             |
+| `reference_images` | Nei     | En array av objekter med formen `{ "url": "..." }`.                                   |
+| `reference_audios` | Nei     | En array av objekter med formen `{ "voice_id": "..." }`; bare Grok Imagine Video 1.5. |
+| `duration`         | Nei     | Et helt antall sekunder opptil 15; modellen avviser en verdi den ikke støtter.        |
+| `aspect_ratio`     | Nei     | Et forhold som `"16:9"`, `"9:16"` eller `"1:1"`.                                      |
+| `resolution`       | Nei     | `480p`, `720p` eller `1080p`; xAI avviser en verdi modellen ikke støtter.             |
+| `generate_audio`   | Nei     | `true` eller `false`.                                                                 |
+
+Bare disse feltene godtas i opprettelsesforespørselen. `image`, `last_frame` og hver `reference_images`-oppføring er objekter med en `url`, ikke rene strenger. `reference_audios` tar forhåndsinnstilte `voice_id`-objekter, og en `file_id`-referanse avvises. Et ukjent felt på toppnivå avvises, og en varighet eller oppløsning som modellen ikke støtter, returnerer en feil før en jobb starter.
+
+Et bilde eller en frame er et objekt med en `url`. `reference_images` er en array av disse objektene, og `reference_audios` er en array av forhåndsinnstilte stemmeobjekter.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 dokumenterer reference-to-video og lydreferanser. Katalogoppføringen for Lite angir tekst- og bildeinput, og ingen lyd.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### Poll xAI-jobben
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Pollen er selve jobben, flat, uten innpakning. Mens jobben kjører, rapporterer den en status og fremdrift.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+En ferdig jobb inneholder video-URL-en og antall sekunder som er levert. URL-en er tidsbegrenset, så last den ned med en gang, eller poll igjen for en ny.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage` inneholder også leverandørens egne tellere og kostnadsfelt når xAI rapporterer dem. Sett `VIDEO_URL` til verdien i `video.url` og last den ned.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+En feilet jobb beholder `status: "failed"` og et feilobjekt med leverandørens kode og melding.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+Det finnes ikke noe endepunkt for å avbryte eller slette. En jobb kjører til sin egen terminale tilstand, eller til gatewayen slutter å følge den ved 24-timersfristen.
+
+## OpenRouter
+
+OpenRouter kjører Seedance- og Veo-jobber. En opprettelsesforespørsel svarer med en ID og en status, og en poll svarer med jobbens status til den er fullført. Gatewayen leverer utdataene via sin egen content-sti, så samme Console-nøkkel kan laste dem ned. Console har ingen endepunkter for å avbryte eller slette OpenRouter-jobber, så en jobb kan likevel ende som `cancelled` oppstrøms.
+
+### Opprett en OpenRouter-jobb
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Felt               | Påkrevd | Noter                                                                                                                                              |
+| ------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | Ja      | En av OpenRouter-modellene ovenfor.                                                                                                                |
+| `prompt`           | Ja      | En ikke-tom beskrivelse av videoen.                                                                                                                |
+| `frame_images`     | Nei     | En array av frame-objekter; se eksempelet på formen nedenfor.                                                                                      |
+| `input_references` | Nei     | En array av referanseobjekter for bilde, video eller lyd; se nedenfor.                                                                             |
+| `duration`         | Nei     | Et helt antall sekunder som modellen støtter. Veo 3.1-modeller godtar 4, 6 eller 8; leverandøren avviser en verdi den ikke støtter. Standard er 8. |
+| `aspect_ratio`     | Nei     | Et forhold som `"16:9"` eller `"9:16"`.                                                                                                            |
+| `resolution`       | Nei     | `480p`, `720p`, `1080p` eller `4K`. Standard er 720p; leverandøren avviser en verdi modellen ikke støtter.                                         |
+| `generate_audio`   | Nei     | Godtas og ignoreres; gatewayen sender alltid `true`.                                                                                               |
+| `seed`             | Nei     | En seed som modellen godtar.                                                                                                                       |
+| `provider`         | Nei     | Modellens egne alternativer under `provider.options`.                                                                                              |
+
+`frame_images` er en array. Hver frame er et bildeobjekt med en `frame_type` på `first_frame` eller `last_frame`. `input_references` er en array av objekter for bilde, video eller lyd.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+Frames og bildereferanser kan være inline-data eller en offentlig HTTPS-URL. Video- og lydreferanser må være offentlige HTTPS-URL-er. Katalogoppføringen for Veo angir tekst- og bildeinput, og Seedance angir også video- og lydinput. Et felt som `callback_url`, `previous_job_id` eller `size` avvises.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### Poll OpenRouter-jobben
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+En kjørende jobb rapporterer statusen sin, og kan rapportere fremdrift og en statusdetalj.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+En fullført jobb rapporterer gatewayens content-URL-er i `unsigned_urls` og et utløpstidspunkt i Unix-sekunder. Antall URL-er er antall utdata, og hver URL har sin egen `index`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` rapporterer den fakturerte kostnaden og samme `opencode`-blokk som xAI-eksempelet. Last ned et utdata med samme nøkkel. Content-stien returnerer `404` frem til betalingen for jobben er gjort opp, så prøv igjen når pollen rapporterer `usage`.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+Sett `CONTENT_URL` til en av verdiene i `unsigned_urls`.
+
+En feilet jobb beholder statusen sin og en `error`-streng. Meldingen fra et sikkerhetsfilter starter med `content policy`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+Det finnes ikke noe endepunkt for å avbryte eller slette. En jobb kjører til sin egen terminale tilstand, eller til gatewayen slutter å følge den ved 24-timersfristen. En `cancelled`-status kan komme fra OpenRouter selv om Console ikke har noe endepunkt for avbrudd.
+
+## Google Omni
+
+Gemini Omni bruker Interactions-API-et for oppgaver. En opprettelsesforespørsel starter en interaksjon i bakgrunnen, en poll leser den, og en fullført interaksjon inneholder videoen inline som base64. Omni genererer lyd sammen med videoen, og lyden er en del av videoutdataene, ikke et eget felt. Gatewayen leverer bare video som inline base64, og en `response_format.delivery` på `"uri"` avvises. En fullføring som bare inneholder en leverandør-URI, feiler i stedet for å bli returnert.
+
+### Opprett en Google-interaksjon
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| Felt                         | Påkrevd | Noter                                                                                            |
+| ---------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| `model`                      | Ja      | `gemini-omni-1.2-flash`.                                                                         |
+| `input`                      | Ja      | En array av tekst-, bilde- og videoelementer.                                                    |
+| `response_format`            | Nei     | Et videoformat med valgfri `duration`, `resolution` og `aspect_ratio`.                           |
+| `response_format.duration`   | Nei     | En varighetsstreng som `"6s"`.                                                                   |
+| `response_format.resolution` | Nei     | En oppløsning som `"720p"`.                                                                      |
+| `generation_config`          | Nei     | `{ "video_config": { "task": "..." } }` for frames, referanser, redigeringer eller forlengelser. |
+| `previous_interaction_id`    | Nei     | En fullført Omni-interaksjon i samme arbeidsområde, for å fortsette den.                         |
+
+Et bildeelement er `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` eller samme element med en offentlig `uri` i stedet for `data`. Et videoelement bruker `"type": "video"` og en video-MIME-type. Send nøyaktig én av `data` eller `uri`.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+Erstatt base64-strengen med bildedataene. De fem oppgaveverdiene er `text_to_video`, `image_to_video`, `reference_to_video`, `edit` og `extend`. En opprettelsesforespørsel med bare tekst kan utelate oppgaven. Angi den når inputen inneholder frames eller referanser, eller når du fortsetter en video.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+Gatewayen tvinger `background: true` og `store: true` og strømmer aldri en videojobb. Ikke oppgi noen av feltene selv.
+
+### Poll Google-interaksjonen
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+En poll svarer med den native interaksjonen. En fullført interaksjon inneholder videoen sin i et `model_output`-steg.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+En poll etter at betalingen er gjort opp, legger til `cost` og `opencode` i `usage`. `opencode.tokens` er null for en videojobb, og modellens egne tokenantall står ovenfor. Dekod `steps[].content[].data` fra base64, og behold `mime_type`.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+En feilet eller ufullstendig interaksjon rapporterer årsaken i `errors` når leverandøren oppgir den. En `incomplete`-interaksjon kan avsluttes uten video og uten `errors`, så les stegene før du behandler den som en suksess.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Avbryt en Google-interaksjon
+
+Avbryt en kjørende interaksjon med en POST. Svaret er et tomt objekt. En senere poll rapporterer `cancelled` med mindre interaksjonen ble fullført først. En fullføring som skjer samtidig med avbruddet, vinner og faktureres.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+Et avbrudd etter at interaksjonen er fullført, endrer ingenting. Interaksjonen beholder sin terminale form.
+
+## Feil
+
+En opprettelsesforespørsel uten nøkkel returnerer `401` med feilformatet til video-API-et. En poll-, avbrudds- eller content-forespørsel uten nøkkel behandles som en ukjent jobb og returnerer `404`, fordi jobben tilhører arbeidsområdet som opprettet den.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+En ukjent jobb, en jobb som tilhører et annet arbeidsområde, en oppføring som er eldre enn oppbevaringsperioden, eller en content-forespørsel før betalingen er gjort opp, returnerer `404`.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+Meldingsteksten i API-et bruker `task`.
+
+| Status | Betydning                                                                                                         |
+| ------ | ----------------------------------------------------------------------------------------------------------------- |
+| `400`  | Bodyen, et alternativ eller ønsket varighet eller oppløsning er ugyldig.                                          |
+| `401`  | En opprettelsesforespørsel har ingen nøkkel, eller API-nøkkelen er ugyldig eller utløpt.                          |
+| `402`  | Saldoen til arbeidsområdet dekker ikke opprettelsesforespørselen.                                                 |
+| `403`  | En innholdsregel, et samsvarskrav eller en tilgangspolicy avviste forespørselen.                                  |
+| `404`  | Jobben er ukjent, tilhører et annet arbeidsområde, oppføringen er utløpt, eller innholdet er ikke gjort opp ennå. |
+| `410`  | Modellen er utfaset.                                                                                              |
+| `413`  | Forespørselens body er for stor.                                                                                  |
+| `426`  | Forespørselen krever at du oppgraderer planen.                                                                    |
+| `429`  | Forespørselen overskred en hastighetsbegrensning eller bruksgrense.                                               |
+| `502`  | Leverandøren feilet eller returnerte en ubrukelig jobb.                                                           |
+| `503`  | Videogenerering eller jobbsporing er midlertidig utilgjengelig.                                                   |
+| `504`  | Leverandøren fikk tidsavbrudd.                                                                                    |
+
+En jobb som feiler etter opprettelsen, er ikke en HTTP-feil. Den senere pollen returnerer `200` med en terminal status og feilformen til familien, og jobben faktureres ikke. Feil ved opprettelse, validering, autentisering og oppslag bruker fortsatt HTTP-statusene ovenfor.
+
+## Relatert
+
+- [Modellkatalogen](/console/models#video-models) viser xAI-videomodellene og prisene deres.
+- [Oppdatert modelliste](/console/api/models#inference-model-lists) returnerer alle videomodeller og `api`-oppføringen deres.
+- [Inferens-API](/console/api/inference) dekker autentisering og de felles `cost`- og `opencode`-feltene.
+- [Bilde-API](/console/api/images) dekker synkrone bildeforespørsler.
