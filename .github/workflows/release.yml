@@ -2231,8 +2231,6 @@ jobs:
       OPENCODE_RUNE_BUILD_CHANNEL: ${{ needs.plan.outputs.desktop_channel }}
       OPENCODE_RUNE_PROFILE: ${{ needs.plan.outputs.desktop_profile }}
       OPENCODE_RUNE_TARGET: ${{ matrix.arch == 'x64' && 'x86_64-apple-darwin' || 'aarch64-apple-darwin' }}
-      OPENCODE_RUNE_SYMBOLS: ${{ runner.temp }}/symbols
-      OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
     outputs: *arch-digests
     steps:
       - *checkout
@@ -2272,6 +2270,9 @@ jobs:
         run: brew install nasm
       - name: Build macOS desktop app
         working-directory: packages/desktop
+        env:
+          OPENCODE_RUNE_SYMBOLS: ${{ runner.temp }}/symbols
+          OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
         run: |
           apps/desktop/scripts/set-crate-version.sh "$PWD" "$OPENCODE_RUNE_VERSION"
           mkdir -p "$RUNNER_TEMP/app" "$RUNNER_TEMP/macos" "$RUNNER_TEMP/symbols"
@@ -2405,7 +2406,6 @@ jobs:
       OPENCODE_RUNE_BUILD_CHANNEL: ${{ needs.plan.outputs.desktop_channel }}
       OPENCODE_RUNE_PROFILE: ${{ needs.plan.outputs.desktop_profile }}
       OPENCODE_RUNE_SYMBOLS: ${{ needs.plan.outputs.desktop_symbols }}
-      OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
     outputs: *arch-digests
     steps:
       - *checkout
@@ -2446,6 +2446,8 @@ jobs:
       - name: Build Windows desktop archives
         working-directory: packages/desktop
         shell: pwsh
+        env:
+          OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
         run: |
           apps/installer/scripts/package.ps1 -Out "$env:RUNNER_TEMP/windows" -Arch ${{ matrix.arch }}
           if ($env:OPENCODE_RUNE_SYMBOLS -eq '1') {
@@ -2705,7 +2707,6 @@ jobs:
       OPENCODE_RUNE_PROFILE: ${{ needs.plan.outputs.desktop_profile }}
       OPENCODE_RUNE_MAX_GLIBC: "2.31"
       OPENCODE_LINUX_REQUIRE_ZST: "1"
-      OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
     outputs:
       digest-x64: ${{ steps.digest.outputs.digest-x64 }}
       digest-arm64: ${{ steps.digest.outputs.digest-arm64 }}
@@ -2775,6 +2776,7 @@ jobs:
       - name: Build and package Linux ${{ matrix.arch }} desktop
         working-directory: packages/desktop
         env:
+          OPENCODE_CLI_DIR: ${{ runner.temp }}/in/build-cli
           OPENCODE_BROWSER_ENGINE_TRUST: sha256:${{ steps.engine-trust.outputs[format('linux-{0}-engine-sha256', matrix.arch)] }}
           OPENCODE_BROWSER_CEF_TRUST: ${{ steps.engine-trust.outputs[format('linux-{0}-cef-sha256', matrix.arch)] && format('sha256:{0}', steps.engine-trust.outputs[format('linux-{0}-cef-sha256', matrix.arch)]) || '' }}
           OPENCODE_OFFICE_ENGINE_TRUST: sha256:${{ steps.office-trust.outputs[format('linux-{0}-office-sha256', matrix.arch)] }}
