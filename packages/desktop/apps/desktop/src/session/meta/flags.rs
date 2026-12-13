@@ -72,8 +72,6 @@ struct FlagsPollStamp {
     flags_slot: (u64, u64),
     shows_sidebar: bool,
     settings_open: bool,
-    free_limit_active: bool,
-    connect_open: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -182,9 +180,9 @@ impl LocationFlags {
             Event::ConfigUpdated { server, raw_dir: Some(raw) } => {
                 self.entries.contains_key(&self.resolve_key(server, Some(raw))) || self.any(server, pending)
             }
-            Event::ConfigUpdated { server, raw_dir: None }
-            | Event::ModelsDevKilled(server)
-            | Event::ConnectionReplaced(server) => self.any(server, active),
+            Event::ConfigUpdated { server, raw_dir: None } | Event::ConnectionReplaced(server) => {
+                self.any(server, active)
+            }
             Event::ServerReconnected(server) => {
                 self.shown.contains_key(server) || self.any(server, active)
             }
@@ -210,7 +208,6 @@ enum Event {
     Hidden(ServerKey),
     Answered { server: ServerKey, req: u64, raw_dir: Option<String>, outcome: FlagsOutcome },
     ConfigUpdated { server: ServerKey, raw_dir: Option<String> },
-    ModelsDevKilled(ServerKey),
     LocationShutdown { server: ServerKey, raw_dir: String },
     ServerReconnected(ServerKey),
     /// The server's connection was replaced: replies to its in-flight fetches went to the old inbox.
@@ -328,7 +325,7 @@ fn step(state: &mut LocationFlags, event: Event, now: f64) -> Vec<Effect> {
             }
             keys.into_iter().map(|key| state.refresh(key)).collect()
         }
-        Event::ConfigUpdated { server, raw_dir: None } | Event::ModelsDevKilled(server) => {
+        Event::ConfigUpdated { server, raw_dir: None } => {
             // Refetch active entries, keeping their last values meanwhile; Dormant entries stay
             // untouched so an evicted location is not booted again (`solid-flag.test.ts:95-113`).
             let keys = state.keys(&server, |e| !matches!(e, FlagEntry::Dormant(_)));
@@ -439,8 +436,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     }
     let shows_sidebar = s.shows_sidebar();
     let settings_open = s.settings_open();
-    let free_limit_active = crate::free_limit::is_active_untracked(s);
-    let connect_open = s.kernel.slots.try_untracked(&crate::connect::CONNECT).is_some_and(|c| c.is_open() || c.is_go_onboarding_open());
     let stamp = FlagsPollStamp {
         source: (rune::Tracked::id(&s.source), rune::Tracked::version(&s.source)),
         checkout: (rune::Tracked::id(s.checkout.tracked()), rune::Tracked::version(s.checkout.tracked())),
@@ -451,8 +446,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         flags_slot: (s.kernel.slots.cell_id(&FLAGS), s.kernel.slots.version(&FLAGS)),
         shows_sidebar,
         settings_open,
-        free_limit_active,
-        connect_open,
     };
     let now = *s.clock;
     if let Some(cached) = s.kernel.slots.untracked(&FLAGS).poll_stamp.get()
@@ -464,7 +457,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let finish = |s: &App, mut stamp: FlagsPollStamp, check_shown: bool| {
         let store = s.kernel.slots.untracked(&FLAGS);
         let srv = crate::servers::runtime::active(s);
-        let default_due = (stamp.shows_sidebar || stamp.settings_open || stamp.free_limit_active || stamp.connect_open)
+        let default_due = (stamp.shows_sidebar || stamp.settings_open)
             .then(|| store.retry_due(srv, None))
             .flatten();
         let shown_due = check_shown
@@ -482,8 +475,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    if shows_sidebar || free_limit_active || connect_open {
-        // Sidebar multi-select, the free-limit Go entry, and the Connect picker read default-location flags.
+    if shows_sidebar {
+        // Sidebar multi-select reads default-location flags (`createSidebarMultiSelectEnabled`).
         apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     }
     if settings_open {
@@ -509,8 +502,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
                 return false;
             }
             let d = s.draft_dir();
-            // Undefined directory reads the server's default Location (first-run.tsx, opencode#70458).
-            Some((!d.is_empty()).then(|| d.to_owned()))
+            (!d.is_empty()).then(|| Some(d.to_owned()))
         }
         Route::Home | Route::Automations => None,
     };
@@ -529,15 +521,14 @@ pub(crate) fn answered(s: &mut App, req: u64, directory: Option<String>, outcome
     apply(s, Event::Answered { server, req, raw_dir: directory, outcome }, Some(tx));
 }
 
-/// Handles `config.updated`, `location.shutdown`, and `experimental.models-dev.killed` SSE events (`solid/data.ts`).
+/// Handles `config.updated` and `location.shutdown` SSE events (`packages/client/src/solid/data.ts:147-173`).
 pub(crate) fn on_sse_event(s: &mut App, ty: &str, data: &serde_json::Value) -> bool {
-    if !matches!(ty, "config.updated" | "location.shutdown" | "experimental.models-dev.killed") {
+    if !matches!(ty, "config.updated" | "location.shutdown") {
         return false;
     }
     let loc = data["eventLocation"]["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned);
     let server = crate::servers::runtime::active(s).clone();
     let event = match (ty, loc) {
-        ("experimental.models-dev.killed", _) => Event::ModelsDevKilled(server),
         ("config.updated", raw_dir) => Event::ConfigUpdated { server, raw_dir },
         (_, Some(raw_dir)) => Event::LocationShutdown { server, raw_dir },
         (_, None) => return false,
@@ -586,7 +577,10 @@ pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
             None => return false,
         },
     };
-    flag_for_dir(s, directory, name)
+    let server = crate::servers::runtime::active(s);
+    let store = s.kernel.slots.get(&FLAGS);
+    let key = store.resolve_key(server, directory);
+    store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
 }
 
 /// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).
@@ -775,21 +769,18 @@ pub(crate) fn prune_maintenance(s: &mut App, keep_servers: &[ServerKey], live_di
     }
 }
 
-/// Reads boolean flag `name` at `dir` (or the default location when `None`) on the active server.
-pub(crate) fn flag_for_dir(s: &App, dir: Option<&str>, name: &str) -> bool {
-    let store = s.kernel.slots.get(&FLAGS);
-    let key = store.resolve_key(crate::servers::runtime::active(s), dir.filter(|d| !d.is_empty()));
-    store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
-}
-
-/// Whether the Go onboarding treatment arm is enabled on Desktop at the default location.
-pub(crate) fn go_onboarding(s: &App) -> bool { super::go_arm::enabled_for_dir(s, None) }
-
-/// Whether the Go onboarding treatment arm is enabled on Desktop at `dir` (or default location).
-pub(crate) fn go_onboarding_for_dir(s: &App, dir: Option<&str>) -> bool { super::go_arm::enabled_for_dir(s, dir) }
-
-/// The server's opt-in `env_secrets` flag at the active composer's workspace directory.
+/// The server's opt-in `env_secrets` flag at the active composer's workspace directory
+/// (`packages/app/src/secrets/enabled.ts`).
 pub(crate) fn env_secrets_for_composer(s: &App) -> bool {
     let dir = s.composer_directory();
-    flag_for_dir(s, Some(dir.as_str()), "env_secrets")
+    let raw = (!dir.is_empty()).then_some(dir.as_str());
+    let server = crate::servers::runtime::active(s);
+    let store = s.kernel.slots.get(&FLAGS);
+    let key = store.resolve_key(server, raw);
+    store
+        .entries
+        .get(&key)
+        .and_then(FlagEntry::map)
+        .and_then(|m| m.get("env_secrets").copied())
+        .unwrap_or(false)
 }

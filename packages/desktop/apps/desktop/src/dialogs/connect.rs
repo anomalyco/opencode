@@ -181,31 +181,6 @@ impl ConnectHost for App {
         pick_model(self, scope, &format!("{provider}:{id}"), provider.to_owned(), id.to_owned(), String::new());
     }
 
-    fn select_go_model(&mut self, provider: &str, id: &str, scope: Option<&str>, _tx: &mut Tx) {
-        let target = scope
-            .map(str::to_owned)
-            .unwrap_or_else(|| crate::pickers::PickerHost::picker_scope(self));
-        let key = format!("{provider}:{id}");
-        self.composer_ext.pickers.prefs.set_visibility([key.as_str()], true);
-        pick_model(self, target, &key, provider.to_owned(), id.to_owned(), String::new());
-    }
-
-    fn open_usage(&mut self, tx: &mut Tx) {
-        crate::plugin_host::run_command(self, "usage.view", tx);
-    }
-
-    fn open_go_model_picker(&mut self, tx: &mut Tx) {
-        self.open_model_picker_for_provider("opencode-go", tx);
-    }
-
-    fn go_onboarding_arm(&self, dir: Option<&str>) -> Option<go_onboarding::GoArm> {
-        crate::session::meta::go_arm::arm_for_dir(self, dir)
-    }
-
-    fn go_onboarding_enabled(&self, dir: Option<&str>) -> bool {
-        crate::session::meta::flags::go_onboarding_for_dir(self, dir)
-    }
-
     fn load_providers(&mut self, list: &Value) { self.composer_ext.pickers.load_providers(list); }
     fn load_config(&mut self, list: &Value) {
         self.composer_ext.pickers.load_config(list);
@@ -300,10 +275,6 @@ impl App {
     pub fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx) { open(self, provider, from_settings, tx); }
     /// Opens `provider` at its accounts step when it has accounts (`DialogConnectProvider` `accounts: true`, `opencode#66848`).
     pub fn open_connect_accounts(&mut self, provider: &str, from_settings: bool, tx: &mut Tx) { open_accounts(self, provider, from_settings, tx); }
-    /// Opens the OpenCode Go onboarding dialog (`openGoOnboarding`, `opencode#70448`).
-    pub fn open_go_onboarding(&mut self, tx: &mut Tx) { go_onboarding::open(self, tx); }
-    /// Opens the OpenCode Go onboarding dialog for `dir` (or default location when `from_settings`, `opencode#70458`).
-    pub fn open_go_onboarding_at(&mut self, dir: Option<String>, from_settings: bool, tx: &mut Tx) { go_onboarding::open_at(self, dir, from_settings, tx); }
     /// Switches a provider's active credential from outside the Connect dialog (`opencode#66848`).
     pub fn activate_provider_account(&mut self, provider_name: &str, account_id: &str, account_label: &str) { activate_account(self, provider_name, account_id, account_label); }
     /// The integrations at `dir` (the server's default when none), once read.
@@ -387,7 +358,6 @@ impl Feature<App> for ConnectFeature {
         builder.register_overlay(dialog_overlay!(WELCOME_OVERLAY_ID, OVERLAY_ID, welcome::layer, welcome::close));
         builder.register_overlay(dialog_overlay!(USAGE_LIMIT_OVERLAY_ID, WELCOME_OVERLAY_ID, usage_limit::layer, usage_limit::close));
         builder.register_overlay(dialog_overlay!(UNPAID_OVERLAY_ID, USAGE_LIMIT_OVERLAY_ID, unpaid::layer, unpaid::close));
-        builder.register_overlay(dialog_overlay!(GO_ONBOARDING_OVERLAY_ID, UNPAID_OVERLAY_ID, go_onboarding::layer, go_onboarding::close));
     }
 }
 
@@ -496,15 +466,6 @@ mod scenes {
     }
 
     rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-        ("connect-picker-go", |s| {
-            use opencode_feature_connect::seed_catalogs;
-            use opencode_kit::integration::Integration;
-            crate::session::meta::flags::set_fixture(s, None, "go_onboarding", true);
-            crate::session::meta::go_arm::set_fixture_arm(super::go_onboarding::GoArm::On);
-            let row = |id: &str, name: &str| Integration { id: id.into(), name: name.into(), methods: vec![api_key_method()], ..Default::default() };
-            seed_catalogs(s, vec![row("opencode-go", "OpenCode Go"), row("opencode", "OpenCode"), row("openai", "OpenAI")], vec![]);
-            super::open(s, None, true, &mut rune::Tx::default());
-        }),
         ("connect-list-grouped", |s| {
             anthropic_and_claude(s);
             super::open(s, None, false, &mut rune::Tx::default());
@@ -599,87 +560,6 @@ mod scenes {
                 scene_model("opencode", "OpenCode", "minimax-free", "MiniMax M2.5 Free", true, false),
             ]);
             super::unpaid::preview(s);
-        }),
-        ("go-onboarding-intro", |s| {
-            crate::scenes::open_scene(s);
-            super::go_onboarding::preview(s, super::go_onboarding::GoState::Intro, None, false);
-        }),
-        ("go-onboarding-intro-signed-in", |s| {
-            crate::scenes::open_scene(s);
-            let info = super::go_onboarding::GoUsageInfo {
-                workspace: super::go_onboarding::GoWorkspace { id: "wrk_demo".into(), name: Some("Personal".into()) },
-                go: None,
-            };
-            super::go_onboarding::preview(s, super::go_onboarding::GoState::Intro, Some(info), false);
-        }),
-        ("go-onboarding-signing-in-browser-failed", |s| {
-            crate::scenes::open_scene(s);
-            let now = *s.now_ms;
-            super::go_onboarding::preview(
-                s,
-                super::go_onboarding::GoState::SigningIn { started_at: now, null_retries: 0 },
-                None,
-                true,
-            );
-        }),
-        ("go-onboarding-checkout", |s| {
-            crate::scenes::open_scene(s);
-            let now = *s.now_ms;
-            let ws = super::go_onboarding::GoWorkspace { id: "wrk_demo".into(), name: Some("Personal".into()) };
-            super::go_onboarding::preview(
-                s,
-                super::go_onboarding::GoState::Checkout(super::go_onboarding::CheckoutState {
-                    workspace: ws,
-                    started_at: now,
-                    focused: true,
-                    errors: 0,
-                }),
-                None,
-                false,
-            );
-        }),
-        ("go-onboarding-failed", |s| {
-            crate::scenes::open_scene(s);
-            let ws = super::go_onboarding::GoWorkspace { id: "wrk_demo".into(), name: Some("Personal".into()) };
-            super::go_onboarding::preview(
-                s,
-                super::go_onboarding::GoState::Failed {
-                    workspace: Some(ws),
-                    retry_from: super::go_onboarding::GoRetryFrom::Check,
-                },
-                None,
-                false,
-            );
-        }),
-        ("go-onboarding-active", |s| {
-            crate::scenes::open_scene(s);
-            let now = *s.now_ms;
-            s.composer_ext.pickers.catalog.mutate_models(|models| {
-                models.push(scene_model("opencode-go", "OpenCode Go", "go-fast", "Go Fast", false, true));
-            });
-            let ws = super::go_onboarding::GoWorkspace { id: "wrk_demo".into(), name: Some("Personal".into()) };
-            let usage = super::go_onboarding::GoUsageInfo {
-                workspace: ws.clone(),
-                go: Some(opencode_ui::go_meter::GoUsage {
-                    rolling: opencode_ui::go_meter::GoWindow { percent: 0.0, limited: false, resets_at: now + 5 * 3_600_000 },
-                    weekly: opencode_ui::go_meter::GoWindow { percent: 12.0, limited: false, resets_at: now + 5 * 86_400_000 },
-                    monthly: opencode_ui::go_meter::GoWindow { percent: 4.0, limited: false, resets_at: now + 24 * 86_400_000 },
-                }),
-            };
-            super::go_onboarding::preview(
-                s,
-                super::go_onboarding::GoState::Active {
-                    workspace: ws,
-                    usage,
-                    model: Some(super::go_onboarding::GoModelSelection {
-                        provider_id: "opencode-go".into(),
-                        model_id: "go-fast".into(),
-                    }),
-                    needs_model_choice: false,
-                },
-                None,
-                false,
-            );
         }),
     ]);
 }

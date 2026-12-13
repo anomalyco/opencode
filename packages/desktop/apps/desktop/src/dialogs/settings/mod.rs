@@ -188,14 +188,6 @@ impl SettingsHost for App {
         crate::session::meta::flags::server_flag_state(self, server, "env_secrets")
     }
 
-    fn go_onboarding_enabled(&self) -> bool {
-        crate::session::meta::flags::go_onboarding(self)
-    }
-
-    fn open_go_onboarding(&mut self, tx: &mut Tx) {
-        self.open_go_onboarding_at(None, true, tx);
-    }
-
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }

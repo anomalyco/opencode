@@ -42,23 +42,14 @@ fn popular_rank(id: &str) -> usize {
     POPULAR.iter().position(|&p| p == id).unwrap_or(POPULAR.len())
 }
 
-/// Muted note beside an unconnected row: OpenCode Go's tagline (`#65466`, with price when
-/// `go_onboarding` is on, `opencode#70458`) and, in Anthropic's group, what Claude Agent signs
-/// in with (`providerNote`, `opencode#70138`).
-fn provider_note(id: &str, go_onboarding: bool) -> Option<&'static str> {
+/// Muted note beside an unconnected row: OpenCode Go's tagline (`#65466`) and, in Anthropic's
+/// group, what Claude Agent signs in with (`providerNote`, `opencode#70138`).
+fn provider_note(id: &str) -> Option<&'static str> {
     match id {
-        "opencode-go" => Some(if go_onboarding {
-            opencode_i18n::t!("dialog.provider.opencodeGo.taglinePrice")
-        } else {
-            opencode_i18n::t!("dialog.provider.opencodeGo.tagline")
-        }),
+        "opencode-go" => Some(opencode_i18n::t!("dialog.provider.opencodeGo.tagline")),
         "claude-agent" => Some(opencode_i18n::t!("dialog.provider.claudeAgent.note")),
         _ => None,
     }
-}
-
-fn go_connected(list: &[std::sync::Arc<Integration>]) -> bool {
-    list.iter().any(|i| i.id == "opencode-go" && i.connections.iter().any(|c| c.credential))
 }
 
 pub struct Row {
@@ -84,17 +75,13 @@ pub fn groups(host: &dyn ConnectHost) -> Vec<(&'static str, Vec<Row>)> {
     let open = host.connect().dialog();
     let query = open.map_or(String::new(), |o| o.search.text.trim().to_owned());
     let fold = ui::search_fold();
-    let dir = crate::connect_dir(host);
-    let list = catalog::integrations(host, dir).unwrap_or_default();
-    let go_onboarding = host.go_onboarding_enabled(dir);
-    let go_is_connected = go_connected(list);
+    let list = catalog::integrations(host, crate::connect_dir(host)).unwrap_or_default();
     let listed: Vec<&Integration> = list
         .iter()
         .map(|i| &**i)
         .filter(|i| i.source.as_deref() != Some("mcp"))
-        // OpenCode Go connects through OpenCode: without Go onboarding it's only listed for
-        // someone who already saved a Go key (`#65466`, `opencode#70458`).
-        .filter(|i| i.id != "opencode-go" || go_onboarding || go_is_connected)
+        // OpenCode Go connects through OpenCode: listed only for someone who saved a Go key (`#65466`).
+        .filter(|i| i.id != "opencode-go" || i.connections.iter().any(|c| c.credential))
         .collect();
     // A provider's row stands for the providers listed under it too, which come first once the
     // row is opened (`ProviderPicker` `members`, `opencode#70138`).
@@ -202,16 +189,6 @@ pub fn title(host: &dyn ConnectHost) -> String {
 }
 
 fn pick(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
-    if id == "opencode-go" {
-        let dir = crate::connect_dir(host);
-        let list = catalog::integrations(host, dir).unwrap_or_default();
-        if host.go_onboarding_enabled(dir) && !go_connected(list) {
-            let from_settings = host.connect().dialog().is_some_and(|o| o.scope.is_none());
-            let dir = dir.map(str::to_owned);
-            crate::go_onboarding::open_at(host, dir, from_settings, tx);
-            return;
-        }
-    }
     tx.instant();
     crate::select(host, id, tx);
 }
@@ -408,14 +385,13 @@ fn picker<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal) -> El {
         .on_key(|s: &mut H, ev, tx| crate::key(s, ev, tx))
         .build(&kit(p))
         .key("connect-search");
-    let go_onboarding = s.go_onboarding_enabled(crate::connect_dir(s));
     let groups = groups(s);
     let sections: Vec<El> = groups
         .into_iter()
         .map(|(title, rows)| {
             let row_els: Vec<El> = rows
                 .iter()
-                .map(|r| provider_row::<H>(p, r, open.active.as_deref() == Some(r.id.as_str()), go_onboarding))
+                .map(|r| provider_row::<H>(p, r, open.active.as_deref() == Some(r.id.as_str())))
                 .collect();
             build_group_section(p, title, row_els)
         })
@@ -466,8 +442,8 @@ fn build_picker_frame(p: &Pal, field: Option<El>, sections: Vec<El>) -> El {
         .child(opencode_ui::scroller::scroller("connect-list").hidden(col().w_full().shrink().min_h(0.0).clip_fade(0.0, 0.0, 0.0, 40.0), list))
 }
 
-fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool, go_onboarding: bool) -> El {
-    let base = build_provider_row_shell(p, r, active, go_onboarding);
+fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool) -> El {
+    let base = build_provider_row_shell(p, r, active);
     if r.disabled {
         return base;
     }
@@ -477,7 +453,7 @@ fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool, go_onb
         .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &id, tx))
 }
 
-fn build_provider_row_shell(p: &Pal, r: &Row, active: bool, go_onboarding: bool) -> El {
+fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {
     let ink = if r.disabled { p.faint } else { p.text };
     let mut e = row()
         .key(format!("provider-{}", r.id))
@@ -501,7 +477,7 @@ fn build_provider_row_shell(p: &Pal, r: &Row, active: bool, go_onboarding: bool)
     }
     if let Some(account) = &r.account {
         e = e.child(ui::badge(p, account.clone()).shrink().min_w(0.0));
-    } else if let Some(note) = provider_note(&r.id, go_onboarding) {
+    } else if let Some(note) = provider_note(&r.id) {
         e = e.child(text(note).key("provider-note").font(BODY).color(p.muted).shrink().min_w(0.0).truncate());
     }
     if r.needs_sign_in {
