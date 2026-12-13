@@ -767,10 +767,7 @@ pub(super) fn ensure_menubar_halves(app: &mut App) {
         {
             continue;
         }
-        let catalogs = found.origin.own_catalogs();
-        let folder = super::lifecycle::plugin_folder(&found.origin, id);
-        let sources = found.origin.own_scripts(&folder, entry);
-        ensure(app_ref, found.tier, &found.manifest, catalogs, &found.origin, sources, None);
+        super::boot::start_deferred_app_half(app_ref, found, entry);
         started |= runs(id);
     }
     if started {
