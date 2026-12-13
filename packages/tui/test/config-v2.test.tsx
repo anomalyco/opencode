@@ -47,6 +47,19 @@ test("validates the session tabs setting", () => {
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
 
+test("validates the prompt footer setting", () => {
+  expect(decodeInfo({ prompt: { footer: "hide" } })).toEqual({ prompt: { footer: "hide" } })
+  expect(() => decodeInfo({ prompt: { footer: "off" } })).toThrow()
+})
+
+test("shows the prompt footer default in settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "prompt.footer")).toMatchObject({
+    category: "Input",
+    default: "show",
+    values: ["show", "hide"],
+  })
+})
+
 test("resolves nested config and keybind defaults", () => {
   const config = resolve(
     {

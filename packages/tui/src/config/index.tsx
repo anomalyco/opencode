@@ -151,6 +151,9 @@ export const Info = Schema.Struct({
       hints: Schema.optional(Schema.Boolean).annotate({
         description: "Show the agent and command palette shortcut hints under the prompt input",
       }),
+      footer: Schema.optional(Schema.Literals(["show", "hide"])).annotate({
+        description: "Show or hide the status row under the prompt: directory, context usage, cost, and shortcuts",
+      }),
     }),
   ).annotate({ description: "Prompt input behavior" }),
   session: Schema.optional(
