@@ -27,7 +27,7 @@ use crate::jobs::Apply;
 
 /// Explicit screen mode: normal editing/submitting form or active QR camera scanner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Mode {
+enum Mode {
     Form,
     Scanning(ScanState),
 }
@@ -43,24 +43,24 @@ enum ScreenEffect {
 /// Explicit screen lifecycle state: `Closed` drops the active machine, cached pairing token, and
 /// stops any camera stream / wipes the non-`Clone` password buffer.
 #[derive(Default)]
-pub(super) enum ScreenSession {
+enum ScreenSession {
     #[default]
     Closed,
     Open(Box<Open>),
 }
 
-pub(super) struct Open {
-    pub(super) state: State,
-    pub(super) mode: Mode,
-    pub(super) camera: CameraState,
-    pub(super) scanner_view: rune::NativeView,
+struct Open {
+    state: State,
+    mode: Mode,
+    camera: CameraState,
+    scanner_view: rune::NativeView,
     camera_attempt: u64,
     /// Last redeemed pairing token for this open screen so retrying after a failed health check
     /// reuses the spent single-use code (`useRedeemPairing`).
     redeemed: Option<(String, pairing::Pairing)>,
 }
 
-pub(super) enum ScreenEvent {
+enum ScreenEvent {
     Open { state: State, support: CameraSupport },
     Form(Event),
     Redeemed { attempt: u64, code: String, paired: pairing::Pairing },
@@ -95,7 +95,7 @@ impl ScreenSession {
         }
     }
 
-    pub(super) fn open_ref(&self) -> Option<&Open> {
+    fn open_ref(&self) -> Option<&Open> {
         match self {
             Self::Closed => None,
             Self::Open(open) => Some(open),
@@ -230,7 +230,7 @@ type SyncStamp = (bool, u64, u64, u64, u64, u64);
 
 /// Slot-stored state for the full-window connect screen (zero fields added to `struct App`).
 pub struct ConnectScreen {
-    pub(super) session: ScreenSession,
+    session: ScreenSession,
     synced_stamp: Option<SyncStamp>,
     pub link: TextEdit,
     pub url: TextEdit,
@@ -389,7 +389,7 @@ fn focus_primary(c: &mut ConnectScreen, method: Method) {
     c.password.set_focused(false);
 }
 
-pub(super) fn dispatch_form(s: &mut App, event: Event, tx: &mut Tx) {
+fn dispatch_form(s: &mut App, event: Event, tx: &mut Tx) {
     dispatch_screen(s, ScreenEvent::Form(event), tx);
 }
 
@@ -400,11 +400,11 @@ fn dispatch_attempt(s: &mut App, attempt: u64, event: Event, tx: &mut Tx) {
     dispatch_form(s, event, tx);
 }
 
-pub(super) fn submit_form(s: &mut App, tx: &mut Tx) {
+fn submit_form(s: &mut App, tx: &mut Tx) {
     step_screen(s, tx, |c| c.password.expose_secret(|pw| c.session.submit(pw)));
 }
 
-pub(super) fn dispatch_screen(s: &mut App, event: ScreenEvent, tx: &mut Tx) {
+fn dispatch_screen(s: &mut App, event: ScreenEvent, tx: &mut Tx) {
     step_screen(s, tx, |c| c.session.step(event));
 }
 
