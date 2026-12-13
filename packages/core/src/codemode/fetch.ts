@@ -171,7 +171,8 @@ const fetchOpencode = (url: string, init: Init) =>
     yield* authorizeOpencode(permission, execution, url, init, method, path)
     const headers = new Headers(init.headers)
     // Without a directory the server would answer for its own default Location, not the session's.
-    // Automations are pinned to their own Location so scripts cannot query another directory's API state.
+    // Automations always send their own Location header (ID-addressed session/automation reads and /api/session/active
+    // remain server-wide reads on this process, gated by opencode_api_read).
     const location = yield* Effect.serviceOption(Location.Service)
     if (
       Option.isSome(location) &&

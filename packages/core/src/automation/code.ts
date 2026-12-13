@@ -2,13 +2,10 @@ export * as AutomationCode from "./code.js"
 
 import { CodeMode } from "@opencode/codemode"
 import { Automation } from "@opencode/schema/automation"
-import { Array, Context, Effect, Option, Result, Schema } from "effect"
+import { Array, Effect, Option, Result, Schema } from "effect"
 import { Agent } from "../agent.js"
-import { CodeModeApi } from "../codemode/api.js"
 import { CodeModeTool } from "../codemode/tool.js"
-import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
-import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { Plugin } from "../plugin/service.js"
 import type { SessionMessage } from "../session/message.js"
@@ -53,8 +50,6 @@ export interface RunInput {
   /** The automation's `timeout`, a duration. No limit when unset. */
   readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
-  /** In-process OpenCode API for read-only `opencode:///api/...` fetches. */
-  readonly api?: CodeModeApi.Interface
 }
 
 export type Outcome =
@@ -239,12 +234,6 @@ export const run = Effect.fnUntraced(function* (
   ).pipe(Effect.provideService(Permission.Unattended, unattended), Effect.result)
   if (Result.isFailure(notDenied)) return { ok: false as const, error: notDenied.failure.message }
 
-  const location = yield* Location.Service
-  const environment = yield* Effect.serviceOption(Environment.Service)
-  const api =
-    input.api !== undefined && (Option.isNone(environment) || environment.value.id === Environment.localID)
-      ? Context.make(CodeModeApi.Service, input.api).pipe(Context.add(Location.Service, location))
-      : undefined
   const bindings = {
     state: input.state,
     now: input.now,
@@ -263,7 +252,6 @@ export const run = Effect.fnUntraced(function* (
       policy,
       limits: CODE_LIMITS,
       services: yield* CodeModeTool.services,
-      api,
       context: {
         sessionID: session.id,
         agent: agent.id,

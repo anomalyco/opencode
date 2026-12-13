@@ -286,6 +286,12 @@ const locations = makeGlobalNode({
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
                       Image.node.replace(imagePassthrough),
+                      CodeModeApi.node.replace(
+                        Layer.succeed(
+                          CodeModeApi.Service,
+                          CodeModeApi.Service.of({ fetch: (request) => Effect.suspend(() => apiHandler(request)) }),
+                        ),
+                      ),
                       CodeModeSnapshotFile.node.replace(CodeModeSnapshots.memoryLayer),
                     ],
                   },
@@ -321,12 +327,6 @@ const automationLayer = AppNodeBuilder.build(
   [
     Bus.node.replace(Bus.configured({ persist: true })),
     SessionExecution.node.replace(execution),
-    CodeModeApi.node.replace(
-      Layer.succeed(
-        CodeModeApi.Service,
-        CodeModeApi.Service.of({ fetch: (request) => Effect.suspend(() => apiHandler(request)) }),
-      ),
-    ),
     LocationServiceMap.node.replace(locations),
     // Virtual directories have nothing to check on disk.
     Environments.node.replace(

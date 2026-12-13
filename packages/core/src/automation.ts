@@ -59,7 +59,6 @@ import { AutomationEvent } from "./automation/event.js"
 import { AutomationLifecycle } from "./automation/lifecycle.js"
 import { AutomationShell } from "./automation/shell.js"
 import { AutomationTable } from "./automation/sql.js"
-import { CodeModeApi } from "./codemode/api.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
 import { FileSystem } from "./filesystem.js"
@@ -292,7 +291,6 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const instances = yield* Instance.Service
     const execution = yield* SessionExecution.Service
-    const codeModeApi = yield* CodeModeApi.Service
     const scope = yield* Effect.scope
     const doorbell = yield* Latch.make()
     const watches = yield* FiberMap.make<ID>()
@@ -937,7 +935,6 @@ const layer = Layer.effect(
                 state: record.state,
                 now,
                 runs: record.history.runCount,
-                api: codeModeApi,
                 ...(record.timeout !== undefined && { timeout: record.timeout }),
                 ...(event && { event: AutomationEvent.input(event) }),
               }).pipe(inDirectory(record.directory)),
@@ -1878,7 +1875,6 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
     FSUtil.node,
     Session.node,
     SessionExecution.node,
-    CodeModeApi.node,
     Project.node,
     LocationServiceMap.node,
     Instance.node,
