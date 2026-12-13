@@ -455,6 +455,7 @@ pub fn dialog<H: McpHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El> {
             .label(label)
             .width(None)
             .spellcheck(false)
+            .selection_style(p.field_selection)
             .invalid(error.is_some());
         if !locked {
             field = field

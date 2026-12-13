@@ -32,7 +32,7 @@ pub fn view<H: ProjectsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let header = row().key("directory-picker-header").w_full().padding(16.0).items_start().child(titles).child(close);
 
     let placeholder = t!("dialog.directory.search.placeholder");
-    let input = TextInput::new(&o.input).placeholder(placeholder).label(placeholder).width(None).spellcheck(false);
+    let input = TextInput::new(&o.input).placeholder(placeholder).label(placeholder).width(None).spellcheck(false).selection_style(p.field_selection);
     // `showClearButton`: only while something is typed.
     let input = if o.input.text.is_empty() { input } else { input.clear_button().on_action(|s: &mut H, tx: &mut Tx| super::clear_input(s, tx)) };
     let input = input.on_edit_opt(|s: &mut H| super::input_edit(s)).on_change(|s: &mut H, tx: &mut Tx| super::typed(s, tx));

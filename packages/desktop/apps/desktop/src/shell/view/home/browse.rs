@@ -322,6 +322,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .width(None)
         .placeholder(hint.clone())
         .label(hint.clone())
+        .selection_style(p.field_selection)
         .active_descendant((!active_key.is_empty()).then_some(active_key))
         .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
             Browser::Projects { search, .. } | Browser::History { search, .. } => Some(search),

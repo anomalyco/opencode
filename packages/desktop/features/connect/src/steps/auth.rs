@@ -160,7 +160,7 @@ fn build_copy_field_layout(
                 .min_w(0.0)
                 .center_y()
                 .clip_x()
-                .child(text(value).font(FIELD).color(p.standard.text).selectable(true)),
+                .child(text(value).font(FIELD).color(p.standard.text).selectable(true).selection_style(p.field_selection)),
         )
         .child(copy_btn);
     col()
@@ -192,6 +192,7 @@ fn entry_form<H: ConnectHost + 'static>(
         .placeholder(placeholder)
         .label(label.clone())
         .width(None)
+        .selection_style(p.field_selection)
         .invalid(error.is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
         .on_submit(|s: &mut H, tx: &mut Tx| submit_entry(s, tx));
@@ -442,6 +443,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                     .placeholder(opencode_i18n::t!("ui.redirectPaste.placeholder"))
                     .spellcheck(false)
                     .disabled(locked)
+                    .selection_style(p.field_selection)
                     .invalid(err.is_some())
                     .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
                     .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
