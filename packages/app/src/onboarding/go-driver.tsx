@@ -16,7 +16,6 @@ import { useLanguage } from "@/runtime/i18n/language"
 import { usePlatform } from "@/runtime/platform/platform"
 import { useData } from "@/runtime/server/current"
 import { DialogUsage } from "@/usage/dialog"
-import { useGoOnboardingArm } from "./arm"
 import type { GoOnboardingAction } from "./go-dialog"
 import {
   createGoMachine,
@@ -49,12 +48,10 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
   const owner = getOwner()
   const directory = options.directory
   const location = directory ? { directory } : undefined
-  // Checkout tells Console which arm opened it; the machine sends it only when defined.
-  const experimentArm = useGoOnboardingArm(() => directory)
   // Usage limits are read at the default Location when the dialog has no directory of its own.
   const usageRef = () => location ?? data.location.default()
   const limits = () => data.location.usage.limits(usageRef())
-  const [state, setState] = createSignal(createGoMachine({ windowID: platform.windowID ?? "", arm: experimentArm() }))
+  const [state, setState] = createSignal(createGoMachine({ windowID: platform.windowID ?? "" }))
   const [synced, setSynced] = createSignal(false)
   const queue: GoMachineEvent[] = []
   let draining = false
@@ -228,14 +225,6 @@ export function createGoOnboarding(options: { directory?: string; selection?: Mo
       .catch(() => undefined)
       .then(() => setSynced(true))
   }
-
-  // The install id can finish loading after the dialog opens; checkout still reports the arm it resolves to.
-  createEffect(() => {
-    const value = experimentArm()
-
-    if (!value || untrack(state).arm === value) return
-    setState((previous) => ({ ...previous, arm: value }))
-  })
 
   // Activation waits for a Go model to reach the catalog; the machine's own timeout covers one that never does.
   createEffect(() => {
