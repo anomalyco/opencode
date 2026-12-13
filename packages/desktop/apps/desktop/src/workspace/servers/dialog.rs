@@ -557,6 +557,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     if state.method == Method::Password {
         let password_field = secret_field(
             k,
+            p.field_selection,
             &d.password,
             t!("dialog.server.add.passwordPlaceholder"),
             v.disabled,
@@ -615,6 +616,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn secret_field(
     k: &rune_kit::Kit,
+    selection: rune::SelectionStyle,
     secret: &SecretInput,
     placeholder: &str,
     disabled: bool,
@@ -633,6 +635,7 @@ pub(super) fn secret_field(
         .color(c.text_base)
         .placeholder(placeholder.to_owned(), c.text_faint)
         .caret(c.text_base, k.selection())
+        .selection_style(selection)
         .grow(1.0)
         .shrink()
         .min_w(0.0);

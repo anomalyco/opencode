@@ -185,6 +185,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                         .child(
                             super::super::dialog::secret_field(
                                 k,
+                                p.field_selection,
                                 &c.password,
                                 t!("dialog.server.add.passwordPlaceholder"),
                                 v.disabled,

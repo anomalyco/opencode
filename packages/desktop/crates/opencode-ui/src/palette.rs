@@ -454,7 +454,7 @@ fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name
     if dark { Color::WHITE } else { Color::BLACK }
 }
 
-fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool) -> Pal {
+fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool, active_sel: crate::field_selection::ActiveSelection) -> Pal {
     let (t, fell_back) = load_theme(theme, dark).unwrap_or_else(|| (fallback_theme(dark), true));
     let fallback = OnceCell::new();
     let c = |n: &str| resolve_color(&t, &fallback, dark, n);
@@ -546,7 +546,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         // color-mix(in oklch, text-base 8%, transparent)
         inline_code_bg: t.alpha(text, 0.08),
         selection: t.alpha(c("text-text-accent"), 0.3),
-        field_selection: crate::field_selection::field_selection(dark, text, |c, a| t.alpha(c, a)),
+        field_selection: crate::field_selection::field_selection(dark, active_sel, text, |c, a| t.alpha(c, a)),
         timeline_selection: if dark { t.alpha(c("blue-400"), 0.25) } else { t.alpha(c("blue-1100"), 0.1) },
         cancelled: pick("state-fg-warning", "yellow-900"),
         avatar_fg: c("avatar-fg"),
@@ -729,15 +729,16 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     let theme = crate::themes::active();
     let raised = crate::themes::raised_contrast();
     let readable = crate::readability::active();
+    let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
-        return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, || {
-            rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable))
+        return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
+            rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable, sel))
         });
     }
     let generation = crate::themes::generation();
-    let key = (theme, generation, dark, srgb, raised, readable, crate::field_selection::cache_key(dark));
+    let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
     cached_by_generation(&THEMED, key, generation, |k| k.1, || {
-        rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable))
+        rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))
     })
 }
 

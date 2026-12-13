@@ -21,22 +21,51 @@ pub(crate) type SelectionKey = [u32; 4];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SelectionKey;
 
-/// Raw RGBA bit key for macOS's live `selectedTextBackgroundColor`.
+/// Snapshot of the platform text selection highlight captured once per palette lookup so the
+/// cache key and built [`Pal`] always observe the exact same highlight color.
 #[cfg(target_os = "macos")]
-pub(crate) fn selection_key(dark: bool) -> [u32; 4] {
-    let c = rune::system_accent().selection(dark);
+#[derive(Clone, Copy)]
+pub(crate) struct ActiveSelection(Color);
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub(crate) struct ActiveSelection;
+
+/// Raw RGBA bit key for a macOS selection highlight color.
+#[cfg(target_os = "macos")]
+fn color_key(c: Color) -> [u32; 4] {
     [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
 }
 
-/// Returns the platform selection cache key for `dark`.
+/// Raw RGBA bit key for macOS's live `selectedTextBackgroundColor`.
 #[cfg(target_os = "macos")]
-pub(crate) fn cache_key(dark: bool) -> SelectionKey {
-    selection_key(dark)
+pub(crate) fn selection_key(dark: bool) -> [u32; 4] {
+    color_key(rune::system_accent().selection(dark))
+}
+
+/// Captures the active platform selection highlight once for `dark`.
+#[cfg(target_os = "macos")]
+pub(crate) fn capture(dark: bool) -> ActiveSelection {
+    ActiveSelection(rune::system_accent().selection(dark))
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn cache_key(_dark: bool) -> SelectionKey {
-    SelectionKey
+pub(crate) fn capture(_dark: bool) -> ActiveSelection {
+    ActiveSelection
+}
+
+#[cfg(target_os = "macos")]
+impl ActiveSelection {
+    pub(crate) fn key(self) -> SelectionKey {
+        color_key(self.0)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl ActiveSelection {
+    pub(crate) fn key(self) -> SelectionKey {
+        SelectionKey
+    }
 }
 
 /// Whether `key` still matches the active platform selection highlight for `dark`.
@@ -52,24 +81,25 @@ pub(crate) fn is_current_selection(_key: SelectionKey, _dark: bool) -> bool {
 
 /// Selection style for text fields (`Pal::field_selection`).
 ///
-/// On macOS, uses `NSColor.selectedTextBackgroundColor` (`#b3d7ff` light / `#3f638b` dark by
-/// default, following System Settings › Appearance › Highlight color) with un-inverted text ink
-/// (`active_ink: None`), and a subtle neutral wash when unfocused (`inactive_ink: None`).
+/// On macOS, uses the captured `NSColor.selectedTextBackgroundColor` (`#b3d7ff` light / `#3f638b`
+/// dark by default, following System Settings › Appearance › Highlight color) with un-inverted text
+/// ink (`active_ink: None`), and a subtle neutral wash when unfocused (`inactive_ink: None`).
 /// On Windows, Linux, and `wasm32`, keeps Chromium's default selection style.
 #[cfg(target_os = "macos")]
 pub(crate) fn field_selection(
     dark: bool,
+    active: ActiveSelection,
     text: Color,
     alpha: impl Fn(Color, f32) -> Color,
 ) -> rune::SelectionStyle {
-    let active = rune::system_accent().selection(dark);
     let inactive = alpha(text, if dark { 0.16 } else { 0.12 });
-    rune::SelectionStyle::new(active).inactive(inactive, None)
+    rune::SelectionStyle::new(active.0).inactive(inactive, None)
 }
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn field_selection(
     _dark: bool,
+    _active: ActiveSelection,
     _text: Color,
     _alpha: impl Fn(Color, f32) -> Color,
 ) -> rune::SelectionStyle {
@@ -86,8 +116,13 @@ impl PalSlot {
         Self(std::sync::OnceLock::new())
     }
 
-    pub(crate) fn get_or_build(&self, _dark: bool, build: impl FnOnce() -> Pal) -> Arc<Pal> {
-        Arc::clone(self.0.get_or_init(|| Arc::new(build())))
+    pub(crate) fn get_or_build(
+        &self,
+        _dark: bool,
+        active: ActiveSelection,
+        build: impl FnOnce(ActiveSelection) -> Pal,
+    ) -> Arc<Pal> {
+        Arc::clone(self.0.get_or_init(|| Arc::new(build(active))))
     }
 
     pub(crate) fn is_populated(&self) -> bool {
@@ -107,8 +142,13 @@ impl PalSlot {
         Self(std::sync::Mutex::new(None))
     }
 
-    pub(crate) fn get_or_build(&self, dark: bool, build: impl FnOnce() -> Pal) -> Arc<Pal> {
-        let key = selection_key(dark);
+    pub(crate) fn get_or_build(
+        &self,
+        dark: bool,
+        active: ActiveSelection,
+        build: impl FnOnce(ActiveSelection) -> Pal,
+    ) -> Arc<Pal> {
+        let key = active.key();
         {
             let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((cached_key, pal)) = guard.as_ref()
@@ -117,8 +157,8 @@ impl PalSlot {
                 return Arc::clone(pal);
             }
         }
-        let built = Arc::new(build());
-        if selection_key(dark) == key {
+        let built = Arc::new(build(active));
+        if is_current_selection(key, dark) {
             let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((cached_key, pal)) = guard.as_ref()
                 && *cached_key == key
