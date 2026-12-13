@@ -496,9 +496,8 @@ function renderer(input: Input) {
 
     event: async (event: Event) => {
       const time = "created" in event ? event.created : Date.now()
-      // A failed step's text is shown unless the very next event retries it.
-      if (event.type !== "session.retry.scheduled")
-        steps.forEach((status, messageID) => status === "failed" && flush(messageID))
+      // A failed step's text stays held until its retry is scheduled (dropped), or until another step starts,
+      // the run errors or reconciles (printed). Other events, like usage updates, can arrive in between.
       if (event.type === "session.step.failed") {
         steps.set(event.data.assistantMessageID, "failed")
         return
@@ -520,6 +519,7 @@ function renderer(input: Input) {
       }
       // Each retried attempt of a step starts it again.
       if (event.type === "session.step.started" && !steps.has(event.data.assistantMessageID)) {
+        steps.forEach((status, messageID) => status === "failed" && flush(messageID))
         const rest = { snapshot: event.data.snapshot }
         if (!step("step-start", time, partID(event.id), event.data.assistantMessageID, rest))
           block(`> ${event.data.agent} · ${event.data.model.id}`)
