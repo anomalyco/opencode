@@ -59,6 +59,7 @@ import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Tool } from "@opencode/core/tool"
 import type { Info as ToolInfo } from "@opencode/schema/tool"
 import {
@@ -106,6 +107,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import { languageModel } from "../../ai/test/lib/model"
@@ -248,6 +250,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     currentModel: model,
     credentialID: undefined as Credential.ID | undefined,
     compaction,
+    experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
     systemRemoved: false,
@@ -446,17 +449,23 @@ const layer = Layer.unwrap(
       load: () => Effect.succeed(Instructions.empty),
     })
     const mcpInstructions = Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) })
-    const config = Config.testLayer([
-      new Document({
-        type: "document",
-        info: new Info({
-          compaction: new ConfigCompaction.Info({
-            buffer: 3_000,
-            keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+    const config = Layer.mock(Config.Service, {
+      entries: () =>
+        Effect.sync(() => [
+          new Document({
+            type: "document",
+            info: new Info({
+              compaction: new ConfigCompaction.Info({
+                buffer: 3_000,
+                keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+              }),
+              ...(state.experimental === undefined ? {} : { experimental: state.experimental }),
+            }),
           }),
-        }),
-      }),
-    ])
+        ]),
+      compatibility: () => Effect.succeed({ claude: [], agents: [] }),
+      changes: () => Stream.never,
+    })
     const promptModels = Layer.mock(Model.Service, {
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
@@ -1746,7 +1755,11 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(2)
       expect(messageRoles(s.requests[1])?.slice(0, 3)).toEqual(["user", "assistant", "tool"])
       expect(s.requests[0]?.toolChoice).toBeUndefined()
-      expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.requests[1]?.toolChoice).toBeUndefined()
+      expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: expect.stringContaining("last step") }],
+      })
       expect(
         (yield* recordedEventTypes(sessionID)).filter(
           (type) => type === "session.step.started.1" || type === "session.moved.1",
@@ -4050,7 +4063,11 @@ describe("SessionRunnerLLM", () => {
     )
     yield* s.runPrompt("Second real request")
     expect(s.requests).toHaveLength(4)
-    expect(s.requests[2].toolChoice).not.toEqual({ type: "none" })
+    expect(s.requests[2].toolChoice).toBeUndefined()
+    expect(s.requests[2].messages.at(-1)).not.toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect(s.executions).toEqual(["continue"])
     expect(JSON.stringify(s.requests[2].messages)).toContain("first")
     const installed = (yield* s.messages).filter((message) => message.type === "compaction")
@@ -5092,8 +5109,8 @@ describe("SessionRunnerLLM", () => {
         type: "tool-result",
         id: "hosted-search",
         name: "web_search",
-        // The generic replay result derives from canonical stored content.
-        result: { type: "text", value: '[{"title":"Effect"}]' },
+        // JSON hosted results round-trip as structured JSON so provider replay items restore verbatim.
+        result: { type: "json", value: [{ title: "Effect" }] },
         providerExecuted: true,
         native: { openai: { blockType: "web_search_tool_result" } },
       },
@@ -6604,18 +6621,82 @@ describe("SessionRunnerLLM", () => {
 
     expect(s.requests).toHaveLength(2)
     expect(s.requests[0]?.toolChoice).toBeUndefined()
-    expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
-    // Protocols with native "none" keep these definitions for prompt caching.
-    expect(s.requests[1]?.tools.map((tool) => tool.name)).toContain("echo")
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.tools).toEqual(s.requests[0]?.tools)
+    expect(s.requests[1]?.system).toEqual(s.requests[0]?.system)
+    expect(s.requests[1]?.messages.slice(0, s.requests[0]!.messages.length)).toEqual([...s.requests[0]!.messages])
     expect(s.requests[1]?.messages.at(-1)).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["done"])
     expect(yield* s.context).toMatchObject([
       Expected.user("Finish at the limit"),
       Expected.assistant({}, [Expected.completedTool({ id: "call-terminal" }, {})]),
-      Expected.assistant({}, [Expected.failedTool({ id: "call-forbidden" }, {})]),
+      Expected.assistant({}, [
+        Expected.failedTool({ id: "call-forbidden" }, { error: { message: expect.stringContaining("last step") } }),
+      ]),
+    ])
+  })
+
+  scenario("allows structured_output on an agent's configured final step while refusing other tools", function* (s) {
+    s.experimental = new ConfigExperimental.Info({ codemode_agents: true })
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(Agent.ID.make("build"), (agent) => {
+        agent.steps = 2
+      }),
+    )
+    const tools = yield* Tool.Service
+    const outputs: Array<unknown> = []
+    yield* transformTools(
+      tools,
+      {
+        [CodeModeAgents.OUTPUT_TOOL]: {
+          name: CodeModeAgents.OUTPUT_TOOL,
+          description: "Return structured result",
+          input: Schema.Struct({ answer: Schema.String }),
+          output: Schema.Struct({ answer: Schema.String }),
+          execute: (input) =>
+            Effect.sync(() => {
+              outputs.push(input)
+              return { output: input, content: "recorded" }
+            }),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.session.setMetadata({
+      sessionID,
+      metadata: { [CodeModeAgents.METADATA_KEY]: { childID: sessionID, structured: true } },
+    })
+    yield* s.admit("Return structured result at the limit")
+    yield* s.llm.push(
+      TestLLM.toolCall("call-work", "echo", { text: "work" }),
+      TestLLM.toolCalls(
+        StreamEvent.toolCall({ id: "call-blocked", name: "echo", input: { text: "blocked" } }),
+        StreamEvent.toolCall({ id: "call-output", name: CodeModeAgents.OUTPUT_TOOL, input: { answer: "final" } }),
+      ),
+    )
+
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.tools).toEqual(s.requests[0]?.tools)
+    expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining(CodeModeAgents.OUTPUT_TOOL) }],
+    })
+    expect(s.executions).toEqual(["work"])
+    expect(outputs).toEqual([{ answer: "final" }])
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Return structured result at the limit"),
+      Expected.assistant({}, [Expected.completedTool({ id: "call-work" }, {})]),
+      Expected.assistant({}, [
+        Expected.failedTool({ id: "call-blocked" }, { error: { message: expect.stringContaining("last step") } }),
+        Expected.completedTool({ id: "call-output" }, {}),
+      ]),
     ])
   })
 
@@ -6641,7 +6722,16 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests).toHaveLength(3)
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.tools).not.toEqual([])
-    expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
+    expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
+    expect(s.requests[2]?.toolChoice).toBeUndefined()
+    expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
+    expect(s.requests[2]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect(s.executions).toEqual(["before", "after"])
   })
 
@@ -7761,14 +7851,13 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.tools.map((tool) => tool.name)).toContain("echo")
     expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
-    expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
-    // The final step keeps tool definitions to preserve provider prompt caching.
-    expect(s.requests[2]?.tools.map((tool) => tool.name)).toContain("echo")
+    expect(s.requests[2]?.toolChoice).toBeUndefined()
+    expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
     expect(s.requests[2]?.messages.at(-1)).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["recovered"])
     const eventTypes = yield* recordedEventTypes(sessionID)
@@ -8166,7 +8255,11 @@ describe("SessionRunnerLLM", () => {
 
     expect(s.requests).toHaveLength(2)
     expect(s.requests[0]?.toolChoice).toBeUndefined()
-    expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.failed.2")).toHaveLength(2)
   })
 
@@ -8512,5 +8605,52 @@ describe("SessionRunnerLLM", () => {
     expect(defect).toBeInstanceOf(Error)
     if (!(defect instanceof Error)) return
     expect(defect.message).toBe("Tool input delta before start: call-1")
+  })
+
+  scenario("replays provider-executed Responses hosted tool items verbatim on follow-up turns", function* (s) {
+    s.currentModel = openai({ apiKey: "test" }).model("gpt-5")
+    const hostedItem = {
+      type: "web_search_call",
+      id: "ws_hosted_1",
+      status: "completed",
+      action: { type: "search", query: "weather in Paris" },
+    }
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({
+          id: "ws_hosted_1",
+          name: "web_search",
+          input: hostedItem.action,
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.toolResult({
+          id: "ws_hosted_1",
+          name: "web_search",
+          result: { type: "json", value: hostedItem },
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.textStart({ id: "msg_1" }),
+        StreamEvent.textDelta({ id: "msg_1", text: "It is sunny." }),
+        StreamEvent.textEnd({ id: "msg_1", native: { openai: { itemId: "msg_1" } } }),
+      ),
+      TestLLM.text("Still sunny.", "msg_2"),
+    )
+
+    yield* s.runPrompt("Weather in Paris?")
+    yield* s.runPrompt("And tomorrow?")
+
+    const compiled = yield* compileRequest(s.requests[1]!)
+    const input = (compiled.body as { input: ReadonlyArray<Record<string, unknown>> }).input
+    expect(input).toContainEqual(hostedItem)
+    expect(
+      input.some(
+        (item) =>
+          item.type === "message" &&
+          item.role === "user" &&
+          JSON.stringify(item.content).includes("web_search_call"),
+      ),
+    ).toBe(false)
   })
 })

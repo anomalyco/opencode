@@ -46,7 +46,7 @@ fn view(read: &dyn abi::Read, session: &str) -> Node {
         children.push(card());
     }
     let home = opencode_local::paths::home();
-    let directory = opencode_ui::path::abbreviate_home(&location.directory, &home);
+    let directory = opencode_tui_ui::path::abbreviate_home(&location.directory, &home);
     let value = match branch {
         Some(branch) => format!("{directory}:{branch}"),
         None => directory,

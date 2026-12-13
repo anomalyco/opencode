@@ -13,7 +13,6 @@ use crate::{
     ToolResultPart, ToolResultValue, Transport, TransportError,
 };
 use bytes::Bytes;
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 const BETA: &str = anthropic_threads::BETA;
@@ -196,7 +195,8 @@ fn test_model(base_url: &str, message_threads: Option<bool>) -> Model {
         .api(apis::messages())
         .build()
         .unwrap()
-        .model("claude-opus-5-5")
+        .try_model("claude-opus-5-5")
+        .unwrap()
 }
 
 fn threaded_model() -> Model {
@@ -235,10 +235,8 @@ async fn creates_a_thread_then_sends_only_the_new_messages() {
     let continuation = Arc::new(MemoryContinuation::new());
     let req = first_req(threaded_model());
     let resp = client
-        .generate_with(
-            req.clone(),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(req.clone())
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap();
 
@@ -251,10 +249,8 @@ async fn creates_a_thread_then_sends_only_the_new_messages() {
     );
 
     client
-        .generate_with(
-            next_req(&req, Message::assistant(resp.message)),
-            RunOptions::new().continuation(continuation),
-        )
+        .generate(next_req(&req, Message::assistant(resp.message)))
+        .run_options(RunOptions::new().continuation(continuation))
         .await
         .unwrap();
 
@@ -314,18 +310,20 @@ async fn sends_without_a_thread_when_no_continuation_or_model_disables_threads()
     client.generate(first_req(threaded_model())).await.unwrap();
     // 2. Non-api.anthropic.com host without explicit message_threads capability
     client
-        .generate_with(
-            first_req(test_model("https://api.anthropic.test/v1/", None)),
-            RunOptions::new().continuation(Arc::new(MemoryContinuation::new())),
-        )
+        .generate(first_req(test_model(
+            "https://api.anthropic.test/v1/",
+            None,
+        )))
+        .run_options(RunOptions::new().continuation(Arc::new(MemoryContinuation::new())))
         .await
         .unwrap();
     // 3. api.anthropic.com host with explicit message_threads = false
     client
-        .generate_with(
-            first_req(test_model("https://api.anthropic.com/v1/", Some(false))),
-            RunOptions::new().continuation(Arc::new(MemoryContinuation::new())),
-        )
+        .generate(first_req(test_model(
+            "https://api.anthropic.com/v1/",
+            Some(false),
+        )))
+        .run_options(RunOptions::new().continuation(Arc::new(MemoryContinuation::new())))
         .await
         .unwrap();
 
@@ -345,14 +343,12 @@ async fn uses_threads_on_api_anthropic_com_by_default() {
         .build()
         .unwrap();
 
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("test")
         .model("claude-opus-5-5");
     client
-        .generate_with(
-            first_req(model),
-            RunOptions::new().continuation(Arc::new(MemoryContinuation::new())),
-        )
+        .generate(first_req(model))
+        .run_options(RunOptions::new().continuation(Arc::new(MemoryContinuation::new())))
         .await
         .unwrap();
 
@@ -363,19 +359,16 @@ async fn uses_threads_on_api_anthropic_com_by_default() {
 
 #[tokio::test]
 async fn starts_a_new_thread_when_a_fixed_field_changes() {
-    let other_tool = ToolDefinition::new(
-        "other",
-        "Other.",
-        serde_json::from_value(json!({ "type": "object" })).unwrap(),
-    );
+    let other_tool = ToolDefinition::new("other", "Other.", json!({ "type": "object" }));
 
     let cases: Vec<Box<dyn Fn(Request) -> Request>> = vec![
         Box::new(|r| r.system("You are verbose.")),
         Box::new(move |r| r.tools([time_tool(), other_tool.clone()])),
         Box::new(|r| {
-            r.native_entry(
-                "thinking",
-                json!({ "type": "enabled", "budgetTokens": 1024 }),
+            r.provider_options(
+                crate::providers::anthropic::AnthropicOptions::new().thinking(
+                    crate::providers::anthropic::AnthropicThinking::enabled(1024),
+                ),
             )
         }),
         Box::new(|r| r.tool_choice(ToolChoice::none())),
@@ -390,15 +383,14 @@ async fn starts_a_new_thread_when_a_fixed_field_changes() {
         let continuation = Arc::new(MemoryContinuation::new());
         let req = first_req(threaded_model());
         let resp = client
-            .generate_with(
-                req.clone(),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .generate(req.clone())
+            .run_options(RunOptions::new().continuation(continuation.clone()))
             .await
             .unwrap();
         let changed = mutate(next_req(&req, Message::assistant(resp.message)));
         client
-            .generate_with(changed, RunOptions::new().continuation(continuation))
+            .generate(changed)
+            .run_options(RunOptions::new().continuation(continuation))
             .await
             .unwrap();
 
@@ -422,10 +414,8 @@ async fn starts_a_new_thread_when_history_does_not_extend_the_thread() {
     let continuation = Arc::new(MemoryContinuation::new());
     let req = first_req(threaded_model());
     let resp = client
-        .generate_with(
-            req.clone(),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(req.clone())
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap();
 
@@ -446,18 +436,14 @@ async fn starts_a_new_thread_when_history_does_not_extend_the_thread() {
     let unsigned = Message::assistant(AssistantMessage::new(unsigned_parts));
 
     client
-        .generate_with(
-            next_req(&req, unsigned.clone()),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(next_req(&req, unsigned.clone()))
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap();
     // Sending the same request again has nothing new to append.
     client
-        .generate_with(
-            next_req(&req, unsigned),
-            RunOptions::new().continuation(continuation),
-        )
+        .generate(next_req(&req, unsigned))
+        .run_options(RunOptions::new().continuation(continuation))
         .await
         .unwrap();
 
@@ -499,30 +485,24 @@ async fn never_continues_a_reply_whose_response_failed_or_was_not_read_to_the_en
 
     assert!(
         client
-            .generate_with(
-                req.clone(),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .generate(req.clone())
+            .run_options(RunOptions::new().continuation(continuation.clone()),)
             .await
             .is_err()
     );
     assert!(continuation.checkpoint().is_none());
 
     let resp = client
-        .generate_with(
-            req.clone(),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(req.clone())
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap();
 
     // Consumer stops after 1 event and drops the stream without draining to EOF.
     {
         let mut stream = client
-            .stream_with(
-                next_req(&req, Message::assistant(resp.message.clone())),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .stream(next_req(&req, Message::assistant(resp.message.clone())))
+            .run_options(RunOptions::new().continuation(continuation.clone()))
             .await
             .unwrap();
         let _first_ev = stream.next().await;
@@ -530,10 +510,8 @@ async fn never_continues_a_reply_whose_response_failed_or_was_not_read_to_the_en
     assert!(continuation.checkpoint().is_none());
 
     client
-        .generate_with(
-            next_req(&req, Message::assistant(resp.message)),
-            RunOptions::new().continuation(continuation),
-        )
+        .generate(next_req(&req, Message::assistant(resp.message)))
+        .run_options(RunOptions::new().continuation(continuation))
         .await
         .unwrap();
 
@@ -568,18 +546,14 @@ async fn starts_a_new_thread_when_continue_is_rejected_with_recreate_codes() {
         let continuation = Arc::new(MemoryContinuation::new());
         let req = first_req(threaded_model());
         let resp = client
-            .generate_with(
-                req.clone(),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .generate(req.clone())
+            .run_options(RunOptions::new().continuation(continuation.clone()))
             .await
             .unwrap();
 
         let second = client
-            .generate_with(
-                next_req(&req, Message::assistant(resp.message)),
-                RunOptions::new().continuation(continuation),
-            )
+            .generate(next_req(&req, Message::assistant(resp.message)))
+            .run_options(RunOptions::new().continuation(continuation))
             .await
             .unwrap();
         assert_eq!(second.message.text(), "Checking.");
@@ -616,17 +590,13 @@ async fn stops_using_threads_after_unsupported_or_codeless_thread_rejection() {
         let req = first_req(threaded_model());
 
         let resp = client
-            .generate_with(
-                req.clone(),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .generate(req.clone())
+            .run_options(RunOptions::new().continuation(continuation.clone()))
             .await
             .unwrap();
         client
-            .generate_with(
-                next_req(&req, Message::assistant(resp.message)),
-                RunOptions::new().continuation(continuation.clone()),
-            )
+            .generate(next_req(&req, Message::assistant(resp.message)))
+            .run_options(RunOptions::new().continuation(continuation.clone()))
             .await
             .unwrap();
 
@@ -657,18 +627,14 @@ async fn leaves_other_failures_to_the_caller() {
     let continuation = Arc::new(MemoryContinuation::new());
     let req = first_req(threaded_model());
     let resp = client
-        .generate_with(
-            req.clone(),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(req.clone())
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap();
 
     let err = client
-        .generate_with(
-            next_req(&req, Message::assistant(resp.message)),
-            RunOptions::new().continuation(continuation.clone()),
-        )
+        .generate(next_req(&req, Message::assistant(resp.message)))
+        .run_options(RunOptions::new().continuation(continuation.clone()))
         .await
         .unwrap_err();
     assert!(err.is_context_overflow());
@@ -685,15 +651,16 @@ async fn skips_threads_when_context_management_is_present() {
         .build()
         .unwrap();
 
-    let req = first_req(threaded_model()).native_entry(
-        "contextManagement",
-        json!({ "edits": [{ "type": "compact_20260112" }] }),
+    let req = first_req(threaded_model()).provider_options(
+        crate::providers::anthropic::AnthropicOptions::new().context_management(
+            crate::providers::anthropic::ContextManagement {
+                edits: vec![crate::providers::anthropic::ContextManagementEdit::compact_20260112()],
+            },
+        ),
     );
     client
-        .generate_with(
-            req,
-            RunOptions::new().continuation(Arc::new(MemoryContinuation::new())),
-        )
+        .generate(req)
+        .run_options(RunOptions::new().continuation(Arc::new(MemoryContinuation::new())))
         .await
         .unwrap();
 

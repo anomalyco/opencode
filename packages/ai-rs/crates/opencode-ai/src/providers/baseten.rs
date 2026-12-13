@@ -1,4 +1,4 @@
-//! Baseten inference provider (`baseten::provider()`).
+//! Baseten inference provider ([`Baseten`]).
 //!
 //! Port of `packages/ai/src/providers/baseten.ts`.
 
@@ -11,13 +11,12 @@ use crate::schema::options::NativeOptions;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.baseten.co/v1";
 
-/// Typed native options for Baseten System One decision requests; unknown keys pass through.
+/// Typed options for Baseten System One decision requests. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BasetenDecisionOptions {
+    /// Max len.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_len: Option<u64>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<BasetenDecisionOptions> for NativeOptions {
@@ -29,12 +28,24 @@ impl From<BasetenDecisionOptions> for NativeOptions {
     }
 }
 
-/// Build the Baseten provider reading `BASETEN_API_KEY` lazily on each request.
-pub fn provider() -> Provider {
-    Provider::builder("baseten")
-        .base_url(DEFAULT_BASE_URL)
-        .auth(AuthSource::bearer_env(["BASETEN_API_KEY"]))
-        .api(openai_chat::api())
-        .api(system_one::baseten_api())
-        .build_builtin()
+define_provider_handle! {
+    /// Typed Baseten provider handle serving Chat Completions and System One decisions.
+    pub struct Baseten;
+}
+impl_provider_default_from_env!(Baseten);
+impl_provider_language!(Baseten);
+impl_provider_decision!(Baseten);
+
+impl Baseten {
+    /// Build the Baseten provider reading `BASETEN_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(
+            Provider::builder("baseten")
+                .base_url(DEFAULT_BASE_URL)
+                .auth(AuthSource::bearer_env(["BASETEN_API_KEY"]))
+                .api(openai_chat::api())
+                .api(system_one::baseten_api())
+                .build_builtin(),
+        )
+    }
 }

@@ -181,7 +181,7 @@ pub(crate) fn encode_body(
         .unwrap_or(fallback);
     let placed = place_media(request, media_input)?;
 
-    let mut out = merge_json_records(&request.native, request.http.body.as_ref());
+    let mut out = merge_json_records(&request.native, request.http.body_object()?);
     for (k, v) in placed {
         out.insert(k, v);
     }
@@ -274,12 +274,14 @@ fn place_media(
 ) -> Result<Map<String, Value>> {
     let parts = &request.input;
     let unsupported = |asset: &MediaAsset, accepted: &str| {
-        AiError::new(AiErrorReason::Unsupported {
-            message: format!("{NAME} takes {accepted} here; got {}", asset.media_type),
-            operation: "decision.media".into(),
-            provider: Some(request.model.provider().to_owned()),
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::Unsupported {
+                operation: "decision.media".into(),
+                provider: Some(request.model.provider().to_owned()),
+                route: Some(request.model.api().name().to_owned()),
+            },
+            format!("{NAME} takes {accepted} here; got {}", asset.media_type),
+        )
     };
 
     let media: Vec<&MediaAsset> = parts

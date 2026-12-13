@@ -13,7 +13,7 @@ recordings `E.16/model` and `E.16/model-filter` are gone with it.
    ID with the part before the first `/` and the model's title or ID with the part after it (`openai/gpt` and
    `openai/6.2`); an empty part matches every model.
 2. Providers in the desktop app's order. Wherever models are grouped by provider, the providers follow the desktop
-   app's `popularProviders` (`packages/app/src/providers/catalog/order.ts`: OpenCode Go, OpenCode, Google AI Plan,
+   app's `POPULAR` list (`packages/desktop/crates/session-view/src/pickers/host/models.rs:147`: OpenCode Go, OpenCode, Google AI Plan,
    OpenAI, Anthropic, Claude Agent, GitHub Copilot, Google, OpenRouter, Vercel), then the others by name; inside a
    provider, the server's order (newest first), without moving free models first. TypeScript puts OpenCode Go and
    OpenCode first and the others by name, free models first. "List order" below means this order.

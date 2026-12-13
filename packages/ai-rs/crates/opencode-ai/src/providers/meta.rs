@@ -1,11 +1,11 @@
-//! Meta direct Model API provider (`meta::provider()`).
+//! Meta direct Model API provider ([`Meta`]).
 //!
 //! Port of `packages/ai/src/providers/meta.ts`.
 
 use serde_json::{Map, Value, json};
 
 use crate::protocols::{meta_messages, meta_responses, openai_chat};
-use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
+use crate::provider::{AuthSource, Provider};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 use crate::schema::tools::ToolDefinition;
 
@@ -17,16 +17,22 @@ pub use crate::protocols::meta_images::MetaImageOptions;
 /// Approximate user location for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
 pub struct UserLocation {
+    /// City.
     pub city: Option<String>,
+    /// Region.
     pub region: Option<String>,
+    /// Country.
     pub country: Option<String>,
+    /// Timezone.
     pub timezone: Option<String>,
 }
 
 /// Options for Meta's hosted `web_search` tool.
 #[derive(Debug, Clone, Default)]
 pub struct WebSearchOptions {
+    /// Search context size.
     pub search_context_size: Option<String>,
+    /// User location.
     pub user_location: Option<UserLocation>,
 }
 
@@ -72,11 +78,17 @@ pub fn web_search(options: WebSearchOptions) -> ToolDefinition {
 /// Options for Meta's hosted `image_generation` tool (Muse Image over Responses).
 #[derive(Debug, Clone, Default)]
 pub struct ImageGenerationOptions {
+    /// Size.
     pub size: Option<String>,
+    /// Output format.
     pub output_format: Option<String>,
+    /// Reasoning strength.
     pub reasoning_strength: Option<String>,
+    /// Enable image search.
     pub enable_image_search: Option<bool>,
+    /// Enable web search.
     pub enable_web_search: Option<bool>,
+    /// Enable shell.
     pub enable_shell: Option<bool>,
 }
 
@@ -117,82 +129,76 @@ pub fn image_generation(options: ImageGenerationOptions) -> ToolDefinition {
     def
 }
 
-/// Build the Meta Model API provider reading `META_API_KEY` lazily on each request.
-///
-/// Serves `responses` (default, stateless HTTP/SSE), `chat-completions`, and `messages`.
-pub fn provider() -> Provider {
-    let mut responses_defaults = Map::new();
-    responses_defaults.insert("store".into(), Value::Bool(false));
-    responses_defaults.insert("include".into(), json!(["reasoning.encrypted_content"]));
+define_provider_handle! {
+    /// Typed Meta Model API provider handle serving Responses (default), Chat Completions,
+    /// Messages, and images.
+    pub struct Meta;
+}
+impl_provider_default_from_env!(Meta);
+impl_provider_language!(Meta);
+impl_provider_named_api!(
+    Meta,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a Meta Responses model."
+);
+impl_provider_named_api!(
+    Meta,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a Meta Chat Completions model."
+);
+impl_provider_named_api!(
+    Meta,
+    messages,
+    crate::api::ApiKind::Language,
+    "messages",
+    "Build a Meta Messages model."
+);
+impl_provider_image!(Meta);
 
-    let mut messages_defaults = Map::new();
-    messages_defaults.insert(
-        "thinking".into(),
-        json!({ "type": "adaptive", "display": "omitted" }),
-    );
+impl Meta {
+    /// Build the Meta Model API provider reading `META_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        let mut responses_defaults = Map::new();
+        responses_defaults.insert("store".into(), Value::Bool(false));
+        responses_defaults.insert("include".into(), json!(["reasoning.encrypted_content"]));
 
-    let mut pb = Provider::builder("meta")
-        .auth(AuthSource::bearer_env(["META_API_KEY"]))
-        .api(meta_responses::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-            o.native_defaults = responses_defaults;
-        }))
-        .api(openai_chat::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-            o.compatibility = Compatibility {
-                max_tokens_field: Some(MaxTokensField::MaxCompletionTokens),
-                ..Compatibility::default()
-            };
-            o.capabilities = Capabilities {
-                affinity: Some(true),
-                ..Capabilities::default()
-            };
-        }))
-        .api(meta_messages::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-            o.native_defaults = messages_defaults;
-        }));
-    #[cfg(feature = "image")]
-    {
-        pb = pb.api(crate::protocols::meta_images::api().with(|o| {
-            o.base_url = Some(DEFAULT_BASE_URL.to_owned());
-        }));
+        let mut messages_defaults = Map::new();
+        messages_defaults.insert(
+            "thinking".into(),
+            json!({ "type": "adaptive", "display": "omitted" }),
+        );
+
+        let mut pb = Provider::builder("meta")
+            .auth(AuthSource::bearer_env(["META_API_KEY"]))
+            .api(meta_responses::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+                o.native_defaults = responses_defaults;
+            }))
+            .api(openai_chat::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+                o.compatibility = Compatibility {
+                    max_tokens_field: Some(MaxTokensField::MaxCompletionTokens),
+                    ..Compatibility::default()
+                };
+                o.capabilities = Capabilities {
+                    affinity: Some(true),
+                    ..Capabilities::default()
+                };
+            }))
+            .api(meta_messages::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+                o.native_defaults = messages_defaults;
+            }));
+        #[cfg(feature = "image")]
+        {
+            pb = pb.api(crate::protocols::meta_images::api().with(|o| {
+                o.base_url = Some(DEFAULT_BASE_URL.to_owned());
+            }));
+        }
+        Self::from_provider(pb.build_builtin())
     }
-    pb.build_builtin()
-}
-
-/// Build a Responses model on a Meta [`Provider`].
-pub fn responses_model(
-    provider: &Provider,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("responses"),
-        "meta serves responses",
-    )
-}
-
-/// Build a Chat Completions model on a Meta [`Provider`].
-pub fn chat_model(provider: &Provider, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("chat-completions"),
-        "meta serves chat-completions",
-    )
-}
-
-/// Build a Messages model on a Meta [`Provider`].
-pub fn messages_model(
-    provider: &Provider,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Model {
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        model_id,
-        ModelDefinition::api("messages"),
-        "meta serves messages",
-    )
 }

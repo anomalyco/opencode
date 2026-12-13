@@ -33,39 +33,42 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "num_speakers",
 ];
 
-/// Typed provider-native options for ElevenLabs Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ElevenLabsTranscriptionOptions {
+    /// Tag audio events.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag_audio_events: Option<bool>,
+    /// Timestamps granularity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps_granularity: Option<String>,
+    /// Diarization threshold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diarization_threshold: Option<f64>,
+    /// File format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_format: Option<String>,
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Keyterms.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyterms: Option<Vec<String>>,
+    /// No verbatim.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_verbatim: Option<bool>,
+    /// Detect speaker roles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detect_speaker_roles: Option<bool>,
+    /// Use speaker library.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub use_speaker_library: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl ElevenLabsTranscriptionOptions {
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl ElevenLabsTranscriptionOptions {}
 
 impl From<ElevenLabsTranscriptionOptions> for NativeOptions {
     fn from(options: ElevenLabsTranscriptionOptions) -> Self {
@@ -85,12 +88,12 @@ fn diarizes(request: &TranscriptionRequest) -> bool {
         || request.speakers.is_some()
 }
 
-fn merged_overlay(request: &TranscriptionRequest) -> Map<String, Value> {
+fn merged_overlay(request: &TranscriptionRequest) -> Result<Map<String, Value>> {
     let mut overlay = request.native.clone();
-    if let Some(http_body) = &request.http.body {
+    if let Some(http_body) = request.http.body_object()? {
         deep_merge_json(&mut overlay, http_body.clone());
     }
-    overlay
+    Ok(overlay)
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,7 +182,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
             ));
         }
 
-        let overlay = merged_overlay(request);
+        let overlay = merged_overlay(request)?;
         if overlay.get("webhook").and_then(Value::as_bool) == Some(true) {
             return Err(AiError::unsupported_for(
                 "transcription.webhook",
@@ -228,7 +231,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
         request: &TranscriptionRequest,
         _mode: MediaMode,
     ) -> Result<MediaBody> {
-        let overlay = merged_overlay(request);
+        let overlay = merged_overlay(request)?;
         let mut form = MultipartForm::new();
         let remote_url = request.audio.remote_url();
         if remote_url.is_none() {
@@ -289,7 +292,7 @@ impl TranscriptionProtocol for ElevenLabsTranscriptionProtocol {
                     format!("ElevenLabs Transcription returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
 
             let tokens = transcript.words.unwrap_or_default();

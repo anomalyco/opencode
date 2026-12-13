@@ -1,12 +1,12 @@
 export * as Api from "./promise-api.js"
 
-import { Cause, Effect, Exit, Schema, Stream } from "effect"
+import { Cause, Effect, Schema, Stream } from "effect"
 import { HttpBody, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Api } from "./api.js"
-import { fromWebRequest } from "./fetch-middleware.js"
+import { fromWebRequest, runWeb, toWebResponse } from "./fetch-middleware.js"
 import { providerErrorMessage } from "./provider-error.js"
 import { RequestExecutor } from "./route/executor.js"
-import { networkError, responseStream } from "./route/executor-service.js"
+import { causeChain, networkError, responseStream } from "./route/executor-service.js"
 import { AIError, type LLMRequest, type PromiseRequest, type StreamEvent } from "./schema/index.js"
 import { encodeJson } from "./utils/json.js"
 import { isRecord } from "./utils/record.js"
@@ -73,7 +73,8 @@ export const make = <const Name extends string>(input: {
           const failures = new Map<unknown, Cause.Cause<AIError>>()
           const fetch: Fetch = async (url, init) => {
             const web = url instanceof Request ? new Request(url, init) : new Request(String(url), init)
-            const exit = await Effect.runPromiseExitWith(services)(
+            return runWeb(
+              services,
               Effect.tryPromise({
                 // A string body is sent as the string, as `fetch` would hand it to a provider's own `fetch`.
                 try: () =>
@@ -94,29 +95,20 @@ export const make = <const Name extends string>(input: {
                 Effect.flatMap((sent) =>
                   RequestExecutor.fetchResponse(sent).pipe(Effect.mapError(Api.fromClientError)),
                 ),
-                Effect.map(
-                  (response) =>
-                    new Response(
-                      NULL_BODY.has(response.status)
-                        ? null
-                        : Stream.toReadableStreamWith(
-                            responseStream(response).pipe(
-                              Stream.tapError((error) => Effect.sync(() => failures.set(error, Cause.fail(error)))),
-                            ),
-                            services,
-                          ),
-                      { status: response.status, headers: response.headers },
+                Effect.map((response) =>
+                  toWebResponse(
+                    response,
+                    services,
+                    responseStream(response).pipe(
+                      Stream.tapError((error) => Effect.sync(() => failures.set(error, Cause.fail(error)))),
                     ),
+                  ),
                 ),
               ),
-              { signal: AbortSignal.any([controller.signal, web.signal]) },
+              [controller.signal, web.signal],
+              web.signal,
+              failures,
             )
-            if (Exit.isSuccess(exit)) return exit.value
-            // A request the function aborts itself rejects with its signal's reason, as `fetch` does.
-            if (web.signal.aborted && Cause.hasInterruptsOnly(exit.cause)) throw web.signal.reason
-            const thrown = Cause.squash(exit.cause)
-            failures.set(thrown, exit.cause)
-            throw thrown
           }
           // Whether the function has emitted an event, which makes a network failure one reading the response.
           const reading = { started: false }
@@ -147,15 +139,6 @@ export const make = <const Name extends string>(input: {
         }),
       ),
   })
-
-// A null-body status can't be given a body, even an empty one.
-const NULL_BODY = new Set([204, 205, 304])
-
-// An error and the causes it wraps, outermost first.
-const causeChain = (error: unknown, depth = 0): ReadonlyArray<unknown> =>
-  depth < 5 && error instanceof Error && error.cause !== undefined
-    ? [error, ...causeChain(error.cause, depth + 1)]
-    : [error]
 
 // A failure no response or network failure explains, classified by its message. An object's `value`, such as the
 // payload a validation error rejected, can carry the provider's error and its codes.

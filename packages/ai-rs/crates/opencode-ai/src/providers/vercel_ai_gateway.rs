@@ -1,4 +1,4 @@
-//! Vercel AI Gateway provider (`vercel_ai_gateway::provider()`).
+//! Vercel AI Gateway provider ([`VercelAiGateway`]).
 //!
 //! Port of `packages/ai/src/providers/vercel-ai-gateway.ts`:
 //! - Serves `"messages"` (default), `"responses"` (stateless), and `"chat-completions"`
@@ -22,78 +22,10 @@ use crate::protocols::shared::gateway_cache;
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::schema::options::{Capabilities, Compatibility};
+pub use crate::schema::provider_options::VercelAiGatewayOptions;
 use crate::schema::request::Request;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
-
-const MESSAGES_NATIVE_KEYS: &[&str] = &[
-    "contextManagement",
-    "thinking",
-    "effort",
-    "service_tier",
-    "serviceTier",
-    "speed",
-    "metadata",
-    "container",
-    "inference_geo",
-    "inferenceGeo",
-    "cache_control",
-    "cacheControl",
-    "output_config",
-    "outputConfig",
-    "gateway",
-    "upstream",
-    "reasoningEffort",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
-
-const RESPONSES_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "gateway",
-    "upstream",
-    "thinking",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
-
-const CHAT_NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    "gateway",
-    "upstream",
-    "thinking",
-    "cacheTTL",
-    "cacheAnchorItems",
-];
 
 #[derive(Clone, Copy)]
 enum GatewayApiKind {
@@ -267,7 +199,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-messages",
             Arc::new(anthropic_messages::AnthropicMessagesProtocol),
-            MESSAGES_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Messages, req),
         )),
     )
@@ -291,7 +222,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-responses",
             Arc::new(open_responses::OpenResponsesProtocol),
-            RESPONSES_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Responses, req),
         )),
     )
@@ -305,7 +235,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-chat",
             Arc::new(openai_chat::OpenAiChatProtocol),
-            CHAT_NATIVE_KEYS,
             |req| prepare_gateway(GatewayApiKind::Chat, req),
         )),
     )
@@ -339,11 +268,14 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 }
                 let mut xai = Map::new();
                 if let Some(aspect) = &request.aspect {
-                    xai.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+                    xai.insert(
+                        "aspect_ratio".into(),
+                        Value::String(aspect.as_str().to_owned()),
+                    );
                 }
-                if let Some(res) =
-                    crate::protocols::xai_images::resolution(request.resolution.as_deref())
-                {
+                if let Some(res) = crate::protocols::xai_images::resolution(
+                    request.resolution.as_ref().map(|r| r.as_str()),
+                ) {
                     xai.insert("resolution".into(), Value::String(res.to_owned()));
                 }
                 let mut provider_options = Map::new();
@@ -370,10 +302,6 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
-}
-
 /// Select the recommended API for a Gateway model family (mirrors `VercelAIGateway.model`):
 /// - `openai/gpt-*` and `spacexai/grok-*` -> `"responses"`
 /// - `meta/muse-*` -> `"chat-completions"`
@@ -388,14 +316,63 @@ fn select_api(model_id: &str) -> &'static str {
     }
 }
 
-/// Build a model on `provider`, automatically selecting the recommended Gateway API for `model_id`.
-pub fn model_for(provider: &Provider, model_id: impl Into<String>) -> Model {
-    let id = model_id.into();
-    let api_name = select_api(&id);
-    provider.expect_model_for_kind(
-        crate::api::ApiKind::Language,
-        id,
-        ModelDefinition::api(api_name),
-        "vercel-ai-gateway serves messages, responses, and chat-completions",
-    )
+define_provider_handle! {
+    /// Typed Vercel AI Gateway provider handle serving Messages, Responses, Chat Completions,
+    /// images, embeddings, and decisions.
+    pub struct VercelAiGateway;
+}
+impl_provider_default_from_env!(VercelAiGateway);
+impl_provider_named_api!(
+    VercelAiGateway,
+    messages,
+    crate::api::ApiKind::Language,
+    "messages",
+    "Build a Vercel AI Gateway Anthropic Messages model."
+);
+impl_provider_named_api!(
+    VercelAiGateway,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build a Vercel AI Gateway Open Responses model."
+);
+impl_provider_named_api!(
+    VercelAiGateway,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build a Vercel AI Gateway Chat Completions model."
+);
+impl_provider_image!(VercelAiGateway);
+impl_provider_embedding!(VercelAiGateway);
+impl_provider_decision!(VercelAiGateway);
+
+impl VercelAiGateway {
+    /// Build the Vercel AI Gateway provider reading `AI_GATEWAY_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
+
+    /// Build a language [`Model`], automatically selecting the recommended Gateway API for
+    /// `model_id` (`openai/gpt-*` & `spacexai/grok-*` -> Responses, `meta/muse-*` -> Chat,
+    /// all others -> Messages).
+    pub fn model(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
+        let id = model_id.into();
+        let api_name = select_api(&id);
+        self.inner.expect_model_for_kind(
+            crate::api::ApiKind::Language,
+            id,
+            ModelDefinition::api(api_name),
+            "vercel-ai-gateway serves messages, responses, and chat-completions",
+        )
+    }
+
+    /// Build a language [`Model`] with explicit API selection and/or overrides.
+    pub fn model_with(
+        &self,
+        model_id: impl Into<crate::schema::ids::ModelId>,
+        definition: ModelDefinition,
+    ) -> crate::error::Result<Model> {
+        self.inner.try_model_with(model_id, definition)
+    }
 }

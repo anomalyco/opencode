@@ -14,10 +14,12 @@ Politikaları sistem yapılandırma dosyasına koyun:
 | -------- | ----------------------------------------------------- |
 | macOS    | `/Library/Application Support/opencode/opencode.json` |
 | Linux    | `/etc/opencode/opencode.json`                         |
-| Windows  | `%ProgramData%\opencode\opencode.json`                |
+| Windows  | `C:\ProgramData\opencode\opencode.json`               |
 
-macOS'ta bunları MDM ile `ai.opencode.managed` alanı için yönetilen tercihler olarak da dağıtabilirsiniz. Bkz.
-[yapılandırma konumları](/config#locations).
+macOS'ta bunları MDM ile `ai.opencode.managed` alanı için yönetilen tercihler olarak da dağıtabilirsiniz. Windows'ta
+bunları bunun yerine Intune veya Group Policy ile `HKLM\SOFTWARE\Policies\opencode` anahtarının `Config` dize değeri
+olarak dağıtın. Bu değeri yalnızca yöneticiler değiştirebilir; izinlerini kısıtlamadığınız sürece her kullanıcı
+`C:\ProgramData\opencode` konumuna yazabilir. Bkz. [yapılandırma konumları](/config#locations).
 
 ```jsonc title="/etc/opencode/opencode.json"
 {
@@ -96,6 +98,432 @@ izin verir.
 
 Bir kullanıcının kimlik bilgileri olsa bile engellenen sağlayıcı kaldırılır. Bkz. [sağlayıcılar](/policies#providers).
 
+## Yapılandırmayı alan adınızdan sunma
+
+OpenCode Console'u kullanmadan her geliştiricinin OpenCode trafiğini şirketinizin dahili AI ağ geçidinden geçirin.
+`https://<company>/.well-known/opencode` adresinde bir manifest barındırın; her geliştirici bir kez oturum açar.
+
+```bash
+opencode auth login https://ai.company.example
+```
+
+OpenCode manifesti alır, oturum açma komutunu çalıştırır ve komutun çıktısını geliştiricinin kimlik bilgisi olarak
+kaydeder. Geliştirici oturum açmışken manifestin sağladığı yapılandırma makinesinde uygulanır.
+
+### Manifest
+
+Manifesti 200 durum koduyla JSON olarak sunun.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder"
+  },
+  "remote_config": {
+    "url": "https://ai.company.example/opencode.json",
+    "headers": { "Authorization": "Bearer {env:COMPANY_AI_KEY}" }
+  }
+}
+```
+
+| Alan                    | Amaç                                                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- |
+| `auth.command`          | Zorunlu. Geliştiricinin kimlik bilgisini yazdıran program ve bağımsız değişkenler.                       |
+| `auth.env`              | Zorunlu. `{env:NAME}` başvurularının kimlik bilgisi için kullandığı ad.                                  |
+| `config`                | `opencode.json` ile aynı biçimdeki OpenCode yapılandırması.                                             |
+| `remote_config.url`     | OpenCode yapılandırmasını doğrudan veya `{ "config": { ... } }` olarak döndüren URL.                     |
+| `remote_config.headers` | Bu istekle gönderilen üstbilgiler.                                                                      |
+
+Hem `config` hem de `remote_config` ayarlandığında uzak yapılandırma eşleşen ayarları geçersiz kılar. `auth` içermeyen
+bir manifest reddedilir ve `opencode auth login`, `No authentication method found` hatasıyla başarısız olur.
+
+Manifest herkese açıktır; dolayısıyla herkes `config` içeriğini okuyabilir. Ağ geçidi URL'si ve politikalar gizli
+olmadığından ve `{env:NAME}` her geliştiricinin kimlik bilgisini yerleştirdiğinden çoğu kurulumda yalnızca `config`
+yeterlidir. Yapılandırmanın kendisi gizliyse ya da geliştiriciye veya ekibe göre değişiyorsa `remote_config` kullanın;
+URL'si ve üstbilgileri geliştiricinin kimlik bilgisini taşıyabilir.
+
+Manifest ve uzak yapılandırma, oturum açılan her makinedeki OpenCode yapılandırmasını değiştirir. `remote_config`,
+kimlik bilgisini kendi URL'sine gönderebilir. İkisini de denetiminizdeki sunuculardan HTTPS üzerinden sunun.
+
+### Kimlik bilgileri
+
+OpenCode, `auth.command` komutunu shell veya terminal olmadan doğrudan çalıştırır; bu nedenle komut kullanıcıdan girdi
+isteyemez.
+
+- Kırpılmış standart çıktısı kimlik bilgisi olur.
+- Çalışırken standart hata çıktısı geliştiriciye gösterilir.
+- Sıfır olmayan çıkış kodu, boş çıktı veya 10 dakikadan uzun süren çalışma, oturum açma işlemini başarısız kılar.
+
+Adı `auth.env` ile eşleşen her `{env:NAME}`, `remote_config` ve her iki yapılandırmada kimlik bilgisine çözümlenir.
+Bunu sağlayıcının anahtarı için kullanın.
+
+```jsonc
+{
+  "providers": {
+    "company": {
+      "settings": { "apiKey": "{env:COMPANY_AI_KEY}" },
+    },
+  },
+}
+```
+
+OpenCode kimlik bilgisini bir kez kaydeder ve komutu yeniden çalıştırmaz. Anahtarın süresi dolduğunda geliştirici
+`opencode auth login` komutunu yeniden çalıştırır.
+
+### Davranış
+
+- Yapılandırma yalnızca geliştirici oturum açmışken uygulanır. `opencode auth logout https://ai.company.example`
+  yapılandırmayı kaldırır; geliştirici yeniden oturum açtıktan sonraki ilk başarılı alma işleminde geri gelir.
+- OpenCode her oturum açma işleminden sonra uzak yapılandırmayı alır; manifesti ve uzak yapılandırmayı yaklaşık her
+  10 dakikada bir yeniden alır.
+- Yenileme başarısız olursa OpenCode'un en son çözümlediği yapılandırma geçerli kalır.
+- Manifeste erişilemiyorsa OpenCode yeniden başlatıldıktan sonra bile en son aldığı manifesti kullanır.
+
+Ayarlarınız geliştiricinin kendi ayarlarının altında, politikalarınız ise geliştiricinin politikalarının üstünde yer alır.
+
+- Kullanıcı ve proje yapılandırması ayarlarınızı geçersiz kılar ancak politikalarınızı kaldıramaz.
+- Yönetilen yapılandırma ayarlarınızı geçersiz kılar ve politikaları sizinkilerden önceliklidir.
+
+Ağ geçidinizi tek seçenek yapmak için endpoint'i yönetilen politikalarla birleştirin. Entegrasyon kimliği, geliştiricinin
+oturum açtığı URL'dir.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "policies": [
+    { "action": "integration.connect", "resource": "*", "effect": "deny" },
+    { "action": "integration.connect", "resource": "https://ai.company.example", "effect": "allow" },
+    { "action": "integration.use", "resource": "*", "effect": "deny" },
+    { "action": "integration.use", "resource": "https://ai.company.example", "effect": "allow" },
+  ],
+}
+```
+
+### Yönetilen yapılandırma veya endpoint
+
+|                  | Yönetilen yapılandırma                     | Well-known endpoint                             |
+| ---------------- | ------------------------------------------ | ----------------------------------------------- |
+| Dağıtım          | Her makinede bir dosya veya MDM profili    | Alan adınızdan HTTPS                            |
+| Güncellemeler     | Her makineye yeniden dağıtılır             | Yaklaşık 10 dakika içinde alınır                |
+| Kimlik bilgileri | Geliştiriciler kendilerininkini getirir    | Oturum açma komutunuzdan, her geliştiriciye özel |
+| Zorlama           | Kullanıcılar değiştiremez veya kaldıramaz  | Geliştirici oturum açmışken uygulanır           |
+
+Her makinenin uyması gereken kurallar için yönetilen yapılandırmayı; ağ geçidi ayarlarını ve geliştiriciye özel
+anahtarları tek bir yerden dağıtmak için endpoint'i kullanın.
+
+### Örnek
+
+Bu manifest, OpenCode trafiğini `ai.company.example` adresindeki şirket içi OpenAI uyumlu ağ geçidinden geçirir.
+`company-ai token`, geliştiricinin oturumunu açıp anahtarını yazdıran kendi aracınızı temsil eder.
+
+```json title="https://ai.company.example/.well-known/opencode"
+{
+  "auth": {
+    "command": ["company-ai", "token"],
+    "env": "COMPANY_AI_KEY"
+  },
+  "config": {
+    "model": "company/coder",
+    "providers": {
+      "company": {
+        "name": "Company AI",
+        "package": "@opencode/ai/providers/openai-compatible",
+        "settings": {
+          "baseURL": "https://ai.company.example/v1",
+          "apiKey": "{env:COMPANY_AI_KEY}"
+        },
+        "models": {
+          "coder": { "name": "Coder" },
+          "fast": { "name": "Fast" }
+        }
+      }
+    },
+    "policies": [
+      { "action": "provider.use", "resource": "*", "effect": "deny" },
+      { "action": "provider.use", "resource": "company", "effect": "allow" }
+    ]
+  }
+}
+```
+
+- `company-ai token` standart çıktıya yalnızca anahtarı, standart hataya ise ilerleme bilgilerini yazdırır.
+- Her `models` anahtarı, ağ geçidinizin sunduğu bir model kimliğidir. Diğer sağlayıcı alanları için bkz.
+  [ağ geçitleri](/providers#gateways).
+- `policies` diğer tüm sağlayıcıları gizler; kullanıcı ve proje yapılandırması bunları kaldıramaz.
+- Ağ geçidi anahtarı başka bir üstbilgiden okuyorsa bunu sağlayıcının `headers` alanında `{env:COMPANY_AI_KEY}` ile
+  ayarlayın.
+
+## Şirket oturumu
+
+Kişilerin API anahtarlarını yapıştırmak yerine şirketinizin kimlik sağlayıcısıyla bir kez oturum açmasını sağlayın.
+Kimliği belirten sağlayıcılar ve uzak MCP sunucuları her istekte kimliğin token'ını gönderir, ağ geçidiniz de bunu
+denetler. Her OpenID Connect sağlayıcısı çalışır; aşağıdaki [Okta](#okta) kurulumu test edilmiştir.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "mcp": {
+    "servers": {
+      "jira": { "type": "remote", "url": "https://mcp.company.example/jira", "identity": "acme" },
+    },
+  },
+}
+```
+
+Bunu diğer yapılandırmalar gibi sistem yapılandırma dosyasında veya MDM ile (bkz. [Dağıtım](#deploy)) ya da
+manifestinizin `config` alanında (bkz. [Yapılandırmayı alan adınızdan sunma](#serve-config-from-your-domain)) dağıtın.
+
+### Oturum açma
+
+- `/connect` içinde kimliği kullanan her sağlayıcı yalnızca **Sign in with Acme SSO** seçeneğini sunar. Bu kimliği
+  kullanan uzak MCP sunucusu `/mcps` içinde aynı oturum açma seçeneğini sunar.
+- Tek bir oturum açma işlemi, kimliği kullanan her sağlayıcıyı ve MCP sunucusunu kapsar. Her biri
+  `alice@acme.com · Acme SSO` olarak bağlı görünür.
+- OpenCode token'ın süresi dolmadan onu yeniler. `offline_access` kullanıldığında kişiler yalnızca kimlik sağlayıcısı
+  istediğinde yeniden oturum açar.
+- Bunlardan herhangi birinden oturumu kaldırmak hepsinin oturumunu kapatır. Biri yeniden oturum açana kadar istekler
+  `Sign in to Acme SSO in /connect.` hatasıyla başarısız olur.
+- OpenCode SSH üzerinden, bir container içinde veya uzak bir sunucuda çalışırken oturum açma sonrasındaki sayfa
+  yüklenmez. URL'sini kopyalayıp oturum açma istemine yapıştırın. Bkz.
+  [başka makinedeki tarayıcı](/mcp-servers#browser-on-another-machine).
+
+### Kimlikler
+
+`identities` altındaki her giriş, token almak için adlandırılmış bir yöntemdir. `oidc` kimliği, PKCE ile authorization
+code flow kullanarak OpenID Connect üzerinden oturum açar.
+
+| Alan            | Amaç                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------- |
+| `name`          | Zorunlu. **Sign in with Acme SSO** gibi oturum açma seçeneğinde ve iletilerde gösterilir.                       |
+| `issuer`        | Zorunlu. Issuer URL'si. OpenCode endpoint'leri `/.well-known/openid-configuration` konumundan okur.             |
+| `client_id`     | Zorunlu. Kimlik sağlayıcısına kayıtlı istemci. Public client kaydedin.                                         |
+| `client_secret` | Yalnızca bunu zorunlu kılan kimlik sağlayıcıları için.                                                         |
+| `scope`         | Varsayılanı `openid` değeridir. OpenCode'un token'ları yenileyebilmesi için `offline_access` ekleyin.           |
+| `token`         | `access` (varsayılan) access token'ı, `id` ise ID token'ları denetleyen ağ geçitleri için ID token'ı gönderir. |
+| `callback_port` | Sağlayıcının sabit bir port gerektirdiği durumlarda `http://127.0.0.1:<port>/callback` yönlendirmesinin portu.  |
+| `redirect_uri`  | `http://127.0.0.1:<port>/callback` olmadığında kayıtlı redirect URI.                                           |
+
+`command` kimliği, dağıttığınız bir araç kişilerin oturumunu açtığında token yazdıran bir program çalıştırır.
+`/connect` içinde oturum açılması gerekmez.
+
+```jsonc
+{
+  "identities": {
+    "acme": { "type": "command", "name": "Acme SSO", "command": ["acme-auth", "token", "--audience", "ai-gateway"] },
+  },
+}
+```
+
+Program yalnızca token'ı veya `token` ile isteğe bağlı `expires_at` (ISO 8601 veya Unix saniyesi) içeren JSON'u
+yazdırır. OpenCode'u çalıştıran makinede shell olmadan çalışır. OpenCode token'ı `expires_at` zamanına kadar,
+bu değer yoksa 5 dakika tutar.
+
+### Kimlik kullanma
+
+- `providers.<id>.identity`: sağlayıcı, kaydedilmiş veya yapılandırılmış bir anahtar yerine kimliğin token'ını
+  `Authorization: Bearer <token>` olarak gönderir.
+- `mcp.servers.<name>.identity`: uzak MCP sunucusu kendi OAuth'u yerine token'ı aynı şekilde alır.
+- Sağlayıcının veya modelin `headers` alanındaki `{identity:<id>}`, token'ı başka bir üstbilgiden okuyan ağ geçidi
+  içindir. `/connect` oturum açma seçeneğini sunabilsin diye kimliği `identity` içinde de belirtin. Token daha sonra
+  yalnızca bu üstbilgide gönderilir.
+
+```jsonc
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+### Okta
+
+Bu kurulum aşağıdaki LiteLLM ve Kong ile test edilmiştir. Okta yönetici konsolunda:
+
+1. **Authorization Code** ve **Refresh Token** izinlerine sahip, PKCE'nin zorunlu olduğu **Native Application**
+   türünde bir OIDC uygulama entegrasyonu oluşturun. Oturum açma redirect URI'si olarak
+   `http://127.0.0.1:51121/callback` ekleyin ve `callback_port` için aynı portu kullanın.
+2. Ağ geçidinizin `api://ai-gateway` gibi audience değeriyle özel bir authorization server oluşturun. Bunun
+   `https://<okta-domain>/oauth2/<auth-server-id>` biçimindeki issuer değerini `issuer` olarak kullanın.
+3. Uygulama için Authorization Code ve Refresh Token izinlerine izin veren bir kurala sahip access policy ekleyin.
+4. Ağ geçidinin kimin oturum açtığını ve hangi ekiplerde olduğunu bilmesi için access token'a `email` ve `groups`
+   claim'lerini ekleyin.
+5. Uygulamayı oturum açmasına izin verilen gruplara atayın. Okta diğer kişileri "User is not assigned to the client
+   application" ile reddeder.
+
+Uygulamanın client ID'sini `client_id`, `openid profile email offline_access` değerini ise `scope` olarak kullanın.
+
+## AI ağ geçitleri
+
+OpenCode trafiğini şirketinizin AI ağ geçidinden geçirin ve her geliştiricinin kendi oturumuyla erişmesini sağlayın.
+OpenCode, modellerinin limitleri ve yetenekleriyle birlikte [LiteLLM](/providers#litellm) ve
+[Kong AI Gateway](/providers#kong-ai-gateway) desteğini doğrudan sunar; LiteLLM ayrıca her kişinin kullanabileceği
+modelleri listeler. Diğer OpenAI uyumlu ağ geçitleri, kimlik belirten [özel sağlayıcılar](/providers#gateways) olarak
+çalışır.
+
+### LiteLLM
+
+[Şirket oturumu](#company-sign-in) kullanıldığında LiteLLM her kişinin token'ını denetler ve grupları hangi modelleri
+kullanabileceklerini belirler. Bu yapılandırmayı her makineye dağıtın:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "litellm": { "identity": "acme", "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Proxy'de JWT kimlik doğrulamasını açın. LiteLLM Enterprise lisansı gerekir; bu kurulum LiteLLM 1.113.1 ile test edilmiştir.
+
+```yaml title="config.yaml"
+general_settings:
+  enable_jwt_auth: true
+  litellm_jwtauth:
+    public_key_url: https://<okta-domain>/oauth2/<auth-server-id>/v1/keys
+    audience: api://ai-gateway
+    user_id_jwt_field: email
+    user_email_jwt_field: email
+    team_ids_jwt_field: groups
+    user_id_upsert: true
+    enforce_team_based_model_access: true
+```
+
+Proxy'deki `JWT_ISSUER` değerini aynı issuer olarak ayarlayın. Ardından her grup için, grup adının ekip kimliği olduğu ve
+grubun kullanabileceği modelleri içeren bir LiteLLM ekibi oluşturun:
+
+```bash
+curl https://ai.company.example/team/new \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+```
+
+- Oturum açıldıktan sonra OpenCode yalnızca kişinin ekiplerine ait modelleri listeler. Başka bir modele yapılan istek
+  LiteLLM'in `team_model_access_denied` hatasıyla başarısız olur.
+- LiteLLM ilk kullanımda kullanıcıyı oluşturur ve kullanıcıyla ekibin harcamasını hesaplar.
+- Oturum açan her gruba bir ekip verin. Kişinin gruplarından hiçbiri bir ekiple eşleşmezse LiteLLM tüm modelleri
+  listeler ancak hepsine yapılan istekleri reddeder.
+
+### Kong AI Gateway
+
+Bu kurulum Kong Konnect'in AI Gateway 2.x sürümü ve kendi yönettiğiniz bir data plane ile test edilmiştir.
+[Şirket oturumu](#company-sign-in) kullanıldığında Kong her kişinin token'ını denetler ve grupları hangi modelleri
+kullanabileceklerini belirleyebilir. Ağ geçidinizin sunduğu modellerle birlikte bu yapılandırmayı her makineye dağıtın:
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "identities": {
+    "acme": {
+      "type": "oidc",
+      "name": "Acme SSO",
+      "issuer": "https://acme.okta.com/oauth2/<auth-server-id>",
+      "client_id": "<client-id>",
+      "scope": "openid profile email offline_access",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "kong": {
+      "identity": "acme",
+      "settings": { "baseURL": "https://ai-gateway.company.example/v1" },
+      "models": { "gpt-5.4": {}, "claude-sonnet-4-6": {} },
+    },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "kong", "effect": "allow" },
+  ],
+}
+```
+
+Konnect'te:
+
+1. `deployment_type: hybrid` ile bir AI gateway oluşturun ve kendi altyapınızda, ağ geçidine kaydedilmiş bir data plane
+   sertifikasıyla data plane (`kong/kong-ai-gateway`) çalıştırın. API, sertifika için bir `title` gerektirir.
+2. Upstream'in kimlik bilgisini tutan `openai` türünde veya upstream'inizin türünde bir AI Model Provider ekleyin.
+   İstemciler bu kimlik bilgisini hiçbir zaman göndermez.
+3. Kimlik sağlayıcınızın token'larını denetleyen `openid-connect` türünde bir AI Auth Strategy ekleyin:
+
+   ```json
+   {
+     "type": "openid-connect",
+     "name": "okta-oidc",
+     "display_name": "Okta",
+     "config": {
+       "issuer": "https://<okta-domain>/oauth2/<auth-server-id>",
+       "auth_methods": ["bearer"],
+       "audience_required": ["api://ai-gateway"],
+       "consumer_claims": [["email"]],
+       "consumer_by": ["custom_id"],
+       "authenticated_groups_claim": ["groups"],
+       "cache_tokens_salt": "<random string>"
+     }
+   }
+   ```
+
+4. Her kişi için `oauth` türünde, e-posta adresini `custom_id` olarak kullanan bir AI Consumer oluşturun. Hiçbir
+   consumer ile eşleşmeyen geçerli bir token reddedilir.
+5. Her model için bir AI Model ekleyin. Hepsi `/v1` route'u üzerinde olsun ve isteğin `model` alanına göre seçilsin.
+   Auth strategy'yi bağlayın ve isteğe bağlı olarak yalnızca belirli gruplara izin verin:
+
+   ```json
+   {
+     "type": "model",
+     "name": "claude-sonnet-4-6",
+     "display_name": "claude-sonnet-4-6",
+     "capabilities": ["generate"],
+     "formats": [{ "type": "openai" }],
+     "config": { "route": { "paths": ["/v1"], "model": { "body_param": "model", "values": ["claude-sonnet-4-6"] } } },
+     "targets": [{ "name": "claude-sonnet-4-6", "provider": "<provider-name>", "config": { "type": "openai" } }],
+     "access": { "auth_strategies": ["okta-oidc"], "acls": { "allow": ["platform"] } }
+   }
+   ```
+
+- Geçerli token içermeyen bir istek `401` ile başarısız olur. Kişinin gruplarının kullanamadığı bir model
+  `Kong AI Gateway denied access to this model: You cannot consume this service.` hatasıyla başarısız olur.
+- Kong, upstream'e kişinin token'ını değil sağlayıcının kimlik bilgisini gönderir ve her isteği AI Consumer, model,
+  token'lar ve maliyet bilgileriyle kaydeder.
+- AI Gateway 2.x, modelleri listeleyen bir endpoint sunmaz; bu nedenle modelleri yukarıdaki gibi `models` altında
+  listeleyin. Alternatif olarak aynı auth strategy'nin arkasında OpenAI model listesiyle `GET /v1/models` sunan
+  `http` türünde bir AI Agent ekleyin. OpenCode daha sonra oturum açıldıktan sonra bu modelleri listeler. Bu liste
+  erişime göre filtrelenmez; kişiler kullanamayacakları modelleri görebilir ve auth strategy varsayılan olarak kişinin
+  token'ını agent'ın upstream'ine iletir.
+- Script'ler ve CI için bir route bunun yerine `key-auth` türünde AI Auth Strategy kullanabilir. Kişiler `/connect`
+  içinde anahtarı girer ve OpenCode bunu key-auth'un okuduğu `apikey` üstbilgisinde gönderir; Kong anahtarı bearer
+  token olarak kabul etmez.
+
 ## MCP sunucularını ve araçları kısıtlama
 
 Yalnızca onaylı MCP sunucularına izin verin ve agent'ların çalıştırmasını istemediğiniz araçları engelleyin.
@@ -113,17 +541,133 @@ Yalnızca onaylı MCP sunucularına izin verin ve agent'ların çalıştırması
 
 Bkz. [MCP sunucuları, skill'ler ve eklentiler](/policies#mcp-servers-skills-and-plugins) ve [araçlar](/policies#tools).
 
+## Güçlendirme şablonu
+
+Bu şablonu sistem yapılandırma dosyasına koyun (bkz. [Dağıtım](#deploy)).
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    { "action": "tool.use", "resource": "browser:*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "*", "effect": "deny" },
+    { "action": "mcp.use", "resource": "github", "effect": "allow" },
+    { "action": "plugin.use", "resource": "*", "effect": "deny" },
+  ],
+}
+```
+
+- `browser:*` üzerindeki `tool.use`, agent'ların masaüstü uygulamasının yerleşik tarayıcısını kullanmasını engeller.
+  Kişiler tarayıcıyı kendileri kullanmaya devam edebilir.
+- `mcp.use` yalnızca adını belirttiğiniz MCP sunucularına izin verir. `github` değerini onayladığınız sunucu adlarıyla
+  değiştirin.
+- `plugin.use`, npm paketlerinden ve yerel yollardan gelen eklentileri engeller. Onayladığınız her eklenti için
+  arkasından bir `allow` ekleyin.
+
+Yönetilen yapılandırma dosyalarında `{env:…}` veya `{file:~/…}` [değişkenlerini](/config#variables) kullanmayın.
+Kullanıcılar kendi ortamlarını ve ana dizinlerini ayarladığından bunların hangi değerlere çözümleneceğini denetler.
+
+Her shell komutu için kişinin onayını da zorunlu kılmak üzere şu ifadeleri ekleyin.
+
+```jsonc
+{
+  "policies": [
+    { "action": "experimental.permission.save", "resource": "*", "effect": "deny" },
+    { "action": "experimental.tool.auto", "resource": "shell:*", "effect": "deny" },
+  ],
+}
+```
+
+- `experimental.permission.save`, **Allow always** seçeneğini kapatır ve kaydedilmiş onayları yok sayar.
+- `experimental.tool.auto`, agent'ın kuralları izin verse bile her shell komutunun onay istemesini sağlar.
+
+Windows'ta varsayılan olarak her kullanıcı `C:\ProgramData` altındaki klasörlere dosya ekleyebilir. Dosyanızın yanına
+bir kullanıcının eklediği `opencode.jsonc` dosyası veya `plugins` klasörü yönetilen yapılandırma olarak yüklenir.
+Yapılandırmanızı kopyalamadan önce bu komutları yükseltilmiş bir Command Prompt'ta çalıştırın. Komutlar klasörü ve
+kullanıcının içine koyduğu her şeyi siler (bağlantı izlenmez, kaldırılır), klasörü yeniden oluşturur, ardından SYSTEM
+ve Administrators için tam denetim, diğer kullanıcılar için okuma erişimi verir. Well-known SID'ler tüm Windows
+dillerinde çalışır.
+
+```cmd
+rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
+  && icacls "C:\ProgramData\opencode" /setowner "*S-1-5-32-544" /Q ^
+  && icacls "C:\ProgramData\opencode" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)(F)" /grant:r "*S-1-5-32-544:(OI)(CI)(F)" /grant:r "*S-1-5-32-545:(OI)(CI)(RX)" /Q
+```
+
+İzinler yalnızca bu komutların yeni oluşturduğu klasörde ayarlanır. `mkdir` klasörün zaten var olduğunu bildirirse
+kullanıcının dosyaları silinememiş ve hiçbir şey değiştirilmemiştir. Klasörün sahipliğini alın, klasörü silin ve
+komutları yeniden çalıştırın.
+
+Politikaları yalnızca bir Console çalışma alanı üzerinden yönetseniz bile kullanıcıların klasörü kendilerinin
+oluşturmasını önlemek için bu komutları çalıştırın.
+
+### Uzaktan erişim
+
+Arka plan hizmeti `127.0.0.1` adresini dinler ve ilk başlatmada oluşturduğu bir parola gerektirir. Biri
+`opencode pair --remote` veya `opencode service set remote true` çalıştırana kadar uzaktan erişim kapalıdır. Her iki
+komut da OpenCode'u `opentunnel.xyz` altındaki bir OpenTunnel adresi üzerinden internete sunar.
+
+Uzaktan erişimi kapatmak için bu ifadeyi sistem yapılandırma dosyasına veya MDM yönetilen tercihlerine ekleyin
+(bkz. [Dağıtım](#deploy)):
+
+```jsonc
+{
+  "policies": [{ "action": "experimental.server.pair", "resource": "*", "effect": "deny" }],
+}
+```
+
+OpenCode bundan sonra eşleştirme bağlantılarını, daha önce eşleştirilmiş cihazları ve diğer makinelerden gelen
+bağlantıları reddeder; tüneli başlatmaz. Aynı makinedeki CLI, masaüstü uygulaması ve editörler çalışmaya devam eder.
+
+Yönetilen yapılandırma, hizmetin başlatıldığı andan itibaren Console'a bağlanmadan önce geçerli olur ve tünelin
+başlatılmasını önler. Console çalışma alanı politikası başlatmadan sonra eşzamansız yüklenir. Yüklendiğinde eşleştirmeyi,
+eşleştirilmiş oturumları ve loopback dışı bağlantıları engeller ancak yeniden başlatma sırasında tünelin açılmasını
+önlemez; bunun için yönetilen yapılandırmayı kullanın. Yönetilen bir ifadeyi dağıttıktan veya değiştirdikten sonra,
+çalışan tüneli durdurup açık bağlantıları kapatması için her kullanıcı olarak `opencode service restart` çalıştırın.
+
+Eski istemciler ifadeyi yok sayar ve hizmet ayarları her kullanıcının değiştirebildiği yapılandırma dizininde bulunur.
+Şunları da her kullanıcı olarak çalıştırın:
+
+1. `opencode service get remote` çalıştırın. `true` yazdırırsa `opencode service set remote false` çalıştırın.
+2. `opencode service get hostname` çalıştırın. `127.0.0.1` dışında bir adres yazdırırsa
+   `opencode service unset hostname` çalıştırın. Politika altında ağ adresine bağlanmış bir hizmet kendi yerel
+   istemcilerini bile reddeder.
+3. Ağ veya endpoint denetimlerinizde `opentunnel.xyz` ve `*.opentunnel.xyz` adreslerini engelleyin. Kullanıcı uzaktan
+   erişimi yeniden açsa bile bu engel geçerli kalır.
+
+ngrok ve Cloudflare Tunnel gibi diğer tünel hizmetlerini de aynı şekilde engelleyin. Bunlar OpenCode'unki dahil her
+yerel portu internete açabilir.
+
+### Console çalışma alanı
+
+Bir [Console çalışma alanı](/console#policies) da tarayıcıyı engelleyebilir. Çalışma alanının Policies sayfasında
+`browser` için bir Tools kuralı ekleyin.
+
+Sistem dosyasını temel olarak koruyun. Bir çalışma alanının bağlantısını kesmek politikalarını temizler
+(bkz. [Console](/policies#console)); sistem dosyası ise yerinde kalır. Yalnızca kendi çalışma alanınıza izin vermek için
+[Console çalışma alanınızı zorunlu kılma](#require-your-console-workspace) politikasını da dağıtın.
+
+Üyeleri onaylı MCP sunucularıyla sınırlayan Console kuralı yalnızca çalışma alanının sağladığı sunucuları kapsar.
+Makinede yapılandırılmış sunucular için sistem dosyasında `mcp.use` değerini koruyun.
+
 ## Çalıştığını doğrulama
 
 - Bir kullanıcı olarak `/connect` ve `/models` çalıştırın ve yalnızca izin verdiklerinizin göründüğünü doğrulayın.
 - Uyarı olup olmadığını sunucu günlüğünden kontrol edin. Doğrulamadan geçmeyen ifade yok sayılır; diğerleri uygulanmaya devam eder.
-- Engellenen bir araç çağrısı `Blocked by configuration policy` hatasıyla başarısız olur.
+- Engellenen araç çağrısı `Blocked by configuration policy` veya kural bir Console çalışma alanından geliyorsa
+  `Blocked by <workspace>'s policy` hatasıyla başarısız olur. Tarayıcı engelini denetlemek için masaüstü uygulamasındaki
+  bir agent'dan web sayfası açmasını isteyin.
+- OpenCode'un yüklediği her yapılandırma kaynağını `policies` alanlarıyla birlikte yazdırmak için
+  `opencode debug config` çalıştırın.
 
 ## Sürümler
 
-| Eylem                                                                     | Gereken |
-| ------------------------------------------------------------------------- | -------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3    |
-| `websearch.use`                                                           | 2.2.6    |
+| Eylem                                                                          | Gereken        |
+| ------------------------------------------------------------------------------ | -------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
+| `websearch.use`                                                                | 2.2.6          |
+| Yerleşik tarayıcı için `tool.use`                                               | 2.4.0          |
+| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
+| `experimental.server.pair`                                                     | Sonraki sürüm  |
 
 Daha eski istemciler bu ifadeleri yok sayar.

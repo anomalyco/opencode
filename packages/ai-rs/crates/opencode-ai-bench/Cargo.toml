@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
-opencode-ai.workspace = true
+opencode-ai = { workspace = true, features = ["full"] }
 opencode-ai-replay = { path = "../opencode-ai-replay" }
 serde_json.workspace = true
 tokio.workspace = true

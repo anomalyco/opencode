@@ -14,7 +14,7 @@ mod example {
 
     pub async fn run_user_pdf(client: &Client) -> Result<String> {
         // #region anthropic-pdf
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
 
@@ -23,7 +23,7 @@ mod example {
                 Request::messages(
                     model,
                     [Message::user_parts([
-                        MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+                        MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                             .filename("verification.pdf")
                             .into(),
                         "Return only the verification code from the PDF.".into(),
@@ -39,7 +39,7 @@ mod example {
     }
 
     pub async fn run_tool_pdf(client: &Client) -> Result<String> {
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
         let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({

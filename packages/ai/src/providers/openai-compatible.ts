@@ -1,4 +1,4 @@
-import { OpenAICompatibleChat } from "../protocols/openai-compatible-chat.js"
+import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings, type OptionsInput as OpenAIEmbeddingOptions } from "../protocols/openai-embeddings.js"
 import { OpenAIImages } from "../protocols/openai-images.js"
 import { OpenAISpeech } from "../protocols/openai-speech.js"
@@ -27,7 +27,7 @@ export const openaiCompatible = (
     auth: Provider.apiKey([]),
     apis: {
       language: [
-        OpenAICompatibleChat.api.with<OpenAINativeOptionsInput>({}),
+        OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
         OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
       ],
       image: OpenAIImages.api,

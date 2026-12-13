@@ -15,10 +15,20 @@ workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = [
   "rustls-ring",
+  "openai",
+  "anthropic",
+  "google",
+  "openai-compatible",
+  "catalog",
+]
+
+# Convenience bundles
+all-providers = [
   "alibaba",
   "amazon-bedrock",
   "anthropic",
@@ -57,16 +67,26 @@ default = [
   "xai",
   "zai",
   "zai-coding-plan",
-  "catalog",
-  "websocket",
-  "experimental",
-  "embedding",
+]
+all-media = [
   "decision",
+  "embedding",
   "image",
   "speech",
   "transcription",
   "video",
 ]
+full = [
+  "rustls-ring",
+  "catalog",
+  "all-providers",
+  "all-media",
+  "websocket",
+  "experimental",
+]
+
+# Opt-in capabilities
+testing = []
 
 # Transport & TLS
 reqwest-transport = ["dep:reqwest"]
@@ -151,3 +171,4 @@ url.workspace = true
 
 [dev-dependencies]
 opencode-ai-replay = { path = "../opencode-ai-replay", default-features = false }
+tear-pbt.workspace = true

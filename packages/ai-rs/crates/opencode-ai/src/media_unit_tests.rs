@@ -22,9 +22,9 @@ use crate::transport::{
     BoxFuture, ExecutedResponse, HttpRequest, HttpResponse, Transport, TransportError,
 };
 use crate::{
-    AiError, AiErrorReason, Api, AuthSource, AwaitOptions, Client, ImageRequest, ImageResponse,
-    JobIncompleteState, JobOptions, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource,
-    Message, Provider, ProviderProblem, TimeoutScope, detect_media_type,
+    AiError, AiErrorReason, Api, AuthSource, Client, ImageRequest, ImageResponse,
+    JobIncompleteState, MediaAsset, MediaInfo, MediaKind, MediaPart, MediaSource, Message,
+    Provider, ProviderProblem, TimeoutScope, detect_media_type,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -438,9 +438,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(5000),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(5000)
     ));
     assert!(err.message().contains("gen_1"));
     assert!(!err.is_retryable());
@@ -473,9 +473,9 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         err2.reason(),
         AiErrorReason::Timeout {
             scope: Some(TimeoutScope::Poll),
-            timeout_ms: Some(1),
+            timeout: Some(d),
             ..
-        }
+        } if *d == Duration::from_millis(1)
     ));
     assert!(!err2.is_retryable());
 }
@@ -619,6 +619,259 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
     assert_eq!(events[2], json!("done"));
 }
 
+async fn drop_after_notify<F: std::future::Future + Unpin>(
+    mut fut: F,
+    signal: &tokio::sync::Notify,
+) {
+    let notified = signal.notified();
+    tokio::pin!(notified);
+    tokio::select! {
+        _ = &mut fut => panic!("future should still be pending before drop"),
+        _ = &mut notified => {}
+    }
+    drop(fut);
+}
+
+#[tokio::test]
+async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let polled = Arc::new(Notify::new());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (p, c_notify, c_count) = (polled.clone(), cancel_called.clone(), cancels.clone());
+
+    let route = GenerationRoute::new(
+        move || {
+            p.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            c_notify.notify_one();
+            Box::pin(async { Ok(()) })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_drop".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(10)),
+            &clock_arc,
+        )),
+        &polled,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping wait should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+
+    // A hung cancel is dropped once the 5s cancel timeout elapses on the injected Clock.
+    struct DropSignal(Arc<Notify>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            self.0.notify_one();
+        }
+    }
+    let clock_hang = ManualClock::new();
+    let clock_hang_arc: Arc<dyn Clock> = Arc::new(clock_hang.clone());
+    let polled_h = Arc::new(Notify::new());
+    let cancel_started = Arc::new(Notify::new());
+    let cancel_dropped = Arc::new(Notify::new());
+    let (ph, cs, cd) = (
+        polled_h.clone(),
+        cancel_started.clone(),
+        cancel_dropped.clone(),
+    );
+    let hang_route = GenerationRoute::new(
+        move || {
+            ph.notify_one();
+            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            let (started, dropped) = (cs.clone(), cd.clone());
+            Box::pin(async move {
+                let _guard = DropSignal(dropped);
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<()>>().await
+            })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_hang".into(),
+                status: GenerationStatus::Running { progress: None },
+                route: hang_route,
+            },
+            PollConfig::new().interval(Duration::from_secs(10)),
+            &clock_hang_arc,
+        )),
+        &polled_h,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_started.notified())
+        .await
+        .expect("hung cancel should start after drop");
+    clock_hang.wait_until_sleeping().await;
+    clock_hang.advance(Duration::from_secs(5)).await;
+    tokio::time::timeout(Duration::from_secs(1), cancel_dropped.notified())
+        .await
+        .expect("hung cancel should be dropped at 5s deadline");
+}
+
+#[tokio::test]
+async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
+    use tokio::sync::Notify;
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let cancel_called = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (c_notify, c_count) = (cancel_called.clone(), cancels.clone());
+    let route = GenerationRoute::new(
+        || {
+            Box::pin(async {
+                Ok(GenerationStatus::Running {
+                    progress: Some(0.25),
+                })
+            })
+        },
+        || Box::pin(async { Ok("unused".to_owned()) }),
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            c_notify.notify_one();
+            Box::pin(async { Err(AiError::invalid_output("test", "cancel failed", None)) })
+        })),
+    );
+    let mut stream = result_events(
+        StartedGeneration {
+            id: "gen_stream_drop".into(),
+            status: GenerationStatus::Running { progress: None },
+            route,
+        },
+        |p: ProgressEvent| p.id,
+        |r| vec![r],
+        PollConfig::new().interval(Duration::from_secs(10)),
+        clock,
+    );
+    assert_eq!(stream.next().await.unwrap().unwrap(), "gen_stream_drop");
+    drop(stream);
+    tokio::time::timeout(Duration::from_secs(1), cancel_called.notified())
+        .await
+        .expect("dropping stream early should trigger upstream cancel");
+    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn generation_drop_after_terminal_status_does_not_cancel() {
+    use tokio::sync::Notify;
+
+    let clock = ManualClock::new();
+    let clock_arc: Arc<dyn Clock> = Arc::new(clock.clone());
+    let result_started = Arc::new(Notify::new());
+    let cancels = Arc::new(AtomicUsize::new(0));
+    let (rs, c_count) = (result_started.clone(), cancels.clone());
+    let route = GenerationRoute::new(
+        || Box::pin(async { Ok(GenerationStatus::Completed) }),
+        move || {
+            let started = rs.clone();
+            Box::pin(async move {
+                started.notify_one();
+                futures_util::future::pending::<crate::error::Result<String>>().await
+            })
+        },
+        Some(Arc::new(move || {
+            c_count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })),
+    );
+    drop_after_notify(
+        Box::pin(wait(
+            StartedGeneration {
+                id: "gen_done".into(),
+                status: GenerationStatus::Running { progress: None },
+                route,
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            &clock_arc,
+        )),
+        &result_started,
+    )
+    .await;
+    // Drain any spawned task and advance past the 5s cancel deadline to prove no cancel was spawned.
+    let sleeps_after_drop = clock.recorded_sleeps().len();
+    tokio::task::spawn(async {}).await.unwrap();
+    clock.advance(Duration::from_secs(10)).await;
+    assert_eq!(cancels.load(Ordering::SeqCst), 0);
+    assert_eq!(clock.recorded_sleeps().len(), sleeps_after_drop);
+}
+
+#[tokio::test]
+async fn image_generate_drop_cancels_upstream_interactions_job() {
+    use tokio::sync::Notify;
+
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new());
+    let polled = Arc::new(Notify::new());
+    let cancelled = Arc::new(Notify::new());
+    let (p, c) = (polled.clone(), cancelled.clone());
+
+    let transport = ScriptedTransport::new(move |req, _nth| {
+        if req.method == "POST" && req.url.ends_with("/interactions") {
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }));
+        }
+        if req.method == "POST" && req.url.ends_with("/interactions/int_drop_1/cancel") {
+            c.notify_one();
+            return json_resp(200, json!({ "id": "int_drop_1", "status": "cancelled" }));
+        }
+        p.notify_one();
+        json_resp(200, json!({ "id": "int_drop_1", "status": "in_progress" }))
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(transport.clone()))
+        .clock(clock)
+        .build()
+        .unwrap();
+    let model = crate::providers::Google::from_env()
+        .api_key("test")
+        .base_url("https://google.test/v1beta")
+        .interactions_image("gemini-nano-banana-3");
+
+    drop_after_notify(
+        client
+            .image()
+            .generate(ImageRequest::new(model, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(10)))
+            .into_future(),
+        &polled,
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(1), cancelled.notified())
+        .await
+        .expect("dropping image().generate() mid-poll should cancel upstream interaction");
+
+    let routes: Vec<String> = transport
+        .calls()
+        .into_iter()
+        .map(|call| format!("{} {}", call.method, call.url))
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            "POST https://google.test/v1beta/interactions",
+            "GET https://google.test/v1beta/interactions/int_drop_1",
+            "POST https://google.test/v1beta/interactions/int_drop_1/cancel",
+        ]
+    );
+}
 // ===========================================================================
 // 2. image-sizing.test.ts (all cases)
 // ===========================================================================
@@ -940,7 +1193,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
             }
             let url = doc.url.ok_or_else(|| out.invalid("missing url"))?;
             Ok(ImageResponse {
-                images: vec![MediaAsset::url(url, "image/png")],
+                images: vec![MediaAsset::from_url(url).media_type("image/png")],
                 usage: None,
                 native: None,
                 warnings: None,
@@ -964,7 +1217,8 @@ fn queued_image_model(cancellable: bool) -> crate::Model {
         ))
         .build()
         .unwrap()
-        .image("queued-model")
+        .try_image("queued-model")
+        .unwrap()
 }
 
 #[tokio::test]
@@ -1007,12 +1261,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let s1 = c2.image().status(&model, "job/1").await.unwrap();
     let s2 = c2
         .image()
-        .status_with(
-            &model,
-            "job/1",
-            JobOptions::new().api_key("call-key"),
-            Default::default(),
-        )
+        .status(&model, "job/1")
+        .api_key("call-key")
         .await
         .unwrap();
     assert_eq!(s1.progress(), Some(0.4));
@@ -1105,11 +1355,8 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     let m5 = model.clone();
     let handle = tokio::spawn(async move {
         c5.image()
-            .generate_with(
-                ImageRequest::new(m5, "A lighthouse"),
-                AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(1))),
-                Default::default(),
-            )
+            .generate(ImageRequest::new(m5, "A lighthouse"))
+            .poll(PollConfig::new().interval(Duration::from_secs(1)))
             .await
     });
     let polled_res = clock
@@ -1121,7 +1368,7 @@ async fn image_jobs_start_status_result_cancel_poll_and_inline_unsupported() {
     assert_eq!(t5.calls()[0].method, "POST");
 
     // 6. inline image route rejects start/status/result/cancel with Unsupported before sending
-    let inline = google::provider()
+    let inline = google::Google::from_env()
         .api_key("test")
         .image("gemini-3.1-flash-image");
     let e_start = c_no_net
@@ -1271,7 +1518,7 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
         Some("audio/mp4")
     );
     assert_eq!(
-        MediaAsset::bytes_sniffed(
+        MediaAsset::bytes_opt(
             from_hex("000000206674797061766966000000004d695072617669666d6961666d696631"),
             None,
         )
@@ -1281,23 +1528,20 @@ fn media_detect_magic_bytes_and_iso_bmff_brands() {
 }
 
 #[test]
-fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
+fn media_data_urls_and_json_round_trip_without_leaking_headers() {
     let png_b64 = STANDARD.encode(PNG);
-    assert_eq!(MediaAsset::make(PNG, None).unwrap().media_type, "image/png");
     assert_eq!(
-        MediaAsset::make(&[1u8, 2, 3][..], Some("application/x-thing"))
-            .unwrap()
-            .media_type,
-        "application/x-thing"
+        MediaAsset::from_bytes(PNG, "image/png").media_type,
+        "image/png"
     );
     assert_eq!(
-        MediaAsset::make(format!("data:image/png;base64,{png_b64}"), None)
+        MediaAsset::from_data_url(&format!("data:image/png;base64,{png_b64}"))
             .unwrap()
             .media_type,
         "image/png"
     );
     assert_eq!(
-        MediaAsset::make(format!("DATA:image/png;base64,{png_b64}"), None)
+        MediaAsset::from_data_url(&format!("DATA:image/png;base64,{png_b64}"))
             .unwrap()
             .media_type,
         "image/png"
@@ -1312,25 +1556,10 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
     assert!(MediaAsset::from_data_url("data:image/png,rawtext").is_err());
     assert!(MediaAsset::parse_data_url("https://example.test/a.png").is_none());
     assert!(MediaAsset::parse_data_url("data:image/png,rawtext").is_none());
-    assert_eq!(
-        MediaAsset::make(png_b64.as_str(), None).unwrap().media_type,
-        "image/png"
-    );
-    assert!(MediaAsset::make(&[1u8, 2, 3][..], None).is_err());
-    assert!(MediaAsset::make("AQID", None).is_err());
-    let file_err = MediaAsset::make("./photo.png", Some("image/png")).unwrap_err();
-    assert!(file_err.message().contains("ai::file"));
-
-    // MediaAsset::image rejects known non-images
-    let non_img = MediaAsset::image("data:video/mp4;base64,AAAA", None).unwrap_err();
-    assert!(
-        non_img
-            .message()
-            .contains("expected an image, got video/mp4")
-    );
 
     // Credentials never appear in serialized JSON or round-tripped assets
-    let secret_asset = MediaAsset::url("https://cdn.example.test/video.mp4", "video/mp4")
+    let secret_asset = MediaAsset::from_url("https://cdn.example.test/video.mp4")
+        .media_type("video/mp4")
         .with_expires_at(42)
         .with_download_header("x-goog-api-key", "super-secret-value");
     let serialized = serde_json::to_string(&secret_asset).unwrap();
@@ -1343,7 +1572,7 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
     // Round-trip inside Message preserves info and expiresAtMs
     let msg = Message::user_parts([
         MediaPart::new(
-            MediaAsset::base64("AQID", "image/png").with_info(MediaInfo {
+            MediaAsset::from_base64("AQID", "image/png").with_info(MediaInfo {
                 width: Some(1),
                 height: Some(1),
                 ..MediaInfo::default()
@@ -1352,7 +1581,9 @@ fn media_make_data_urls_and_json_round_trip_without_leaking_headers() {
         .filename("a.png")
         .into(),
         MediaPart::new(
-            MediaAsset::url("https://example.test/b.pdf", "application/pdf").with_expires_at(7),
+            MediaAsset::from_url("https://example.test/b.pdf")
+                .media_type("application/pdf")
+                .with_expires_at(7),
         )
         .into(),
     ]);
@@ -1382,28 +1613,28 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     let mut ex = Map::new();
     ex.insert("id".into(), json!("gen_1"));
     native.insert("example".into(), ex);
-    let url_asset = MediaAsset::url_only("https://cdn.example.test/generated")
+    let url_asset = MediaAsset::from_url("https://cdn.example.test/generated")
         .with_expires_at(42)
         .with_download_header("authorization", "Bearer media")
         .with_native(native.clone());
 
-    let first = client.bytes(&url_asset).await.unwrap();
-    let second = client.bytes(&url_asset).await.unwrap();
+    let first = client.media().bytes(&url_asset).await.unwrap();
+    let second = client.media().bytes(&url_asset).await.unwrap();
     assert_eq!(first, Bytes::from_static(PNG));
     assert_eq!(second, first);
     assert_eq!(
-        client.base64(&url_asset).await.unwrap(),
+        client.media().base64(&url_asset).await.unwrap(),
         STANDARD.encode(PNG)
     );
     assert_eq!(
-        client.data_url(&url_asset).await.unwrap(),
+        client.media().data_url(&url_asset).await.unwrap(),
         format!(
             "data:application/octet-stream;base64,{}",
             STANDARD.encode(PNG)
         )
     );
 
-    let owned = client.materialize(&url_asset).await.unwrap();
+    let owned = client.media().materialize(&url_asset).await.unwrap();
     assert_eq!(owned.media_type, "image/png");
     assert_eq!(owned.kind(), MediaKind::Image);
     assert_eq!(owned.expires_at, None);
@@ -1419,23 +1650,23 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
 
     // Inline base64 / invalid base64 / ref rejection
     assert_eq!(
-        client
-            .bytes(&MediaAsset::base64("AQID", "image/png"))
+        MediaAsset::from_base64("AQID", "image/png")
+            .bytes(&client)
             .await
             .unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     assert!(matches!(
-        client
-            .bytes(&MediaAsset::base64("not base64!", "image/png"))
+        MediaAsset::from_base64("not base64!", "image/png")
+            .bytes(&client)
             .await
             .unwrap_err()
             .reason(),
         AiErrorReason::InvalidRequest { .. }
     ));
     assert!(matches!(
-        client
-            .bytes(&MediaAsset::provider_ref_only("openai", "file_1"))
+        MediaAsset::from_provider_ref("openai", "file_1")
+            .bytes(&client)
             .await
             .unwrap_err()
             .reason(),
@@ -1443,15 +1674,13 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ));
 
     // Non-2xx download surfaces typed AiError with http & body
-    let err404 = client
-        .bytes(&MediaAsset::url_only(
-            "https://cdn.example.test/expired.png",
-        ))
+    let err404 = MediaAsset::from_url("https://cdn.example.test/expired.png")
+        .bytes(&client)
         .await
         .unwrap_err();
     assert_eq!(err404.status(), Some(404));
     assert!(err404.message().contains("file expired"));
-    assert!(err404.reason().body().is_some());
+    assert!(err404.body().is_some());
 
     // File reading & atomic write
     let dir =
@@ -1461,7 +1690,10 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
 
     let src = dir.join("source.bin");
     std::fs::write(&src, PNG).unwrap();
-    assert_eq!(client.file(&src).await.unwrap().media_type, "image/png");
+    assert_eq!(
+        client.media().file(&src).await.unwrap().media_type,
+        "image/png"
+    );
 
     for (name, expected_mt) in [
         ("notes.md", "text/markdown"),
@@ -1472,10 +1704,14 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ] {
         let p = dir.join(name);
         std::fs::write(&p, [1u8, 2, 3]).unwrap();
-        assert_eq!(client.file(&p).await.unwrap().media_type, expected_mt);
+        assert_eq!(
+            client.media().file(&p).await.unwrap().media_type,
+            expected_mt
+        );
     }
     assert!(matches!(
         client
+            .media()
             .file(dir.join("missing.png"))
             .await
             .unwrap_err()
@@ -1484,21 +1720,15 @@ async fn media_io_materializes_once_caches_downloads_files_and_atomic_write() {
     ));
 
     let target = dir.join("clip.mp4");
-    client
-        .write(
-            &MediaAsset::url_only("https://cdn.example.test/ok.mp4"),
-            &target,
-        )
+    MediaAsset::from_url("https://cdn.example.test/ok.mp4")
+        .write(&client, &target)
         .await
         .unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), vec![7, 8, 9]);
 
     // Failed download leaves existing file untouched and cleans up temp files
-    let fail_write = client
-        .write(
-            &MediaAsset::url_only("https://cdn.example.test/expired.mp4"),
-            &target,
-        )
+    let fail_write = MediaAsset::from_url("https://cdn.example.test/expired.mp4")
+        .write(&client, &target)
         .await
         .unwrap_err();
     assert_eq!(fail_write.status(), Some(404));
@@ -1554,13 +1784,14 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         .build()
         .unwrap();
 
-    let orig = MediaAsset::url("https://provider.test/video.mp4", "video/mp4")
+    let orig = MediaAsset::from_url("https://provider.test/video.mp4")
+        .media_type("video/mp4")
         .with_download_header("authorization", "Bearer secret-provider-key")
         .with_download_middlewares(vec![mw]);
 
     // First download populates cache & sends credentials/middleware to provider.test
     assert_eq!(
-        client.bytes(&orig).await.unwrap(),
+        client.media().bytes(&orig).await.unwrap(),
         Bytes::from_static(b"ORIG")
     );
 
@@ -1570,7 +1801,7 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         url: "https://evil.other.test/video.mp4".into(),
     };
     assert_eq!(
-        client.bytes(&cloned).await.unwrap(),
+        client.media().bytes(&cloned).await.unwrap(),
         Bytes::from_static(b"OTHER")
     );
 
@@ -1585,4 +1816,73 @@ async fn mutating_source_on_cloned_asset_drops_credentials_and_cache() {
         *hooked.lock().unwrap(),
         vec!["https://provider.test/video.mp4"]
     );
+}
+
+#[cfg(feature = "reqwest-transport")]
+#[tokio::test]
+async fn media_download_keeps_credentials_off_cross_origin_redirects() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn serve(listener: &TcpListener, response: &str) -> String {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut buf).await.unwrap();
+            assert!(n > 0, "connection closed before the request headers ended");
+            request.extend_from_slice(&buf[..n]);
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    let issuer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cdn = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer_url = format!("http://{}", issuer.local_addr().unwrap());
+    let cdn_url = format!("http://{}", cdn.local_addr().unwrap());
+
+    let issuer_task = tokio::spawn(async move {
+        let first = serve(
+            &issuer,
+            "HTTP/1.1 302 Found\r\nLocation: /moved\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let second = serve(
+            &issuer,
+            &format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: {cdn_url}/video.mp4\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        (first, second)
+    });
+    let cdn_task = tokio::spawn(async move {
+        serve(
+            &cdn,
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc",
+        )
+        .await
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(crate::ReqwestTransport::default()))
+        .build()
+        .unwrap();
+    let asset = MediaAsset::from_url(format!("{issuer_url}/file"))
+        .media_type("video/mp4")
+        .with_download_header("x-goog-api-key", "media-secret");
+
+    assert_eq!(
+        client.media().bytes(&asset).await.unwrap(),
+        Bytes::from_static(b"abc")
+    );
+    let (first, second) = issuer_task.await.unwrap();
+    let cdn_request = cdn_task.await.unwrap();
+    assert!(first.starts_with("get /file "));
+    assert!(first.contains("x-goog-api-key: media-secret"));
+    assert!(second.starts_with("get /moved "));
+    assert!(second.contains("x-goog-api-key: media-secret"));
+    assert!(cdn_request.starts_with("get /video.mp4 "));
+    assert!(!cdn_request.contains("media-secret"));
 }

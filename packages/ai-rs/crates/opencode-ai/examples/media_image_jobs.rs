@@ -7,13 +7,13 @@ mod example {
     use opencode_ai::{AiErrorReason, Client, ImageRequest, Result, providers::openai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<String> {
-        let mut provider = openai::provider();
+        let mut provider = openai::OpenAi::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
         // #region image-jobs
-        // Queued image routes take the same job calls as video. No shipped image route is queued yet,
-        // so each one fails with an `Unsupported` reason before sending anything.
+        // Queued image routes (such as Google Interactions images) take the same job calls as video.
+        // Inline and streamed image routes fail with an `Unsupported` reason before sending anything.
         let model = provider.image("gpt-image-2");
         let outcome = match client
             .image()

@@ -33,22 +33,34 @@ use crate::transport::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApiKind {
+    /// Language API modality.
     Language,
+    /// Image API modality.
     Image,
+    /// Video API modality.
     Video,
+    /// Speech API modality.
     Speech,
+    /// Transcription API modality.
     Transcription,
+    /// Embedding API modality.
     Embedding,
+    /// Decision API modality.
     Decision,
+    /// Extraction API modality.
     Extraction,
 }
 
 /// A compiled outbound language request before transport execution.
 #[derive(Debug, Clone)]
 pub struct CompiledRequest {
+    /// Selected API name override.
     pub api: String,
+    /// Canonical wire protocol identifier.
     pub protocol: String,
+    /// Compiled outbound HTTP request.
     pub http_request: HttpRequest,
+    /// Raw response or request body payload, when available.
     pub body: Map<String, Value>,
 }
 
@@ -132,15 +144,6 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
     /// `/model/{modelId}/converse-stream`) override this; all other protocols inherit [`Self::path_for`].
     fn request_path(&self, request: &Request, _body: &Map<String, Value>) -> String {
         self.path_for(request).into_owned()
-    }
-
-    /// Typed `native` keys this protocol maps or consumes; every other key in `request.native`
-    /// is merged unchanged into the wire JSON body (`with_native`).
-    fn native_keys(&self) -> &'static [&'static str];
-
-    /// Optional body field where unknown `native` keys are nested instead of the top level.
-    fn native_field(&self) -> Option<&'static str> {
-        None
     }
 
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
@@ -330,6 +333,7 @@ pub(crate) type MaxValuesFn = Arc<dyn Fn(&str) -> Option<usize> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) enum ApiImpl {
+    #[cfg_attr(not(any(test, any_language_protocol)), allow(dead_code))]
     Language(Arc<dyn LanguageProtocol>),
     CustomLanguage(CustomStreamFn),
     #[cfg(feature = "embedding")]
@@ -363,39 +367,55 @@ pub type RequestHeadersFn = Arc<dyn Fn(&Request) -> BTreeMap<String, String> + S
 /// Host-bound overrides attached to an [`Api`] via [`Api::with`].
 #[derive(Clone, Default)]
 pub struct ApiOverrides {
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
     pub(crate) base_url_fn: Option<BaseUrlFn>,
+    /// Endpoint path override.
     pub path: Option<String>,
     #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
     pub(crate) path_fn: Option<PathFn>,
+    /// Authentication source override.
     pub auth: Option<AuthSource>,
     #[cfg(feature = "embedding")]
     pub(crate) max_values: Option<MaxValuesFn>,
+    /// Key under which provider-specific metadata is stored in `native`.
     pub metadata_key: Option<String>,
     pub(crate) config_error: Option<String>,
+    /// HTTP headers associated with the request or response.
     pub headers: BTreeMap<String, String>,
+    /// Additional URL query parameters.
     pub query: BTreeMap<String, String>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Model or route capability flags.
     pub capabilities: Capabilities,
+    /// Provider wire-compatibility adjustments.
     pub compatibility: Compatibility,
+    /// Model capabilities.
     pub model_capabilities: Option<ModelCapabilitiesFn>,
+    /// Model compatibility.
     pub model_compatibility: Option<ModelCompatibilityFn>,
+    /// Request headers.
     pub request_headers: Option<RequestHeadersFn>,
-    pub native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeOptions,
     pub(crate) native_defaults_fn: Option<NativeDefaultsResolver>,
+    /// Default top p.
     pub default_top_p: Option<f64>,
 }
 
 impl fmt::Debug for ApiOverrides {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ApiOverrides")
-            .field("base_url", &self.base_url)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
             .field("has_base_url_fn", &self.base_url_fn.is_some())
             .field("path", &self.path)
             .field("auth", &self.auth)
             .field("metadata_key", &self.metadata_key)
-            .field("headers", &self.headers)
-            .field("query", &self.query)
+            .field("headers", &crate::secret::RedactedHeaders(&self.headers))
+            .field("query", &crate::secret::RedactedQuery(&self.query))
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)
@@ -419,6 +439,7 @@ pub struct Api {
 
 impl Api {
     /// Construct a language API backed by a built-in or crate-internal [`LanguageProtocol`].
+    #[cfg_attr(not(any(test, any_language_protocol)), allow(dead_code))]
     pub(crate) fn language(name: impl Into<String>, protocol: Arc<dyn LanguageProtocol>) -> Self {
         Self {
             name: name.into(),
@@ -533,37 +554,34 @@ impl Api {
         }
     }
 
+    /// Return name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
+    /// Return kind.
     pub fn kind(&self) -> ApiKind {
         self.kind
     }
 
+    /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.overrides.base_url.as_deref()
     }
 
+    /// Return metadata key.
     pub fn metadata_key(&self) -> Option<&str> {
         self.overrides.metadata_key.as_deref()
     }
 
+    /// Capability flags for this item.
     pub fn capabilities(&self) -> &Capabilities {
         &self.overrides.capabilities
     }
 
+    /// Wire-compatibility flags for this item.
     pub fn compatibility(&self) -> &Compatibility {
         &self.overrides.compatibility
-    }
-
-    /// The typed `native` option keys this API maps or consumes; unknown keys pass through unchanged.
-    pub fn native_keys(&self) -> &'static [&'static str] {
-        match &self.implementation {
-            ApiImpl::Language(protocol) => protocol.native_keys(),
-
-            _ => &[],
-        }
     }
 
     /// Whether this API supports the given compaction mechanism.

@@ -227,6 +227,7 @@ export type ModelType =
   | "realtime"
   | "embedding"
   | "transcription"
+  | "speech"
   | (string & {})
 
 export type ModelReasoningField = "reasoning" | "reasoning_content" | "reasoning_text" | (string & {})
@@ -236,6 +237,8 @@ export type ModelMaxTokensField = "max_completion_tokens" | "max_tokens"
 export type ModelCacheFormat = "anthropic" | "alibaba"
 
 export type ModelMediaInput = "assets" | "state" | "root"
+
+export type ModelRealtimeAuth = "ephemeral" | "none" | "direct"
 
 export type ToolFreeformFormat = "text" | "regex" | "lark"
 
@@ -377,6 +380,15 @@ export type PtyID = string
 export type JobStatus = "running" | "completed" | "error" | "cancelled"
 
 export type JobTime = { started: number; completed?: number }
+
+export type JobProgress = {
+  progress?: number
+  total?: number
+  message?: string
+  phase?: string
+  etaSeconds?: number
+  previews?: Array<string>
+}
 
 export type FormMetadata1 = { [x: string]: any }
 
@@ -887,6 +899,8 @@ export type ProviderCompatibility = {
   mediaInput?: ModelMediaInput
 }
 
+export type ModelRealtime = { protocol: string; transports?: Array<"webrtc" | "websocket">; auth?: ModelRealtimeAuth }
+
 export type ModelCapabilities = {
   tools: boolean
   freeform?: Array<ToolFreeformFormat>
@@ -900,6 +914,15 @@ export type ModelCost = {
   input: MoneyUSDPerMillionTokens
   output: MoneyUSDPerMillionTokens
   cache: { read: MoneyUSDPerMillionTokens; write: MoneyUSDPerMillionTokens }
+}
+
+export type GenerateTranscriptionResult = {
+  text: string
+  language?: string
+  duration?: number
+  cost?: MoneyUSD
+  tokens?: GenerateUsage
+  native?: GenerateNative
 }
 
 export type GenerateVideoRunning = { id: GenerateVideoID; status: "running" }
@@ -1106,6 +1129,7 @@ export type JobShell = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   shellID: string
   command: string
 }
@@ -1117,6 +1141,7 @@ export type JobSubagent = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   childSessionID: SessionID
   agent: string
   description: string
@@ -1129,6 +1154,7 @@ export type JobImage = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   path: string
   model: string
 }
@@ -1140,6 +1166,7 @@ export type JobVideo = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
   path: string
 }
 
@@ -1150,6 +1177,7 @@ export type JobCodeMode = {
   status: JobStatus
   title?: string
   time: JobTime
+  progress?: JobProgress
 }
 
 export type FormStringField1 = {
@@ -2571,6 +2599,8 @@ export type SessionMessageToolStateError1 = {
   metadata?: { [x: string]: JsonValue }
 }
 
+export type GenerateTranscriptionResponse = { data: GenerateTranscriptionResult }
+
 export type GenerateVideoCreateResponse = { data: GenerateVideoRunning }
 
 export type BlobInfo = BlobImage | BlobVideo | BlobAudio | BlobFile
@@ -2765,6 +2795,7 @@ export type ModelInfo = {
   name: string
   compatibility?: ModelCompatibility
   package?: string
+  realtime?: ModelRealtime
   settings?: ModelSettings
   headers?: { [x: string]: string }
   body?: { [x: string]: any }
@@ -2991,6 +3022,7 @@ export type ConfigEntry =
                 releaseDate?: string
                 compatibility?: ModelCompatibility
                 package?: string
+                realtime?: ModelRealtime
                 settings?: ConfigModelSettings
                 headers?: { [x: string]: string }
                 body?: { [x: string]: JsonValue }
@@ -3046,6 +3078,7 @@ export type ConfigEntry =
           model_promotions?: boolean
           model_speeds?: boolean
           full_codemode?: boolean
+          codemode_wait?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
@@ -3056,11 +3089,8 @@ export type ConfigEntry =
           compaction_jobs?: boolean
           session_tools?: boolean
           sqlite_fts?: boolean
-          litellm?: boolean
           portkey?: boolean
-          kong?: boolean
           browser_stream_tunnel?: boolean
-          identities?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
@@ -4567,7 +4597,7 @@ export type ModelListInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly types?:
     | ReadonlyArray<
-        "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | (string & {})
+        "chat" | "decision" | "image" | "video" | "realtime" | "embedding" | "transcription" | "speech" | (string & {})
       >
     | undefined
 }
@@ -4595,6 +4625,27 @@ export type ExperimentalGenerateImageInput = {
 }
 
 export type ExperimentalGenerateImageOutput = GenerateImageResponse["data"]
+
+export type ExperimentalGenerateSpeechInput = {
+  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+  readonly text: string
+  readonly voice?: string | undefined
+  readonly format?: string | undefined
+  readonly speed?: number | undefined
+  readonly language?: string | undefined
+  readonly instructions?: string | undefined
+}
+
+export type ExperimentalGenerateSpeechOutput = globalThis.Uint8Array
+
+export type ExperimentalGenerateTranscriptionInput = {
+  readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }
+  readonly audio: { readonly data: string; readonly mime: string; readonly name?: string }
+  readonly language?: string | undefined
+  readonly prompt?: string | undefined
+}
+
+export type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResponse["data"]
 
 export type ExperimentalGenerateVideoCreateInput = {
   readonly model: { readonly id: string; readonly providerID: string; readonly variant?: string }

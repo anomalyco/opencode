@@ -384,3 +384,44 @@ it.effect("Venice surfaces HTTP string errors and streaming validation details w
     }
   }),
 )
+
+it.effect("Venice Chat preserves toolChoice.disableParallelToolUse when native.parallelToolCalls is omitted", () =>
+  Effect.gen(function* () {
+    const tools = [{ name: "lookup", description: "Look up a value", inputSchema: { type: "object", properties: {} } }]
+    const disabled = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+      }),
+    )
+    expect(disabled.body.parallel_tool_calls).toBe(false)
+
+    const overridden = yield* compileRequest(
+      ai.request({
+        model,
+        prompt: "Hello",
+        tools,
+        toolChoice: { type: "auto", disableParallelToolUse: true },
+        native: { parallelToolCalls: true },
+      }),
+    )
+    expect(overridden.body.parallel_tool_calls).toBe(true)
+  }),
+)
+
+it.effect("Venice sends the typed promptCacheKey option and omits it when caching is disabled", () =>
+  Effect.gen(function* () {
+    const compiled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", affinity: "session-123", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(compiled.body.promptCacheKey).toBeUndefined()
+    expect(compiled.body.prompt_cache_key).toBe("explicit-key")
+
+    const disabled = yield* compileRequest(
+      ai.request({ model, prompt: "Hello", cache: "none", native: { promptCacheKey: "explicit-key" } }),
+    )
+    expect(disabled.body.prompt_cache_key).toBeUndefined()
+  }),
+)

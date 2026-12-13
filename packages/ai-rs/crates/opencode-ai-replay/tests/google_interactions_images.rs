@@ -6,12 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{google, google_vertex};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, AwaitOptions, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset,
-    MediaSource, ModelDefinition, PollConfig, Provider,
+    AiErrorReason, Client, HttpOptions, ImageEvent, ImageRequest, MediaAsset, MediaSource,
+    ModelDefinition, PollConfig, Provider,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -93,12 +92,12 @@ const PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42
 
 #[tokio::test]
 async fn google_interactions_images_start_masks_annotations_and_upscale() {
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
             "paper-volcano-eap",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     let started = json!({ "id": "v1_img_1", "status": "in_progress", "object": "interaction", "model": "paper-volcano-eap" });
@@ -119,17 +118,21 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "A transparent studio sticker of a red panda")
                 .aspect("4:5")
                 .resolution("2k")
-                .native_entry("previous_interaction_id", "v1_prev")
-                .native_entry("store", true)
-                .native_entry(
-                    "response_format",
-                    json!({ "mime_type": "image/png", "background": "transparent", "delivery": "inline" }),
-                )
-                .native_entry("generation_config", json!({ "thinking_level": "high", "seed": 7 }))
-                .native_entry("service_tier", "flex")
-                .native_entry("tools", json!([{ "type": "google_search" }]))
-                .native_entry("future_top_level", json!({ "enabled": true }))
-                .http(HttpOptions::default().header("x-request", "yes").query_param("trace", "1")),
+                .provider_options(opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    previous_interaction_id: Some("v1_prev".into()),
+                    store: Some(true),
+                    response_format: Some(json!({ "mime_type": "image/png", "background": "transparent", "delivery": "inline" })),
+                    generation_config: Some(json!({ "thinking_level": "high", "seed": 7 })),
+                    service_tier: Some("flex".into()),
+                    tools: Some(vec![json!({ "type": "google_search" })]),
+                    ..Default::default()
+                })
+                .http(
+                    HttpOptions::default()
+                        .header("x-request", "yes")
+                        .query_param("trace", "1")
+                        .body(json!({ "future_top_level": { "enabled": true } })),
+                ),
         )
         .await
         .unwrap();
@@ -148,28 +151,33 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "An illustrated story")
                 .aspect("16:9")
                 .resolution("2K")
-                .native_entry(
-                    "response_format",
-                    json!([{ "type": "text" }, { "type": "image", "mime_type": "image/jpeg", "image_size": "4K" }]),
-                ),
+                .provider_options(opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                    response_format: Some(json!([{ "type": "text" }, { "type": "image", "mime_type": "image/jpeg", "image_size": "4K" }])),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
 
     // Mask tags images[0] as base_image and appends mask
     let img = MediaAsset::from_data_url(&format!("data:image/png;base64,{PNG_B64}")).unwrap();
-    let style = MediaAsset::provider_ref(
+    let style = MediaAsset::from_provider_ref(
         "google",
         "https://generativelanguage.googleapis.com/v1beta/files/style",
-        "image/jpeg",
-    );
+    )
+    .media_type("image/jpeg");
     client
         .image()
         .start(
             ImageRequest::new(model.clone(), "Replace mug")
                 .image(img.clone())
                 .image(style)
-                .native_entry("mask", serde_json::to_value(img.clone()).unwrap()),
+                .provider_options(
+                    opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                        mask: Some(img.clone()),
+                        ..Default::default()
+                    },
+                ),
         )
         .await
         .unwrap();
@@ -181,10 +189,20 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
             ImageRequest::new(model.clone(), "Edit second")
                 .image(img.clone())
                 .image(img.clone())
-                .native_entry("mask", serde_json::to_value(img.clone()).unwrap())
-                .native_entry(
-                    "imageAnnotations",
-                    json!([null, [{ "type": "image_metadata", "reference_type": "base_image" }]]),
+                .provider_options(
+                    opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                        mask: Some(img.clone()),
+                        image_annotations: Some(vec![
+                            None,
+                            Some(vec![
+                                opencode_ai::providers::google::GoogleInteractionsImageAnnotation {
+                                    annotation_type: "image_metadata".into(),
+                                    reference_type: Some("base_image".into()),
+                                },
+                            ]),
+                        ]),
+                        ..Default::default()
+                    },
                 ),
         )
         .await
@@ -193,14 +211,13 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     // Empty prompt for chained upscale omits input
     client
         .image()
-        .start(
-            ImageRequest::new(model.clone(), "")
-                .native_entry("previous_interaction_id", "v1_turn1")
-                .native_entry(
-                    "generation_config",
-                    json!({ "image_config": { "task": "upscale" } }),
-                ),
-        )
+        .start(ImageRequest::new(model.clone(), "").provider_options(
+            opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                previous_interaction_id: Some("v1_turn1".into()),
+                generation_config: Some(json!({ "image_config": { "task": "upscale" } })),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
 
@@ -275,9 +292,12 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
     ));
     let e_mask = client
         .image()
-        .start(
-            ImageRequest::new(model, "x").native_entry("mask", serde_json::to_value(img).unwrap()),
-        )
+        .start(ImageRequest::new(model, "x").provider_options(
+            opencode_ai::providers::google::GoogleInteractionsImageOptions {
+                mask: Some(img),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -288,12 +308,12 @@ async fn google_interactions_images_start_masks_annotations_and_upscale() {
 
 #[tokio::test]
 async fn google_interactions_images_polling_multi_output_files_cancel_errors_vertex_and_catalog() {
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image_with(
             "paper-volcano-eap",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     let started = json!({ "id": "v1_img_1", "status": "in_progress", "object": "interaction", "model": "paper-volcano-eap" });
@@ -371,11 +391,8 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
 
     let mut stream = c_poll
         .image()
-        .stream_with(
-            ImageRequest::new(model.clone(), "Layers"),
-            AwaitOptions::new().poll(PollConfig::new().interval(Duration::from_secs(5))),
-            Default::default(),
-        )
+        .stream(ImageRequest::new(model.clone(), "Layers"))
+        .poll(PollConfig::new().interval(Duration::from_secs(5)))
         .await
         .unwrap();
     let h = tokio::spawn(async move {
@@ -421,7 +438,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     let uri_res = c_poll.image().result(&model, "v1_img_1").await.unwrap();
     assert_eq!(uri_res.images.len(), 2);
     assert_eq!(
-        c_poll.bytes(&uri_res.images[0]).await.unwrap(),
+        c_poll.media().bytes(&uri_res.images[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     assert_eq!(
@@ -450,14 +467,14 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     );
 
     // Vertex project + Express Mode URLs & vertex metadata key
-    let gv_proj = google_vertex::provider()
+    let gv_proj = google_vertex::GoogleVertex::builder()
         .project("vertex-project")
         .location("global")
         .access_token("vertex-token")
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
@@ -481,26 +498,26 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
             .contains_key("vertex")
     );
 
-    let gv_express = google_vertex::provider()
+    let gv_express = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
         gv_express.base_url(),
         Some("https://aiplatform.googleapis.com/v1beta1/locations/global")
     );
-    let gv_eu = google_vertex::provider()
+    let gv_eu = google_vertex::GoogleVertex::builder()
         .project("vertex-project")
         .location("eu")
         .access_token("vertex-token")
         .build()
         .image_with(
             "gemini-nano-banana-3",
-            ModelDefinition::api("google-interactions-images"),
+            ModelDefinition::api("interactions-images"),
         )
         .unwrap();
     assert_eq!(
@@ -511,7 +528,7 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
     );
 
     // Primary Google provider serves both google-images (default) and google-interactions-images
-    let google_provider = google::provider();
+    let google_provider = google::Google::from_env();
     assert_eq!(
         google_provider.image("gemini-3.1-flash-image").api().name(),
         "google-images"
@@ -520,12 +537,12 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         google_provider
             .image_with(
                 "paper-volcano-eap",
-                ModelDefinition::api("google-interactions-images")
+                ModelDefinition::api("interactions-images")
             )
             .unwrap()
             .api()
             .name(),
-        "google-interactions-images"
+        "interactions-images"
     );
     let catalog_provider = Provider::builder("custom")
         .base_url("https://custom.test/v1")
@@ -535,11 +552,19 @@ async fn google_interactions_images_polling_multi_output_files_cancel_errors_ver
         .build()
         .unwrap();
     assert_eq!(
-        catalog_provider.model("special-model").api().name(),
+        catalog_provider
+            .try_model("special-model")
+            .unwrap()
+            .api()
+            .name(),
         "responses"
     );
     assert_eq!(
-        catalog_provider.model("default-model").api().name(),
+        catalog_provider
+            .try_model("default-model")
+            .unwrap()
+            .api()
+            .name(),
         "chat-completions"
     );
 }

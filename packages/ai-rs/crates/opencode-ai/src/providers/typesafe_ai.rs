@@ -1,4 +1,4 @@
-//! TypeSafeAI System One decision provider (`typesafe_ai::provider()`).
+//! TypeSafeAI System One decision provider ([`TypeSafeAi`]).
 //!
 //! Port of `packages/ai/src/providers/typesafe-ai.ts`.
 
@@ -7,15 +7,26 @@ use crate::provider::{AuthSource, Provider};
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai/v1";
 
-/// Build the TypeSafeAI provider reading `TYPESAFE_API_KEY` lazily on each request.
-pub fn provider() -> Provider {
-    Provider::builder("typesafe-ai")
-        .base_url(DEFAULT_BASE_URL)
-        .auth(AuthSource::bearer_env(["TYPESAFE_API_KEY"]))
-        .metadata_key("typesafe")
-        .api(system_one::api().with(|o| {
-            o.headers
-                .insert("typesafe-danger-zone-images".into(), "true".into());
-        }))
-        .build_builtin()
+define_provider_handle! {
+    /// Typed TypeSafeAI provider handle serving System One decisions.
+    pub struct TypeSafeAi;
+}
+impl_provider_default_from_env!(TypeSafeAi);
+impl_provider_decision!(TypeSafeAi);
+
+impl TypeSafeAi {
+    /// Build the TypeSafeAI provider reading `TYPESAFE_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(
+            Provider::builder("typesafe-ai")
+                .base_url(DEFAULT_BASE_URL)
+                .auth(AuthSource::bearer_env(["TYPESAFE_API_KEY"]))
+                .metadata_key("typesafe")
+                .api(system_one::api().with(|o| {
+                    o.headers
+                        .insert("typesafe-danger-zone-images".into(), "true".into());
+                }))
+                .build_builtin(),
+        )
+    }
 }

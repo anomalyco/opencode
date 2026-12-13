@@ -8,7 +8,7 @@ mod example {
     use opencode_ai::{Client, ImageRequest, Result};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, usize)> {
-        let mut provider = openai::provider();
+        let mut provider = openai::OpenAi::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
@@ -22,7 +22,7 @@ mod example {
                 )
                 .aspect("1:1")
                 .resolution("1K")
-                .native(
+                .provider_options(
                     OpenAiImageOptions::default()
                         .quality("low")
                         .output_format("jpeg")
@@ -31,7 +31,7 @@ mod example {
             )
             .await?;
         let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
-        let bytes = client.bytes(image).await?; // also client.write, base64, data_url, chunks
+        let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
         // #endregion
         Ok((image.media_type.clone(), bytes.len()))
     }

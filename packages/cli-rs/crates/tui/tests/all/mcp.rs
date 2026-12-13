@@ -270,7 +270,7 @@ fn mcp_error_view_goes_back_copies_and_investigates() {
     kit.wait_for("Do not expose credentials.");
     assert!(!kit.tui.dialogs.is_open());
     let textarea = kit.tui.textarea.borrow().clone().unwrap();
-    assert_eq!(textarea.cursor_offset(), opencode_ui::prompt_input::end(&textarea));
+    assert_eq!(textarea.cursor_offset(), opencode_tui_ui::prompt_input::end(&textarea));
     let text = textarea.text();
     for part in [
         "Investigate why this OpenCode component failed in the current project.",

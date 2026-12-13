@@ -1,8 +1,11 @@
 import { fileURLToPath } from "node:url"
 import { AI } from "@opencode/ai"
+// #region docs
+import { ai } from "@opencode/ai"
 // #region decisions
 import { openai } from "@opencode/ai/providers"
-// #endregion
+// #endregion decisions
+// #endregion docs
 
 export async function main(fetch?: typeof globalThis.fetch) {
   const ai = AI.make({ fetch })
@@ -34,6 +37,23 @@ export async function main(fetch?: typeof globalThis.fetch) {
   const [refund, department, urgency] = response.answers
   // #endregion
   return { refund, department, urgency }
+}
+
+export async function docsExample() {
+  // #region docs
+  const { answers } = await ai.decision.generate({
+    model: openai().decision("gpt-6-luna"),
+    input: [{ type: "text", text: "I was charged twice." }],
+    questions: [
+      {
+        name: "refund",
+        type: "predicate",
+        instructions: "Is the customer asking for a refund?",
+      },
+    ],
+  })
+  console.log(answers[0])
+  // #endregion
 }
 
 if (import.meta.main) console.log(await main())

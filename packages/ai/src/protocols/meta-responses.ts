@@ -95,41 +95,8 @@ const fromRequest = Effect.fn("MetaResponses.fromRequest")(function* (
     },
     adapter,
   )
-  // Meta cannot see video nested in tool results; attach it after the complete result batch.
-  const input: InputItem[] = []
-  const videos: OpenResponses.MediaInput[] = []
-  const flushVideos = () => {
-    if (videos.length > 0) input.push({ type: "message", role: "user", content: videos.splice(0) })
-  }
-  for (const item of body.input) {
-    if (!isFunctionCallOutput(item)) {
-      flushVideos()
-      input.push(item)
-      continue
-    }
-    if (typeof item.output === "string") {
-      input.push(item)
-      continue
-    }
-    const content = item.output.filter((part) => part.type !== "input_video")
-    videos.push(...item.output.filter((part) => part.type === "input_video"))
-    input.push({
-      ...item,
-      output:
-        content.length === 0 && item.output.length > 0 ? "Video attached in the following user message." : content,
-    })
-  }
-  flushVideos()
-  return { ...body, input }
+  return body
 })
-
-type InputItem = OpenResponses.InputItem
-
-// Hosted replay items have an open `type`, so a plain tag check does not narrow the union.
-const isFunctionCallOutput = (
-  item: InputItem,
-): item is Extract<InputItem, { type: "function_call_output" | "custom_tool_call_output" }> =>
-  item.type === "function_call_output" || item.type === "custom_tool_call_output"
 
 const HOSTED_TOOLS = {
   web_search_call: ResponsesHostedTools.common.web_search_call,
@@ -236,17 +203,15 @@ const step = Effect.fnUntraced(function* (state: ParserState, input: OpenRespons
   return [{ ...result[0], completedItems }, [...events, ...result[1]]] as const
 })
 
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(OpenResponses.protocol, {
   id: ADAPTER,
-  body: { from: fromRequest },
-  nativeKeys: OpenResponses.nativeKeys,
+  from: fromRequest,
   stream: {
     event: OpenResponses.protocol.stream.event,
     initial: (request): ParserState => ({ ...OpenResponses.initial(request, adapter), completedItems: new Set() }),
     step,
     terminal: OpenResponses.terminal,
   },
-  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
 })
 
 export const httpTransport = OpenResponses.httpTransport
