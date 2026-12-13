@@ -289,11 +289,11 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, blocked: &HashSet<&str>, al
 }
 
 /// The blank rows above `spec`. Hidden work draws the blank row before what follows it, a reply's last row sits under
-/// its last paragraph, and the rows all activity adds stand together.
+/// an error footer, and the rows all activity adds stand together.
 pub fn space(previous: Option<&Spec>, spec: &Spec) -> u16 {
     match (previous, spec) {
         (_, Spec::Hidden(_)) | (Some(Spec::Hidden(_)), _) => 0,
-        (Some(Spec::Part { part: Part::Text(_), .. } | Spec::Footer(_) | Spec::Receipt(_)), Spec::Reply(_)) => 0,
+        (Some(Spec::Footer(_) | Spec::Receipt(_)), Spec::Reply(_)) => 0,
         (Some(Spec::Receipt(_)), Spec::Receipt(_) | Spec::Footer(_)) => 0,
         _ => 1,
     }
