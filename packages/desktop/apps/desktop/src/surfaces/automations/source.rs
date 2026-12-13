@@ -14,7 +14,10 @@ use crate::{App, Route};
 
 mod entries;
 use super::{AUTOMATIONS, DeleteModal};
-pub use entries::{entries, filtered_entries, multi_project, selected_entry, session_title};
+use entries::return_tab_dir;
+pub use entries::{
+    draft_target, entries, filtered_entries, multi_project, selected_entry, session_title,
+};
 
 const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
@@ -190,90 +193,42 @@ pub fn is_running(s: &App, entry: &Entry) -> bool {
         || matches!(&s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Pending { key, op: Operation::Run } if *key == entry.key)
 }
 
-pub fn is_loading(s: &App) -> bool {
-    s.kernel
-        .slots
-        .get(&AUTOMATIONS)
-        .servers
-        .values()
-        .any(|srv| matches!(srv.phase, FetchPhase::Pending))
+fn server_may_offer(srv: &ServerState) -> bool {
+    !matches!(srv.phase, FetchPhase::Unsupported)
+        && (srv.commands.is_empty() || srv.commands.values().any(|c| *c != CmdOffer::Absent))
 }
 
-pub fn is_failed(s: &App) -> bool {
-    s.kernel
-        .slots
-        .get(&AUTOMATIONS)
-        .servers
+pub fn is_loading(s: &App) -> bool {
+    let st = s.kernel.slots.get(&AUTOMATIONS);
+    let active = crate::servers::runtime::active(s);
+    if let Some(srv) = st.servers.get(active)
+        && server_may_offer(srv)
+    {
+        return matches!(srv.phase, FetchPhase::Idle | FetchPhase::Pending);
+    }
+    !st.servers
         .values()
-        .any(|srv| {
-            matches!(srv.phase, FetchPhase::Failed { .. })
-                && (srv.commands.is_empty()
-                    || srv.commands.values().any(|c| *c != CmdOffer::Absent))
+        .any(|srv| matches!(srv.phase, FetchPhase::Loaded { .. }))
+        && st.servers.values().any(|srv| {
+            matches!(srv.phase, FetchPhase::Idle | FetchPhase::Pending) && server_may_offer(srv)
         })
 }
 
-fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
-    let uid = s.gestures.home_return_tab.as_deref()?;
-    let tab = s.tab(uid).filter(|t| t.server == *server)?;
-    let dir = s
-        .session(&tab.id)
-        .map(|i| i.directory.as_str())
-        .filter(|d| !d.is_empty())
-        .unwrap_or(tab.directory.as_str());
-    (!dir.is_empty()).then(|| dir.to_owned())
-}
-
-fn default_draft_dir(s: &App, server: &ServerKey) -> Option<String> {
-    if let Some(dir) = return_tab_dir(s, server) {
-        return Some(dir);
-    }
-    if server == crate::servers::runtime::active(s) {
-        if let Some(dir) = s
-            .last_used_project()
-            .map(|p| p.directory.as_str())
-            .filter(|d| !d.is_empty())
-        {
-            return Some(dir.to_owned());
-        }
-        if let Some(dir) = crate::start_location::server_directory(s).filter(|d| !d.is_empty()) {
-            return Some(dir.to_owned());
-        }
-        return (!s.default_dir.is_empty()).then(|| (*s.default_dir).clone());
-    }
-    s.tabs
-        .iter()
-        .find(|t| t.server == *server && !t.directory.is_empty())
-        .map(|t| t.directory.clone())
-}
-
-pub fn draft_target(s: &App, selected: Option<&Entry>) -> Option<(ServerKey, String)> {
+pub fn is_failed(s: &App) -> bool {
     let st = s.kernel.slots.get(&AUTOMATIONS);
-    if let Some(entry) = selected {
-        let srv = st.servers.get(&entry.server)?;
-        let offered = srv.commands.get(&entry.row.directory) == Some(&CmdOffer::Offered)
-            || srv.commands.get("") == Some(&CmdOffer::Offered);
-        return offered.then(|| (entry.server.clone(), entry.row.directory.clone()));
-    }
     let active = crate::servers::runtime::active(s);
-    let pick = |key: &ServerKey, srv: &ServerState| -> Option<String> {
-        if let Some((d, _)) = srv
-            .commands
-            .iter()
-            .find(|(d, c)| !d.is_empty() && **c == CmdOffer::Offered)
-        {
-            return Some(d.clone());
-        }
-        if srv.commands.get("") == Some(&CmdOffer::Offered) {
-            return default_draft_dir(s, key);
-        }
-        None
-    };
-    if let Some(dir) = st.servers.get(active).and_then(|srv| pick(active, srv)) {
-        return Some((active.clone(), dir));
+    if let Some(srv) = st.servers.get(active)
+        && server_may_offer(srv)
+    {
+        return matches!(srv.phase, FetchPhase::Failed { .. });
     }
-    st.servers
-        .iter()
-        .find_map(|(k, srv)| pick(k, srv).map(|d| (k.clone(), d)))
+    !st.servers
+        .values()
+        .any(|srv| matches!(srv.phase, FetchPhase::Loaded { .. } | FetchPhase::Pending))
+        && st
+            .servers
+            .values()
+            .any(|srv| matches!(srv.phase, FetchPhase::Failed { .. }) && server_may_offer(srv))
 }
 
 pub fn mutate(s: &mut App, entry: &Entry, op: Operation, tx: &mut Tx) {
@@ -558,14 +513,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             FetchPhase::Loaded { last_at } if !srv.rows.is_empty() || offered => {
                 Some((last_at, interval))
             }
-            FetchPhase::Failed { last_at }
-                if open
-                    || offered
-                    || srv.commands.is_empty()
-                    || srv.commands.values().any(|c| !matches!(c, CmdOffer::Absent)) =>
-            {
-                Some((last_at, interval))
-            }
+            FetchPhase::Failed { last_at } if open || offered => Some((last_at, interval)),
             _ => None,
         }
     };
@@ -599,13 +547,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         })
         .flatten();
 
-    let cmd_interval = if open { OPEN_INTERVAL_SECS } else { BG_INTERVAL_SECS };
     let probe_action = |key: &ServerKey, srv: &ServerState| -> (Option<String>, Option<f64>) {
         let mut wait: Option<f64> = None;
         let check = |d: &str, wait: &mut Option<f64>| match srv.commands.get(d).copied() {
             None => Some(d.to_owned()),
-            Some(CmdOffer::Failed { last_at }) => {
-                let due = last_at + cmd_interval;
+            Some(CmdOffer::Failed { last_at }) if open => {
+                let due = last_at + OPEN_INTERVAL_SECS;
                 if now >= due {
                     Some(d.to_owned())
                 } else {
@@ -613,7 +560,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     None
                 }
             }
-            Some(CmdOffer::Pending | CmdOffer::Offered | CmdOffer::Absent) => None,
+            Some(
+                CmdOffer::Failed { .. }
+                | CmdOffer::Pending
+                | CmdOffer::Offered
+                | CmdOffer::Absent,
+            ) => None,
         };
         if *key == active_srv
             && let Some(d) = active_dir.as_deref().filter(|d| !d.is_empty())
