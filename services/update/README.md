@@ -51,11 +51,17 @@ endpoints and desktop manifests. Responses, including unavailable artifacts, are
 Each channel also configures an integer desktop `staging_percentage` (`0`–`100`, default
 `100`). When below `100`, desktop YAML feeds (`latest*.yml`) emit `stagingPercentage`
 for `electron-updater`; at `100`, `stagingPercentage` is omitted so every machine UUID
-is eligible. The 3-segment JSON endpoints and 4-segment direct file 302 redirects are
-unaffected so direct website downloads always serve 100% of the active release.
+is eligible. `staging_percentage` does not affect 3-segment JSON endpoints or 4-segment
+direct file 302 redirects, but the channel time ramp (`duration_hours`) still applies to
+both routes (except for `browser-engine` and `office-engine`). Set `duration_hours = 0`
+when direct website downloads must immediately serve the active release.
 
-Duration and staging changes apply immediately to existing releases. Manual activation uses
-the original publication time too; set the duration to `0` to make it immediate.
+Each Worker isolate caches `channel_rollout` reads for 60 seconds. Saving rollout changes
+invalidates the handling isolate immediately, and other edge isolates pick up the update
+within 60 seconds (including a `0%` desktop halt). Before activating a staged desktop
+release, set `staging_percentage` (and `duration_hours = 0` if website downloads must be
+immediate) and wait at least 60 seconds for all isolates to refresh. Manual activation uses
+the original publication time too; set `duration_hours = 0` to make it immediate.
 Apply the `0004_channel_rollout.sql` and `0006_staging_percentage.sql` migrations before deploying.
 
 ## Minimum releases

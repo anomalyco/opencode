@@ -186,8 +186,9 @@ async function artifactDistribution(
       const { stagingPercentage: _, ...rest } = value
       // electron-updater checks `uint32 / 0xffffffff < stagingPercentage / 100`, which fails `1 < 1`
       // for UUID 0xffffffff at 100%, so omit stagingPercentage completely when staging === 100.
+      // Minimum and fallback releases also bypass staging so required upgrades are never blocked at 0%.
       const body =
-        staging < 100
+        artifact.active === 1 && artifact.minimum === 0 && staging < 100
           ? { ...rest, version: artifact.version, stagingPercentage: staging }
           : { ...rest, version: artifact.version }
       return new Response(stringify(body), {
@@ -347,7 +348,7 @@ function releaseVersion(input: string) {
   )
 }
 
-async function admin(request: Request, env: Env) {
+export async function admin(request: Request, env: Env) {
   const url = new URL(request.url)
   const rollouts = await env.DB.prepare(
     `SELECT channels.channel,
@@ -438,7 +439,7 @@ async function admin(request: Request, env: Env) {
       <span class="badge" data-variant="outline">${escape(request.headers.get("Cf-Access-Authenticated-User-Email") ?? "Cloudflare Access pending")}</span>
     </header>
     <article class="card" style="margin-bottom: 2rem">
-      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (zero is immediate) and desktop staging percentage (0–100, where 100 is full rollout). Changes apply immediately to existing releases.</p></header>
+      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (0 disables the time ramp and is required for immediate website downloads) and desktop YAML staging percentage (0–100; 100 omits <code>stagingPercentage</code>). Rollout changes propagate across edge isolates within 60 seconds—set staging and wait 60 seconds before activating a new desktop release.</p></header>
       <section>
         ${
           rollouts.results

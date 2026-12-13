@@ -2,8 +2,8 @@ import { Database } from "bun:sqlite"
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import { parse as parseYaml } from "yaml"
-import worker, { allowedChannels, configureRollout, markArtifact, validGitHubClaims } from "../src/index"
+import { parse } from "yaml"
+import worker, { admin, allowedChannels, configureRollout, markArtifact, validGitHubClaims } from "../src/index"
 
 type Env = Parameters<typeof worker.fetch>[1]
 
@@ -18,23 +18,25 @@ function database() {
     .sort()
     .forEach((file) => sqlite.exec(readFileSync(path.join(migrations, file), "utf8")))
   const queries: string[] = []
+  const statement = (sql: string, values: unknown[] = []) => ({
+    first: async () => {
+      queries.push(sql)
+      return sqlite.query(sql).get(...(values as never[])) ?? null
+    },
+    all: async () => {
+      queries.push(sql)
+      return { results: sqlite.query(sql).all(...(values as never[])) }
+    },
+    run: async () => {
+      queries.push(sql)
+      sqlite.query(sql).run(...(values as never[]))
+      return { success: true }
+    },
+  })
   const DB = {
     prepare: (sql: string) => ({
-      bind: (...values: unknown[]) => ({
-        first: async () => {
-          queries.push(sql)
-          return sqlite.query(sql).get(...(values as never[])) ?? null
-        },
-        all: async () => {
-          queries.push(sql)
-          return { results: sqlite.query(sql).all(...(values as never[])) }
-        },
-        run: async () => {
-          queries.push(sql)
-          sqlite.query(sql).run(...(values as never[]))
-          return { success: true }
-        },
-      }),
+      ...statement(sql),
+      bind: (...values: unknown[]) => statement(sql, values),
     }),
   }
   const env = { DB, EVENTS: { send: () => Promise.resolve() } } as unknown as Env
@@ -387,27 +389,52 @@ test("emits desktop stagingPercentage below 100, omits it at 100, and leaves JSO
     .run()
 
   // Absent rollout row defaults to 100 and omits stagingPercentage (stripping any stale value in metadata).
-  const defaultYml = parseYaml(await (await lookup(db.env, "stage-default/desktop/opencode/latest.yml")).text())
+  const defaultYml = parse(await (await lookup(db.env, "stage-default/desktop/opencode/latest.yml")).text())
   expect(defaultYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0" })
   expect("stagingPercentage" in defaultYml).toBe(false)
 
   // Explicit 100% also omits stagingPercentage so electron-updater never excludes UUID 0xffffffff.
-  const fullYml = parseYaml(await (await lookup(db.env, "stage-100/desktop/opencode/latest-mac.yml")).text())
+  const fullYml = parse(await (await lookup(db.env, "stage-100/desktop/opencode/latest-mac.yml")).text())
   expect(fullYml).toEqual({ path: "opencode-desktop-darwin-arm64.zip", version: "2.6.0" })
   expect("stagingPercentage" in fullYml).toBe(false)
 
-  // 0% emits stagingPercentage: 0 for instant halt across desktop feeds.
-  const haltYml = parseYaml(await (await lookup(db.env, "stage-0/desktop/opencode/latest.yml")).text())
+  // 0% emits stagingPercentage: 0 to halt auto-updates across desktop YAML feeds.
+  const haltYml = parse(await (await lookup(db.env, "stage-0/desktop/opencode/latest.yml")).text())
   expect(haltYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0", stagingPercentage: 0 })
+
+  // Minimum releases bypass stagingPercentage even when the channel is halted at 0%.
+  await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "latest", duration_hours: "0", staging_percentage: "0" }),
+    }),
+    db.env,
+  )
+  setSystemTime(new Date(Date.now() + 120_000))
+  db.insert({ channel: "latest", name: "desktop", version: "2.5.1", metadata, time: 1, minimum: true })
+  db.insert({ channel: "latest", name: "desktop", version: "2.6.0", metadata, time: 2, active: true })
+  const minYml = parse(
+    await (
+      await lookup(db.env, "latest/desktop/opencode/latest.yml", { "User-Agent": "opencode/latest/2.4.0/desktop" })
+    ).text(),
+  )
+  expect(minYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.5.1" })
+  expect("stagingPercentage" in minYml).toBe(false)
+  const activeHaltedYml = parse(
+    await (
+      await lookup(db.env, "latest/desktop/opencode/latest.yml", { "User-Agent": "opencode/latest/2.5.1/desktop" })
+    ).text(),
+  )
+  expect(activeHaltedYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0", stagingPercentage: 0 })
 
   // 5% emits stagingPercentage: 5 across all desktop YAML manifest filenames.
   for (const manifest of ["latest.yml", "latest-mac.yml", "latest-linux.yml", "latest-linux-arm64.yml"]) {
-    const parsed = parseYaml(await (await lookup(db.env, `stage-5/desktop/opencode/${manifest}`)).text())
+    const parsed = parse(await (await lookup(db.env, `stage-5/desktop/opencode/${manifest}`)).text())
     expect(parsed.version).toBe("2.6.0")
     expect(parsed.stagingPercentage).toBe(5)
   }
 
-  // 3-segment JSON and 4-segment direct file 302 redirects stay unaffected so website downloads always get 100%.
+  // With duration_hours = 0, staging_percentage does not affect 3-segment JSON or 4-segment direct file 302 redirects.
   for (const ch of ["stage-0", "stage-5"]) {
     const jsonRes = await lookup(db.env, `${ch}/desktop/opencode`)
     expect(jsonRes.status).toBe(200)
@@ -421,7 +448,44 @@ test("emits desktop stagingPercentage below 100, omits it at 100, and leaves JSO
   }
 })
 
-test("configureRollout validates staging_percentage, defaults omitted value to 100, and invalidates rollout cache", async () => {
+test("desktop direct file redirects still follow channel duration_hours when nonzero", async () => {
+  const db = database()
+  const base = Date.parse("2026-10-13T03:00:00Z")
+  setSystemTime(new Date(base + 1_000))
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('stage-ramp', 6, 5)")
+    .run()
+  db.insert({
+    channel: "stage-ramp",
+    name: "desktop",
+    version: "2.5.1",
+    metadata: {
+      files: {
+        "opencode-desktop-win-x64.exe": { url: "https://opencode.ai/files/bin/2.5.1/opencode-desktop-win-x64.exe" },
+      },
+    },
+    time: base - 10 * 3_600_000,
+  })
+  db.insert({
+    channel: "stage-ramp",
+    name: "desktop",
+    version: "2.6.0",
+    metadata: {
+      files: {
+        "opencode-desktop-win-x64.exe": { url: "https://opencode.ai/files/bin/2.6.0/opencode-desktop-win-x64.exe" },
+      },
+    },
+    time: base,
+    active: true,
+  })
+
+  // Missing IP waits for the full 6h time ramp and falls back to 2.5.1.
+  const fileRes = await lookup(db.env, "stage-ramp/desktop/opencode/opencode-desktop-win-x64.exe")
+  expect(fileRes.status).toBe(302)
+  expect(fileRes.headers.get("Location")).toBe("https://opencode.ai/files/bin/2.5.1/opencode-desktop-win-x64.exe")
+})
+
+test("configureRollout validates staging_percentage, defaults omitted value to 100, and invalidates local isolate cache", async () => {
   const db = database()
   setSystemTime(new Date("2026-10-13T04:00:00Z"))
   db.insert({
@@ -434,10 +498,10 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
   })
 
   // Prime the rollout cache with default (100% -> omitted).
-  const initial = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  const initial = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
   expect("stagingPercentage" in initial).toBe(false)
 
-  // Updating staging_percentage to 5 must invalidate the rollout cache immediately.
+  // Updating staging_percentage to 5 invalidates this isolate's rollout cache immediately (other isolates refresh within 60s).
   const save5 = await configureRollout(
     new Request("https://opencode.ai/update/admin/rollout", {
       method: "POST",
@@ -446,8 +510,16 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
     db.env,
   )
   expect(save5.status).toBe(303)
-  const staged = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  const staged = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
   expect(staged.stagingPercentage).toBe(5)
+
+  // Admin page renders persisted staging_percentage and propagation guidance.
+  const adminRes = await admin(new Request("https://opencode.ai/update/admin"), db.env)
+  expect(adminRes.status).toBe(200)
+  const html = await adminRes.text()
+  expect(html).toContain('name="staging_percentage"')
+  expect(html).toContain('value="5"')
+  expect(html).toContain("60 seconds")
 
   // Omitting staging_percentage defaults back to 100 and invalidates cache again.
   const saveDefault = await configureRollout(
@@ -458,7 +530,7 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
     db.env,
   )
   expect(saveDefault.status).toBe(303)
-  const full = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  const full = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
   expect("stagingPercentage" in full).toBe(false)
 
   // Invalid values are rejected with 400.
@@ -476,7 +548,7 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
 
 test("parses opencode/<channel>/<version>/desktop User-Agent without pinning to minimum", async () => {
   const db = database()
-  setSystemTime(new Date("2026-10-13T05:00:00Z"))
+  setSystemTime(new Date(Date.now() + 240_000))
   db.insert({ channel: "latest", name: "desktop", version: "2.5.1", time: 1, minimum: true })
   db.insert({ channel: "latest", name: "desktop", version: "2.6.0", time: 2, active: true })
 
