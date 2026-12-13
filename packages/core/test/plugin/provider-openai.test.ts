@@ -1,6 +1,7 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
+import { Message } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
@@ -452,6 +453,59 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("replays persistent instructions at effort switches and restores them in a fresh window", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const prepare = (variant: string, messages: Message[], id = "gpt-6.3-astra") =>
+        hooks
+          .trigger("session", "context", {
+            sessionID: Session.ID.make("ses_persistent"),
+            model: Model.Ref.make({
+              providerID: Provider.ID.openai,
+              id: Model.ID.make(id),
+              variant: Model.VariantID.make(variant),
+            }),
+            agent: Agent.ID.make("build"),
+            messages: [...messages],
+            system: [],
+            options: {},
+            tools: {},
+          })
+          .pipe(Effect.map((event) => event.messages))
+      const first = [Message.user("start")]
+      const on = Message.effort({ previous: "high", effort: "disabled" })
+      const off = Message.effort({ previous: "disabled", effort: "high" })
+      const enabled = yield* prepare("persistent", [...first, on])
+      expect(enabled).toMatchObject([
+        ...first,
+        on,
+        { role: "system", content: [{ text: expect.stringContaining("<persistent_mode>") }] },
+      ])
+      const disabled = yield* prepare("high", [...first, on, Message.assistant("done"), off])
+      expect(disabled).toMatchObject([
+        ...enabled,
+        Message.assistant("done"),
+        off,
+        { role: "system", content: [{ text: expect.stringContaining("disabled") }] },
+      ])
+      expect(yield* prepare("persistent", [...first, on, Message.assistant("done"), off, on])).toEqual([
+        ...disabled,
+        on,
+        required(enabled.at(-1)),
+      ])
+      expect(yield* prepare("persistent", first)).toEqual([required(enabled.at(-1)), ...first])
+      expect(yield* prepare("high", [...first, off])).toEqual([
+        required(enabled.at(-1)),
+        ...first,
+        off,
+        required(disabled.at(-1)),
+      ])
+      expect(yield* prepare("high", first)).toEqual(first)
+      expect(yield* prepare("persistent", first, "gpt-6.2-astra")).toEqual(first)
     }),
   )
 

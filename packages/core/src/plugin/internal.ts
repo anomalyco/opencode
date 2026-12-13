@@ -95,7 +95,6 @@ import { AutomationTools } from "../tool/plugin/automation.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
-import { ClockTool } from "../tool/plugin/clock.js"
 import { WaitTool } from "../tool/plugin/wait.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
@@ -253,7 +252,6 @@ const pre = [
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
   CancelTool.Plugin,
-  ClockTool.Plugin,
   WaitTool.Plugin,
   CdTool.Plugin,
   MachineTools.Plugin,

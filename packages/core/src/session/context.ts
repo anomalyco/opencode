@@ -21,7 +21,6 @@ import { Flag } from "../flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { InstructionDiscovery } from "../instruction-discovery.js"
 import { Instructions } from "../instructions/index.js"
-import { Persistent } from "../plugin/provider/persistent.js"
 import { AgentInstructions } from "../instructions/agent.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
@@ -218,13 +217,6 @@ const layer = Layer.effect(
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
       const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
-      const astra = Persistent.astra(policyModel?.providerID, policyModel?.modelID)
-      const persistent = astra && selected?.variant === "persistent" && !session.parentID
-      // The clock belongs to the model. Keep the same tool prefix when the effort changes.
-      if (!astra) {
-        available.hidden.add("clock_curr_time")
-        available.hidden.add("clock_sleep")
-      }
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
@@ -274,7 +266,6 @@ const layer = Layer.effect(
           loaded.cwd,
           loaded.secrets,
           loaded.entries,
-          Persistent.instructions(persistent),
           // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
         ]),

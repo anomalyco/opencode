@@ -1,3 +1,4 @@
+import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest } from "@opencode/plugin/effect/session"
@@ -243,6 +244,32 @@ const headless = (app: App.Info) =>
     refresh: (value) => refresh(headlessMethodID, value, app),
   }) satisfies IntegrationOAuthMethodRegistration
 
+const persistent = `<persistent_mode>
+Persistent mode is active until disabled. Follow the user's goals through to a verified result. Respect explicit time limits, scope, pauses and stop requests.
+Before finishing, consider what you would do if the user said “keep going”. If another in-scope step would materially improve or verify the result, do it now. Try another approach when blocked. Share progress on long tasks. Finish when the goal is met or you need the user's help; do not invent busywork.
+</persistent_mode>`
+
+// Replay instructions beside the effort changes that introduced them, keeping the earlier prefix cacheable.
+function persistentInstructions(event: SessionRequest) {
+  if (event.model.id !== "gpt-6.3-astra") return
+  let active = event.model.variant === "persistent"
+  // Walk back from the selected variant. Compaction can leave a window with no switches.
+  for (let i = event.messages.length - 1; i >= 0; i--) {
+    const message = event.messages[i]
+    const part = message.role === "system" ? message.content[0] : undefined
+    if (part?.type !== "effort" || (part.effort === "disabled") !== active) continue
+    const previous = part.previous === "disabled"
+    if (previous === active) continue
+    event.messages.splice(
+      i + 1,
+      0,
+      Message.system(active ? persistent : "Persistent mode is disabled. Its instructions no longer apply."),
+    )
+    active = previous
+  }
+  if (active) event.messages.unshift(Message.system(persistent))
+}
+
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -352,6 +379,9 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
+    yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
+      providerID: Provider.ID.openai,
+    })
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.
     const omitOutputLimit = (evt: SessionRequest) =>
       Effect.sync(() => {
