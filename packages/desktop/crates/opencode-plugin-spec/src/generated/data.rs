@@ -1054,8 +1054,10 @@ pub struct UpdaterState {
     pub total_bytes: Option<i64>,
     /// The release staging now: `version` while downloading, or a newer one behind a `ready` update.
     pub staging_version: Option<String>,
+    /// Whether this install supports staging and installing updates automatically on quit (macOS, Windows, and self-updatable Linux installs such as writable AppImages).
+    pub supports_install_on_quit: bool,
 }
-impl_record!(UpdaterState, ["phase", "version", "progress", "notes", "error", "stage", "bytesDownloaded", "totalBytes", "stagingVersion"], [], []);
+impl_record!(UpdaterState, ["phase", "version", "progress", "notes", "error", "stage", "bytesDownloaded", "totalBytes", "stagingVersion", "supportsInstallOnQuit"], [], []);
 
 /// A QR code's module matrix.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

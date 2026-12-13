@@ -26,6 +26,7 @@ pub mod updater_state {
     pub const KEY_BYTES_DOWNLOADED: Key = Key::new("bytesDownloaded");
     pub const KEY_TOTAL_BYTES: Key = Key::new("totalBytes");
     pub const KEY_STAGING_VERSION: Key = Key::new("stagingVersion");
+    pub const KEY_SUPPORTS_INSTALL_ON_QUIT: Key = Key::new("supportsInstallOnQuit");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,7 +41,8 @@ impl EncodeVal for spec::UpdaterState {
         let v_bytes_downloaded = self.bytes_downloaded.map(|v| v.encode_val(ctx));
         let v_total_bytes = self.total_bytes.map(|v| v.encode_val(ctx));
         let v_staging_version = self.staging_version.map(|v| v.encode_val(ctx));
-        record(ctx, 9, |out| {
+        let v_supports_install_on_quit = self.supports_install_on_quit.encode_val(ctx);
+        record(ctx, 10, |out| {
             out.key_val(updater_state::KEY_PHASE, v_phase);
             if let Some(v) = v_version { out.key_val(updater_state::KEY_VERSION, v); }
             if let Some(v) = v_progress { out.key_val(updater_state::KEY_PROGRESS, v); }
@@ -50,6 +52,7 @@ impl EncodeVal for spec::UpdaterState {
             if let Some(v) = v_bytes_downloaded { out.key_val(updater_state::KEY_BYTES_DOWNLOADED, v); }
             if let Some(v) = v_total_bytes { out.key_val(updater_state::KEY_TOTAL_BYTES, v); }
             if let Some(v) = v_staging_version { out.key_val(updater_state::KEY_STAGING_VERSION, v); }
+            out.key_val(updater_state::KEY_SUPPORTS_INSTALL_ON_QUIT, v_supports_install_on_quit);
         })
     }
 }
@@ -67,6 +70,7 @@ impl EncodeData for spec::UpdaterState {
         if let Some(v) = self.bytes_downloaded { out.insert(updater_state::KEY_BYTES_DOWNLOADED.as_str().to_owned(), v.encode_data()); }
         if let Some(v) = self.total_bytes { out.insert(updater_state::KEY_TOTAL_BYTES.as_str().to_owned(), v.encode_data()); }
         if let Some(v) = self.staging_version { out.insert(updater_state::KEY_STAGING_VERSION.as_str().to_owned(), v.encode_data()); }
+        out.insert(updater_state::KEY_SUPPORTS_INSTALL_ON_QUIT.as_str().to_owned(), self.supports_install_on_quit.encode_data());
         Data::Map(out)
     }
 }

@@ -162,11 +162,23 @@ pub struct StateView {
     pub total_bytes: Option<u64>,
     /// The release staging now: `version`'s while downloading, a newer one behind a ready update.
     pub staging_version: Option<String>,
+    /// Whether this install supports staging and installing updates on quit.
+    pub supports_install_on_quit: bool,
 }
 
 impl StateView {
     fn plain(phase: &'static str, error: Option<String>) -> Self {
-        StateView { phase, version: None, progress: None, error, stage: None, bytes_downloaded: None, total_bytes: None, staging_version: None }
+        StateView {
+            phase,
+            version: None,
+            progress: None,
+            error,
+            stage: None,
+            bytes_downloaded: None,
+            total_bytes: None,
+            staging_version: None,
+            supports_install_on_quit: cfg!(any(target_os = "macos", windows)),
+        }
     }
 }
 
@@ -352,12 +364,18 @@ pub fn installs_on_quit() -> bool {
     QUIT_INSTALL.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Whether the active platform updater supports installing staged updates on quit (macOS, owned
-/// Windows installs, and writable Linux AppImages).
+/// Whether this install supports installing staged updates on quit (macOS, Windows, and
+/// self-updatable Linux installs such as writable AppImages).
+///
+/// Matches `updater_fallback.rs`: macOS and Windows always report `true` (preventing a
+/// Frame-0 → Frame-1 layout pop during `View::Starting` or disabled runs; the switch itself
+/// disables when unavailable or `download-required`), while Linux reports `true` only when the
+/// active platform updater supports in-place staging and quit-install.
 pub fn supports_install_on_quit(s: &dyn UpdaterHost) -> bool {
-    s.updater()
-        .service_ref()
-        .is_some_and(|svc| svc.borrow().supports_install_on_quit())
+    cfg!(any(target_os = "macos", windows))
+        || s.updater()
+            .service_ref()
+            .is_some_and(|svc| svc.borrow().supports_install_on_quit())
 }
 
 /// Whether an updater handoff triggered this quit or relaunch.
@@ -573,6 +591,8 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
 
 fn answer_waiting(service: &Rc<RefCell<UpdaterService>>) {
     let mut service = service.borrow_mut();
+    let supports_install_on_quit =
+        cfg!(any(target_os = "macos", windows)) || service.supports_install_on_quit();
     WAITING.with_borrow_mut(|waiting| {
         let mut i = 0;
         while i < waiting.len() {
@@ -584,7 +604,9 @@ fn answer_waiting(service: &Rc<RefCell<UpdaterService>>) {
                 continue;
             };
             match (waiting.remove(i), answer) {
-                (Waiting::Check(_, done), Answer::Checked(view)) => done(Some(view_state(&view, service.snapshot()))),
+                (Waiting::Check(_, done), Answer::Checked(view)) => {
+                    done(Some(view_state(&view, service.snapshot(), supports_install_on_quit)))
+                }
                 (Waiting::Install(_, done), Answer::Installed(result)) => done(result.err()),
                 (Waiting::Check(_, done), _) => done(None),
                 (Waiting::Install(_, done), _) => done(None),
@@ -604,13 +626,15 @@ pub fn state_view(s: &dyn UpdaterHost) -> Option<StateView> {
         return is_suppressed().then(disabled_view);
     };
     let service = service.borrow();
+    let supports_install_on_quit =
+        cfg!(any(target_os = "macos", windows)) || service.supports_install_on_quit();
     match service.snapshot().state {
         View::Starting => None,
-        ref view => Some(view_state(view, service.snapshot())),
+        ref view => Some(view_state(view, service.snapshot(), supports_install_on_quit)),
     }
 }
 
-fn view_state(view: &View, snapshot: &Snapshot) -> StateView {
+fn view_state(view: &View, snapshot: &Snapshot, supports_install_on_quit: bool) -> StateView {
     let (phase, version, error) = match view {
         View::Starting => ("error", None, Some(NO_UPDATER)),
         View::Disabled => ("disabled", None, None),
@@ -635,6 +659,7 @@ fn view_state(view: &View, snapshot: &Snapshot) -> StateView {
         bytes_downloaded: downloads.map(|p| p.downloaded),
         total_bytes: downloads.map(|p| p.total),
         staging_version: snapshot.staging.clone(),
+        supports_install_on_quit,
     }
 }
 

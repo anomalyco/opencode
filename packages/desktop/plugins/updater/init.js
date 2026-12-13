@@ -195,10 +195,19 @@ module.exports = plugin.defineWindow((ctx) => {
     });
 
     const isDesktop = App.Platform !== "web";
-    const supportsInstallOnQuit = isDesktop;
+    const isMacOrWindows = App.Platform === "macos" || App.Platform === "windows";
+    // Match `updater_fallback.rs`: macOS and Windows keep the row visible (disabled while starting,
+    // disabled, or `download-required`), while Linux shows it only when the host reports a
+    // self-updatable install (`supportsInstallOnQuit`, e.g. writable AppImage).
+    function canInstallOnQuit(state) {
+        return state != null ? Boolean(state.supportsInstallOnQuit) : isMacOrWindows;
+    }
     const settingsEntries = [{ id: "settings-release-notes", title: I18n.T("releaseNotes.title") }];
     if (isDesktop) {
         settingsEntries.push({ id: "settings-auto-check", title: I18n.T("autoCheck.title") });
+        // Host `contrib::settings_search` dynamically gates this entry on `supports_install_on_quit`,
+        // so writable Linux AppImages waking during `View::Starting` still become searchable once
+        // probing finishes, while unsupported installs hide it in both dormant and live search.
         settingsEntries.push({ id: "settings-install-on-quit", title: I18n.T("installOnQuit.title") });
     }
     settingsEntries.push({ id: "settings-check-updates", title: I18n.T("check.title") });
@@ -246,17 +255,18 @@ module.exports = plugin.defineWindow((ctx) => {
             const busy = state != null && (state.phase === "checking" || state.phase === "downloading" || state.phase === "installing");
             const enabled = boolPref(releaseNotes.Get(), true);
             const updaterDisabled = state == null || state.phase === "disabled";
+            const showInstallOnQuit = canInstallOnQuit(state);
             const installOnQuitDisabled = updaterDisabled || state.phase === "download-required";
             const autoCheckOn = boolPref(autoCheck.Get(), true);
             const quitOn = boolPref(installOnQuit.Get(), false);
             return v.Memo(
                 "updates",
-                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}`,
+                `${current.label}:${current.description || ""}:${current.run || ""}:${enabled}:${updaterDisabled}:${showInstallOnQuit}:${installOnQuitDisabled}:${autoCheckOn}:${quitOn}:${changed.Version()}:${I18n.Locale().id}:${line || ""}:${busy}`,
                 () =>
                     getView().section(I18n, v, {
                         releaseNotes: enabled,
                         showAutoCheck: isDesktop,
-                        showInstallOnQuit: supportsInstallOnQuit,
+                        showInstallOnQuit,
                         autoCheck: autoCheckOn,
                         autoCheckDisabled: updaterDisabled,
                         installOnQuit: quitOn,

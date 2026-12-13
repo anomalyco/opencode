@@ -1719,7 +1719,8 @@
       { "name": "stage", "type": "UpdaterStage?", "since": "1.19", "doc": "The step a release staging now is at: while `downloading`, or behind a `ready` update a newer one replaces." },
       { "name": "bytesDownloaded", "type": "integer?", "since": "1.19", "doc": "While `stage` is `downloading`: the bytes so far." },
       { "name": "totalBytes", "type": "integer?", "since": "1.19", "doc": "While `stage` is `downloading`: the download's size in bytes." },
-      { "name": "stagingVersion", "type": "string?", "since": "1.19", "doc": "The release staging now: `version` while downloading, or a newer one behind a `ready` update." }
+      { "name": "stagingVersion", "type": "string?", "since": "1.19", "doc": "The release staging now: `version` while downloading, or a newer one behind a `ready` update." },
+      { "name": "supportsInstallOnQuit", "type": "boolean", "since": "1.19", "doc": "Whether this install supports staging and installing updates automatically on quit (macOS, Windows, and self-updatable Linux installs such as writable AppImages)." }
     ] },
     { "name": "PowerLock", "kind": "object", "rust": true, "doc": "Keeps the display awake while held.", "members": [
       { "name": "Release", "kind": "method", "sig": "() -> ()", "doc": "Lets the display sleep again." }

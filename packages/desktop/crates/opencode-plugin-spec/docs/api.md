@@ -3768,6 +3768,7 @@ Where the app updater stands.
 | `bytesDownloaded` | `number \| undefined` | While `stage` is `downloading`: the bytes so far. Since 1.19. |
 | `totalBytes` | `number \| undefined` | While `stage` is `downloading`: the download's size in bytes. Since 1.19. |
 | `stagingVersion` | `string \| undefined` | The release staging now: `version` while downloading, or a newer one behind a `ready` update. Since 1.19. |
+| `supportsInstallOnQuit` | `boolean` | Whether this install supports staging and installing updates automatically on quit (macOS, Windows, and self-updatable Linux installs such as writable AppImages). Since 1.19. |
 
 ### PowerLock
 

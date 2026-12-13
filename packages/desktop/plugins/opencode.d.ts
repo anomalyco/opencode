@@ -7073,6 +7073,11 @@ interface UpdaterState {
      * @since 1.19
      */
     stagingVersion?: string;
+    /**
+     * Whether this install supports staging and installing updates automatically on quit (macOS, Windows, and self-updatable Linux installs such as writable AppImages).
+     * @since 1.19
+     */
+    supportsInstallOnQuit: boolean;
 }
 
 /** Keeps the display awake while held. */
