@@ -480,3 +480,40 @@ pub fn tsconfig() -> String {
 "#
     .to_owned()
 }
+
+/// `../plugin/gui-experimental/tsconfig.json`: base TypeScript config that hybrid npm plugin
+/// packages extend inside their `gui/` subfolder so `@opencode/plugin` and `@opencode/ui`
+/// resolve to the Psychoscript authoring types without affecting ESM server/TUI imports.
+pub fn package_tsconfig() -> String {
+    r#"{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "jsx": "react",
+    "jsxFactory": "__rune_jsx",
+    "jsxFragmentFactory": "__rune_frag",
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "strict": false,
+    "lib": ["ES2022"],
+    "types": [],
+    "paths": {
+      "@opencode/plugin": ["./types/plugin.d.ts"],
+      "@opencode/ui": ["./types/ui.d.ts"],
+      "@rune/ui": ["./types/ui.d.ts"]
+    }
+  },
+  "files": ["./opencode.d.ts"],
+  "include": [
+    "${configDir}/**/*.js",
+    "${configDir}/**/*.jsx",
+    "${configDir}/**/*.ts",
+    "${configDir}/**/*.tsx"
+  ]
+}
+"#
+    .to_owned()
+}
