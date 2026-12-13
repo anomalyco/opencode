@@ -257,14 +257,19 @@ pub fn builtin_message(
     }
 }
 
-fn placeholder(id: &str) -> Manifest {
+/// Builds a minimal valid placeholder [`Manifest`] for a refused or unreadable plugin folder.
+pub fn placeholder_manifest(id: &str, name: &str) -> Manifest {
     let json = serde_json::json!({
         "id": id,
-        "name": id,
+        "name": name,
         "version": "0.0.0",
         "contract": ContractVersion::HOST.to_string(),
     });
     serde_json::from_value(json).unwrap_or_else(|_| unreachable_manifest())
+}
+
+fn placeholder(id: &str) -> Manifest {
+    placeholder_manifest(id, id)
 }
 
 #[allow(clippy::panic)]

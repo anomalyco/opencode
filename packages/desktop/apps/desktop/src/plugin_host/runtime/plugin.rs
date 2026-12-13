@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
@@ -20,7 +20,11 @@ pub use opencode_plugin_runtime::js::Resource;
 use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
+static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 pub struct Half {
+    /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
+    pub instance_id: u64,
     pub id: Rc<str>,
     pub kind: Kind,
     pub tier: crate::plugin_host::Tier,
@@ -161,6 +165,7 @@ impl Half {
         provenance: Option<String>,
     ) -> Rc<Half> {
         Rc::new(Half {
+            instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
             id: id.into(),
             kind,
             tier,
