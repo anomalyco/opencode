@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_plugin_abi::v2::{self, ContentRef, Node, Source};
 use opencode_plugin_abi::{self as abi};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::keymap::Disposer;
 use opentui::prelude::*;
 
@@ -53,7 +53,7 @@ fn merge(into: &mut abi::Changed, from: &abi::Changed) {
 /// Fails the plugin with the error.
 pub(crate) type Fail = Rc<dyn Fn(String)>;
 /// A route's commands, bound to one mount: what they ask for ends with the mount.
-pub(crate) type Commands = Rc<dyn Fn(&Weak<()>) -> Vec<opencode_ui::keymap::TuiCommand>>;
+pub(crate) type Commands = Rc<dyn Fn(&Weak<()>) -> Vec<opencode_tui_ui::keymap::TuiCommand>>;
 
 /// The content handles of every mount: a handle is never given twice, so one a closed mount gave names nothing in
 /// another, also one opened again under the same key.
@@ -1041,8 +1041,12 @@ impl Surface {
             give: &mut give,
             release: &mut release,
             kept: &kept,
-            // A hidden root takes no rows; its rect keeps the height of the last solve that showed it.
-            laid: self.laid.get().then(|| if self.root.is_visible() { self.root.rect().height as u16 } else { 0 }),
+            // A hidden root takes no rows; its rect keeps the height of the last solve that showed it. Nor does a root
+            // sized to none, whose rect reports one row: a reported size is at least one cell.
+            laid: self.laid.get().then(|| {
+                let none = self.layout.get().is_some_and(|layout| layout.height == Some(abi::Width::Cells(0)));
+                if self.root.is_visible() && !none { self.root.rect().height as u16 } else { 0 }
+            }),
         };
         let viewed = self.viewer.view(host, viewing);
         *self.viewed.borrow_mut() = input;
@@ -1463,7 +1467,7 @@ pub(crate) fn part_output(host: &dyn Host, part: &v2::PartRef) -> Option<String>
                 _ => None,
             });
             found = tool.map(|tool| {
-                opencode_ui::tool_info::tool_display_content(&tool.state)
+                opencode_tui_ui::tool_info::tool_display_content(&tool.state)
                     .iter()
                     .filter_map(|content| match content {
                         ToolContent::Text(text) => Some(text.text.clone()),

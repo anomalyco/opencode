@@ -22,6 +22,7 @@ export const View = Schema.Struct({
   status: Automation.Status,
   nextDueAt: Schema.String.pipe(optional),
   expires: Schema.String.pipe(optional),
+  timeout: Schema.String.pipe(optional),
   runCount: Schema.Number,
   lastRunAt: Schema.String.pipe(optional),
   lastOutcome: Automation.Outcome.pipe(optional),
@@ -39,6 +40,8 @@ const ListOutput = Schema.Struct({
 export const IDInput = Schema.Struct({
   id: Automation.ID.annotate({ description: "Automation id from automation.list." }),
 })
+
+const UpdateInput = Schema.Struct({ ...IDInput.fields, ...Automation.Update.fields })
 
 const RemoveOutput = Schema.Struct({ id: Automation.ID, removed: Schema.Boolean })
 
@@ -100,6 +103,19 @@ export const Plugin = {
             automations
               .create({ ...input, sessionID: context.sessionID }, Permission.invocation(context))
               .pipe(Effect.map(changed("Created")), Effect.mapError(failure)),
+        })
+        editor.add({
+          name: "update",
+          description: "Update an automation in place; omitted fields stay unchanged.",
+          input: UpdateInput,
+          output: View,
+          options: { namespace: "automation", codemode: true },
+          execute: ({ id, ...changes }, context) =>
+            owned(id, context.sessionID).pipe(
+              Effect.andThen(automations.update({ id, ...changes }, Permission.invocation(context))),
+              Effect.map(changed("Updated")),
+              Effect.mapError(failure),
+            ),
         })
         editor.add({
           name: "list",
@@ -165,7 +181,7 @@ export const Plugin = {
       if (!enabled()) return
       editor.add({
         name: "automation",
-        description: "create an automation, or list, pause, resume and delete this project's automations",
+        description: "create an automation, or list, update, pause, resume and delete this project's automations",
         execute: (input) =>
           ctx.session
             .prompt({
@@ -197,6 +213,7 @@ function summary(view: View) {
     view.status,
     view.nextDueAt && `next ${view.nextDueAt}`,
     view.expires && `expires ${view.expires}`,
+    view.timeout && `timeout ${view.timeout}`,
     action,
     view.lastOutput && `output: ${JSON.stringify(clip(view.lastOutput))}`,
   ]
@@ -264,6 +281,7 @@ function toView(info: Automation.Info): View {
     status: info.status,
     nextDueAt: local(info.nextDueAt),
     expires: local(info.expires),
+    timeout: info.timeout,
     runCount: info.runCount,
     lastRunAt: local(info.lastRunAt),
     lastOutcome: info.lastOutcome,

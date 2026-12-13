@@ -1,11 +1,12 @@
-import { Cause, Effect, Queue, Stream } from "effect"
+import { Cause, Duration, Effect, Queue, Stream } from "effect"
 import { Socket } from "effect/socket"
 import {
   AIError,
-  AIErrorReason,
-  TransportError,
+  decodeTimeout,
   type HttpContext,
+  timeoutConfig,
   type TransportOperation,
+  withContext,
 } from "../../schema/index.js"
 import type { ChannelObservation, WebSocketChannelExecutor } from "./websocket-channel.js"
 
@@ -30,20 +31,21 @@ export interface Connector {
 
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
 const OVERSIZED_BODY_PREFIX = 2000
-const transportError = (
+const IDLE_TIMEOUT = Duration.minutes(30)
+export const transportError = (
   message: string,
   input: {
     readonly operation: TransportOperation
     readonly url?: string
     readonly code?: string
-    readonly phase?: TransportError["phase"]
-    readonly delivery?: TransportError["delivery"]
+    readonly phase?: AIError.Network["phase"]
+    readonly delivery?: AIError.Network["delivery"]
     readonly body?: string
     readonly cause?: unknown
   },
 ) =>
   new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message,
       body: input.body,
       cause: input.cause,
@@ -56,13 +58,13 @@ const transportError = (
     }),
   })
 
-const annotateTransportError = (
+export const annotateTransportError = (
   error: AIError,
-  input: { readonly phase: TransportError["phase"]; readonly delivery: TransportError["delivery"] },
+  input: { readonly phase: AIError.Network["phase"]; readonly delivery: AIError.Network["delivery"] },
 ) =>
-  error.reason._tag === "Transport"
+  error.reason._tag === "Network"
     ? new AIError({
-        reason: new TransportError({
+        reason: new AIError.Network({
           ...error.reason,
           message: error.reason.message,
           cause: error.reason.cause,
@@ -347,92 +349,100 @@ const observationTerminal = (observation: ChannelObservation) => observation.typ
 
 export const makeDirect = (
   connect: (handshake: Handshake) => Effect.Effect<Channel, AIError>,
-): WebSocketChannelExecutor => ({
-  execute: (exchange) =>
-    Effect.gen(function* () {
-      const connection = yield* Effect.acquireRelease(
-        connect({ url: exchange.connect.url, headers: { ...exchange.connect.headers } }).pipe(
-          Effect.mapError((error) => annotateTransportError(error, { phase: "connect", delivery: "not-sent" })),
-        ),
-        (connection) => connection.close,
-      )
-      const create = yield* exchange.driver.create(undefined)
-      yield* connection.send(create.message).pipe(
-        Effect.mapError(
-          (error) =>
-            new AIError({
-              reason: AIErrorReason.make({
-                ...error.reason,
-                message: error.reason.message,
-                cause: error.reason.cause,
-                http: error.reason.http ?? connection.http,
-              }),
-            }),
-        ),
-      )
-      const decoder = new TextDecoder()
-      let observed = false
-      return {
-        http: connection.http,
-        frames: connection.receive.pipe(
-          Stream.map((message) => {
-            observed = true
-            return messageText(message, decoder)
-          }),
-          Stream.mapError((error) =>
-            annotateTransportError(error, {
-              phase: error.reason._tag === "Transport" && error.reason.phase === "close" ? "close" : "receive",
-              delivery: observed ? "accepted" : "ambiguous",
-            }),
+  options?: { readonly idleTimeout?: Duration.Input | false },
+): WebSocketChannelExecutor => {
+  const idleLimit = options?.idleTimeout === undefined ? undefined : decodeTimeout(options.idleTimeout, IDLE_TIMEOUT)
+  return {
+    execute: (exchange) =>
+      Effect.gen(function* () {
+        const connection = yield* Effect.acquireRelease(
+          connect({ url: exchange.connect.url, headers: { ...exchange.connect.headers } }).pipe(
+            Effect.mapError((error) => annotateTransportError(error, { phase: "connect", delivery: "not-sent" })),
           ),
-          Stream.mapEffect((frame) =>
-            exchange.driver.observe(create, frame).pipe(
-              Effect.mapError(
-                (error) =>
-                  new AIError({
-                    reason: AIErrorReason.make({
-                      ...error.reason,
-                      message: error.reason.message,
-                      cause: error.reason.cause,
-                      body: frame,
-                    }),
-                  }),
-              ),
-              Effect.map((observation) =>
-                "error" in observation
-                  ? {
-                      ...observation,
-                      error: new AIError({
-                        reason: AIErrorReason.make({
-                          ...observation.error.reason,
-                          message: observation.error.reason.message,
-                          cause: observation.error.reason.cause,
-                          body: frame,
-                        }),
-                      }),
-                    }
-                  : observation,
-              ),
-            ),
-          ),
-          Stream.takeUntil(observationTerminal),
-          Stream.mapEffect(observationFrame),
-          Stream.mapError(
+          (connection) => connection.close,
+        )
+        const create = yield* exchange.driver.create(undefined)
+        yield* connection.send(create.message).pipe(
+          Effect.mapError(
             (error) =>
               new AIError({
-                reason: AIErrorReason.make({
-                  ...error.reason,
-                  message: error.reason.message,
-                  cause: error.reason.cause,
-                  http: error.reason.http ?? connection.http,
-                }),
+                reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
               }),
           ),
-        ),
-        complete: Effect.void,
-      }
-    }),
-})
+        )
+        const idleTimeout =
+          idleLimit ?? decodeTimeout(timeoutConfig(exchange.request?.http?.timeout).chunk, IDLE_TIMEOUT)
+        let observed = false
+        return {
+          http: connection.http,
+          frames: connection.receive.pipe(
+            Stream.timeoutOrElse({
+              duration: idleTimeout,
+              orElse: () =>
+                Stream.fail(
+                  transportError("Timed out waiting for WebSocket data", {
+                    url: exchange.connect.url,
+                    operation: "read",
+                    code: "idle-timeout",
+                    phase: "receive",
+                    delivery: observed ? "accepted" : "ambiguous",
+                  }),
+                ),
+            }),
+            Stream.mapEffect((message) => {
+              observed = true
+              if (typeof message !== "string")
+                return Effect.fail(
+                  transportError("Unsupported binary WebSocket frame", {
+                    url: exchange.connect.url,
+                    operation: "read",
+                    code: "message",
+                    phase: "receive",
+                    delivery: "accepted",
+                  }),
+                )
+              return Effect.succeed(message)
+            }),
+            Stream.mapError((error) =>
+              annotateTransportError(error, {
+                phase: error.reason._tag === "Network" && error.reason.phase === "close" ? "close" : "receive",
+                delivery: observed ? "accepted" : "ambiguous",
+              }),
+            ),
+            Stream.mapEffect((frame) =>
+              exchange.driver.observe(create, frame).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new AIError({
+                      reason: withContext(error.reason, { body: frame }),
+                    }),
+                ),
+                Effect.map((observation) =>
+                  "error" in observation
+                    ? {
+                        ...observation,
+                        error: new AIError({
+                          reason: withContext(observation.error.reason, { body: frame }),
+                        }),
+                      }
+                    : observation,
+                ),
+              ),
+            ),
+            Stream.takeUntil(observationTerminal),
+            Stream.mapEffect(observationFrame),
+            Stream.mapError(
+              (error) =>
+                new AIError({
+                  reason: withContext(error.reason, { http: error.reason.http ?? connection.http }),
+                }),
+            ),
+          ),
+          complete: Effect.void,
+        }
+      }),
+  }
+}
 
 export const WebSocketTransport = {
   makeDirect,

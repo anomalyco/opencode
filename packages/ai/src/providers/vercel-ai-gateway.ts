@@ -160,7 +160,11 @@ const api = <const Name extends string, Body, Event, State>(input: {
   Api.http({
     name: input.name,
     kind: "language",
-    protocol: gatewayProtocol(input.protocol, { id: input.id, prepare: prepare(input.api) }),
+    protocol: gatewayProtocol(input.protocol, {
+      id: input.id,
+      prepare: prepare(input.api),
+      nativeKeys: Object.keys(GatewayOptionsSchema.fields),
+    }),
     path: input.path,
     framing: input.framing,
     headers: ({ request }): Record<string, string> =>

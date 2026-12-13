@@ -4,14 +4,7 @@ import { DecisionResponse, type DecisionPart, type DecisionRequest } from "../de
 import type { Media } from "../media.js"
 import { assetState } from "../media-state.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import {
-  AIError,
-  ProviderID,
-  UnsupportedOperationError,
-  Usage,
-  mergeJsonRecords,
-  type NativeOptions,
-} from "../schema/index.js"
+import { AIError, ProviderID, Usage, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, knownString, lenient, ProviderShared } from "./shared.js"
 import { SystemOne } from "./system-one.js"
@@ -108,7 +101,7 @@ const mediaPart = (request: DecisionRequest, asset: Media.Asset, resolution: str
   if (type === undefined)
     return Effect.fail(
       new AIError({
-        reason: new UnsupportedOperationError({
+        reason: new AIError.Unsupported({
           operation: "decision.media",
           provider: request.model.provider,
           route: request.model.api.name,

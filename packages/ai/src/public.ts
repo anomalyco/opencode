@@ -12,7 +12,6 @@ export {
   RequestEncoding,
   ReasoningEfforts,
   ReasoningEffort,
-  LanguageModel,
   LanguageModelSchema,
   CacheTTL,
   CacheHint,
@@ -66,23 +65,9 @@ export {
   StreamEvent,
   HttpContext,
   HttpRateLimitDetails,
-  InvalidRequestError,
-  UnsupportedOperationError,
-  ProviderConfigurationError,
-  AuthenticationError,
-  RateLimitError,
-  QuotaExceededError,
-  ContentPolicyError,
-  IncompleteError,
-  StructuredOutputError,
-  ProviderInternalError,
   TransportType,
   TransportOperation,
-  TransportError,
-  InvalidProviderOutputError,
-  UnknownProviderError,
-  TimeoutError,
-  JobIncompleteError,
+  TimeoutScope,
   AIErrorReason,
   AIError,
   isRetryable,
@@ -90,11 +75,9 @@ export {
 } from "./schema/index.js"
 export type {
   BaseRequest,
+  LanguageModel,
   LanguageModelCompatibility,
   ModelOptions,
-  AIErrorDetails,
-  AIErrorKind,
-  TimeoutScope,
   Capabilities,
   ContentPartInput,
   DeprecatedNative,
@@ -102,7 +85,6 @@ export type {
   HttpOptions,
   RequestHttpOptions,
   RequestOptions,
-  LanguageModelInput,
   NativeOptionsOf,
   LLMRequest,
   MediaPartInput,
@@ -197,25 +179,22 @@ export type {
   TranscriptionStatus,
 } from "./transcription.js"
 export type { Model } from "./model.js"
-export type { CompactionCapability } from "./api.js"
+export type { CompactionCapability, DecisionApi, EmbeddingApi, LanguageApi, MediaApi } from "./api.js"
 export type { AuthSource } from "./auth-source.js"
 export { Secret } from "./secret.js"
 export type { ApiKeyInput } from "./secret.js"
 export type { JobOptions, Status as GenerationStatus } from "./generation.js"
 export type {
-  ExecutableTool,
-  Tool,
   ToolChangesInput,
   ToolExecuteContext,
   ToolInput,
   ToolInputType,
   ToolModelOutputInput,
-  ToolOptions,
   ToolOutputEncoded,
   ToolOutputSchema,
   ToolOutputValue,
   ToolSchema,
   ToolToModelOutput,
 } from "./tool.js"
-export type { LLMLoopInput, LLMRequestInput, ObjectResponse, TextInput } from "./text.js"
-export type { Collected, CollectResult } from "./loop.js"
+export type { LLMLoopInput, LLMRequestInput, TextInput } from "./text.js"
+export type { Collected } from "./loop.js"

@@ -7,15 +7,15 @@ use opencode_api::generated::{
     SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageCompaction,
 };
 use opencode_local::cli_config::{Grouping, Info, Verbosity};
-use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::tool_info::{ToolKind, canonical_tool_name, tool_metadata};
 use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
-use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, Spec};
+use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
-use opencode_ui::locale::duration;
+use opencode_tui_ui::locale::duration;
 
 use crate::prelude::*;
 
@@ -25,6 +25,9 @@ pub enum Kind {
     Reasoning,
     Exploration,
     Instructions,
+    /// Consecutive delegations at Low verbosity, one `→ Launched N agents` / `→ Script: …` line
+    /// instead of a count inside `+ N tools`.
+    Agents,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Self::Reasoning => "reasoning",
             Self::Exploration => "exploration",
             Self::Instructions => "instructions",
+            Self::Agents => "agents",
         }
     }
 }
@@ -130,7 +134,10 @@ pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 pub struct Settings {
     pub grouping: Cell<bool>,
     pub verbosity: Cell<Verbosity>,
+    /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
+    /// The message that holds Find's current match. A compaction stays open while it does.
+    pub found: RefCell<Option<String>>,
 }
 
 impl Settings {
@@ -139,6 +146,7 @@ impl Settings {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
+            found: RefCell::default(),
         });
         settings.read(info);
         settings
@@ -157,6 +165,17 @@ impl Settings {
         self.expanded.borrow().get(id).copied().unwrap_or(
             self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
         )
+    }
+
+    pub fn compaction_expanded(&self, id: &str) -> bool {
+        self.found.borrow().as_deref() == Some(id)
+            || self.expanded.borrow().get(id).copied().unwrap_or(self.verbosity.get() == Verbosity::High)
+    }
+
+    /// Keeps the reader's choice, which wins over Find's until it comes to another match.
+    pub fn set_expanded(&self, id: String, open: bool) {
+        self.found.borrow_mut().take_if(|found| *found == id);
+        self.expanded.borrow_mut().insert(id, open);
     }
 
     /// [`Self::expanded`] for a group ID, named only when the reader opened or closed some group.
@@ -249,7 +268,8 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
 }
 
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
-/// of their group, keeping the order otherwise, and records the waiting rows of exploration and activity groups.
+/// of their group, keeping the order otherwise, and records the waiting rows of exploration, activity and agent
+/// groups, so a blocked `subagent` call shows outside a closed `→ Launched` line.
 pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Messages<'_>) {
     let blocked = |spec: &Spec| {
         matches!(spec, Spec::Part { message, part: part @ Part::Tool(_) }
@@ -257,7 +277,7 @@ pub fn partition_pending(specs: &mut [Spec], pending: &HashSet<&str>, index: Mes
     };
     for spec in specs {
         let Spec::Group(group) = spec else { continue };
-        if !matches!(group.kind, Kind::Exploration | Kind::Activity) {
+        if !matches!(group.kind, Kind::Exploration | Kind::Activity | Kind::Agents) {
             continue;
         }
         if group.kind == Kind::Exploration {
@@ -330,6 +350,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 kind,
                 Some(ToolKind::Read | ToolKind::Glob | ToolKind::Grep | ToolKind::WebFetch | ToolKind::WebSearch)
             );
+            let delegates = matches!(part, Part::Tool(_)) && tool(index, *message, part).is_some_and(delegation);
             let path: &[Kind] = match part {
                 Part::Text(_) => &[],
                 Part::Tool(_) if kind == Some(ToolKind::Question) => &[],
@@ -337,6 +358,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
                 Part::Reasoning(_) => &[Kind::Reasoning],
                 Part::Tool(_) if exploration && low => &[Kind::Activity, Kind::Exploration],
                 Part::Tool(_) if exploration => &[Kind::Exploration],
+                Part::Tool(_) if low && delegates => &[Kind::Agents],
                 Part::Tool(_) if low => &[Kind::Activity],
                 Part::Tool(_) => &[],
             };
@@ -344,6 +366,30 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
         }
         _ => (&[], true),
     }
+}
+
+/// A `subagent` call, or an `execute` whose script started sessions (`agent()`, `agent.start()`, `subagent`).
+pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
+    match ToolKind::of_ignore_ascii_case(&tool.name) {
+        ToolKind::Subagent => true,
+        ToolKind::Execute => script_counts(tool).0 + script_counts(tool).1 > 0,
+        _ => false,
+    }
+}
+
+/// An `execute`'s `agent()`, `agent.start()` and `llm()` calls (and `subagent` tool calls, as agents).
+fn script_counts(tool: &SessionMessageAssistantTool) -> (usize, usize, usize) {
+    let metadata = tool_metadata(&tool.state);
+    let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return (0, 0, 0) };
+    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold(
+        (0, 0, 0),
+        |(agents, workers, llm), name| match name {
+            "agent" | "subagent" | "task" => (agents + 1, workers, llm),
+            "agent.start" => (agents, workers + 1, llm),
+            "llm" => (agents, workers, llm + 1),
+            _ => (agents, workers, llm),
+        },
+    )
 }
 
 fn tool<'a>(index: Messages<'a>, message: MessageKey, part: &Part) -> Option<&'a SessionMessageAssistantTool> {
@@ -547,15 +593,15 @@ struct Inner {
 }
 
 #[derive(Clone, PartialEq)]
-struct Header {
-    icon: &'static str,
-    label: String,
-    spinner: bool,
-    color: HeaderColor,
+pub struct Header {
+    pub icon: &'static str,
+    pub label: String,
+    pub spinner: bool,
+    pub color: HeaderColor,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum HeaderColor {
+pub enum HeaderColor {
     Muted,
     Base,
     /// Finished reasoning: warning, dimmed unless hovered or open.
@@ -623,7 +669,7 @@ impl GroupView {
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
-            let held = (kind == Kind::Activity).then_some(group);
+            let held = (kind == Kind::Activity).then_some(RowKey::Group(group));
             inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
         if level == 0 {
@@ -647,19 +693,11 @@ impl GroupView {
         if !inner.open.get() {
             return None;
         }
-        let group = inner.id.borrow().as_ref()?.0;
+        let (group, name) = inner.id.borrow().clone()?;
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { group, header, top: top.screen_y, end, x })
-    }
-
-    /// Closes the group, as a click on its header does, without holding its line.
-    pub fn close(&self) {
-        let inner = &self.0;
-        let Some((_, id)) = inner.id.borrow().clone() else { return };
-        inner.settings.expanded.borrow_mut().insert(id, false);
-        inner.events.send(RowEvent::Toggled { held: None, closed: inner.body_rows() });
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -695,6 +733,7 @@ impl GroupView {
             Kind::Exploration => self.exploration(cx, group, completed, expanded, grouped, pending),
             Kind::Activity => self.activity(cx, group, completed, expanded, pending),
             Kind::Instructions => self.instructions(cx, group, expanded),
+            Kind::Agents => self.agents(cx, group, expanded, pending),
         };
         inner.open.set(header.is_some() && mode.is_some());
         inner.paint(header);
@@ -842,6 +881,77 @@ impl GroupView {
             label,
             spinner: !expanded && active,
             color: HeaderColor::Muted,
+        };
+        (Some(header), expanded.then_some(Mode::Normal))
+    }
+
+    /// `→ Launched 3 agents  Background`, `→ Script: 50 agents, 40 llm`: one line for consecutive delegations.
+    /// The rows waiting on a permission show outside the line, so it neither counts nor spins for them.
+    fn agents(
+        &self,
+        cx: &Context<'_>,
+        group: &Group,
+        expanded: bool,
+        pending: &[Spec],
+    ) -> (Option<Header>, Option<Mode>) {
+        let tools: Vec<&SessionMessageAssistantTool> = group
+            .entries()
+            .into_iter()
+            .filter(|spec| !pending.contains(spec))
+            .filter_map(|spec| match spec {
+                Spec::Part { message, part } => match part.resolve(cx.assistant(*message)?)? {
+                    SessionMessageAssistantContentItem::Tool(tool) => Some(tool),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        if tools.is_empty() {
+            return (None, None);
+        }
+        let launched =
+            tools.iter().filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Subagent).count();
+        let (agents, workers, llm) = tools
+            .iter()
+            .filter(|tool| ToolKind::of_ignore_ascii_case(&tool.name) == ToolKind::Execute)
+            .map(|tool| script_counts(tool))
+            .fold((0, 0, 0), |sum, counts| (sum.0 + counts.0, sum.1 + counts.1, sum.2 + counts.2));
+        let plural = |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
+        let mut parts = Vec::new();
+        if launched > 0 {
+            parts.push(format!("Launched {}", plural(launched, "agent")));
+        }
+        if agents + workers + llm > 0 {
+            let counts: Vec<String> = [(agents, "agent"), (workers, "worker")]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, noun)| plural(count, noun))
+                .chain((llm > 0).then(|| format!("{llm} llm")))
+                .collect();
+            parts.push(format!("Script: {}", counts.join(", ")));
+        }
+        let running = |tool: &&SessionMessageAssistantTool| {
+            matches!(
+                tool.state,
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
+            )
+        };
+        // Detached: a subagent's call returned while its child still works.
+        let background = tools.iter().any(|tool| {
+            let metadata = tool_metadata(&tool.state);
+            let child = metadata.get("sessionID").or(metadata.get("sessionId")).and_then(Value::as_str);
+            !running(tool)
+                && child.is_some_and(|child| cx.state.status(child) == opencode_store::SessionStatus::Running)
+        });
+        let mut label = parts.join(" · ");
+        if background {
+            label.push_str("  Background");
+        }
+        let header = Header {
+            icon: if expanded { "−" } else { "→" },
+            label,
+            spinner: !expanded && tools.iter().any(running),
+            color: HeaderColor::Base,
         };
         (Some(header), expanded.then_some(Mode::Normal))
     }
@@ -1056,15 +1166,19 @@ fn stuck_surface(theme: &Theme, hover: bool) -> Color {
     opaque(if hover { theme.background.raised.max } else { theme.background.raised.high })
 }
 
-/// An open group's header and where it is on screen ([`GroupView::open`]).
+/// An open group's or compaction's header and where it is on screen ([`GroupView::open`]).
 pub struct Open {
-    pub group: GroupId,
-    header: Header,
+    pub row: RowKey,
+    /// What [`Settings::expanded`] keeps its state under.
+    pub name: String,
+    pub header: Header,
     /// The header's top line, and where its icon starts.
     pub top: f64,
     pub x: f64,
     /// The line after the body.
     pub end: f64,
+    /// The rows the body takes with it when it closes.
+    pub closed: f32,
 }
 
 /// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
@@ -1076,19 +1190,22 @@ struct StuckInner {
     app: App,
     theme: Live,
     root: View,
+    /// From the left edge to the icon, which lines the copy up with the header.
+    lead: View,
     /// The header's icon and label.
     line: View,
     /// From the label to the right edge.
     rule: View,
     painted: RefCell<Option<(Header, Painted)>>,
     hover: Cell<bool>,
-    group: Cell<Option<GroupId>>,
-    /// The left padding that lines the copy up with the header.
-    indent: Cell<f64>,
+    row: Cell<Option<RowKey>>,
+    /// The icon's column, and whether a rule leads up to it, as on a compaction's line.
+    place: Cell<(f64, bool)>,
 }
 
 impl Stuck {
     pub fn new(app: &App, theme: Live) -> Self {
+        let lead = View::new(app).height(1).shrink(0.0).margin_edge(Edge::Right, 1);
         let line = View::new(app).shrink(0.0);
         let rule = View::new(app).height(1).grow(1.0).margin_edge(Edge::Left, 1).border_sides(Sides::TOP);
         let root = View::new(app)
@@ -1101,18 +1218,20 @@ impl Stuck {
             .z_index(1)
             .mouse_pointer(MousePointer::POINTER)
             .visible(false)
+            .child(&lead)
             .child(&line)
             .child(&rule);
         let inner = Rc::new(StuckInner {
             app: app.clone(),
             theme,
             root,
+            lead,
             line,
             rule,
             painted: RefCell::default(),
             hover: Cell::new(false),
-            group: Cell::new(None),
-            indent: Cell::new(-1.0),
+            row: Cell::new(None),
+            place: Cell::new((-1.0, false)),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
@@ -1128,19 +1247,21 @@ impl Stuck {
         &self.0.root
     }
 
-    /// The group whose header the line shows.
-    pub fn group(&self) -> Option<GroupId> {
-        self.0.group.get()
+    /// The row whose header the line shows.
+    pub fn row(&self) -> Option<RowKey> {
+        self.0.row.get()
     }
 
     /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
     pub fn show(&self, open: Option<(Open, f64)>) {
         let inner = &self.0;
-        inner.group.set(open.as_ref().map(|(open, _)| open.group));
+        inner.row.set(open.as_ref().map(|(open, _)| open.row));
         inner.root.visible(open.is_some());
         let Some((open, indent)) = open else { return };
-        if inner.indent.replace(indent) != indent {
-            inner.root.padding_edge(Edge::Left, indent.max(0.0) as f32);
+        let ruled = matches!(open.row, RowKey::Message(_));
+        if inner.place.replace((indent, ruled)) != (indent, ruled) {
+            let sides = if ruled { Sides::TOP } else { Sides::NONE };
+            inner.lead.width((indent - 1.0).max(0.0) as f32).border_sides(sides);
         }
         // A scroll calls this on every move; only a changed header paints.
         if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {
@@ -1154,6 +1275,7 @@ impl Stuck {
         let inner = &self.0;
         let theme = inner.theme.get();
         inner.root.bg(stuck_surface(&theme, inner.hover.get()));
+        inner.lead.border_color(theme.border.base);
         inner.rule.border_color(theme.border.base);
         recolor(&inner.painted, &theme, inner.hover.get());
     }
@@ -1178,7 +1300,7 @@ struct Thought {
 impl Thought {
     fn new(cx: &Context<'_>) -> Self {
         let markdown =
-            opencode_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
+            opencode_tui_ui::markdown::view(cx.app, cx.theme, cx.thinking_syntax, cx.renderers, cx.conceal, true)
                 .colors(thought_colors(cx.theme));
         let bar = View::new(cx.app)
             .border(BorderStyle::Heavy)
@@ -1192,7 +1314,7 @@ impl Thought {
 
     fn restyle(&self, cx: &Context<'_>) {
         self.bar.border_color(cx.theme.decrease(&cx.theme.background.raised.base, 1));
-        opencode_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
+        opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, thought_colors(cx.theme), cx.thinking_syntax);
     }
 
     fn update(&self, message: &SessionMessageAssistant, part: &SessionMessageAssistantReasoning, conceal: bool) {
@@ -1212,7 +1334,7 @@ impl Thought {
 }
 
 fn thought_colors(theme: &Theme) -> opentui::widget::MarkdownColors {
-    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_ui::markdown::colors(theme) }
+    opentui::widget::MarkdownColors { text: theme.text.muted, ..opencode_tui_ui::markdown::colors(theme) }
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ import {
   type NativeMetadata,
   TextPart,
 } from "@opencode/ai/effect"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
 import { Option, Schema } from "effect"
@@ -164,8 +165,17 @@ const userAttachmentContent = (files: readonly FileAttachment[], paths?: Attachm
   })
 }
 
+/** Internal native marker recording that a hosted tool's text content is encoded JSON for verbatim replay. */
+export const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult"
+
 const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeNativeWindow = Schema.decodeUnknownSync(SessionHistory.NativeWindow)
+
+const stripHostedJsonMarker = (state: Record<string, unknown> | undefined) => {
+  if (state === undefined || !(HOSTED_JSON_RESULT_KEY in state)) return state
+  const entries = Object.entries(state).filter(([key]) => key !== HOSTED_JSON_RESULT_KEY)
+  return entries.length === 0 ? undefined : Object.fromEntries(entries)
+}
 
 const nativeMetadata = (provider: string, state: Record<string, unknown> | undefined): NativeMetadata | undefined =>
   state === undefined ? undefined : { [provider]: state }
@@ -184,18 +194,23 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
-const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined) => {
+const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
+  const single = content.length === 1 ? content[0] : undefined
+  if (single?.type !== "text") return { type: "content" as const, value: content }
+  if (jsonResult) {
+    const parsed = decodeToolInput(single.text)
+    if (Option.isSome(parsed)) return { type: "json" as const, value: parsed.value }
+  }
+  return { type: "text" as const, value: single.text }
+}
+
+const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata | undefined, jsonResult = false) => {
   if (tool.state.status === "completed") {
     // TODO: Materialize remote and managed URIs before provider-history lowering.
-    const content = tool.state.content
-    const single = content.length === 1 ? content[0] : undefined
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result:
-        single?.type === "text"
-          ? { type: "text" as const, value: single.text }
-          : { type: "content" as const, value: content },
+      result: completedResult(tool.state.content, jsonResult),
       providerExecuted: tool.executed,
       native,
     })
@@ -216,9 +231,16 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
-const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadataKey: string) => {
+const assistant = (
+  message: SessionMessage.Assistant,
+  model: Model.Ref,
+  metadataKey: string,
+  credentialID: Credential.ID | undefined,
+) => {
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
+  // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
+  const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
@@ -248,7 +270,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
         {
           type: "text",
           text: item.text,
-          native: sameModel && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
+          native: canReplay && item !== tail ? nativeMetadata(metadataKey, item.native) : undefined,
         },
       ]
     // Let the destination adapter handle readable reasoning after a model/provider switch.
@@ -260,7 +282,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
           .some((after) => after.type === "tool" || (after.type === "text" && after.text.trim() !== ""))
       )
         return []
-      return sameModel
+      return canReplay
         ? [
             {
               type: "reasoning",
@@ -272,15 +294,17 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
           ? [{ type: "reasoning", text: item.text }]
           : []
     }
+    const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
+    const toolNative = stripHostedJsonMarker(item.native)
     // Call-side metadata is model-scoped proof of generation (Gemini thought
     // signatures, OpenAI encrypted reasoning): only the producing model may
     // replay it.
-    const call = toolCall(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined)
+    const call = toolCall(item, canReplay ? nativeMetadata(metadataKey, toolNative) : undefined)
     if (item.executed !== true) return [call]
     // Hosted tools (e.g. google_search) run inside the provider, so their
     // native data is provider-format result data rather than model-scoped
     // proof: it stays replayable across models of the same provider.
-    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, item.native) : undefined)
+    const result = toolResult(item, sameProvider ? nativeMetadata(metadataKey, toolNative) : undefined, hostedJson)
     return result ? [call, result] : [call]
   })
   const meaningful = content.filter((part) => {
@@ -290,7 +314,7 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
   })
   const results = items
     .filter((item): item is SessionMessage.AssistantTool => item.type === "tool" && item.executed !== true)
-    .map((item) => toolResult(item, sameModel ? nativeMetadata(metadataKey, item.native) : undefined))
+    .map((item) => toolResult(item, canReplay ? nativeMetadata(metadataKey, item.native) : undefined))
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
@@ -299,8 +323,9 @@ const assistant = (message: SessionMessage.Assistant, model: Model.Ref, metadata
 
 const EFFORT_VARIANTS = new Set<string>(ReasoningEfforts)
 
-const variantEffort = (variant: Model.VariantID | undefined) => {
+const variantEffort = (variant: Model.VariantID | undefined, providerID: Model.Ref["providerID"]) => {
   if (variant === undefined || variant === "default") return { effort: undefined }
+  if (providerID === "openai" && variant === "persistent") return { effort: "disabled" }
   return EFFORT_VARIANTS.has(variant) ? { effort: variant } : undefined
 }
 
@@ -309,8 +334,8 @@ const modelSwitched = (message: SessionMessage.ModelSelected, model: Model.Ref):
   if (previous === undefined) return []
   const same = (ref: Model.Ref) => ref.providerID === model.providerID && ref.id === model.id
   if (!same(message.model) || !same(previous)) return []
-  const to = variantEffort(message.model.variant)
-  const from = variantEffort(previous.variant)
+  const to = variantEffort(message.model.variant, model.providerID)
+  const from = variantEffort(previous.variant, model.providerID)
   if (to === undefined || from === undefined) return []
   return [Message.effort({ effort: to.effort, previous: from.effort })]
 }
@@ -320,6 +345,7 @@ function toLLMMessage(
   model: Model.Ref,
   metadataKey: string,
   paths?: AttachmentPaths,
+  credentialID?: Credential.ID,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -366,7 +392,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey)
+      return assistant(message, model, metadataKey, credentialID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -415,4 +441,6 @@ export const toLLMMessages = (
   model: Model.Ref,
   metadataKey: string = model.providerID,
   paths?: AttachmentPaths,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths))
+  /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
+  credentialID?: Credential.ID,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))

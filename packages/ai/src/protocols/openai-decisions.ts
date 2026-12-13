@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { DecisionResponse, type DecisionAnswer, type DecisionPart, type DecisionRequest } from "../decision.js"
 import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
+import { AIError, mergeJsonRecords, type NativeOptions } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { OpenResponses } from "./open-responses.js"
 import { ProviderShared } from "./shared.js"
@@ -100,7 +100,7 @@ const inputPart = (request: DecisionRequest, part: DecisionPart): Effect.Effect<
   if (part.media.kind !== "image")
     return Effect.fail(
       new AIError({
-        reason: new UnsupportedOperationError({
+        reason: new AIError.Unsupported({
           operation: "decision.media",
           provider: request.model.provider,
           route: request.model.api.name,

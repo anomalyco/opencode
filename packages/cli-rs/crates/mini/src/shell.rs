@@ -7,8 +7,8 @@ use std::time::Instant;
 use opencode_local::cli_config::{CliConfig, MiniWorkSpinner, NewLocation, ThemeMode as ConfigMode, Visibility};
 use opencode_local::model_pref::ModelPreferences;
 use opencode_store::target::{self, Prepared, SessionTarget, TargetError};
-use opencode_ui::motion::{Spinner, SpinnerColor};
-use opencode_ui::theme::ThemeMode;
+use opencode_tui_ui::motion::{Spinner, SpinnerColor};
+use opencode_tui_ui::theme::ThemeMode;
 use opencode_util::error::{self, Context as _};
 use opencode_util::path::Flavor;
 use opentui::native::{Control, KittyKeyboard, MouseTracking};
@@ -648,16 +648,16 @@ impl Mini {
             return;
         }
         let motion = if settings.mono {
-            opencode_ui::motion::seed_mono()
+            opencode_tui_ui::motion::seed_mono()
         } else {
-            opencode_ui::motion::work_spinner(settings.work_spinner.as_str())
-                .unwrap_or_else(opencode_ui::motion::seed_mono)
+            opencode_tui_ui::motion::work_spinner(settings.work_spinner.as_str())
+                .unwrap_or_else(opencode_tui_ui::motion::seed_mono)
         };
         // `glow={!mono}`: mono draws every frame in the plain color.
         let paint = if settings.mono {
             SpinnerColor::Solid(color)
         } else {
-            opencode_ui::motion::one_cell_color(&motion, color)
+            opencode_tui_ui::motion::one_cell_color(&motion, color)
         };
         if let Some(work) = current.as_mut()
             && (work.motion, work.mono) == (settings.work_spinner, settings.mono)
@@ -1464,7 +1464,7 @@ impl Mini {
         let summary = crate::scrollback::TurnSummary {
             agent: self.agent_label(&self.state.borrow().agent),
             model,
-            duration: opencode_ui::locale::duration(started.elapsed().as_millis() as f64),
+            duration: opencode_tui_ui::locale::duration(started.elapsed().as_millis() as f64),
         };
         let mut commit = Commit::system(format!("{} · {} · {}", summary.agent, summary.model, summary.duration));
         commit.summary = Some(summary);
@@ -1987,7 +1987,7 @@ impl Mini {
                 } else {
                     title.to_owned()
                 };
-                self.app.set_title(&opencode_ui::terminal_title(&format!("OC | {short}")));
+                self.app.set_title(&opencode_tui_ui::terminal_title(&format!("OC | {short}")));
             }
         }
     }

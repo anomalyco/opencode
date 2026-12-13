@@ -39,7 +39,12 @@ export const Plugin = {
               const thread = yield* sessions.get(context.sessionID)
               const main = thread.fork?.side ? thread.fork.sessionID : undefined
               if (!main) return yield* new ToolFailure({ message: "handoff only works in a /btw side thread" })
-              yield* permission.assert({ action: name, resources: ["*"], ...Permission.invocation(context) })
+              yield* permission.assert({
+                action: name,
+                resources: ["*"],
+                metadata: { message: input.message },
+                ...Permission.invocation(context),
+              })
               const started = DateTime.toEpochMillis(thread.time.created)
               // The thread's own questions, not the ones it copied from the main session.
               const questions = (yield* sessions.messages({

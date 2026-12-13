@@ -45,6 +45,8 @@ type PersistedState = {
 export type ScrollAnchor = {
   target: AnchorTarget
   screenY: number
+  /** Whether a message jump had blank rows below the transcript. */
+  slack?: boolean
 }
 
 const empty = (): TabsState => ({ tabs: [], unread: {} })

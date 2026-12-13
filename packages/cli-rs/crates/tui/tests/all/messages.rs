@@ -125,9 +125,9 @@ fn compactions_show_their_status_summary_and_queue() {
         "payload": {}, "delivery": "queue",
     })];
     let h = open(40, session(json!({})), messages, inbox, Info::default());
+    // With no config, the completed summary is folded.
     let screen = h.wait_for_all(&[
-        "─ Compaction · 1.3K in · 300 out ─",
-        "   The user asked about parsing.",
+        "─ + Compaction · 1.3K in · 300 out ─",
         "─ ✗ Compaction ─",
         "   context too large",
         "─ Compaction · cancelled ─",
@@ -136,7 +136,132 @@ fn compactions_show_their_status_summary_and_queue() {
     ]);
     // The running compaction waits for the turn, after the rest; the queued one comes last.
     in_order(&screen, &["1.3K in", "Second question", "✗ Compaction", "cancelled", "⋯ Compaction", "◇"]);
+    assert!(!screen.contains("parsing"), "{screen}");
     assert!(support::lines(&h.log).contains(&format!("GET /api/session/{ID}/inbox")));
+}
+
+fn compaction(id: &str, created: u64, summary: &str) -> Value {
+    json!({
+        "id": id, "type": "compaction", "status": "completed", "reason": "auto", "summary": summary,
+        "time": { "created": created },
+    })
+}
+
+/// A shared `cli.json` may still turn off the TypeScript TUI's `compaction_fold` experiment; it changes nothing here.
+fn folding(verbosity: &str) -> Info {
+    let experimental = json!({ "compaction_fold": false, "session-find": true });
+    support::decode(&json!({ "experimental": experimental, "session": { "verbosity": verbosity } }).to_string())
+}
+
+/// Completed compactions start folded below High. A click opens or closes its own, and the command the lowest one.
+#[test]
+fn each_completed_compaction_folds_on_its_own() {
+    let failed = json!({
+        "id": "msg_3", "type": "compaction", "status": "failed", "reason": "auto",
+        "error": { "type": "provider", "message": "context too large" }, "time": { "created": 3000 },
+    });
+    let messages =
+        vec![compaction("msg_1", 1000, "First summary"), compaction("msg_2", 2000, "Second summary"), failed];
+    for (verbosity, start) in [("low", false), ("medium", false), ("high", true)] {
+        let h = open(30, session(json!({})), messages.clone(), Vec::new(), folding(verbosity));
+        h.wait_for_all(&["─ ✗ Compaction ─", "   context too large"]);
+        let shown = || ["First summary", "Second summary"].map(|summary| h.app.text().contains(summary));
+        assert_eq!(shown(), [start; 2], "{verbosity}");
+        let (x, y) = h.find(if start { "─ − Compaction ─" } else { "─ + Compaction ─" });
+        h.app.click(x, y);
+        assert_eq!(shown(), [!start, start], "{verbosity}");
+        h.dispatch("session.compaction.toggle");
+        assert_eq!(shown(), [!start; 2], "{verbosity}");
+    }
+}
+
+/// The last compaction opens with its line at the top of the view, also after Find left the view at the end. Further
+/// down, the first line shows a copy of it, with the rule on both sides; a click on the copy or the command closes the
+/// summary, back at the end. The same goes for a session shorter than the view. After a jump that left space below the
+/// rows, the line stays in place. A short summary opens with the view still at the end.
+#[test]
+fn a_long_compaction_opens_from_its_start_and_closes_from_inside() {
+    let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
+    let summary: String = (0..40).map(|index| format!("Step {index}.\n\n")).collect();
+    messages.push(compaction("msg_99", 99, &summary));
+    for prompts in [3, 20] {
+        let h = open(24, session(json!({})), messages[20 - prompts..].to_vec(), Vec::new(), folding("low"));
+        h.wait_for("─ + Compaction ─");
+        let folded = h.find("─ + Compaction ─");
+        h.leader("f");
+        h.app.type_text("prompt");
+        h.wait_for(&format!("1 of {prompts}"));
+        h.app.press("up");
+        h.wait_for(&format!("{prompts} of {prompts}"));
+        h.app.press("escape");
+        h.wait("the view at the end", || h.app.text().contains("─ + Compaction ─"));
+        for command in [false, true] {
+            h.app.click(folded.0, folded.1);
+            // The view moves in the frame after the one that lays the summary out.
+            h.app.render();
+            let line = h.find("─ − Compaction ─");
+            assert!(h.row("Step 0.") == line.1 + 2 && !h.app.text().contains("Prompt"), "{}", h.app.text());
+            (0..3).for_each(|_| h.app.scroll(30, 10, true));
+            assert!(h.find("─ − Compaction ─") == line && !h.app.text().contains("Step 0."), "{}", h.app.text());
+            match command {
+                true => h.dispatch("session.compaction.toggle"),
+                false => h.app.click(line.0, line.1),
+            }
+            assert_eq!(h.find("─ + Compaction ─"), folded, "{}", h.app.text());
+        }
+        h.dispatch("session.messages_last_user");
+        h.wait("the last prompt on top", || h.row("Prompt") == 2);
+        let (x, y) = h.find("─ + Compaction ─");
+        h.app.click(x, y);
+        h.app.render();
+        assert_eq!(h.find("─ − Compaction ─"), (x, y), "{}", h.app.text());
+    }
+    messages[20] = compaction("msg_99", 99, "Short summary");
+    let h = open(24, session(json!({})), messages, Vec::new(), folding("low"));
+    h.wait_for("─ + Compaction ─");
+    let (x, y) = h.find("─ + Compaction ─");
+    h.app.click(x, y);
+    h.app.render();
+    let screen = h.app.text();
+    assert!(screen.contains("Short summary") && !screen.contains("Jump to latest"), "{screen}");
+}
+
+/// A reader inside a summary that folds with the settings is left at its line, also when the session shows again later.
+/// One at the end stays there, here with only the gap below the summary on the first line.
+#[test]
+fn a_summary_that_folds_around_the_reader_leaves_its_line_on_top() {
+    let mut messages: Vec<Value> = (0..20).map(|index| user(&format!("msg_{index:02}"), index, "Prompt")).collect();
+    let summary: String = (0..40).map(|index| format!("Step {index}.\n\n")).collect();
+    messages[10] = compaction("msg_10", 10, &summary);
+    let fold = |h: &Screen| {
+        opencode_tui::dialogs::settings::update(&h.tui, |draft| {
+            opencode_tui::dialogs::settings::set_path(draft, &["session", "verbosity"], json!("low"))
+        });
+    };
+    for away in [false, true] {
+        let h = open(24, session(json!({})), messages.clone(), Vec::new(), folding("high"));
+        h.wait_for("Prompt");
+        h.wait("the summary's middle", || {
+            h.app.scroll(30, 10, false);
+            h.app.text().contains("Step 20.")
+        });
+        if away {
+            h.tui.navigate(Route::Home);
+            h.app.render();
+        }
+        fold(&h);
+        if away {
+            h.tui.navigate(support::session_route(ID));
+        }
+        h.wait_for_all(&["─ + Compaction ─", "Jump to latest"]);
+        assert_eq!(h.row("─ + Compaction ─"), 1, "{}", h.app.text());
+    }
+    messages.drain(15..);
+    let h = open(24, session(json!({})), messages, Vec::new(), folding("high"));
+    let end = h.wait_for("Prompt");
+    fold(&h);
+    h.app.render();
+    assert_eq!(h.app.render().text(), end);
 }
 
 #[test]
@@ -170,7 +295,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
         }),
     ];
     let h = open(50, session(json!({})), messages, Vec::new(), Info::default());
-    let screen = h.wait_for("Explore finished");
+    let screen = h.wait_for("Explore: Review");
     // A long completion summary is cut to the row.
     let finished = screen.lines().find(|line| line.contains("Shell finished")).unwrap_or_default();
     assert!(finished.trim_end().ends_with('…') && !screen.contains("slowly"), "{screen}");
@@ -184,14 +309,14 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
     assert!(screen.contains("   Switched model to openai/gpt-5"), "{screen}");
     assert!(screen.contains("   ↳ Moved to /elsewhere"), "{screen}");
     assert!(screen.contains("   ◈ Instructions updated"), "{screen}");
-    assert!(screen.contains("   ↳ Explore finished · Review   the"), "{screen}");
+    assert!(screen.contains("   ✓ Explore: Review   the"), "{screen}");
 
     h.app.click(10, h.row("$ seq 15"));
     let open = h.wait_for("out 1\n");
     assert!(open.contains("out 6"), "{open}");
     assert!(!open.contains("earlier lines"), "{open}");
 
-    h.app.click(8, h.row("Explore finished"));
+    h.app.click(8, h.row("Explore: Review"));
     assert!(h.app.wait_until(WAIT, || matches!(
         &*h.tui.route(),
         Route::Session { id } if id.0 == "ses_child"
@@ -482,8 +607,10 @@ fn a_theme_switch_restyles_these_rows_in_place() {
         |h| {
             h.wait_for_all(&["$ seq 15", "Compaction queued", "1 message reverted", "+1 more", "to the background"]);
             h.app.click(10, h.row("$ seq 15"));
+            let (x, y) = h.find("+ Compaction");
+            h.app.click(x, y);
         },
-        |screen| screen.contains("out 1\n") && screen.contains("Usage limit reached"),
+        |screen| screen.contains("out 1\n") && screen.contains("Usage limit reached") && screen.contains("parsing"),
     );
 }
 

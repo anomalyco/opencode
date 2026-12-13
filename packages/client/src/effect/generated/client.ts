@@ -127,6 +127,10 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateSpeechInput,
+  ExperimentalGenerateSpeechOutput,
+  ExperimentalGenerateTranscriptionInput,
+  ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
   ExperimentalGenerateVideoCreateOutput,
   ExperimentalGenerateVideoGetInput,
@@ -278,6 +282,8 @@ import type {
   ExperimentalAutomationListOutput,
   ExperimentalAutomationGetInput,
   ExperimentalAutomationGetOutput,
+  ExperimentalAutomationUpdateInput,
+  ExperimentalAutomationUpdateOutput,
   ExperimentalAutomationPauseInput,
   ExperimentalAutomationPauseOutput,
   ExperimentalAutomationResumeInput,
@@ -1078,6 +1084,33 @@ const EndpointExperimentalGenerateImage =
       ),
     )
 
+const EndpointExperimentalGenerateSpeech =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateSpeechInput) =>
+    preserveEffect<ExperimentalGenerateSpeechOutput>()(
+      raw["generate.speech"]({
+        payload: {
+          model: input["model"],
+          text: input["text"],
+          voice: input["voice"],
+          format: input["format"],
+          speed: input["speed"],
+          language: input["language"],
+          instructions: input["instructions"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalGenerateTranscription =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
+    preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
+      raw["generate.transcription"]({
+        payload: { model: input["model"], audio: input["audio"], language: input["language"], prompt: input["prompt"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalGenerateVideoCreate =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateVideoCreateInput) =>
     preserveEffect<ExperimentalGenerateVideoCreateOutput>()(
@@ -1122,6 +1155,8 @@ const EndpointExperimentalGenerateDecisions =
 const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
   text: EndpointExperimentalGenerateText(raw),
   image: EndpointExperimentalGenerateImage(raw),
+  speech: EndpointExperimentalGenerateSpeech(raw),
+  transcription: EndpointExperimentalGenerateTranscription(raw),
   video: { create: EndpointExperimentalGenerateVideoCreate(raw), get: EndpointExperimentalGenerateVideoGet(raw) },
   decisions: EndpointExperimentalGenerateDecisions(raw),
 })
@@ -1833,6 +1868,8 @@ const EndpointExperimentalAutomationCreate =
           trigger: input["trigger"],
           action: input["action"],
           expires: input["expires"],
+          timeout: input["timeout"],
+          state: input["state"],
         },
       }).pipe(
         Effect.mapError(mapClientError),
@@ -1853,6 +1890,25 @@ const EndpointExperimentalAutomationGet =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationGetInput) =>
     preserveEffect<ExperimentalAutomationGetOutput>()(
       raw["automation.get"]({ params: { automationID: input["automationID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalAutomationUpdate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationUpdateInput) =>
+    preserveEffect<ExperimentalAutomationUpdateOutput>()(
+      raw["automation.update"]({
+        params: { automationID: input["automationID"] },
+        payload: {
+          name: input["name"],
+          trigger: input["trigger"],
+          action: input["action"],
+          expires: input["expires"],
+          timeout: input["timeout"],
+          state: input["state"],
+        },
+      }).pipe(
         Effect.mapError(mapClientError),
         Effect.map((value) => value.data),
       ),
@@ -2207,6 +2263,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     create: EndpointExperimentalAutomationCreate(raw),
     list: EndpointExperimentalAutomationList(raw),
     get: EndpointExperimentalAutomationGet(raw),
+    update: EndpointExperimentalAutomationUpdate(raw),
     pause: EndpointExperimentalAutomationPause(raw),
     resume: EndpointExperimentalAutomationResume(raw),
     run: EndpointExperimentalAutomationRun(raw),

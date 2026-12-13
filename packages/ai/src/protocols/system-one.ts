@@ -10,7 +10,7 @@ import {
 import { Api } from "../api.js"
 import type { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
 import { JsonObject, ProviderShared } from "./shared.js"
 
@@ -111,7 +111,7 @@ const placeMedia = Effect.fnUntraced(function* (request: DecisionRequest, mediaI
   const parts = request.input
   const unsupported = (asset: Media.Asset, accepted: string) =>
     new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: "decision.media",
         provider: request.model.provider,
         route: request.model.api.name,

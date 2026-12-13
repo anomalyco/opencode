@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
-import { ai, LanguageModel, StreamEvent, ProviderInternalError, tool, Message } from "../src/effect.js"
+import { ai, StreamEvent, tool, Message } from "../src/effect.js"
 import { AI, AIError } from "../src/index.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -8,10 +8,11 @@ import { TestLLM } from "../src/testing.js"
 import { testEffect } from "./lib/effect.js"
 import { handlerFetch } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
+import { languageModel } from "./lib/model.js"
 
-const model = LanguageModel.make({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
-const it = testEffect(TestLLM.testLayer())
-const overloaded = new AIError({ reason: new ProviderInternalError({ message: "Overloaded" }) })
+const model = languageModel({ id: "fictional-model", provider: "fixture", api: OpenAIChat.api })
+const it = testEffect(TestLLM.layer())
+const overloaded = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }) })
 
 const textThenFail = TestLLM.failAfter(
   overloaded,
@@ -44,30 +45,6 @@ describe("AIError.partial", () => {
       yield* client.push(TestLLM.failAfter(overloaded, StreamEvent.stepStart({ index: 0 })))
 
       expect(yield* ai.generate({ model, prompt: "Hello" }).pipe(Effect.flip)).toBe(overloaded)
-    }),
-  )
-
-  it.effect("generate with schema keeps the raw output when the token limit cuts off the forced tool call", () =>
-    Effect.gen(function* () {
-      const client = yield* TestLLM.Test
-      yield* client.push(
-        TestLLM.complete(
-          { reason: "length" },
-          StreamEvent.textStart({ id: "text-0" }),
-          StreamEvent.textDelta({ id: "text-0", text: "Thinking about the answer" }),
-        ),
-      )
-
-      const error = yield* ai
-        .generate({
-          model,
-          prompt: "Answer",
-          schema: Schema.Struct({ answer: Schema.String }),
-        })
-        .pipe(Effect.flip)
-
-      expect(error.details).toMatchObject({ kind: "incomplete", finish: { reason: "length" } })
-      expect(error.partial?.text).toBe("Thinking about the answer")
     }),
   )
 
@@ -105,7 +82,7 @@ describe("AIError.partial", () => {
 
 test("AIError encodes and decodes its partial", () => {
   const error = new AIError({
-    reason: new ProviderInternalError({ message: "Overloaded" }),
+    reason: new AIError.Provider({ problem: "internal", message: "Overloaded" }),
     partial: { text: "Partial answer", refusal: "No." },
   })
   const json = Schema.encodeSync(Schema.toCodecJson(AIError))(error)

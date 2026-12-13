@@ -552,7 +552,8 @@ pub struct PluginGuiInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PluginGuiBundle {
-    pub code: String,
+    pub directory: String,
+    pub manifest: String,
     pub revision: String,
     pub options: IndexMap<String, serde_json::Value>,
 }
@@ -677,6 +678,8 @@ pub struct SessionInfoFork {
     #[serde(rename = "sessionID")]
     pub session_id: SessionID,
     pub boundary: SessionForkBoundary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<bool>,
 }
 
 /// `Money.USD`
@@ -1358,6 +1361,8 @@ pub struct SessionMessageAssistantTime {
     pub completed: Option<f64>,
 }
 
+string_type!(CredentialID, "`Credential.ID`");
+
 /// `Session.Message.Native`
 pub type SessionMessageNative = IndexMap<String, serde_json::Value>;
 
@@ -1644,6 +1649,8 @@ pub struct SessionMessageAssistant {
     pub r#type: tag::Assistant,
     pub agent: AgentID,
     pub model: ModelRef,
+    #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<CredentialID>,
     pub content: Vec<SessionMessageAssistantContentItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SessionMessageAssistantSnapshot>,
@@ -1693,6 +1700,8 @@ pub struct SessionMessageCompactionCompleted {
     pub reason: SessionMessageCompactionRunningReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<CredentialID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<SessionMessageNative>,
     pub summary: String,
@@ -3113,6 +3122,25 @@ pub struct SessionTransferData {
 /// Output of `Client::experimental_session_export`.
 pub type ExperimentalSessionExportOutput = SessionTransferData;
 
+/// Input of `Client::experimental_session_side_create`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideCreateInput {
+    pub session_id: SessionID,
+    pub question: String,
+}
+
+/// Output of `Client::experimental_session_side_create`.
+pub type ExperimentalSessionSideCreateOutput = SessionInfo;
+
+/// Input of `Client::experimental_session_side_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionSideListInput {
+    pub session_id: SessionID,
+}
+
+/// Output of `Client::experimental_session_side_list`.
+pub type ExperimentalSessionSideListOutput = Vec<SessionInfo>;
+
 /// Input of `Client::experimental_session_skill`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionSkillInput {
@@ -3721,6 +3749,8 @@ pub struct SessionForkedData {
     pub parent_id: SessionID,
     pub boundary: SessionForkBoundary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<IndexMap<String, InstructionHash>>,
     #[serde(rename = "instructionEntries", default, skip_serializing_if = "Option::is_none")]
     pub instruction_entries: Option<InstructionEntrySnapshot>,
@@ -4140,6 +4170,8 @@ pub struct SessionStepStartedData {
     pub assistant_message_id: SessionMessageID,
     pub agent: AgentID,
     pub model: ModelRef,
+    #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<CredentialID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     pub started: i64,
@@ -4568,6 +4600,8 @@ pub struct SessionCompactionEndedData {
     pub reason: SessionMessageCompactionRunningReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelRef>,
+    #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<CredentialID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<SessionMessageNative>,
     pub text: String,
@@ -5632,6 +5666,31 @@ pub struct ModelCompatibility {
     pub media_input: Option<ModelMediaInput>,
 }
 
+literal_enum! {
+ModelRealtimeTransportsItem {
+    Webrtc => "webrtc",
+    Websocket => "websocket",
+}
+}
+
+literal_enum! {
+/// `Model.RealtimeAuth`
+ModelRealtimeAuth {
+    Ephemeral => "ephemeral",
+    None => "none",
+    Direct => "direct",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ModelRealtime {
+    pub protocol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transports: Option<Vec<ModelRealtimeTransportsItem>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ModelRealtimeAuth>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5777,6 +5836,8 @@ pub struct ModelInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
@@ -5880,6 +5941,45 @@ pub struct GenerateImageResult {
 
 /// Output of `Client::experimental_generate_image`.
 pub type ExperimentalGenerateImageOutput = GenerateImageResult;
+
+/// Input of `Client::experimental_generate_speech`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateSpeechInput {
+    pub model: ModelRef,
+    pub text: String,
+    pub voice: Option<String>,
+    pub format: Option<String>,
+    pub speed: Option<f64>,
+    pub language: Option<String>,
+    pub instructions: Option<String>,
+}
+
+/// Input of `Client::experimental_generate_transcription`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalGenerateTranscriptionInput {
+    pub model: ModelRef,
+    pub audio: GenerateFile,
+    pub language: Option<String>,
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateTranscriptionResult {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<GenerateUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<GenerateNative>,
+}
+
+/// Output of `Client::experimental_generate_transcription`.
+pub type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResult;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct GenerateImageFile {
@@ -6940,8 +7040,6 @@ impl IntegrationMethod {
         }
     }
 }
-
-string_type!(CredentialID, "`Credential.ID`");
 
 literal_enum! {
 ConnectionCredentialInfoMethod {
@@ -9175,6 +9273,27 @@ pub struct JobTime {
     pub completed: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct JobProgress {
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(
+        rename = "etaSeconds",
+        default,
+        serialize_with = "crate::ser::option_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub eta_seconds: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previews: Option<Vec<String>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobShell {
     pub kind: tag::Shell,
@@ -9185,6 +9304,8 @@ pub struct JobShell {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(rename = "shellID")]
     pub shell_id: String,
     pub command: String,
@@ -9200,6 +9321,8 @@ pub struct JobSubagent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     #[serde(rename = "childSessionID")]
     pub child_session_id: SessionID,
     pub agent: String,
@@ -9216,6 +9339,8 @@ pub struct JobImage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     pub path: String,
     pub model: String,
 }
@@ -9230,6 +9355,8 @@ pub struct JobVideo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
     pub path: String,
 }
 
@@ -9243,6 +9370,8 @@ pub struct JobCodeMode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub time: JobTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
 }
 
 /// `Job.Info`, tagged by `kind`.
@@ -9372,6 +9501,18 @@ impl JobInfo {
             Self::Image(value) => value.time.completed,
             Self::Video(value) => value.time.completed,
             Self::Codemode(value) => value.time.completed,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `progress` field, of the members that have it.
+    pub fn progress(&self) -> Option<&JobProgress> {
+        match self {
+            Self::Shell(value) => value.progress.as_ref(),
+            Self::Subagent(value) => value.progress.as_ref(),
+            Self::Image(value) => value.progress.as_ref(),
+            Self::Video(value) => value.progress.as_ref(),
+            Self::Codemode(value) => value.progress.as_ref(),
             Self::Unknown(_) => None,
         }
     }
@@ -11755,6 +11896,7 @@ impl AutomationTarget {
 pub struct AutomationPromptActionInput {
     pub r#type: tag::Prompt,
     pub prompt: String,
+    /// Where the prompt goes: { session: "ses_..." }, or { subagent: "<agent>", model?: "providerID/modelID" | "providerID/modelID#variant" } to start a new child of the creating Session each run (model overrides the agent's and creating Session's). Defaults to the creating Session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<AutomationTarget>,
 }
@@ -11822,6 +11964,8 @@ pub struct ExperimentalAutomationCreateInput {
     pub trigger: AutomationTrigger,
     pub action: AutomationActionInput,
     pub expires: Option<String>,
+    pub timeout: Option<String>,
+    pub state: Option<serde_json::Value>,
 }
 
 string_type!(AutomationID, "`Automation.ID`");
@@ -11944,6 +12088,8 @@ pub struct AutomationInfo {
     #[serde(rename = "lastOutput", default, skip_serializing_if = "Option::is_none")]
     pub last_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<AutomationDuration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<serde_json::Value>,
@@ -11971,6 +12117,75 @@ pub struct ExperimentalAutomationGetInput {
 
 /// Output of `Client::experimental_automation_get`.
 pub type ExperimentalAutomationGetOutput = AutomationInfo;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ExperimentalAutomationUpdateInputExpires {
+    String(String),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ExperimentalAutomationUpdateInputExpires {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ExperimentalAutomationUpdateInputExpires {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ExperimentalAutomationUpdateInputTimeout {
+    String(String),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ExperimentalAutomationUpdateInputTimeout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ExperimentalAutomationUpdateInputTimeout {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+/// Input of `Client::experimental_automation_update`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalAutomationUpdateInput {
+    pub automation_id: AutomationID,
+    pub name: Option<String>,
+    pub trigger: Option<AutomationTrigger>,
+    pub action: Option<AutomationActionInput>,
+    pub expires: Option<ExperimentalAutomationUpdateInputExpires>,
+    pub timeout: Option<ExperimentalAutomationUpdateInputTimeout>,
+    pub state: Option<serde_json::Value>,
+}
+
+/// Output of `Client::experimental_automation_update`.
+pub type ExperimentalAutomationUpdateOutput = AutomationInfo;
 
 /// Input of `Client::experimental_automation_pause`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -14228,6 +14443,8 @@ pub struct ConfigEntryDocumentInfoProvidersValueModelsValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realtime: Option<ModelRealtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<ConfigModelSettings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
@@ -14351,6 +14568,8 @@ impl ConfigEntryDocumentInfoIdentitiesValue {
 pub struct ConfigEntryDocumentInfoExperimentalVideoGenerateObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ConfigEntryDocumentInfoModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -14375,6 +14594,66 @@ impl ConfigEntryDocumentInfoExperimentalVideoGenerate {
         }
         if let Ok(member) = raw.decode() {
             return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ConfigEntryDocumentInfoExperimentalImageGenerateObject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ConfigEntryDocumentInfoModel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalImageGenerate {
+    Bool(bool),
+    Object(ConfigEntryDocumentInfoExperimentalImageGenerateObject),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalImageGenerate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalImageGenerate {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
+    String(String),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl ConfigEntryDocumentInfoExperimentalLocationIdleTimeout {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::String(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
         }
         raw.unknown().map(Self::Unknown)
     }
@@ -14430,7 +14709,11 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_wait: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_repl: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_shell_timeout: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_agents: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14444,17 +14727,13 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_jobs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sqlite_fts: Option<bool>,
+    pub session_tools: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub litellm: Option<bool>,
+    pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kong: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identities: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14462,17 +14741,19 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_threads: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env_secrets: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_rows: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
+    pub image_generate: Option<ConfigEntryDocumentInfoExperimentalImageGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_depth: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location_idle_timeout: Option<String>,
+    pub location_idle_timeout: Option<ConfigEntryDocumentInfoExperimentalLocationIdleTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine_relays: Option<ConfigEntryDocumentInfoExperimentalMachineRelays>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

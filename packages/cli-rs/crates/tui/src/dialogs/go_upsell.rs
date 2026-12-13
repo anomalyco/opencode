@@ -7,7 +7,7 @@ use opencode_api::generated::{
 };
 use opencode_local::model_pref::Model;
 use opencode_store::Catalog;
-use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
+use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
 
 use super::{go_upsell_art, integration};
 use crate::local::Local;
@@ -16,6 +16,9 @@ use crate::prelude::*;
 pub const GO_URL: &str = "https://opencode.ai/go";
 const ACTIONS: [&str; 3] = ["don't show again", "dismiss", "subscribe"];
 const DAY_MS: f64 = 86_400_000.0;
+/// Go models Console serves only to workspaces that allow Global regions, which a new workspace has off. Mirrors
+/// `GLOBAL_REGION_MODELS` in `packages/util/src/go-models.ts`.
+const GLOBAL_REGION_MODELS: [&str; 3] = ["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -298,7 +301,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>, offer: Offer) -> View {
         let colors = go_upsell_art::Colors {
             background: base,
             primary,
-            logo_base: opencode_ui::theme::tint(base, theme.text.base, 0.62),
+            logo_base: opencode_tui_ui::theme::tint(base, theme.text.base, 0.62),
         };
         art = Some(go_upsell_art::new(app, colors, &anchor));
     }
@@ -604,7 +607,11 @@ impl Connect {
         let go = local.models(|models| {
             models
                 .iter()
-                .find(|item| item.provider_id.0 == "opencode-go" && !matches!(item.status, ModelInfoStatus::Deprecated))
+                .find(|item| {
+                    item.provider_id.0 == "opencode-go"
+                        && !matches!(item.status, ModelInfoStatus::Deprecated)
+                        && !GLOBAL_REGION_MODELS.contains(&item.id.as_str())
+                })
                 .map(|item| Model::new(&item.provider_id.0, &item.id))
         });
         match go {

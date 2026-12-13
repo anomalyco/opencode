@@ -1,7 +1,7 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { LanguageModel } from "@opencode/ai/effect"
+import type { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
@@ -62,6 +62,7 @@ export const resolved = (
   options: {
     readonly capabilities: Model.Capabilities
     readonly variant?: Model.VariantID
+    readonly credentialID?: Resolved["credentialID"]
     readonly cost: Model.Info["cost"]
     readonly limit: Model.Info["limit"]
     readonly compaction?: Provider.Compaction
@@ -74,6 +75,7 @@ export const resolved = (
     providerID: Provider.ID.make(model.provider),
     ...(options.variant === undefined ? {} : { variant: options.variant }),
   }),
+  credentialID: options.credentialID,
   capabilities: options.capabilities,
   cost: options.cost,
   limit: options.limit,

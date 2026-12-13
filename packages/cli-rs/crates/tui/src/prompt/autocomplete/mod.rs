@@ -1,7 +1,7 @@
 //! Slash-command, mention, file, and directory completion for the prompt.
 
 pub mod cd;
-pub use opencode_ui::prompt_input::parse;
+pub use opencode_tui_ui::prompt_input::parse;
 pub mod parts;
 
 use opencode_api::generated::{
@@ -12,11 +12,11 @@ use opencode_local::jsonl::{self, Frecency};
 use opencode_local::serial::Serial;
 use opencode_local::storage::Storage;
 use opencode_store::location::{Catalog, Location};
-use opencode_ui::dialog::FocusId;
-use opencode_ui::fuzzy;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input;
-use opencode_ui::select::{move_wrap, truncate, truncate_middle};
+use opencode_tui_ui::dialog::FocusId;
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input;
+use opencode_tui_ui::select::{move_wrap, truncate, truncate_middle};
 use opentui::app::{AppProxy, ProxyError};
 use opentui::input::{MouseButton, MouseEventKind};
 use std::cell::OnceCell;
@@ -1092,7 +1092,7 @@ fn split_border() -> [char; 11] {
     [' ', ' ', ' ', ' ', ' ', '┃', ' ', ' ', ' ', ' ', ' ']
 }
 
-fn rail(app: &App, theme: &opencode_ui::theme::Theme, color: Option<Color>, row: &View) -> View {
+fn rail(app: &App, theme: &opencode_tui_ui::theme::Theme, color: Option<Color>, row: &View) -> View {
     View::new(app)
         .row()
         .child(&Text::new(app, "┃").width(1).shrink(0.0).fg(color.unwrap_or(theme.border.base)))

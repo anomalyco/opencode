@@ -2,7 +2,7 @@
   "version": "7",
   "dialect": "sqlite",
   "id": "9b347d42-0ad0-4258-9e38-f700bac15164",
-  "prevIds": ["fa2b5922-2420-455d-9238-8bcf52b11b2a"],
+  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
   "ddl": [
     {
       "name": "account_state",
@@ -629,6 +629,16 @@
       "default": null,
       "generated": null,
       "name": "last_output",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "timeout",
       "entityType": "columns",
       "table": "automation"
     },

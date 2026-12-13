@@ -3,7 +3,7 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, AIErrorReason, TransportError, decodeTimeout, timeoutConfig } from "../../schema/index.js"
+import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -12,7 +12,14 @@ import type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
-import { WebSocketTransport, type Channel, type Connector, type Handshake } from "./websocket.js"
+import {
+  annotateTransportError,
+  transportError,
+  WebSocketTransport,
+  type Channel,
+  type Connector,
+  type Handshake,
+} from "./websocket.js"
 
 export type { Channel, Connector, Handshake } from "./websocket.js"
 
@@ -44,7 +51,7 @@ export interface Event {
  * Pool settings. The Effect API takes any `Duration.Input` for a time, where a number is milliseconds; the Promise API
  * takes milliseconds.
  */
-export interface Settings<Time = Duration.Input> {
+export interface Settings<Time = Duration.Input, Request = LLMRequest> {
   /** Defaults to the `WebSocketConstructor` in context, else the global `WebSocket`. */
   readonly connector?: Connector
   /** 15 seconds by default. */
@@ -56,13 +63,13 @@ export interface Settings<Time = Duration.Input> {
   readonly closeIdleAfter?: Time
   readonly onEvent?: (event: Event) => Effect.Effect<void>
   /** Its result selects the socket, so changed headers open a new one. */
-  readonly onHandshake?: (input: Handshake & Served) => Effect.Effect<Handshake>
-  readonly onSend?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
-  readonly onReceive?: (input: Served & { readonly frame: string }) => Effect.Effect<string>
+  readonly onHandshake?: (input: Handshake & Served<Request>) => Effect.Effect<Handshake>
+  readonly onSend?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
+  readonly onReceive?: (input: Served<Request> & { readonly frame: string }) => Effect.Effect<string>
 }
 
 /** A hook's session, and the request with its model's options merged (set by every built-in API). */
-export type Served = { readonly session: string; readonly request?: LLMRequest }
+export type Served<Request = LLMRequest> = { readonly session: string; readonly request?: Request }
 
 /** A call's socket session. Times are like `Settings`'. */
 export interface Options<Time = Duration.Input> {
@@ -112,6 +119,8 @@ interface State {
   readonly session: string
   readonly lock: Semaphore.Semaphore
   closed: boolean
+  /** Calls waiting for `lock`. */
+  users: number
   httpFallback: boolean
   streamFailures: number
   socket?: Connection
@@ -121,7 +130,9 @@ interface State {
 export const executor = (source: Source, options: Options): WebSocketChannelExecutor =>
   executorKey in source
     ? source[executorKey](options)
-    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake))
+    : WebSocketTransport.makeDirect((handshake) => source.connect(options.session, handshake), {
+        idleTimeout: options.idleTimeout,
+      })
 
 /** A pool of one socket per session, closed when the scope closes. */
 export const make = Effect.fn("WebSocketPool.make")(function* (settings: Settings = {}) {
@@ -144,7 +155,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     if (error)
       yield* Effect.logDebug("session websocket poisoned", {
         sessionTransport: "websocket",
-        code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
+        code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
         active: active !== undefined,
       })
     if (active)
@@ -218,11 +229,11 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
           }),
           Effect.catch((error) => {
             if (socket.closing) return Effect.void
-            const transport = error.reason._tag === "Transport" ? error.reason : undefined
+            const transport = error.reason._tag === "Network" ? error.reason : undefined
             return retire(
               owner,
               socket,
-              annotate(error, {
+              annotateTransportError(error, {
                 phase: transport?.phase === "close" ? "close" : "receive",
                 delivery:
                   socket.active && socket.active.delivery !== "send-attempted"
@@ -245,6 +256,8 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
   })
 
   // Runs with the session's lock held, as the call that last used the socket ends, so the next call cancels it first.
+  // The session is then forgotten unless a call is waiting for it. A session with a live socket has no HTTP fallback or
+  // stream failures to keep: both retire its socket.
   const closeWhenIdle = (owner: State) =>
     Effect.suspend(() => {
       const socket = owner.socket
@@ -253,7 +266,15 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
         Effect.andThen(
           owner.lock.withPermits(1)(
             Effect.suspend(() =>
-              owner.socket === socket && !socket.active ? retire(owner, socket) : Effect.void,
+              owner.socket === socket && !socket.active
+                ? retire(owner, socket).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        if (owner.users === 0 && states.get(owner.session) === owner) states.delete(owner.session)
+                      }),
+                    ),
+                  )
+                : Effect.void,
             ).pipe(Effect.uninterruptible),
           ),
         ),
@@ -290,6 +311,16 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const exchange: WebSocketChannelExchange = selected
       ? { ...input, connect: { ...input.connect, url: selected.url, headers: Headers.fromInput(selected.headers) } }
       : input
+    const requestTimeout = exchange.request?.http?.timeout
+    const parsedTimeouts = yield* Option.match(parseTimeouts(requestTimeout), {
+      onNone: () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+          }),
+        ),
+      onSome: Effect.succeed,
+    })
     const handshake = { url: exchange.connect.url, headers: { ...exchange.connect.headers } }
     const affinity = `${handshake.url}:${JSON.stringify(Object.entries(handshake.headers).sort(([a], [b]) => a.localeCompare(b)))}`
     const current = owner.socket
@@ -319,8 +350,9 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       owner.socket ??
       (yield* open(owner, handshake, affinity).pipe(
         Effect.catch((error) => {
-          if (error.reason._tag === "Transport" && error.reason.code === "owner-closed") return Effect.fail(error)
-          if (fallbackMode === "never") return Effect.fail(annotate(error, { phase: "connect", delivery: "not-sent" }))
+          if (error.reason._tag === "Network" && error.reason.code === "owner-closed") return Effect.fail(error)
+          if (fallbackMode === "never")
+            return Effect.fail(annotateTransportError(error, { phase: "connect", delivery: "not-sent" }))
           // A sticky session stays on HTTP after any connect failure: a network that refuses the upgrade would
           // otherwise charge every step for a failed connect.
           if (fallbackMode === "sticky") owner.httpFallback = true
@@ -328,7 +360,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
             sessionTransport: "websocket",
             phase: "connect",
             delivery: "not-sent",
-            code: error.reason._tag === "Transport" ? error.reason.code : error.reason._tag,
+            code: error.reason._tag === "Network" ? error.reason.code : error.reason._tag,
           }).pipe(
             Effect.andThen(emit(owner, "connect-failure")),
             Effect.andThen(emit(owner, "fallback")),
@@ -404,14 +436,9 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     )
     if (sent._tag === "Failure") {
       const failure = new AIError({
-        reason: AIErrorReason.make({
-          ...sent.failure.reason,
-          message: sent.failure.message,
-          cause: sent.failure.reason.cause,
-          http: sent.failure.reason.http ?? socket.channel.http,
-        }),
+        reason: withContext(sent.failure.reason, { http: sent.failure.reason.http ?? socket.channel.http }),
       })
-      const notSent = failure.reason._tag === "Transport" && failure.reason.delivery === "not-sent"
+      const notSent = failure.reason._tag === "Network" && failure.reason.delivery === "not-sent"
       yield* retire(owner, socket)
       if (notSent && fallbackMode === "never") return yield* failure
       if (notSent) {
@@ -420,13 +447,14 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       }
       yield* emit(owner, "ambiguous-delivery")
       yield* streamFailure(owner)
-      return yield* annotate(failure, { phase: "send", delivery: "ambiguous" })
+      return yield* annotateTransportError(failure, { phase: "send", delivery: "ambiguous" })
     }
     yield* Effect.addFinalizer(() => settle)
     yield* emit(owner, "send")
 
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
-    const idleTimeout = idleLimit ?? decodeTimeout(timeoutConfig(exchange.request?.http?.timeout).chunk, IDLE_TIMEOUT)
+    const idleTimeout =
+      idleLimit ?? (timeoutConfig(requestTimeout).chunk === undefined ? IDLE_TIMEOUT : parsedTimeouts.chunk)
     const frames = Stream.fromQueue(active.queue).pipe(
       Stream.timeoutOrElse({
         duration: idleTimeout,
@@ -463,7 +491,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       Stream.catch((error) => {
         if (
           fallbackMode === "never" ||
-          error.reason._tag !== "Transport" ||
+          error.reason._tag !== "Network" ||
           error.reason.code !== "1009" ||
           error.reason.delivery !== "rejected"
         )
@@ -494,31 +522,36 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     const idleLimit = options.idleTimeout === undefined ? undefined : decodeTimeout(options.idleTimeout, IDLE_TIMEOUT)
     return {
       execute: (exchange) => {
-        const existing = states.get(options.session)
-        const owner = existing ?? {
-          session: options.session,
-          lock: Semaphore.makeUnsafe(1),
-          closed: false,
-          httpFallback: false,
-          streamFailures: 0,
-        }
-        if (!existing) states.set(options.session, owner)
         let execution: WebSocketChannelExecution | undefined
         return Effect.succeed({
           get http() {
             return execution?.http
           },
           frames: Stream.unwrap(
-            Effect.acquireRelease(
-              owner.lock.take(1),
-              () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
-              { interruptible: true },
-            ).pipe(
-              Effect.andThen(cancelIdle(owner)),
-              Effect.andThen(start(owner, exchange, idleLimit)),
-              Effect.tap((started) => Effect.sync(() => (execution = started))),
-              Effect.map((started) => started.frames),
-            ),
+            Effect.suspend(() => {
+              const existing = states.get(options.session)
+              const owner = existing ?? {
+                session: options.session,
+                lock: Semaphore.makeUnsafe(1),
+                closed: false,
+                users: 0,
+                httpFallback: false,
+                streamFailures: 0,
+              }
+              if (!existing) states.set(options.session, owner)
+              owner.users++
+              return Effect.acquireRelease(
+                owner.lock.take(1),
+                () => closeWhenIdle(owner).pipe(Effect.andThen(owner.lock.release(1))),
+                { interruptible: true },
+              ).pipe(
+                Effect.ensuring(Effect.sync(() => owner.users--)),
+                Effect.andThen(cancelIdle(owner)),
+                Effect.andThen(start(owner, exchange, idleLimit)),
+                Effect.tap((started) => Effect.sync(() => (execution = started))),
+                Effect.map((started) => started.frames),
+              )
+            }),
           ),
           complete: Effect.suspend(() => execution?.complete ?? Effect.void),
         })
@@ -562,20 +595,8 @@ const fromConstructor = (constructor: Option.Option<Socket.WebSocketConstructor[
     ),
 })
 
-const transportError = (
-  message: string,
-  input: Pick<TransportError, "operation" | "url" | "code" | "phase" | "delivery">,
-) => new AIError({ reason: new TransportError({ message, transport: "websocket", ...input }) })
-
-const readError = (message: string, code: string, url: string, delivery?: TransportError["delivery"]) =>
+const readError = (message: string, code: string, url: string, delivery?: AIError.Network["delivery"]) =>
   transportError(message, { url, operation: "read", code, phase: "receive", delivery })
 
 const ownerClosed = (message: string, phase: "connect" | "queue") =>
   transportError(message, { operation: "request", code: "owner-closed", phase, delivery: "not-sent" })
-
-const annotate = (error: AIError, input: Pick<TransportError, "phase" | "delivery">) =>
-  error.reason._tag !== "Transport"
-    ? error
-    : new AIError({
-        reason: new TransportError({ ...error.reason, message: error.message, cause: error.reason.cause, ...input }),
-      })

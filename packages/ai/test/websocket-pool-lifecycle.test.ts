@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Queue, Scope, Stream } from "effect"
 import { Headers } from "effect/http"
 import { TestClock } from "effect/testing"
-import { AIError, TransportError, WebSocket } from "../src/effect.js"
+import { AIError, WebSocket } from "../src/effect.js"
 import { AI, WebSocket as PromiseWebSocket, type StreamEvent } from "../src/index.js"
 import { OpenAI } from "../src/providers/openai.js"
 import type { WebSocketChannelExchange } from "../src/route/transport/index.js"
@@ -44,7 +44,7 @@ const sockets = (options: { readonly stubborn?: boolean } = {}) => {
         open[index]!,
         Exit.fail(
           new AIError({
-            reason: new TransportError({
+            reason: new AIError.Network({
               message: code,
               transport: "websocket",
               operation: "read",
@@ -227,7 +227,7 @@ describe("WebSocket pool lifecycle", () => {
               send: () =>
                 Effect.fail(
                   new AIError({
-                    reason: new TransportError({
+                    reason: new AIError.Network({
                       message: "not open",
                       transport: "websocket",
                       operation: "write",
@@ -253,7 +253,7 @@ describe("WebSocket pool lifecycle", () => {
           connect: () =>
             Effect.fail(
               new AIError({
-                reason: new TransportError({
+                reason: new AIError.Network({
                   message: "refused",
                   transport: "websocket",
                   operation: "request",
@@ -305,6 +305,47 @@ describe("WebSocket pool lifecycle", () => {
         "close",
         ...["connect", "send", "terminal"],
       ])
+    }),
+  )
+
+  it.effect("a call that waits on an idle close keeps the session, so close(session) still reaches its socket", () =>
+    Effect.gen(function* () {
+      const fixture = sockets()
+      const gate = yield* Deferred.make<void>()
+      const events: string[] = []
+      const pool = yield* WebSocket.pool({
+        connector: {
+          connect: (session, handshake) =>
+            fixture.connector
+              .connect(session, handshake)
+              .pipe(
+                Effect.map((channel) => ({
+                  ...channel,
+                  close: Deferred.await(gate).pipe(Effect.andThen(channel.close)),
+                })),
+              ),
+        },
+        closeIdleAfter: "1 minute",
+        onEvent: (event) => Effect.sync(() => void events.push(event.type)),
+      })
+      const first = yield* started(pool, exchange("first"), fixture.stats)
+      yield* fixture.reply("done")
+      yield* Fiber.join(first)
+
+      // The idle close holds the session's lock until its socket finishes closing.
+      yield* TestClock.adjust("1 minute")
+      while (!events.includes("close")) yield* Effect.yieldNow
+      const second = yield* run(pool, exchange("second")).pipe(
+        Effect.exit,
+        Effect.forkChild({ startImmediately: true }),
+      )
+      yield* Deferred.succeed(gate, undefined)
+      while (!fixture.stats.sent.includes("second")) yield* Effect.yieldNow
+
+      yield* pool.close("a")
+      expect(yield* leaks(fixture.stats)).toEqual({ open: 0, readers: 0 })
+      const exit = yield* Fiber.join(second)
+      expect(Exit.isFailure(exit) && JSON.stringify(exit.cause)).toContain('"code":"close"')
     }),
   )
 })

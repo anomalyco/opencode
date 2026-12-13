@@ -1,6 +1,17 @@
 import { describe, expect, test } from "bun:test"
 import { ChatCompletions } from "@opencode/ai/apis"
-import { AIError, Api, ai, InvalidRequestError, Message, Provider, StreamEvent, type LLMRequest } from "@opencode/ai"
+import {
+  AIError,
+  Api,
+  ai,
+  Message,
+  Provider,
+  Secret,
+  StreamEvent,
+  ToolResultPart,
+  ToolResultValue,
+  type LLMRequest,
+} from "@opencode/ai"
 import { sseEvents } from "./lib/sse.js"
 
 const custom = (stream: Api.StreamFunction) =>
@@ -67,7 +78,7 @@ describe("custom providers from the Promise entry", () => {
       auth: Provider.apiKey("MY_HOST_API_KEY"),
       apis: { language: ChatCompletions },
     })
-    const refusal = new AIError({ reason: new InvalidRequestError({ message: "refused by middleware" }) })
+    const refusal = new AIError({ reason: new AIError.InvalidRequest({ message: "refused by middleware" }) })
     const refused = await ai
       .text(
         { model: host({ apiKey: "secret" }).model("my-model"), prompt: "Hello" },
@@ -132,7 +143,46 @@ describe("custom providers from the Promise entry", () => {
       { type: "text", text: "<system-update>\nBe &lt;brief&gt;\n</system-update>" },
     ])
     expect(request.messages[2]!.content[0]).toMatchObject({ type: "tool-call", name: "crm_lookup" })
-    expect(request.messages[3]!.content[0]).toMatchObject({ type: "tool-result", name: "crm_lookup" })
+    expect(request.messages[3]!.content[0]).toMatchObject({
+      type: "tool-result",
+      name: "crm_lookup",
+      result: { type: "text", value: "ok" },
+    })
+  })
+
+  test("builds tool results with string text defaults, explicit json, and grouped arrays", () => {
+    expect(ToolResultValue.make("22°C and clear")).toEqual({ type: "text", value: "22°C and clear" })
+    expect(ToolResultValue.make({ temperature: 22 })).toEqual({ type: "json", value: { temperature: 22 } })
+    expect(ToolResultValue.make("22°C and clear", "json")).toEqual({ type: "json", value: "22°C and clear" })
+
+    const text = Message.tool({ id: "c1", name: "weather", result: "22°C and clear" })
+    const json = Message.tool({ id: "c2", name: "weather", result: { temperature: 22 } })
+    const explicitJson = Message.tool({
+      id: "c3",
+      name: "weather",
+      result: "22°C and clear",
+      resultType: "json",
+    })
+    const part = ToolResultPart.make({ id: "c4", name: "weather", result: "18°C and breezy" })
+
+    expect(text.content).toEqual([
+      { type: "tool-result", id: "c1", name: "weather", result: { type: "text", value: "22°C and clear" } },
+    ])
+    expect(json.content).toEqual([
+      { type: "tool-result", id: "c2", name: "weather", result: { type: "json", value: { temperature: 22 } } },
+    ])
+    expect(explicitJson.content).toEqual([
+      { type: "tool-result", id: "c3", name: "weather", result: { type: "json", value: "22°C and clear" } },
+    ])
+
+    const grouped = Message.tool([
+      { id: "c1", name: "weather", result: "22°C and clear" },
+      { id: "c2", name: "weather", result: { temperature: 22 } },
+      { id: "c3", name: "weather", result: "22°C and clear", resultType: "json" },
+      part,
+    ])
+    expect(grouped.role).toBe("tool")
+    expect(grouped.content).toEqual([text.content[0], json.content[0], explicitJson.content[0], part])
   })
 
   test("hand an Api.make generator every response from its fetch, a failed status included", async () => {
@@ -149,7 +199,7 @@ describe("custom providers from the Promise entry", () => {
   })
 
   test("classify what an Api.make generator throws", async () => {
-    const refusal = new AIError({ reason: new InvalidRequestError({ message: "refused by middleware" }) })
+    const refusal = new AIError({ reason: new AIError.InvalidRequest({ message: "refused by middleware" }) })
     // What its fetch threw, here as an SDK error's cause, keeps its own failure.
     const wrapped = custom(async function* (_request, { fetch }) {
       await fetch("https://custom.test").catch((cause: unknown) => {
@@ -188,14 +238,94 @@ describe("custom providers from the Promise entry", () => {
       throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" })
     })
     await expect(ai.text({ model: reset, prompt: "hi" })).rejects.toMatchObject({
-      reason: { _tag: "Transport", code: "ECONNRESET", operation: "request" },
+      reason: { _tag: "Network", code: "ECONNRESET", operation: "request" },
     })
     // oxlint-disable-next-line require-yield
     const throwing = custom(async function* () {
       throw new Error("boom")
     })
     await expect(ai.text({ model: throwing, prompt: "hi" })).rejects.toMatchObject({
-      reason: { _tag: "UnknownProvider", message: "boom" },
+      reason: { _tag: "Provider", problem: "unknown", message: "boom" },
+    })
+  })
+
+  describe("Api.make context.apiKey", () => {
+    const capture = Api.make({
+      name: "capture",
+      kind: "language",
+      async *stream(_request, context) {
+        if (context.apiKey !== undefined) yield StreamEvent.textDelta({ id: "text-0", text: context.apiKey })
+        yield StreamEvent.finish({ reason: "stop" })
+      },
+    })
+    const bare = Provider.make({ id: "bare", apis: { language: capture } })
+    const keyed = Provider.make({
+      id: "keyed",
+      auth: Provider.apiKey("OPENCODE_AI_TEST_CUSTOM_KEY", { authToken: true }),
+      apis: { language: capture },
+    })
+
+    test("passes provider-level keys, Secret values, and per-request overrides", async () => {
+      expect(await ai.text({ model: bare({ apiKey: "sk-bare" }).model("m"), prompt: "hi" })).toBe("sk-bare")
+      expect(await ai.text({ model: keyed({ apiKey: "sk-keyed" }).model("m"), prompt: "hi" })).toBe("sk-keyed")
+      expect(await ai.text({ model: keyed({ apiKey: Secret.make("sk-secret") }).model("m"), prompt: "hi" })).toBe(
+        "sk-secret",
+      )
+      expect(
+        await ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "sk-request" }),
+      ).toBe("sk-request")
+      expect(
+        await ai.text({
+          model: keyed({ apiKey: "sk-provider" }).model("m"),
+          prompt: "hi",
+          apiKey: Secret.make("sk-request-secret"),
+        }),
+      ).toBe("sk-request-secret")
+    })
+
+    test("reads env defaults per call and passes undefined when unset", async () => {
+      const previous = process.env.OPENCODE_AI_TEST_CUSTOM_KEY
+      try {
+        process.env.OPENCODE_AI_TEST_CUSTOM_KEY = "sk-env"
+        expect(await ai.text({ model: keyed().model("m"), prompt: "hi" })).toBe("sk-env")
+        const events = await Array.fromAsync(ai.stream({ model: keyed().model("m"), prompt: "hi" }))
+        expect(events[0]).toMatchObject({ type: "text-delta", text: "sk-env" })
+
+        delete process.env.OPENCODE_AI_TEST_CUSTOM_KEY
+        const unset = await ai.generate({ model: keyed().model("m"), prompt: "hi" })
+        expect(unset.message.content).toEqual([])
+      } finally {
+        if (previous === undefined) delete process.env.OPENCODE_AI_TEST_CUSTOM_KEY
+        if (previous !== undefined) process.env.OPENCODE_AI_TEST_CUSTOM_KEY = previous
+      }
+    })
+
+    test("fails with Authentication on an empty or redacted explicit key", async () => {
+      const emptyModel = { ...bare().model("m"), auth: { type: "key" as const, key: Secret.make("") } }
+      await expect(ai.text({ model: emptyModel, prompt: "hi" })).rejects.toMatchObject({
+        reason: { _tag: "Authentication" },
+      })
+      await expect(ai.text({ model: keyed({ apiKey: "<redacted>" }).model("m"), prompt: "hi" })).rejects.toMatchObject({
+        reason: { _tag: "Authentication" },
+      })
+      await expect(
+        ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "" }),
+      ).rejects.toMatchObject({ reason: { _tag: "Authentication" } })
+      await expect(
+        ai.text({ model: keyed({ apiKey: "sk-provider" }).model("m"), prompt: "hi", apiKey: "<redacted>" }),
+      ).rejects.toMatchObject({ reason: { _tag: "Authentication" } })
+    })
+
+    test("leaves keyless and non-key auth undefined", async () => {
+      expect(await ai.text({ model: bare().model("m"), prompt: "hi" })).toBe("")
+      expect(await ai.text({ model: keyed({ apiKey: false }).model("m"), prompt: "hi" })).toBe("")
+      expect(
+        await ai.text({
+          model: keyed({ authToken: "bearer-token" } as Provider.Settings & Provider.AuthTokenSettings).model("m"),
+          prompt: "hi",
+        }),
+      ).toBe("")
+      expect(await ai.text({ model: { ...bare().model("m"), auth: { type: "custom" } }, prompt: "hi" })).toBe("")
     })
   })
 })

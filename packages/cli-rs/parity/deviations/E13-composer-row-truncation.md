@@ -8,10 +8,9 @@ at the right edge. Only `ScriptsTab` (`packages/tui/src/routes/session/composer/
 `TerminalsTab` (`packages/tui/src/routes/session/composer/terminals-tab.tsx:102-103`) truncate cleanly (`gap={1}`,
 `truncate`, `flexShrink={0}`).
 
-**Rust.** Every composer row (`crates/tui/src/composer/mod.rs:540-561`, shared by `subagents.rs`, `shell.rs`,
-`scripts.rs`, and `terminals.rs`) truncates its label (`truncate(true)`, `min_width(0)`), reserves a 1-column `gap`
-whenever a status label is present, and sets `shrink(0.0)` on the status text so long titles truncate with `...` and
-never touch or shrink `"Running"`.
+**Rust.** Every row of the session popup (`crates/tui/src/subagents/popup.rs`, `draw`), on each of its tabs, cuts its
+title or command at the end with `…` before it is set, keeps a 2-column `gap` before its badge, and sets `shrink(0.0)` on
+the badge, so long titles never touch or shrink the badge, which keeps the row's right edge (X04-subagents-view).
 
 **Reason.** Defects the TypeScript client shares are fixed in Rust and recorded as deviations; the TypeScript bug is
 left alone for now. Rust follows the layout `ScriptsTab` and `TerminalsTab` intend so long subagent titles and shell

@@ -333,6 +333,16 @@ fn limit_notice(
 /// `goNotice`: a Go refusal's own title and next steps from the metadata OpenCode Console sends. None when Console
 /// offers no step a plain member or service key can take, so the usage notice or error line before it stays.
 fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -> Option<LimitNotice> {
+    // Console's free limit says the workspace has Go while this client is still on a free model: the fix is to pick a
+    // Go model, not a step in Console's metadata.
+    if error.r#type == "provider.go-active" {
+        return Some(LimitNotice {
+            title: "OpenCode Go is active".to_owned(),
+            body: "Switch to an OpenCode Go model with".to_owned(),
+            key: None,
+            links: Vec::new(),
+        });
+    }
     let funding = error.status == Some(402) && from_console;
     if !funding && error.r#type != "provider.go-limit" && error.r#type != "provider.go-access" {
         return None;
@@ -693,6 +703,14 @@ mod tests {
         // A source this client does not know yet is no Go balance notice at all.
         let unknown = refusal("provider", 402, r#"{"metadata":{"source":"future","workspace":"wrk_1"}}"#);
         assert!(go_notice(&unknown, "", true).is_none());
+    }
+
+    #[test]
+    fn a_go_active_refusal_names_the_model_switch() {
+        let notice = go_notice(&refusal("provider.go-active", 429, ""), "", false).unwrap();
+        assert_eq!(notice.title, "OpenCode Go is active");
+        assert_eq!(notice.body, "Switch to an OpenCode Go model with");
+        assert!(notice.links.is_empty());
     }
 
     #[test]

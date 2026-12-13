@@ -1,0 +1,370 @@
+//! Attach local paths and run remote file transfers for the composer.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use opencode_kit::client::{PathAttachment, Server, UploadError};
+use rune::Tx;
+use rune::machine::Effects;
+use session_view::composer::attachments::audio;
+
+use super::{
+    AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, UploadRun, from_path, head, mime_for,
+    name_of, native_mime_for, uploads,
+};
+
+/// How often a moving body's progress reaches the window.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn push_path_attachment(host: &mut dyn AttachmentsHost, attachment: PathAttachment) {
+    if !host.attach_mut().add_path(attachment) {
+        host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
+    }
+}
+
+/// Attaches a file or directory from disk: directories attach by path on local servers
+/// (`application/x-directory`, `opencode#68426`) and are rejected on remote servers that require
+/// file uploads; files go inline when the model reads them natively and they fit, else by path,
+/// uploading a copy first when the server is on another machine.
+pub fn attach_path(host: &mut dyn AttachmentsHost, path: &Path) {
+    host.on_draft_edited();
+    let name = name_of(path);
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => {
+            host.toast_fail(
+                opencode_i18n::t!("rune.attach.failed").into(),
+                format!("{name}: {}", opencode_ui::toast::plain(&e.to_string())),
+            );
+            return;
+        }
+    };
+    if meta.is_dir() {
+        // Collapse trailing/duplicate separators so `/dir` and `/dir/` deduplicate cleanly
+        // without resolving symlinks or stripping root prefixes (`/` or `C:\`).
+        let normalized: PathBuf = path.components().collect();
+        let path_str = normalized.to_string_lossy().into_owned();
+        let dir_name = normalized
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_str.clone());
+        if host.live_server().is_some_and(|s| !s.is_local()) {
+            host.toast_say(
+                opencode_i18n::t!("rune.attach.failed").into(),
+                opencode_i18n::t!("rune.attach.folder", name = dir_name),
+            );
+            return;
+        }
+        push_path_attachment(
+            host,
+            PathAttachment {
+                name: dir_name,
+                mime: opencode_kit::prompt::DIRECTORY_MIME.to_owned(),
+                path: path_str,
+                mentions: Vec::new(),
+            },
+        );
+        return;
+    }
+    if !meta.is_file() {
+        host.toast_fail(
+            opencode_i18n::t!("rune.attach.failed").into(),
+            format!("{name}: {}", opencode_i18n::t!("common.requestFailed")),
+        );
+        return;
+    }
+    let size = meta.len() as usize;
+    if native_mime_for(path, host.attachment_input()).is_some() && size <= MAX_BYTES {
+        match from_path(path) {
+            // A mislabeled recording is still a file, not audio input for the model.
+            Ok(a) if a.mime.starts_with("audio/") && !audio::has_magic(&a.mime, &a.bytes) => {}
+            Ok(a) => {
+                if !host.attach_mut().add(a) {
+                    host.toast_say(opencode_i18n::t!("prompt.toast.attachmentDuplicate.title").into(), String::new());
+                }
+                return;
+            }
+            Err(e) => {
+                host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_ui::toast::plain(&e));
+                return;
+            }
+        }
+    }
+    let mime = match head(path) {
+        Ok(h) => mime_for(path, &h).to_owned(),
+        Err(e) => {
+            host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_ui::toast::plain(&e));
+            return;
+        }
+    };
+    let Some(server) = host.live_server().filter(|s| !s.is_local()) else {
+        push_path_attachment(
+            host,
+            PathAttachment {
+                name,
+                mime,
+                path: path.to_string_lossy().into_owned(),
+                mentions: Vec::new(),
+            },
+        );
+        return;
+    };
+    upload(host, server, name, mime, size as u64, UploadSource::File(path.to_owned()));
+}
+
+/// A pasteboard payload has no source path even with a local server. Stage it exactly like
+/// a remote file (`packages/app/src/composer/attachments/attachments.ts` `add` / `stage`).
+pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str, bytes: Vec<u8>) {
+    let Some(server) = host.live_server() else {
+        host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_i18n::t!("common.requestFailed").into());
+        return;
+    };
+    host.on_draft_edited();
+    upload(host, server, name, mime.to_owned(), bytes.len() as u64, UploadSource::Clipboard(bytes));
+}
+
+/// A picker change can leave native audio in a draft whose new model cannot read it.
+/// Keep the original through cancellation/failure. Submission checks again for restored drafts.
+pub fn stage_incompatible_audio(host: &mut dyn AttachmentsHost) -> bool {
+    let a = host.attach_ref();
+    let mut clips = a.files.iter().filter(|f| f.mime.starts_with("audio/") && f.media.is_none() && !f.bytes.is_empty()).peekable();
+    if clips.peek().is_none() || host.attachment_input().audio {
+        return false;
+    }
+    let Some(server) = host.live_server() else { return false };
+    let pending: Vec<_> = clips.filter(|f| {
+        !a.runner.runs.values().any(|run| matches!(&*run.source, UploadSource::Inline(bytes) if Arc::ptr_eq(bytes, &f.bytes)))
+    }).cloned().collect();
+    for clip in pending {
+        // A restored attachment may have a display name supplied by the server, not a basename.
+        let name = match clip.name.rsplit(['/', '\\']).next() {
+            Some("" | "." | "..") | None => "recording",
+            Some(name) => name,
+        };
+        upload(host, server.clone(), name.to_owned(), clip.mime, clip.bytes.len() as u64, UploadSource::Inline(clip.bytes));
+    }
+    true
+}
+
+pub(super) enum UploadSource {
+    File(PathBuf),
+    Clipboard(Vec<u8>),
+    Inline(Arc<[u8]>),
+}
+
+fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
+    // Each upload is its own (`attachments.ts:132`, a fresh id), so the same file twice
+    // copies twice and lands once (`add_path` keeps one per path).
+    let id = opencode_kit::client::message_id();
+    let attempt = {
+        let a = host.attach_mut();
+        uploads::step(
+            &mut a.runner.seq,
+            a.uploads,
+            uploads::Event::Started { id: &id, name: &name, mime: &mime, size },
+        )
+        .into_iter()
+        .find_map(|e| match e {
+            uploads::Effect::Run(attempt) => Some(attempt),
+            _ => None,
+        })
+    };
+    let Some(attempt) = attempt else {
+        return;
+    };
+    // The upload toast comes up with the first upload (`UploadToast`).
+    host.on_uploads_shown();
+    let server_key = host.active_server();
+    let draft = host.draft_key();
+    let directory = host.composer_directory();
+    let stop = Arc::new(AtomicBool::new(false));
+    let tag = format!("upload:{id}");
+    let source = Arc::new(source);
+    let (out, wake) = {
+        let a = host.attach_mut();
+        a.runner.runs.insert(attempt, UploadRun { source: source.clone(), stop: stop.clone(), tag: tag.clone(), server: server_key, draft });
+        (a.runner.uploads_tx.clone(), a.store.waker.clone())
+    };
+    let spawn_name = name.clone();
+    let spawned = rune::task::spawn("attachment-upload", move || {
+        let woke = || {
+            if let Some(w) = &wake {
+                w();
+            }
+        };
+        // The body's progress reaches the window about as often as an XHR's does (every 50 ms
+        // while it moves), and once all of it has gone.
+        let mut last: Option<rune::time::Instant> = None;
+        let mut sent = |n: u64| {
+            if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= size {
+                last = Some(rune::time::Instant::now());
+                out.send(Copied::Progress(attempt, n)).ok();
+                woke();
+            }
+            !stop.load(Ordering::Relaxed)
+        };
+        let mut send = |body: &mut dyn std::io::Read| server.upload_tagged(&tag, &directory, &name, body, size, &mut sent);
+        let copied = match &*source {
+            UploadSource::File(path) => std::fs::File::open(path)
+                .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                .and_then(|mut file| send(&mut file)),
+            UploadSource::Clipboard(bytes) => send(&mut bytes.as_slice()),
+            UploadSource::Inline(bytes) => send(&mut bytes.as_ref()),
+        };
+        let done = match copied {
+            Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
+            Err(UploadError::Aborted) => Err(None),
+            Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
+                error: format!("Upload failed with status {status}"),
+                kind: FailKind::Unauthorized(status),
+            })),
+            Err(UploadError::Redirected(status)) => Err(Some(Failed {
+                error: format!("Upload interrupted by sign-in redirect ({status})"),
+                kind: FailKind::Redirected(status),
+            })),
+            Err(UploadError::Failed(error)) => Err(Some(Failed { error: *error, kind: FailKind::Other })),
+        };
+        out.send(Copied::Done(attempt, done)).ok();
+        woke();
+    });
+    if let Err(err) = spawned {
+        let done = Err(Some(Failed {
+            error: format!("{spawn_name}: {err}"),
+            kind: FailKind::Other,
+        }));
+        let effects = {
+            let a = host.attach_mut();
+            uploads::step(&mut a.runner.seq, a.uploads, uploads::Event::Failed { attempt })
+        };
+        let mut tx = Tx::default();
+        upload_effects(host, effects, Some(done), &mut tx);
+    }
+}
+
+/// Takes in the uploads' progress and answers, and stalls that came due; an upload cancelled
+/// or stalled since lands nowhere.
+pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
+    let now = tx.clock();
+    let (events, stall_due) = {
+        let a = host.attach_ref();
+        let mut events = Vec::new();
+        while let Ok(copied) = a.runner.uploads_rx.try_recv() {
+            events.push(copied);
+        }
+        let stall_due = a.uploads.next_stall().is_some_and(|due| now + 1e-9 >= due);
+        (events, stall_due)
+    };
+    if events.is_empty() && !stall_due {
+        return false;
+    }
+    let mut changed = false;
+    for copied in events {
+        let (event, done) = match copied {
+            Copied::Progress(attempt, loaded) => (uploads::Event::Progress { attempt, loaded, now }, None),
+            Copied::Done(attempt, done) => {
+                let event = if done.is_ok() {
+                    uploads::Event::Succeeded { attempt }
+                } else {
+                    uploads::Event::Failed { attempt }
+                };
+                (event, Some(done))
+            }
+        };
+        let (effects, step_changed) = {
+            let a = host.attach_mut();
+            let before = a.uploads.clone();
+            let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
+            (effects, *a.uploads != before)
+        };
+        changed |= step_changed;
+        upload_effects(host, effects, done, tx);
+    }
+    if host.attach_ref().uploads.next_stall().is_some_and(|due| now + 1e-9 >= due) {
+        let effects = {
+            let a = host.attach_mut();
+            uploads::step(&mut a.runner.seq, a.uploads, uploads::Event::Tick { now })
+        };
+        changed |= !effects.is_empty();
+        upload_effects(host, effects, None, tx);
+    }
+    changed
+}
+
+fn upload_effects(
+    host: &mut dyn AttachmentsHost,
+    effects: Effects<uploads::Effect>,
+    mut done: Option<Result<PathAttachment, Option<Failed>>>,
+    tx: &mut Tx,
+) {
+    for effect in effects {
+        match effect {
+            uploads::Effect::Run(_) => {}
+            uploads::Effect::WakeAt(due) => tx.wake_at(due),
+            uploads::Effect::Abort(attempt) => {
+                if let Some(run) = host.attach_mut().runner.runs.remove(&attempt) {
+                    run.stop.store(true, Ordering::Relaxed);
+                    opencode_kit::client::Server::abort_upload(&run.tag);
+                }
+            }
+            uploads::Effect::Resolve(attempt) => {
+                let run = host.attach_mut().runner.runs.remove(&attempt);
+                if let (Some(run), Some(Ok(r))) = (run, done.take()) {
+                    if let UploadSource::Inline(bytes) = &*run.source {
+                        // A switch back, removal or tab change wins over the outstanding copy.
+                        if host.active_server() != run.server || host.draft_key() != run.draft || host.attachment_input().audio {
+                            continue;
+                        }
+                        let Some(i) = host.attach_ref().files.iter().position(|f| Arc::ptr_eq(&f.bytes, bytes)) else { continue };
+                        let file = host.attach_mut().files.remove(i);
+                        host.on_attachment_replaced(&file, &r.path);
+                    }
+                    host.land_upload(&run.server, run.draft.as_deref(), r);
+                }
+                // The upload card gives way to the landed chip: only this commit, not the
+                // 20 Hz progress ticks above, needs the composer's grow and the lane's lift.
+                tx.animated();
+                tx.follow_edge();
+            }
+            uploads::Effect::Reject(attempt, why) => {
+                let run = host.attach_mut().runner.runs.remove(&attempt);
+                let failed = match done.take() {
+                    Some(Err(Some(f))) => Some(f),
+                    _ => None,
+                };
+                if let (Some(run), Some(f)) = (&run, &failed) {
+                    match f.kind {
+                        FailKind::Unauthorized(status) => host.on_upload_auth_failed(&run.server, status, false),
+                        FailKind::Redirected(status) => host.on_upload_auth_failed(&run.server, status, true),
+                        FailKind::Other => {}
+                    }
+                }
+                let line = match (why, &failed) {
+                    (uploads::Reject::Failed, Some(f)) => opencode_ui::toast::plain(&f.error),
+                    _ => opencode_i18n::t!("common.requestFailed").to_owned(),
+                };
+                // Desktop's `onUploadError` toast: no action, gone after the region's 5 s.
+                host.toast_say(opencode_i18n::t!("prompt.toast.uploadFailed.title").into(), line);
+                tx.animated();
+                tx.follow_edge();
+            }
+        }
+    }
+}
+
+/// The upload card's cancel (`upload.cancelled`): it leaves the composer, its copy stops,
+/// and what the copy answers later is dropped.
+pub fn cancel_upload(host: &mut dyn AttachmentsHost, id: &str) {
+    let effects = {
+        let a = host.attach_mut();
+        uploads::step(&mut a.runner.seq, a.uploads, uploads::Event::Cancelled { id })
+    };
+    for effect in effects {
+        if let uploads::Effect::Abort(attempt) = effect
+            && let Some(run) = host.attach_mut().runner.runs.remove(&attempt)
+        {
+            run.stop.store(true, Ordering::Relaxed);
+            opencode_kit::client::Server::abort_upload(&run.tag);
+        }
+    }
+}

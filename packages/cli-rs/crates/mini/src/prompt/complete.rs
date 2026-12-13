@@ -2,9 +2,9 @@
 //! the server's ranking.
 
 use opencode_api::js::locale_compare;
-use opencode_ui::fuzzy;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::{self, LineRange};
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::{self, LineRange};
 use unicode_width::UnicodeWidthStr;
 
 use super::menu::Item;

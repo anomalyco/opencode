@@ -93,7 +93,7 @@ describe("WebSocket pool over a local server", () => {
 
         expect(result).toMatchObject({
           _tag: "Failure",
-          failure: { reason: { _tag: "Transport", code: "message", delivery: "accepted" } },
+          failure: { reason: { _tag: "Network", code: "message", delivery: "accepted" } },
         })
       }),
     )
@@ -117,7 +117,7 @@ describe("WebSocket pool over a local server", () => {
           expect(server.state.closes).toBe(1)
           expect(result).toMatchObject({
             _tag: "Failure",
-            failure: { reason: { _tag: "Transport", code: "message-too-large", delivery: "ambiguous" } },
+            failure: { reason: { _tag: "Network", code: "message-too-large", delivery: "ambiguous" } },
           })
         }),
     )

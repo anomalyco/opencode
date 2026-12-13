@@ -1858,6 +1858,9 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
     variants: [],
     time: { released: 2 },
   }
+  // Go's catalog lists this one first, and Console serves it only to workspaces that allow Global regions, which
+  // onboarding never assumes.
+  const globalOnlyGoModel = { ...goModel, id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" }
   const error = {
     type: "provider.free-limit",
     message: "Free usage limit reached.",
@@ -1895,7 +1898,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
       if (url.pathname === "/api/model")
         return json({
           location,
-          data: authorized ? [goModel, freeModel] : [freeModel],
+          data: authorized ? [globalOnlyGoModel, goModel, freeModel] : [freeModel],
         })
       if (url.pathname === "/api/integration")
         return json({
@@ -2112,6 +2115,7 @@ test("free usage limit offers OpenCode Go once per 24h, transitions Subscribe to
   releaseOAuth()
   await promptResent.promise
   await setup.waitForFrame((frame) => !frame.includes("GOGO-1234") && frame.includes("GLM-5 Go"))
+  // The catalog lists a model that needs Global regions first, so Subscribe selects the next Go model it can use.
   expect(switchedModels).toEqual([{ model: { providerID: "opencode-go", id: "glm-5-go" } }])
   expect(resentPrompts).toHaveLength(1)
   expect(resentPrompts[0]).toMatchObject({

@@ -45,7 +45,7 @@ opencode-plugin.workspace = true
 opencode-service.workspace = true
 opencode-store.workspace = true
 opencode-tui.workspace = true
-opencode-ui.workspace = true
+opencode-tui-ui.workspace = true
 opencode-util = { workspace = true, features = ["ring"] }
 
 [target.'cfg(unix)'.dependencies]

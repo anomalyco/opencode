@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { AIError, UnsupportedOperationError, Usage, mergeJsonRecords } from "../schema/index.js"
+import { AIError, Usage, mergeJsonRecords } from "../schema/index.js"
 import type { TaskType } from "./google-embed-content.js"
 
 const ID = "google-vertex-predict-embeddings"
@@ -41,7 +41,7 @@ const fromRequest = Effect.fn("GoogleVertexPredictEmbeddings.fromRequest")(funct
   const contents = request.values.filter((value) => typeof value === "string")
   if (contents.length !== request.values.length)
     return yield* new AIError({
-      reason: new UnsupportedOperationError({
+      reason: new AIError.Unsupported({
         operation: "embedding.media",
         provider: request.model.provider,
         route: request.model.api.name,

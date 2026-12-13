@@ -1098,7 +1098,7 @@ fn kept_attachments_match_typescript() {
 /// video beside a few bytes.
 #[test]
 fn pastes_match_typescript() {
-    use opencode_ui::prompt_input::attach::{self, MAX_LOCAL_ATTACHMENT_BYTES as LIMIT, Resolved};
+    use opencode_tui_ui::prompt_input::attach::{self, MAX_LOCAL_ATTACHMENT_BYTES as LIMIT, Resolved};
     if support::ts_root().is_none() {
         return;
     }

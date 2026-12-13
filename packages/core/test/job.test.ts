@@ -5,7 +5,10 @@ import jobMigration from "@opencode/core/database/migration/20261030054400_job"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
+import { Bus } from "@opencode/core/bus"
 import { Job } from "@opencode/core/job"
+import { VideoID } from "@opencode/schema/generate"
+import { Job as JobSchema } from "@opencode/schema/job"
 import type { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { JobTable } from "@opencode/core/job/sql"
@@ -15,12 +18,12 @@ import { Integration } from "@opencode/core/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq, like } from "drizzle-orm"
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Scope } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Bus.node, Database.node, Global.node])))
 
 describe("Job", () => {
   it.live("tracks process-local work through explicit observation", () =>
@@ -779,6 +782,63 @@ describe("Job", () => {
 
       yield* jobs.deleteBackgroundRow(notificationID)
       expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
+  it.live("publishes generic Job.Progress on experimental.job.updated and backgroundJobs with dedup", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const latch = yield* Deferred.make<void>()
+      const seen: Array<JobSchema.Info> = []
+      yield* bus.subscribe(JobSchema.Event.Updated).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            seen.push(event.data.info)
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const videoID = VideoID.create()
+      const job = yield* jobs.start({
+        id: videoID,
+        type: "generate_video",
+        title: "Ocean waves",
+        background: true,
+        recovery: {
+          kind: "video",
+          sessionID: SessionSchema.ID.make("ses_progress"),
+          path: "/tmp/waves.mp4",
+          videoID,
+        },
+        run: Deferred.await(latch).pipe(Effect.as("done")),
+      })
+
+      const step1: JobSchema.Progress = {
+        progress: 0.4,
+        message: "12s rendered · Window 2/5",
+        phase: "rendering",
+        etaSeconds: 45,
+        previews: ["https://cdn.example/p0.mp4"],
+      }
+      yield* jobs.progress(job.id, step1)
+      // Identical snapshot must not emit a duplicate update.
+      yield* jobs.progress(job.id, { ...step1, previews: ["https://cdn.example/p0.mp4"] })
+      yield* jobs.progress(job.id, { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 })
+
+      const listed = yield* jobs.backgroundJobs
+      expect(listed).toMatchObject([
+        {
+          kind: "video",
+          id: videoID,
+          progress: { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 },
+        },
+      ])
+      yield* Effect.yieldNow
+      expect(seen.filter((item) => item.id === videoID && item.progress !== undefined)).toHaveLength(2)
+
+      yield* Deferred.succeed(latch, undefined)
+      yield* jobs.wait({ id: job.id })
     }),
   )
 

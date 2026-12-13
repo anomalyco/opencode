@@ -5,7 +5,7 @@ import { addUsage } from "./loop.js"
 import { inlineRouteOf } from "./media-model.js"
 import { Api } from "./api.js"
 import type { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidProviderOutputError, type Usage } from "./schema/index.js"
+import { AIError, type Usage } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
@@ -24,7 +24,7 @@ export const make = (execute: Execute): Interface => ({
     )(request)
     if (response.embeddings.length === request.values.length) return response
     return yield* new AIError({
-      reason: new InvalidProviderOutputError({
+      reason: new AIError.InvalidOutput({
         route: route.id,
         message: `Expected ${request.values.length} embeddings, got ${response.embeddings.length}`,
       }),

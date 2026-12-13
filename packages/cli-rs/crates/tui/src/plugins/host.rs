@@ -19,8 +19,8 @@ use opencode_plugin::node::{abi_mode, assign, refill, theme_color};
 use opencode_plugin::{Builtin, Definition, Host, Registry, RouteMount, SlotInput, SlotMount, Status};
 use opencode_store::State;
 use opencode_store::location::{Catalog, Location, LocationData};
-use opencode_ui::dialog::DialogKeymap;
-use opencode_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::dialog::DialogKeymap;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
 
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
@@ -59,6 +59,12 @@ impl Deref for Plugins {
 impl Host for Tui {
     fn app(&self) -> &App {
         &self.app
+    }
+
+    /// The footer's pill spinner sits on its text's line, as the session popup's rows do; every
+    /// other plugin keeps the TUI's frames.
+    fn spinner_frames(&self, plugin: Option<&str>) -> Option<&'static [&'static str]> {
+        (plugin == Some(super::prompt_footer::ID)).then_some(&opencode_tui_ui::motion::SPINNER_FRAMES_LOW[..])
     }
 
     fn theme(&self) -> Theme {
@@ -417,7 +423,7 @@ impl Host for Tui {
     }
 
     fn install_theme(&self, name: &str, theme: Value) {
-        if !opencode_plugin::theme_file_name(name) || !opencode_ui::theme::is_theme_source(&theme) {
+        if !opencode_plugin::theme_file_name(name) || !opencode_tui_ui::theme::is_theme_source(&theme) {
             log::warn!("a plugin installs a theme that is not one, or not as a plain file name: {name:?}");
             return;
         }
@@ -973,7 +979,7 @@ impl abi::Read for Reader<'_> {
         let prompt = self.tui.prompt.current.borrow().upgrade().filter(|prompt| prompt.shown())?;
         let text = prompt.textarea.text();
         // The buffer converts the cursor's cells to a byte with its own widths: a tab takes the tab width.
-        let cursor = opencode_ui::prompt_input::index_at(&prompt.textarea, prompt.textarea.cursor_offset());
+        let cursor = opencode_tui_ui::prompt_input::index_at(&prompt.textarea, prompt.textarea.cursor_offset());
         Some(abi::Composer { text, cursor, focused: prompt.focused() })
     }
 
@@ -1071,6 +1077,14 @@ impl abi::Read for Reader<'_> {
         const FOOTER_COST: &str = "session.footer_cost";
         if name == FOOTER_COST {
             return Some(Value::Bool(crate::frame::session_cost(self.tui)));
+        }
+        // The surface of a subagent's strip, where the footer mounts on a child, as `#rrggbbaa`; a
+        // constant for the same scan.
+        const STRIP_SURFACE: &str = super::prompt_footer::STRIP_SURFACE;
+        if name == STRIP_SURFACE {
+            let theme = self.tui.page();
+            let color = theme.decrease(&theme.background.raised.base, 1);
+            return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";
@@ -1778,8 +1792,8 @@ pub fn markdown_with(tui: &Tui, renderers: &CodeBlockRenderers) -> opentui::widg
 pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> opentui::widget::Markdown {
     let conceal = tui.config().info.session.as_ref().and_then(|session| session.markdown)
         != Some(opencode_local::cli_config::Markdown::Source);
-    let syntax = opencode_ui::code::syntax_theme(theme);
-    opencode_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
+    opencode_tui_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
 /// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).

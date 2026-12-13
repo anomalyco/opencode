@@ -1,11 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, LanguageModel, Message } from "../../src/effect.js"
+import { ai, CacheHint, Message } from "../../src/effect.js"
 import { compileRequest } from "../../src/route/client.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
+import { languageModel } from "../lib/model.js"
 
 describe("OpenRouter", () => {
   it.effect("prepares OpenRouter models through the OpenAI-compatible Chat route", () =>
@@ -121,7 +122,7 @@ describe("OpenRouter", () => {
       expect(prepared.body.messages.at(-1)).toMatchObject({
         role: "tool",
         tool_call_id: "call_1",
-        content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral" } }],
+        content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral" } }],
       })
     }),
   )
@@ -131,7 +132,8 @@ describe("OpenRouter", () => {
       const model = OpenRouter.openrouter({ apiKey: "test-key" }).model("vendor/claude-proxy")
       const prepared = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(model, {
+          model: languageModel({
+            ...model,
             capabilities: { cache: { explicit: { targets: ["tools", "system", "messages"] } } },
           }),
           system: "Base agent",
@@ -241,7 +243,7 @@ describe("OpenRouter", () => {
         },
         {
           role: "tool",
-          content: [{ type: "text", text: '"Done"', cache_control: { type: "ephemeral", ttl: "1h" } }],
+          content: [{ type: "text", text: "Done", cache_control: { type: "ephemeral", ttl: "1h" } }],
         },
       ])
     }),
@@ -509,7 +511,7 @@ describe("OpenRouter", () => {
         Effect.flip,
       )
 
-      expect(error.reason).toMatchObject({ _tag: "ProviderInternal" })
+      expect(error.reason).toMatchObject({ _tag: "Provider" })
       expect(error.message).toContain("Provider disconnected")
     }),
   )

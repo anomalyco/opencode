@@ -6,7 +6,7 @@ import { HttpClientRequest } from "effect/http"
 import { Media } from "./media.js"
 import { stateOf, type AssetState } from "./media-state.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, InvalidRequestError } from "./schema/errors.js"
+import { AIError } from "./schema/errors.js"
 import { fileMediaType } from "./utils/media-type.js"
 
 // What `ai` reads and writes assets with, in both APIs: an asset is plain data, so its payload is read here.
@@ -93,12 +93,39 @@ export const write = (
     )
   })
 
+const MAX_DOWNLOAD_REDIRECTS = 10
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+
+/**
+ * Downloads `url`, following redirects by hand while the asset has download headers or middleware, so they only reach
+ * the origin they were issued for. A hop to any other origin goes out without them and follows redirects as usual.
+ */
 const download = Effect.fn("Media.download")(function* (url: string, state: AssetState) {
   const executor = yield* RequestExecutor.current
-  return yield* executor
-    .execute(HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(state.headers ?? {})))
-    .pipe(Effect.provideService(RequestExecutor.CurrentMiddleware, state.middleware))
+  const origin = URL.parse(url)?.origin
+  const hop = (current: string, redirects: number): ReturnType<typeof executor.execute> =>
+    Effect.gen(function* () {
+      if ((state.headers === undefined && state.middleware === undefined) || URL.parse(current)?.origin !== origin)
+        return yield* executor
+          .execute(HttpClientRequest.get(current))
+          .pipe(Effect.provideService(RequestExecutor.CurrentMiddleware, undefined))
+      const response = yield* executor
+        .execute(HttpClientRequest.get(current).pipe(HttpClientRequest.setHeaders(state.headers ?? {})))
+        .pipe(
+          Effect.provideService(RequestExecutor.CurrentMiddleware, state.middleware),
+          RequestExecutor.withoutRedirects,
+        )
+      const location = REDIRECT_STATUSES.has(response.status) ? response.headers["location"] : undefined
+      if (location === undefined) return response
+      if (redirects === MAX_DOWNLOAD_REDIRECTS)
+        return yield* Effect.fail(invalid(`Media download from ${url} exceeded ${MAX_DOWNLOAD_REDIRECTS} redirects`))
+      const next = URL.parse(location, current)
+      if (next === null)
+        return yield* Effect.fail(invalid(`Media download from ${url} redirected to invalid location ${location}`))
+      return yield* hop(next.href, redirects + 1)
+    })
+  return yield* hop(url, 0)
 })
 
 const invalid = (message: string, cause?: unknown) =>
-  new AIError({ reason: new InvalidRequestError({ message, cause }) })
+  new AIError({ reason: new AIError.InvalidRequest({ message, cause }) })

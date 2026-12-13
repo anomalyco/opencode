@@ -1,7 +1,6 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { LanguageModel } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers/openai"
 import { describe, expect } from "bun:test"
 import { Context, DateTime, Effect } from "effect"
@@ -25,6 +24,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { languageModel } from "../../../ai/test/lib/model"
 
 const it = testEffect(PluginTestLayer)
 
@@ -414,7 +414,7 @@ describe("OpenAIPlugin", () => {
       const prepare = (preference?: Provider.Transport) =>
         Effect.gen(function* () {
           const model = SessionRunnerModel.resolved(
-            LanguageModel.make({ id: "gpt-5.5", provider: Provider.ID.azure, api }),
+            languageModel({ id: "gpt-5.5", provider: Provider.ID.azure, api }),
             {
               capabilities: { tools: true, input: ["text"], output: ["text"] },
               cost: [],
@@ -452,6 +452,75 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      const astra = Model.Info.make({
+        ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-6.3-astra")),
+        variants: [{ id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } }],
+      })
+      const astra62 = Model.Info.make({
+        ...Model.Info.default(Provider.ID.openai, Model.ID.make("gpt-6.2-astra")),
+        variants: [{ id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } }],
+      })
+      yield* providers.transform((editor) => {
+        editor.add({
+          info: Provider.Info.make({
+            id: Provider.ID.openai,
+            name: "OpenAI",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai",
+          }),
+          models: [astra, astra62],
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.Key.make({ type: "key", key: "sk-test" }),
+        activate: true,
+      })
+      yield* addPlugin()
+
+      const expectedVariants = [
+        { id: Model.VariantID.make("high"), settings: { reasoningEffort: "high" } },
+        {
+          id: Model.VariantID.make("persistent"),
+          settings: {
+            reasoningEffort: "disabled",
+            reasoningSummary: "auto",
+            include: ["reasoning.encrypted_content"],
+          },
+        },
+      ]
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra"))).variants).toEqual(
+        expectedVariants,
+      )
+      expect(
+        required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.2-astra"))).variants.map((v) => v.id),
+      ).toEqual([Model.VariantID.make("high")])
+
+      // Switching to OAuth keeps the same persistent variant.
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "access",
+          refresh: "refresh",
+          expires: Date.now() + 60_000,
+        }),
+        activate: true,
+      })
+      yield* drain
+
+      expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6.3-astra"))).variants).toEqual(
+        expectedVariants,
+      )
     }),
   )
 })

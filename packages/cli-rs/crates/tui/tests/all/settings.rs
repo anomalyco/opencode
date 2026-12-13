@@ -216,7 +216,7 @@ fn left_and_right_cycle_values_and_numbers_step_within_bounds() {
     app.type_text("color mode");
     app.press("right");
     assert_eq!(footer(&app, "Color mode"), "light");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
 }
 
 #[test]
@@ -684,8 +684,8 @@ fn changing_the_color_mode_restyles_the_open_settings_dialog() {
     settings::show(&tui, Some("theme.mode"));
     app.type_text("color mode");
     app.press("right");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
-    let theme = tui.page().surface(opencode_ui::theme::Surface::Dialog);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
+    let theme = tui.page().surface(opencode_tui_ui::theme::Surface::Dialog);
     let screen = app.render();
     let y = (0..screen.height).find(|&y| screen.row(y).contains("color mode")).expect("the filter stays");
     let x = column(&screen.row(y), "color mode") as u32;

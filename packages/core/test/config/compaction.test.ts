@@ -1,6 +1,6 @@
 import { TestAI } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
-import { LanguageModel, StreamEvent } from "@opencode/ai/effect"
+import { StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -25,8 +25,9 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { DateTime, Effect, Fiber, Layer, Option, Schema, Stream } from "effect"
 import { testEffect } from "../lib/effect"
 import { host } from "../plugin/host"
+import { languageModel } from "../../../ai/test/lib/model"
 
-const model = LanguageModel.make({
+const model = languageModel({
   id: "test-model",
   provider: "test-provider",
   api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),

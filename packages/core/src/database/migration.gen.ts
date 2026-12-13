@@ -75,7 +75,8 @@ import m72 from "./migration/20261206024613_codemode_repl.js"
 import m73 from "./migration/20261206082423_codemode_repl_metadata.js"
 import m74 from "./migration/20261209143635_add_env_secret.js"
 import m75 from "./migration/20261209191917_session_media_blobs.js"
-import m76 from "./migration/20261210230000_session_side_threads.js"
+import m76 from "./migration/20261210063519_automation_timeout.js"
+import m77 from "./migration/20261210230000_session_side_threads.js"
 
 export const migrations = [
   m00,
@@ -155,4 +156,5 @@ export const migrations = [
   m74,
   m75,
   m76,
+  m77,
 ] satisfies DatabaseMigration.Migration[]

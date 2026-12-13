@@ -176,6 +176,14 @@ export function prepare(
   return { ok: true, script: compiled.value, inputs: blocks.inputs }
 }
 
+function bindings(
+  sessionID: SessionSchema.ID,
+  inputs: Record<string, string> | undefined,
+  extra?: Readonly<Record<string, CodeMode.DataValue>>,
+) {
+  return { ...extra, sessionID, ...(inputs && { inputs }) }
+}
+
 /** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
@@ -227,14 +235,15 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean) =>
+const description = (full: boolean, repl: boolean, wait: boolean) =>
   [
     full
       ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
       : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
+    "The `sessionID` global is the calling session's ID.",
     repl
-      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable); keep reused data in variables instead of re-reading files or re-running commands."
+      ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed); keep reused data in variables instead of re-reading files or re-running commands."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
       ? "`fetch` does HTTP; `Bun.file`, `Bun.write` and `Bun.Glob` replace Node's `fs`. No imports or timers (no `setTimeout` or sleep). All other external access is via `tools`."
@@ -244,7 +253,9 @@ const description = (full: boolean, repl: boolean) =>
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Its result arrives later as a <background-result> message that wakes this session, even after your turn ends. Until then, do other work or end your turn. Don't poll, sleep, or run it again.",
+          wait
+            ? "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. Until it finishes, do other work, or call the top-level `wait` tool when you have nothing else to do to block and get its result. Don't poll, sleep, or run it again."
+            : "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -656,6 +667,7 @@ export const create = (options: {
   readonly db?: Database.Interface["db"]
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
+  readonly wait?: boolean
   readonly offers?: (id: string) => boolean
 }) => {
   const locationInfo =
@@ -1031,7 +1043,7 @@ export const create = (options: {
               location,
               subagent: options.mode.subagent,
               code: blocks.code,
-              bindings: blocks.inputs && { inputs: blocks.inputs },
+              bindings: bindings(context.sessionID, blocks.inputs),
               onParseError: (error) => CodeModeInputBlocks.explain(blocks, error),
             }),
           )
@@ -1042,7 +1054,7 @@ export const create = (options: {
         yield* launch(
           runID,
           context,
-          runtime(options.inventory).program(program.script, program.inputs && { inputs: program.inputs }, {
+          runtime(options.inventory).program(program.script, bindings(context.sessionID, program.inputs), {
             extensions: runExtensions(options.mode),
             runId: runID,
           }),
@@ -1055,7 +1067,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.wait ?? true),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
@@ -1187,6 +1199,7 @@ const isPinned = (registration: Info) =>
 
 export const catalog = (inventory: Inventory) => {
   const pinned = new Set(Array.from(inventory.tools.values()).filter(isPinned).map(qualifiedName))
+  const registered = new Map(Array.from(inventory.tools.values(), (tool, index) => [qualifiedName(tool), index]))
   const root: CatalogNode = { children: new Map() }
   for (const namespace of inventory.namespaces?.values() ?? []) getNode(root, namespace.name).namespace = namespace
   for (const tool of runtime(inventory).catalog)
@@ -1199,6 +1212,7 @@ export const catalog = (inventory: Inventory) => {
         return tool.signature
       },
       pinned: pinned.has(tool.path),
+      order: registered.get(tool.path) ?? registered.size,
     }
   return {
     tools: renderCatalog(root),
@@ -1298,7 +1312,7 @@ export const check = (
     hooks: runHooks,
     limits: input.limits,
   })
-    .execute(program.script, program.inputs ? { ...input.bindings, inputs: program.inputs } : input.bindings, {
+    .execute(program.script, bindings(context.sessionID, program.inputs, input.bindings), {
       extensions: runExtensions(input.mode),
     })
     .pipe(
@@ -1504,6 +1518,7 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
         result.error.message,
         ...(result.error.suggestions ?? []).filter((hint) => !result.error.message.includes(hint)),
         ...(result.error.kind === "ToolFailure" ? failedCall(calls) : []),
+        ...ranCalls(calls),
       ]
         .join("\n")
         .trim()
@@ -1517,21 +1532,38 @@ function formatResult(result: CodeMode.Result, calls: ReadonlyArray<ExecuteCall>
   return [value, warnings, logs].filter((part) => part !== undefined && part !== "").join("\n\n")
 }
 
-// Which call failed and what already ran, since a script's earlier calls aren't undone. Only when one of several calls
-// failed: the row is then the one that stopped the script, and a single call needs no pointing out.
+// Which call failed, only when one of several calls failed: the row is then the one that stopped the script, and a
+// single call needs no pointing out.
 function failedCall(calls: ReadonlyArray<ExecuteCall>) {
   const failed = calls.filter((call) => call.status === "error")
   if (failed.length !== 1 || calls.length < 2) return []
-  const [call] = failed
-  const input = JSON.stringify(call.input ?? {})
-  const completed = calls.filter((call) => call.status === "completed").length
+  return ["", `Failed call: ${callLine(failed[0], 300)}`]
+}
+
+const RAN_CALLS_SHOWN = 10
+
+// What already ran, whatever stopped the script, since a failed script's earlier calls aren't undone and rerunning it
+// would repeat them. The latest calls are closest to the failure, so those are the ones listed.
+function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
+  const ran = calls.filter((call) => call.status === "completed" || call.status === "interrupted")
+  if (ran.length === 0) return []
   return [
     "",
-    `Failed call: ${call.tool}(${input.length > 300 ? `${TextBoundary.head(input, 300)}…` : input})`,
-    ...(completed > 0 ? [`Other calls completed: ${completed}. A failed script doesn't undo them.`] : []),
+    "Tool calls that already ran; a failed script doesn't undo them:",
+    ...(ran.length > RAN_CALLS_SHOWN ? [`- … ${ran.length - RAN_CALLS_SHOWN} earlier calls`] : []),
+    ...ran
+      .slice(-RAN_CALLS_SHOWN)
+      .map(
+        (call) =>
+          `- ${callLine(call, 150)}${call.status === "interrupted" ? " (interrupted; it may have partly run)" : ""}`,
+      ),
   ]
 }
 
+function callLine(call: ExecuteCall, limit: number) {
+  const input = JSON.stringify(call.input ?? {})
+  return `${call.tool}(${input.length > limit ? `${TextBoundary.head(input, limit)}…` : input})`
+}
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
 function formatValue(value: CodeMode.DataValue) {
   if (typeof value === "string") return value

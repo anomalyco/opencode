@@ -235,7 +235,7 @@ const trace = [
 export async function session(snapshots: "on" | "off", ttft: number) {
   // Loaded here, not at the top: the snapshot cases then load at git refs whose session and model
   // APIs differ, and the first session call (a warmup run) pays for the import.
-  const { ai, LanguageModel } = await import("@opencode/ai/effect")
+  const { ai, Provider } = await import("@opencode/ai/effect")
   const { ChatCompletions } = await import("@opencode/ai/apis")
   const { TestLLM } = await import("@opencode/ai/testing")
   const { LayerNode } = await import("@opencode/util/effect/layer-node")
@@ -254,11 +254,10 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { ToolOutput } = await import("../src/tool-output")
 
   const model = SessionRunnerModel.resolved(
-    LanguageModel.make({
-      id: "bench-model",
-      provider: "test",
-      api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
-    }),
+    Provider.make({
+      id: "test",
+      apis: { language: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }) },
+    })().model("bench-model"),
     {
       capabilities: { tools: true, input: ["text"], output: ["text"] },
       limit: { context: 100_000, output: 1_000 },
@@ -336,7 +335,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
           AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
             Bus.node.replace(Bus.configured({ persist: true })),
           ]),
-          TestLLM.testLayer(),
+          TestLLM.layer(),
         ),
       ),
       Effect.provide(Logger.layer([])),

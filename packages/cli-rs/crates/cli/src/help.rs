@@ -23,7 +23,7 @@ pub fn name() -> String {
     std::env::var("OPENCODE_CLI_NAME")
         .ok()
         .filter(|name| !name.is_empty())
-        .map_or_else(|| "opencode-native".into(), |name| opencode_ui::terminal_text(&name).into_owned())
+        .map_or_else(|| "opencode-native".into(), |name| opencode_tui_ui::terminal_text(&name).into_owned())
 }
 
 /// `TerminalCapabilities.canColor`: never for `TERM=dumb` or with `NO_COLOR`, always with `FORCE_COLOR`, else when

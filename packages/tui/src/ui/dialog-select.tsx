@@ -114,6 +114,8 @@ export interface DialogSelectOption<T = any> {
   truncateTitle?: boolean | "left"
   category?: string
   disabled?: boolean
+  /** Marks the row as current besides the dialog's `current` value, for a list with more than one. */
+  current?: boolean
   bg?: RGBA
   fg?: RGBA
   gutter?: (color: RGBA) => JSX.Element
@@ -793,7 +795,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                   return <DialogSelectCategory title={entry.header} first={listed()[0] === entry} />
                 const option = entry
                 const active = createMemo(() => !props.locked && isDeepEqual(option.value, selected()?.value))
-                const current = createMemo(() => isDeepEqual(option.value, props.current))
+                const current = createMemo(() => option.current || isDeepEqual(option.value, props.current))
                 return (
                   <box
                     flexDirection="column"

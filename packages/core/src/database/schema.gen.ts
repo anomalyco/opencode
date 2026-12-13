@@ -74,6 +74,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`last_message_id\` text,
           \`last_outcome\` text,
           \`last_output\` text,
+          \`timeout\` text,
           \`retry_at\` integer,
           \`state\` text,
           \`event_position\` text,

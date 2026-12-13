@@ -3,23 +3,11 @@ export * as Media from "./promise-media.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import { Media } from "./media.js"
 
-// `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`.
+// `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`,
+// and Effect Schema objects exported as types only where callers need the type.
 
-export {
-  AspectRatio,
-  AssetEncoded,
-  AssetSchema,
-  detectMediaType,
-  fromToolFile,
-  ImageAssetSchema,
-  image,
-  Info,
-  Kind,
-  kindOf,
-  make,
-  Source,
-} from "./media.js"
-export type { Data, ImageAsset, Inline, Input } from "./media.js"
+export { detectMediaType, fromToolFile, image, kindOf, make } from "./media.js"
+export type { AspectRatio, Data, ImageAsset, Info, Inline, Input, Kind, Source } from "./media.js"
 
 /**
  * `Media.Asset`, constructed without download `middleware`: pass fetch-typed `middleware` to `from`, `url` and the
