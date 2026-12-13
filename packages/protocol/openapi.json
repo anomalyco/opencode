@@ -946,6 +946,14 @@
             "description": "Filter by parent session. Use null to return only root sessions."
           },
           {
+            "name": "originID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID_1"
+            },
+            "required": false
+          },
+          {
             "name": "archived",
             "in": "query",
             "schema": {
@@ -28908,6 +28916,11 @@
         "type": "string",
         "pattern": "^ses"
       },
+      "Session.ID_1": {
+        "type": "string",
+        "pattern": "^ses",
+        "description": "Experimental: return only the independent sessions this session started."
+      },
       "Session.Inbox.Compaction": {
         "type": "object",
         "properties": {
@@ -29224,6 +29237,9 @@
             "$ref": "#/components/schemas/Session.ID"
           },
           "parentID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "originID": {
             "$ref": "#/components/schemas/Session.ID"
           },
           "fork": {
@@ -34511,6 +34527,9 @@
                 "$ref": "#/components/schemas/RelativePath"
               },
               "parentID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "originID": {
                 "$ref": "#/components/schemas/Session.ID"
               },
               "slug": {

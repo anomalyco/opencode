@@ -604,6 +604,7 @@ pub struct SessionListInput {
     pub order: Option<SessionListInputOrder>,
     pub search: Option<String>,
     pub parent_id: Option<Option<SessionID>>,
+    pub origin_id: Option<SessionID>,
     pub archived: Option<bool>,
     pub directory: Option<AbsolutePath>,
     pub project: Option<ProjectID>,
@@ -767,6 +768,8 @@ pub struct SessionInfo {
     pub id: SessionID,
     #[serde(rename = "parentID", default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<SessionID>,
+    #[serde(rename = "originID", default, skip_serializing_if = "Option::is_none")]
+    pub origin_id: Option<SessionID>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<SessionInfoFork>,
     #[serde(rename = "projectID")]
@@ -3468,6 +3471,8 @@ pub struct SessionCreatedData {
     pub subpath: Option<RelativePath>,
     #[serde(rename = "parentID", default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<SessionID>,
+    #[serde(rename = "originID", default, skip_serializing_if = "Option::is_none")]
+    pub origin_id: Option<SessionID>,
     pub slug: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,

@@ -1018,6 +1018,7 @@ function projectSession(
             project_id: event.data.projectID,
             workspace_id: event.data.location.workspaceID ?? null,
             parent_id: event.data.parentID,
+            origin_session_id: event.data.originID,
             slug: event.data.slug,
             directory: event.data.location.directory,
             path: event.data.subpath,

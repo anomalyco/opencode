@@ -9,6 +9,7 @@ Parameters:
 - `order?: "asc" | "desc"` Session order for the first page. Use desc for newest first or asc for oldest first.
 - `search?: string` Only sessions whose title contains this text, ignoring case. % and _ act as wildcards.
 - `parentID?: string | "null"` Filter by parent session. Use null to return only root sessions.
+- `originID?: string` Experimental: return only the independent sessions this session started.
 - `archived?: "true" | "false"` Filter by archive state. Use true to return only archived sessions or false to exclude them. Omit to include both.
 - `directory?: string` Only sessions whose directory is exactly this absolute path.
 - `project?: string`
@@ -57,5 +58,5 @@ Returns: nothing
 - `Model.Ref`: `{ id: string; providerID: string; variant?: string }`
 - `Permission.Rule`: `{ action: string; resource: string; effect: "allow" | "deny" | "ask" }`
 - `Permission.Ruleset`: `Permission.Rule[]`
-- `Session.Info`: `{ id, parentID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
+- `Session.Info`: `{ id, parentID, originID, fork, projectID, agent, model, cost, tokens, outcome, time, title, subpath, metadata, permissions, revert, location }`
 - `SessionsResponse`: `{ data: Session.Info[]; cursor: { previous, next } }`

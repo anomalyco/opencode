@@ -121,6 +121,7 @@ export const Plugin = {
                     )
               const session = yield* sessions.create({
                 location: Location.Ref.make({ directory }),
+                originID: from.id,
                 agent: agent.id,
                 ...(input.title === undefined ? {} : { title: input.title }),
                 ...(model === undefined ? {} : { model }),

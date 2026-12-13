@@ -78,6 +78,11 @@ describe("cross-session tools", () => {
       expect(yield* SessionInbox.list(db, created.sessionID)).toMatchObject([
         { payload: { metadata: { origin: { type: "session", sessionID: caller.id } } } },
       ])
+      const sessions = yield* Session.Service
+      expect((yield* sessions.get(created.sessionID)).originID).toBe(caller.id)
+      expect((yield* sessions.list({ originID: caller.id })).data.map((session) => session.id)).toEqual([
+        created.sessionID,
+      ])
     }),
   )
 

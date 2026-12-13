@@ -3431,6 +3431,7 @@ declare module "opencode:plugin" {
     location: ApiLocationRef
     subpath?: RelativePath
     parentID?: SessionID
+    originID?: SessionID
     slug: string
     title?: string
     agent?: AgentID
@@ -3604,6 +3605,7 @@ declare module "opencode:plugin" {
   export type SessionInfo = {
     id: SessionID
     parentID?: SessionID
+    originID?: SessionID
     fork?: {
       sessionID: SessionID
       boundary: SessionForkBoundary
@@ -5915,6 +5917,7 @@ declare module "opencode:plugin" {
         order?: "asc" | "desc"
         search?: string
         parentID?: string
+        originID?: string
         archived?: boolean
         directory?: string
         project?: string

@@ -2839,6 +2839,7 @@ export type ModelInfo = {
 export type SessionInfo = {
   id: SessionID
   parentID?: SessionID
+  originID?: SessionID
   fork?: { sessionID: SessionID; boundary: SessionForkBoundary }
   projectID: ProjectID
   agent?: AgentID
@@ -2868,6 +2869,7 @@ export type SessionCreated = {
     location: LocationRef
     subpath?: RelativePath
     parentID?: SessionID
+    originID?: SessionID
     slug: string
     title?: string
     agent?: AgentID
@@ -4003,6 +4005,7 @@ export type SessionListInput = {
   readonly order?: "asc" | "desc" | undefined
   readonly search?: string | undefined
   readonly parentID?: string | null | undefined
+  readonly originID?: string | undefined
   readonly archived?: boolean | undefined
   readonly directory?: string | undefined
   readonly project?: string | undefined
@@ -4488,6 +4491,7 @@ export type ExperimentalSessionImportInput = {
   readonly info: {
     readonly id: string
     readonly parentID?: string
+    readonly originID?: string
     readonly fork?: {
       readonly sessionID: string
       readonly boundary:
