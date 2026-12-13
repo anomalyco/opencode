@@ -298,11 +298,10 @@ fetch_appimage_runtime() {
 
 fetch_appimage_runtime "$work/runtime"
 echo "$runtime_sha  $work/runtime" | sha256sum --check --status
-# Embed AppImage update information for dev builds (published to GitHub Releases as `latest`) so
-# AppImageUpdate and Gear Lever can discover and delta-update to newer dev AppImages. PR, branch,
-# and local builds skip it so they never point at the dev release stream.
+# Legacy opencode-rune AppImage zsync embed, opt-in via OPENCODE_RUNE_APPIMAGE_ZSYNC=1 so
+# unified opencode.ai/update builds do not embed anomalyco/opencode-rune GitHub Release zsync URLs.
 appimage_update_info=""
-if [[ $OPENCODE_RUNE_BUILD_CHANNEL == dev ]]; then
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == dev && ${OPENCODE_RUNE_APPIMAGE_ZSYNC:-0} == 1 ]]; then
   command -v python3 >/dev/null 2>&1 || { echo "package-linux: python3 not found" >&2; exit 1; }
   appimage_update_info="gh-releases-zsync|anomalyco|opencode-rune|latest|OpenCode-Rune-*-linux-$arch.AppImage.zsync"
   python3 "$script_dir/make-zsync.py" embed-update-info "$work/runtime" "$appimage_update_info"

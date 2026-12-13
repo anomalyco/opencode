@@ -118,7 +118,7 @@ publish_update() {
   token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
   for attempt in 1 2 3; do
-    status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST https://opencode.ai/update/api/publish \
+    status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST "${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}/api/publish" \
       -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
     if [ "$status" -lt 300 ]; then return; fi
     cat "$RUNNER_TEMP/update-response"

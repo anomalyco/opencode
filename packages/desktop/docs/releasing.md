@@ -2,39 +2,36 @@
 
 OpenCode (Rune) lives in `packages/desktop` inside `anomalyco/opencode`.
 
-In `anomalyco/opencode` today:
+In `anomalyco/opencode`:
 - `.github/workflows/check-desktop.yml` runs the Rune guardrails on pull requests and pushes touching `packages/desktop`.
-- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`) builds `packages/desktop/apps/web` (`build-web`) for the embedded WebGPU browser bundle, and runs automated sidecar engine builds, signing, verification, and publishing (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`) gated alongside `dev` and `latest` releases (no publish starts until all CLI, Docker on `latest`, and required sidecar build/sign/verify jobs succeed; `publish-engines` runs after `publish-cli` and `publish-docker`, and `publish-github-release`/`publish-version-pr` wait on all of them). Automated Rune desktop packaging, signing, and delta generation remain **paused** (`desktop=false`) while the unified desktop release pipeline lands in a follow-up PR.
+- `.github/workflows/release.yml` (dispatch inputs: `bump`, `version`, `release_notes`, `staging_percentage`) orchestrates the full unified release: `build-web` (embedded WebGPU bundle), `build-cli`, automated sidecar engines (`plan-engines` -> `_build-engines.yml` -> `sign-engines-*` -> `verify-engines` -> `publish-engines`), and the modular Rune desktop pipeline (`_build-desktop.yml` `phase=build` -> `sign-desktop-macos` / `sign-desktop-windows-app` -> `_build-desktop.yml` `phase=post-sign` [`pack-windows`, `verify-signed`, `deltas`] -> `sign-desktop-windows` -> `publish-desktop` -> `publish-winget` & `publish-github-release`). All-or-nothing publish gates ensure no artifact publishes until CLI, Docker (on `latest`), required sidecar engines, and all 6 desktop targets pass build, signing, and post-sign verification.
 
-Already-published desktop `dev` builds remain served from `https://anoma.ly/release` (app `opencode`, artifact `desktop-rune`: `opencode/desktop-rune/<channel>`), while sidecar engines publish per channel to `https://opencode.ai/update` (`channel=dev` for `OpenCode Dev` and `channel=latest` for `OpenCode`). The desktop sections below document the target desktop release design and client-side update/verification behavior that the desktop binary enforces today.
+Desktop and sidecar engine feeds are served per channel from `https://opencode.ai/update` (`channel=dev` for `OpenCode Dev` and `channel=latest` for `OpenCode`).
 
-## Channels (desktop release design)
+## Channels
 
-**dev** is the desktop preview channel for OpenCode (Rune):
-
-- **dev**: target channel publishing `0.0.0-dev-<n>` across all 18 desktop targets (paused in `.github/workflows/release.yml` until the unified desktop release PR lands). A failed build, signing step, or package check leaves the previous complete release available.
-- **PR builds**: when desktop PR packaging is enabled, builds are kept ad-hoc signed on macOS and unsigned on Windows/Linux, never signed with release credentials, and never published to `anoma.ly/release`.
+- **latest**: production `OpenCode` (`ai.opencode.desktop`), triggered by a manual `workflow_dispatch` on `dev` with `bump` or `version` plus `release_notes` (and optional `staging_percentage` `0..100`). Publishes all 20 desktop targets, `ocpatch-v1` deltas, `electron-updater` `latest*.yml` compatibility feeds, WinGet manifests, and GitHub Release assets. To adjust staged rollout on the active `latest` release without rebuilding (~5s), dispatch with `version` + `staging_percentage` and empty `bump` / `release_notes` (`set-staging`).
+- **dev**: preview `OpenCode Dev` (`ai.opencode.desktop.dev`), published on schedule or unversioned dispatch on `dev` as `0.0.0-dev-<run>` across all 20 desktop targets plus `ocpatch-v1` deltas. A failed build, signing step, or package check leaves the previous complete release active.
+- **PR builds**: dry-run only; macOS apps are ad-hoc signed, Windows/Linux stay unsigned, and nothing is signed with release credentials or published.
 
 ## Latest downloads
 
-Each link redirects to the dev channel's current file. Append `/info` to a link for its version, byte size, and SHA-256.
+Each link redirects via `https://opencode.ai/update/api/<channel>/desktop/opencode/<slug>` (`channel` = `latest` or `dev`):
 
-| Platform | Dev |
+| Platform | Slugs |
 | --- | --- |
-| macOS Apple Silicon | [DMG](https://anoma.ly/release/opencode/desktop-rune/dev/macos-arm64-dmg) · [update tar.zst](https://anoma.ly/release/opencode/desktop-rune/dev/macos-arm64-zst) · [update ZIP](https://anoma.ly/release/opencode/desktop-rune/dev/macos-arm64) |
-| macOS Intel | [DMG](https://anoma.ly/release/opencode/desktop-rune/dev/macos-x64-dmg) · [update tar.zst](https://anoma.ly/release/opencode/desktop-rune/dev/macos-x64-zst) · [update ZIP](https://anoma.ly/release/opencode/desktop-rune/dev/macos-x64) |
-| Windows x64 | [setup](https://anoma.ly/release/opencode/desktop-rune/dev/windows-x64-setup) · [update tar.zst](https://anoma.ly/release/opencode/desktop-rune/dev/windows-x64-zst) · [update ZIP](https://anoma.ly/release/opencode/desktop-rune/dev/windows-x64) |
-| Windows arm64 | [setup](https://anoma.ly/release/opencode/desktop-rune/dev/windows-arm64-setup) · [update tar.zst](https://anoma.ly/release/opencode/desktop-rune/dev/windows-arm64-zst) · [update ZIP](https://anoma.ly/release/opencode/desktop-rune/dev/windows-arm64) |
-| Linux x64 | [AppImage](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-appimage) · [DEB](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-deb) · [RPM](https://anoma.ly/release/opencode/desktop-rune/dev/linux-x64-rpm) |
-| Linux arm64 | [AppImage](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-appimage) · [DEB](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-deb) · [RPM](https://anoma.ly/release/opencode/desktop-rune/dev/linux-arm64-rpm) |
+| macOS Apple Silicon | `macos-arm64-dmg` · `opencode-desktop-mac-arm64.tar.zst` · `opencode-desktop-mac-arm64.zip` |
+| macOS Intel | `macos-x64-dmg` · `opencode-desktop-mac-x64.tar.zst` · `opencode-desktop-mac-x64.zip` |
+| Windows x64 | `windows-x64-setup` · `opencode-desktop-win-x64.tar.zst` · `opencode-desktop-win-x64.zip` |
+| Windows arm64 | `windows-arm64-setup` · `opencode-desktop-win-arm64.tar.zst` · `opencode-desktop-win-arm64.zip` |
+| Linux x64 | `linux-x64-appimage` · `linux-x64-deb` · `linux-x64-rpm` · `opencode-desktop-linux-x86_64.tar.zst` |
+| Linux arm64 | `linux-arm64-appimage` · `linux-arm64-deb` · `linux-arm64-rpm` · `opencode-desktop-linux-arm64.tar.zst` |
 
-The Mac and Windows updaters prefer the `<os>-<arch>-zst` (`.tar.zst`) targets (and apply an advertised `ocpatch-v1` binary delta patch first when one matches the running build) before falling back to the full `.tar.zst` archive and then the legacy bare `<os>-<arch>` ZIP target.
+The updaters prefer the `<os>-<arch>-zst` (`.tar.zst`) targets (applying an advertised `ocpatch-v1` binary delta patch first when one matches the running build) before falling back to the full `.tar.zst` archive and then the legacy bare `<os>-<arch>` ZIP target.
 
 ### Binary delta updates (`ocpatch-v1`)
 
-*(Server-side delta generation and publishing jobs are part of the paused desktop release pipeline; the client-side verifier below is active in `features/updater`.)*
-
-In the Rune desktop release pipeline design, a delta-builder job compiles `crates/update-delta` (`--locked --profile release-thin --features cli`), generates `.ocpatch` entries against up to `K = 4` prior `(version, sha256)` releases from `https://anoma.ly/release/opencode/history/desktop-rune/dev/<seq>.json` (skipping `>= 1 MiB` unchanged spans before `bidiff` + Zstd level 19, `window_log = 23`, self-verifying via `update-delta apply`, and discarding patches `>= 75%` of the target archive size), and verifies every `.ocpatch` header and file tree 1-to-1 against the signed `.tar.zst` or `.zip` before attaching `patches[]` to `release.json` (gated by `RELEASE_PUBLISH_PATCHES=true`).
+During `_build-desktop.yml`, the `linux-x64` build compiles `crates/update-delta` (`--locked --profile release-thin --features cli`), and the unprivileged `deltas` job runs `.github/release/generate-desktop-deltas.sh` to generate self-verified `.ocpatch` patches against up to `K = 3` prior non-revoked releases from `https://opencode.ai/update/api/<channel>/desktop/opencode` (self-verifying with `update-delta apply` + 1:1 tree hash equality and discarding patches `>= 75%` of the target `.tar.zst` size). Privileged `publish-desktop` re-checks every `.ocpatch` `OCPTCH01` header and digest before uploading and attaching `metadata.targets[<target>-zst].patches[]`.
 
 Clients stream the matching `.ocpatch`, verify its exact size and SHA-256 against the HTTPS manifest, fail-closed validate `from_sha256` and `to_sha256` in the patch header, reconstruct the new release directly from the running install directory in O(1) RAM while verifying every output file's exact size and SHA-256 (archive container bytes are never reconstructed), confirm the reconstructed app version, and run full OS code-signature verification (`codesign --verify --deep --strict` + Gatekeeper on macOS; Authenticode `WinVerifyTrust` on every `.exe`/`.dll` on Windows). Any failure falls back cleanly into a fresh staging directory to download the full `.tar.zst` archive, then the legacy `.zip`.
 

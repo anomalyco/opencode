@@ -2,7 +2,7 @@
 # Authenticode verification + deterministic .tar.zst/.zip packing (-Mode Pack) for Windows artifacts.
 [CmdletBinding()]
 param(
-  [Parameter(Mandatory)][ValidateSet('Unpack', 'Pack', 'UnpackEngines', 'PackEngines')][string]$Mode,
+  [Parameter(Mandatory)][ValidateSet('Unpack', 'Pack', 'UnpackEngines', 'PackEngines', 'UnpackDesktop', 'PackDesktop', 'StageSetup', 'PackSetup')][string]$Mode,
   [string]$StageDir = '',
   [string]$BundleRoot = '',
   [string]$InputArchive = '',
@@ -10,6 +10,7 @@ param(
   [string[]]$AllowPE = @(),
   [string[]]$AllowData = @(),
   [switch]$AllowLocales,
+  [switch]$AllowI18n,
   [switch]$AllowAnyData,
   [string]$RequireMinStackExe = '',
   [string]$OverlayFrom = '',
@@ -79,6 +80,59 @@ if ($Mode -eq 'PackEngines') {
   return
 }
 
+if ($Mode -eq 'UnpackDesktop') {
+  $data = @('opencode-cli.version','notification-icon.png','LICENSE','THIRD_PARTY_NOTICES.md')
+  foreach ($a in 'x64', 'arm64') {
+    & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot '.' `
+      -InputArchive (Join-Path $env:RUNNER_TEMP "in\build-desktop-windows-$a\unsigned-desktop-windows-$a.zip") `
+      -StageDir (Join-Path $env:RUNNER_TEMP "work\desktop-$a") `
+      -AllowPE @('opencode-desktop.exe','opencode-desktop.dll','opencode-cli.exe') `
+      -RequireMinStackExe 'opencode-desktop.exe' -AllowData $data -AllowI18n
+  }
+  return
+}
+if ($Mode -eq 'PackDesktop') {
+  $out = Join-Path $env:RUNNER_TEMP 'out'
+  foreach ($a in 'x64', 'arm64') {
+    & $PSCommandPath -Mode Pack -BundleRoot '.' -StageDir (Join-Path $env:RUNNER_TEMP "work\desktop-$a") `
+      -OutTarZst "$out\opencode-desktop-win-$a.tar.zst" -OutZip "$out\opencode-desktop-win-$a.zip"
+  }
+  return
+}
+if ($Mode -eq 'StageSetup') {
+  $work = Join-Path $env:RUNNER_TEMP 'work'
+  if (Test-Path -LiteralPath $work) { Remove-Item -Recurse -Force -LiteralPath $work }
+  New-Item -ItemType Directory -Force -Path $work | Out-Null
+  foreach ($a in 'x64', 'arm64') {
+    $src = Join-Path $env:RUNNER_TEMP "in\pack-desktop-windows-$a\opencode-desktop-win-$a.exe"
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing setup executable: $src" }
+    $b = [IO.File]::ReadAllBytes($src)
+    if ($b.Length -lt 0x100) { throw "Truncated setup PE: $src" }
+    $off = [BitConverter]::ToInt32($b, 0x3C)
+    if ($off -lt 0 -or ($off + 104) -gt $b.Length -or [BitConverter]::ToUInt32($b, $off) -ne 0x00004550) { throw "Invalid PE header: $src" }
+    $expectedMachine = if ($a -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
+    $machine = [BitConverter]::ToUInt16($b, $off + 4)
+    $optMagic = [BitConverter]::ToUInt16($b, $off + 24)
+    if ($machine -ne $expectedMachine -or $optMagic -ne 0x20B) { throw "Setup PE arch/magic mismatch for $a (machine=0x$($machine.ToString('x4')) magic=0x$($optMagic.ToString('x')))" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $work "opencode-desktop-win-$a.exe") -Force
+  }
+  Write-Output 'ok - staged Windows desktop setups (x64, arm64)'
+  return
+}
+if ($Mode -eq 'PackSetup') {
+  $work = Join-Path $env:RUNNER_TEMP 'work'
+  $out = Join-Path $env:RUNNER_TEMP 'out'
+  & $PSCommandPath -Mode Pack -BundleRoot '.' -StageDir $work
+  New-Item -ItemType Directory -Force -Path $out | Out-Null
+  foreach ($a in 'x64', 'arm64') {
+    $src = Join-Path $work "opencode-desktop-win-$a.exe"
+    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "Missing signed setup: $src" }
+    Copy-Item -LiteralPath $src -Destination (Join-Path $out "opencode-desktop-win-$a.exe") -Force
+  }
+  Write-Output 'ok - verified and packed Windows desktop setups (x64, arm64)'
+  return
+}
+
 if ($Mode -eq 'Unpack') {
   if (-not $InputArchive -or -not (Test-Path -LiteralPath $InputArchive)) { throw "Missing -InputArchive '$InputArchive'." }
   if (-not $Arch) { throw '-Arch (x64 or arm64) is required for -Mode Unpack.' }
@@ -136,7 +190,7 @@ if ($Mode -eq 'Unpack') {
         $stack = [BitConverter]::ToUInt64($b, $off + 24 + 72)
         if ($stack -lt 8388608) { throw "$rel SizeOfStackReserve=$stack (< 8 MiB required)" }
       }
-    } elseif ($AllowAnyData -or ($AllowData -contains $rel) -or ($AllowLocales -and $rel -match '^locales/[A-Za-z0-9_-]+\.pak$')) {
+    } elseif ($AllowAnyData -or ($AllowData -contains $rel) -or ($AllowLocales -and $rel -match '^locales/[A-Za-z0-9_-]+\.pak$') -or ($AllowI18n -and $rel -match '^i18n/[A-Za-z0-9_-]+\.(txt|spans)$')) {
       continue
     } else {
       throw "Unexpected non-PE file in $BundleRoot`: $rel"

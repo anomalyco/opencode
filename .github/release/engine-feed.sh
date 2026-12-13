@@ -313,10 +313,48 @@ cmd_publish() {
   OPENCODE_CHANNEL="$ENGINE_CHANNEL" OPENCODE_VERSION="$release_ver" publish_update "$artifact_name" opencode "$metadata"
 }
 
+cmd_resolve_linux_pins() {
+  local arch=${1:-} repo cef_ver browser_rel office_rel status b_idx="$work/b.json" o_idx="$work/o.json" sha
+  [[ "$arch" = x64 || "$arch" = arm64 ]] || die "Usage: engine-feed.sh --resolve-linux-pins <x64|arm64>"
+  repo=$(cd "$release_dir/../.." && pwd)
+  cef_ver=${CEF_VERSION:-$(awk '{sub(/\r$/,"")} /^name = "cef-dll-sys"$/{f=1;next} f && /^version = /{sub(/^version = "[^+]*\+/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/browser-engine/Cargo.lock")}
+  browser_rel=${BROWSER_RELEASE_VERSION:-$cef_ver-$(awk '{sub(/\r$/,"")} /^pub const ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/crates/browser-pane/src/installer.rs")}
+  office_rel=${OFFICE_RELEASE_VERSION:-$(awk '{sub(/\r$/,"")} /^name = "betteroffice-opc"$/{f=1;next} f && /^version = /{sub(/^version = "/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/office-engine/Cargo.lock")-$(awk '{sub(/\r$/,"")} /^pub const OFFICE_ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const OFFICE_ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/features/office/src/engine/installer.rs")}
+  if [ "${RESOLVE_BROWSER:-true}" = true ] || [ "${RESOLVE_CEF:-true}" = true ]; then
+    status=$(fetch_index "$BROWSER_INDEX_URL" "$b_idx")
+    [ "$status" = 200 ] || die "Could not resolve Linux browser pins: $BROWSER_INDEX_URL returned HTTP $status"
+    jq -e "$JQ_VER_LIB valid_envelope" "$b_idx" > /dev/null || die "Invalid browser index JSON from $BROWSER_INDEX_URL"
+    if [ "${RESOLVE_BROWSER:-true}" = true ]; then
+      check_not_revoked browser "$browser_rel" "$b_idx"
+      sha=$(jq -er --arg want "$browser_rel" --arg k "linux-$arch-wrapper" "$JQ_VER_LIB"'
+        ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
+      ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-wrapper for $browser_rel in $BROWSER_INDEX_URL"
+      echo "browser_wrapper_sha256=$sha"
+    fi
+    if [ "${RESOLVE_CEF:-true}" = true ]; then
+      sha=$(jq -er --arg cef "$cef_ver" --arg k "linux-$arch-cef" "$JQ_VER_LIB"'
+        select_cef_entry($cef) as $e | if $e == null then error("missing cef") else $e.targets[$k].sha256 end
+      ' "$b_idx" | tr -d '\r') || die "No non-revoked linux-$arch-cef for CEF $cef_ver in $BROWSER_INDEX_URL"
+      echo "browser_cef_sha256=$sha"
+    fi
+  fi
+  if [ "${RESOLVE_OFFICE:-true}" = true ]; then
+    status=$(fetch_index "$OFFICE_INDEX_URL" "$o_idx")
+    [ "$status" = 200 ] || die "Could not resolve Linux office pin: $OFFICE_INDEX_URL returned HTTP $status"
+    jq -e "$JQ_VER_LIB valid_envelope" "$o_idx" > /dev/null || die "Invalid office index JSON from $OFFICE_INDEX_URL"
+    check_not_revoked office "$office_rel" "$o_idx"
+    sha=$(jq -er --arg want "$office_rel" --arg k "linux-$arch" "$JQ_VER_LIB"'
+      ($want | norm_ver) as $wn | [live_entries[] | select((.version | norm_ver) == $wn and valid_target(.targets; $k))] | first | .targets[$k].sha256
+    ' "$o_idx" | tr -d '\r') || die "No non-revoked linux-$arch for $office_rel in $OFFICE_INDEX_URL"
+    echo "office_sha256=$sha"
+  fi
+}
+
 case "${1:-}" in
   --plan) shift; cmd_plan "$@" ;;
   --plan-all) shift; cmd_plan_all "$@" ;;
   --resolve-cef) shift; cmd_resolve_cef "$@" ;;
+  --resolve-linux-pins) shift; cmd_resolve_linux_pins "$@" ;;
   --publish) shift; cmd_publish "$@" ;;
-  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --publish <browser|office> <dir>" ;;
+  *) die "Usage: engine-feed.sh --plan <browser|office> | --plan-all | --resolve-cef <target> --cef-version <X.Y.Z> [--download <path>] | --resolve-linux-pins <x64|arm64> | --publish <browser|office> <dir>" ;;
 esac
