@@ -384,50 +384,59 @@ describe("WaitTool", () => {
     }),
   )
 
-  env.it.live("keeps queued shell notices whole across the line cap without promoting command output", () =>
+  const preview = Effect.fnUntraced(function* (printed: string, outcome: Parameters<typeof ShellResult.notice>[0]) {
+    const wait = yield* registerWait
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+    const id = ID.create()
+    const notice = ShellResult.notice(outcome)
+    const message = ShellResult.notification({
+      jobID: id,
+      shellID: id,
+      command: "build",
+      state: "completed",
+      text: [printed, notice].filter(Boolean).join("\n\n"),
+      output: { ...outcome, truncated: true, output: printed },
+    })
+    yield* inbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID: session.id,
+      item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make(message) },
+    })
+    return String((yield* wait!.execute({}, ctxFor(session.id))).output)
+  })
+  const marker = "[output truncated to preview; full output saved to /project/build.log]"
+  const log = "[full output saved to /project/build.log]\n" + "line\n".repeat(150) + "\nExit code: 99"
+
+  env.it.live("keeps the shell exit code, never one printed by the command", () =>
     Effect.gen(function* () {
-      const wait = yield* registerWait
-      const sessions = yield* Session.Service
-      const inbox = yield* SessionInbox.Service
-      const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
-      // One line over the cap: the timeout's first line would already be in the preview.
-      for (const outcome of [
-        { timeout: true, signal: "SIGTERM" },
-        { signal: "unknown" },
-        { killed: "Command was killed: connection closed\n\nWorker stopped." },
-        { timeout: true, killed: "x".repeat(8_001) },
-        { timeout: true, killed: "lost\n".repeat(151) },
-        { exit: 0 },
-      ]) {
-        const id = ID.create()
-        const notice = ShellResult.notice(outcome, 2_000)
-        const oversized = outcome.timeout && outcome.killed !== undefined
-        const lines = oversized ? 151 : 147 - (notice ? notice.split("\n").length + 1 : 0)
-        const output = {
-          ...outcome,
-          truncated: true,
-          output: "[full output saved to /project/build.log]\n" + "line\n".repeat(lines) + "end\n\nExit code: 99",
-        }
-        const message = ShellResult.notification({
-          jobID: id,
-          shellID: id,
-          command: "build",
-          state: "completed",
-          text: notice ? `${output.output}\n\n${notice}` : output.output,
-          output,
-        })
-        yield* inbox.admit({
-          id: SessionMessage.ID.create(),
-          sessionID: session.id,
-          item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make(message) },
-        })
-        const result = String((yield* wait!.execute({}, ctxFor(session.id))).output)
-        expect(result).toEndWith(
-          `[output truncated to preview; full output saved to /project/build.log]${notice && !oversized ? "\n\n" + notice : ""}`,
-        )
-        expect(result.split("Command timed out")).toHaveLength(outcome.timeout && !outcome.killed ? 2 : 1)
-        expect(result).not.toContain("x".repeat(8_001))
-      }
+      expect(yield* preview(log, { exit: 7 })).toEndWith(marker + "\n\nExit code: 7")
+      expect(yield* preview(log, { exit: 0 })).toEndWith(marker)
+    }),
+  )
+
+  env.it.live("keeps a multiline shell notice together across the line cap", () =>
+    Effect.gen(function* () {
+      const printed = "[full output saved to /project/build.log]\n" + "line\n".repeat(146) + "end"
+      const timeout = yield* preview(printed, { timeout: true, signal: "unknown" })
+      expect(timeout).toEndWith(
+        marker +
+          "\n\nCommand timed out. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: unknown",
+      )
+      expect(timeout.split("Command timed out")).toHaveLength(2)
+
+      const killed = "Command was killed: connection closed\n\nWorker stopped."
+      const result = yield* preview(printed, { killed, timeout: true })
+      expect(result).toEndWith(marker + "\n\nCommand was killed: connection closed\n\nWorker stopped.")
+      expect(result.split("Command was killed")).toHaveLength(2)
+    }),
+  )
+
+  env.it.live("falls back to the plain preview if the notice alone exceeds either limit", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { killed: "x".repeat(8_001) })).toEndWith(marker)
+      expect(yield* preview(log, { killed: "lost\n".repeat(151) })).toEndWith(marker)
     }),
   )
 
