@@ -357,7 +357,7 @@ fn header_in_with_toggle(
 
 /// Every fit pass reads the same launch phase, even after the draft has left the layout.
 fn launching(s: &App, info: &SessionInfo) -> bool {
-    s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
+    !s.narrow() && s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
 }
 
 /// Move only the ink. Rune reserves the final width at mount and owns the entire
