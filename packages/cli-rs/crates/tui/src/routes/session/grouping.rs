@@ -13,7 +13,7 @@ use opentui::widget::Markdown;
 
 use opencode_store::MessageKey;
 
-use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, Spec};
+use super::messages::list::{Context, Events, Messages, Part, Row, RowEvent, RowKey, Spec};
 use super::messages::reasoning;
 use opencode_tui_ui::locale::duration;
 
@@ -134,7 +134,10 @@ pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 pub struct Settings {
     pub grouping: Cell<bool>,
     pub verbosity: Cell<Verbosity>,
+    /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
+    /// The message that holds Find's current match. A compaction stays open while it does.
+    pub found: RefCell<Option<String>>,
 }
 
 impl Settings {
@@ -143,6 +146,7 @@ impl Settings {
             grouping: Cell::new(true),
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
+            found: RefCell::default(),
         });
         settings.read(info);
         settings
@@ -161,6 +165,17 @@ impl Settings {
         self.expanded.borrow().get(id).copied().unwrap_or(
             self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
         )
+    }
+
+    pub fn compaction_expanded(&self, id: &str) -> bool {
+        self.found.borrow().as_deref() == Some(id)
+            || self.expanded.borrow().get(id).copied().unwrap_or(self.verbosity.get() == Verbosity::High)
+    }
+
+    /// Keeps the reader's choice, which wins over Find's until it comes to another match.
+    pub fn set_expanded(&self, id: String, open: bool) {
+        self.found.borrow_mut().take_if(|found| *found == id);
+        self.expanded.borrow_mut().insert(id, open);
     }
 
     /// [`Self::expanded`] for a group ID, named only when the reader opened or closed some group.
@@ -578,15 +593,15 @@ struct Inner {
 }
 
 #[derive(Clone, PartialEq)]
-struct Header {
-    icon: &'static str,
-    label: String,
-    spinner: bool,
-    color: HeaderColor,
+pub struct Header {
+    pub icon: &'static str,
+    pub label: String,
+    pub spinner: bool,
+    pub color: HeaderColor,
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum HeaderColor {
+pub enum HeaderColor {
     Muted,
     Base,
     /// Finished reasoning: warning, dimmed unless hovered or open.
@@ -654,7 +669,7 @@ impl GroupView {
             let open = inner.settings.expanded(&id, kind);
             inner.settings.expanded.borrow_mut().insert(id, !open);
             // Only the Low summary keeps its line, as in TS (`toggle(event.currentTarget)`).
-            let held = (kind == Kind::Activity).then_some(group);
+            let held = (kind == Kind::Activity).then_some(RowKey::Group(group));
             inner.events.send(RowEvent::Toggled { held, closed: inner.body_rows() });
         }));
         if level == 0 {
@@ -678,19 +693,11 @@ impl GroupView {
         if !inner.open.get() {
             return None;
         }
-        let group = inner.id.borrow().as_ref()?.0;
+        let (group, name) = inner.id.borrow().clone()?;
         let header = inner.painted.borrow().as_ref()?.0.clone();
         let (top, body) = (inner.header.rect(), inner.body.rect());
         let (end, x) = (body.screen_y + f64::from(body.height), top.screen_x + f64::from(INDENT));
-        Some(Open { group, header, top: top.screen_y, end, x })
-    }
-
-    /// Closes the group, as a click on its header does, without holding its line.
-    pub fn close(&self) {
-        let inner = &self.0;
-        let Some((_, id)) = inner.id.borrow().clone() else { return };
-        inner.settings.expanded.borrow_mut().insert(id, false);
-        inner.events.send(RowEvent::Toggled { held: None, closed: inner.body_rows() });
+        Some(Open { row: RowKey::Group(group), name, header, top: top.screen_y, end, x, closed: inner.body_rows() })
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
@@ -1159,15 +1166,19 @@ fn stuck_surface(theme: &Theme, hover: bool) -> Color {
     opaque(if hover { theme.background.raised.max } else { theme.background.raised.high })
 }
 
-/// An open group's header and where it is on screen ([`GroupView::open`]).
+/// An open group's or compaction's header and where it is on screen ([`GroupView::open`]).
 pub struct Open {
-    pub group: GroupId,
-    header: Header,
+    pub row: RowKey,
+    /// What [`Settings::expanded`] keeps its state under.
+    pub name: String,
+    pub header: Header,
     /// The header's top line, and where its icon starts.
     pub top: f64,
     pub x: f64,
     /// The line after the body.
     pub end: f64,
+    /// The rows the body takes with it when it closes.
+    pub closed: f32,
 }
 
 /// A one-line copy of an open group's header over the transcript's first line, while the real header is above the
@@ -1179,19 +1190,22 @@ struct StuckInner {
     app: App,
     theme: Live,
     root: View,
+    /// From the left edge to the icon, which lines the copy up with the header.
+    lead: View,
     /// The header's icon and label.
     line: View,
     /// From the label to the right edge.
     rule: View,
     painted: RefCell<Option<(Header, Painted)>>,
     hover: Cell<bool>,
-    group: Cell<Option<GroupId>>,
-    /// The left padding that lines the copy up with the header.
-    indent: Cell<f64>,
+    row: Cell<Option<RowKey>>,
+    /// The icon's column, and whether a rule leads up to it, as on a compaction's line.
+    place: Cell<(f64, bool)>,
 }
 
 impl Stuck {
     pub fn new(app: &App, theme: Live) -> Self {
+        let lead = View::new(app).height(1).shrink(0.0).margin_edge(Edge::Right, 1);
         let line = View::new(app).shrink(0.0);
         let rule = View::new(app).height(1).grow(1.0).margin_edge(Edge::Left, 1).border_sides(Sides::TOP);
         let root = View::new(app)
@@ -1204,18 +1218,20 @@ impl Stuck {
             .z_index(1)
             .mouse_pointer(MousePointer::POINTER)
             .visible(false)
+            .child(&lead)
             .child(&line)
             .child(&rule);
         let inner = Rc::new(StuckInner {
             app: app.clone(),
             theme,
             root,
+            lead,
             line,
             rule,
             painted: RefCell::default(),
             hover: Cell::new(false),
-            group: Cell::new(None),
-            indent: Cell::new(-1.0),
+            row: Cell::new(None),
+            place: Cell::new((-1.0, false)),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             inner.hover.set(hovered);
@@ -1231,19 +1247,21 @@ impl Stuck {
         &self.0.root
     }
 
-    /// The group whose header the line shows.
-    pub fn group(&self) -> Option<GroupId> {
-        self.0.group.get()
+    /// The row whose header the line shows.
+    pub fn row(&self) -> Option<RowKey> {
+        self.0.row.get()
     }
 
     /// Shows `open`'s header, its left edge `indent` cells into the line, or hides the line.
     pub fn show(&self, open: Option<(Open, f64)>) {
         let inner = &self.0;
-        inner.group.set(open.as_ref().map(|(open, _)| open.group));
+        inner.row.set(open.as_ref().map(|(open, _)| open.row));
         inner.root.visible(open.is_some());
         let Some((open, indent)) = open else { return };
-        if inner.indent.replace(indent) != indent {
-            inner.root.padding_edge(Edge::Left, indent.max(0.0) as f32);
+        let ruled = matches!(open.row, RowKey::Message(_));
+        if inner.place.replace((indent, ruled)) != (indent, ruled) {
+            let sides = if ruled { Sides::TOP } else { Sides::NONE };
+            inner.lead.width((indent - 1.0).max(0.0) as f32).border_sides(sides);
         }
         // A scroll calls this on every move; only a changed header paints.
         if inner.painted.borrow().as_ref().is_some_and(|(shown, _)| *shown == open.header) {
@@ -1257,6 +1275,7 @@ impl Stuck {
         let inner = &self.0;
         let theme = inner.theme.get();
         inner.root.bg(stuck_surface(&theme, inner.hover.get()));
+        inner.lead.border_color(theme.border.base);
         inner.rule.border_color(theme.border.base);
         recolor(&inner.painted, &theme, inner.hover.get());
     }
