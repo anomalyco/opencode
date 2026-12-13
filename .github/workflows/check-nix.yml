@@ -118,7 +118,32 @@ jobs:
         run: |
           set -euo pipefail
           nix config show | grep -E '^sandbox ' || true
-          nix build .#desktop -L
+
+          # Build opencode CLI first; if dev's nix/hashes.json is waiting on bot-nix-hashes
+          # after a recent bun.lock change, refresh the x86_64-linux nodeModules hash in a
+          # scratch worktree so desktop's own Rust/Zig/Ghostty hashes are still strictly tested.
+          build_ref="."
+          if ! nix build .#opencode --no-link 2>opencode-build.err; then
+            cat opencode-build.err >&2
+            if grep -q 'opencode-node_modules-.*\.drv' opencode-build.err && grep -q 'hash mismatch in fixed-output derivation' opencode-build.err; then
+              got_hash=$(grep -oP 'got:\s*\Ksha256-[A-Za-z0-9+/=]+' opencode-build.err | tail -n1 || true)
+              if [ -n "$got_hash" ]; then
+                echo "::warning::nix/hashes.json x86_64-linux hash is behind bun.lock (waiting on bot-nix-hashes); retrying desktop build in scratch copy with $got_hash"
+                scratch="$RUNNER_TEMP/nix-desktop-build"
+                rm -rf "$scratch"
+                cp -a . "$scratch"
+                jq --arg h "$got_hash" '.nodeModules["x86_64-linux"] = $h' "$scratch/nix/hashes.json" > "$scratch/nix/hashes.json.tmp"
+                mv "$scratch/nix/hashes.json.tmp" "$scratch/nix/hashes.json"
+                build_ref="path:$scratch"
+              else
+                exit 1
+              fi
+            else
+              exit 1
+            fi
+          fi
+
+          nix build "${build_ref}#desktop" -L
 
       - name: Smoke-test desktop binary and bundled CLI
         run: |
