@@ -1310,6 +1310,73 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
 }
 
 #[test]
+fn sends_inline_and_s3_video_and_places_tool_videos_after_parallel_results() {
+    let uri = "s3://example-bucket/clip.mov";
+    let request = Request::messages(
+        test_model("us.amazon.nova-pro-v1:0"),
+        [
+            Message::user_parts([
+                "Compare these clips.".into(),
+                MediaPart::new(MediaAsset::from_bytes(vec![1, 2, 3], "video/mp4")).into(),
+                MediaPart::new(MediaAsset::from_url(uri).media_type("video/quicktime")).into(),
+            ]),
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new("clip", "read", json!({}))),
+                AssistantContentPart::ToolCall(ToolCallPart::new("other", "read", json!({}))),
+            ])),
+            Message::tool(ToolResultPart::new(
+                "clip",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Third clip".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:video/3gpp;base64,BAUG".into()),
+                            data: None,
+                            mime: "video/3gpp".into(),
+                            filename: None,
+                        },
+                    ],
+                },
+            )),
+            Message::tool(ToolResultPart::new(
+                "other",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![ToolResultContentPart::File {
+                        uri: Some(uri.into()),
+                        data: None,
+                        mime: "video/quicktime".into(),
+                        filename: None,
+                    }],
+                },
+            )),
+        ],
+    )
+    .cache(CachePolicy::None);
+    let body = compile_client().compile_request(&request).unwrap().body;
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "text": "Compare these clips." },
+            { "video": { "format": "mp4", "source": { "bytes": "AQID" } } },
+            { "video": { "format": "mov", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+    assert_eq!(
+        body["messages"][2]["content"],
+        json!([
+            { "toolResult": { "toolUseId": "clip", "status": "success", "content": [{ "text": "Third clip" }] } },
+            { "toolResult": { "toolUseId": "other", "status": "success", "content": [{ "text": "Video retrieved." }] } },
+            { "video": { "format": "three_gp", "source": { "bytes": "BAUG" } } },
+            { "video": { "format": "mov", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+}
+
+#[test]
 fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
     let client = compile_client();
 
@@ -1409,6 +1476,9 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
         MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
         MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64("AQID", "video/x-msvideo"),
+        MediaAsset::from_base64("not base64!", "video/mp4"),
+        MediaAsset::from_url("https://example.com/clip.mp4").media_type("video/mp4"),
         MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),
     ] {
         let err = client
