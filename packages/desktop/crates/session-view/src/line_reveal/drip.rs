@@ -121,6 +121,33 @@ impl Document {
     }
 }
 
+/// A replacement has no reveal cursor. Only a verified append chain owns
+/// a boundary between already readable bytes and newly arriving words.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Origin {
+    #[default]
+    Snapshot,
+    Append { epoch: std::num::NonZeroU64, prefix: usize },
+}
+
+impl Origin {
+    pub(super) fn prefix(self, len: usize) -> usize {
+        match self { Self::Snapshot => len, Self::Append { prefix, .. } => prefix }
+    }
+
+    /// A metadata-only update (including Idle retiring an append proof)
+    /// leaves in-flight ink alone. A new chain seeds its own prefix.
+    pub(super) fn step(self, next: Self, same_part: bool, extends: bool) -> bool {
+        if same_part { return false; }
+        if let (Self::Append { epoch, .. }, Self::Append { epoch: new, .. }) = (self, next)
+            && epoch == new && extends
+        {
+            return false;
+        }
+        true
+    }
+}
+
 /// Continuous leaky-bucket Adaptive Drip state for one streaming text part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Drip {
@@ -135,16 +162,19 @@ pub(super) struct Drip {
     last_arrival: f64,
     ema_batch_dt: f64,
     last_tick: f64,
-    /// Prefix already readable when we started watching or installed a snapshot.
-    pub(super) history: usize,
-    pub(super) epoch: Option<std::num::NonZeroU64>,
+    pub(super) origin: Origin,
     pub(super) generation: Option<std::num::NonZeroU64>,
     pub(super) shown: usize,
 }
 
 impl Drip {
-    pub(super) fn new(text: &str, live: bool, history: usize, reduced: bool, coalesce: bool, now: f64) -> Self {
+    pub(super) fn has_live_ink(&self) -> bool {
+        matches!(self.origin, Origin::Append { prefix, .. } if self.shown > prefix)
+    }
+
+    pub(super) fn new(text: &str, live: bool, origin: Origin, reduced: bool, coalesce: bool, now: f64) -> Self {
         let len = text.len();
+        let history = origin.prefix(len);
         let start = if !live || reduced || coalesce || (history == 0 && len > 256) {
             len
         } else if history > 0 {
@@ -165,8 +195,7 @@ impl Drip {
             last_arrival: now,
             ema_batch_dt: 0.065,
             last_tick: now,
-            history,
-            epoch: None,
+            origin,
             generation: None,
             shown: start,
         }
@@ -197,7 +226,7 @@ impl Drip {
         } else {
             self.step(ev)
         };
-        if self.shown == self.last_len && self.shown > self.history {
+        if self.shown == self.last_len && self.has_live_ink() {
             let until = until.unwrap_or(now + fade);
             self.phase = if now < until {
                 fx.next_wake = Some(until - now + WAKE_MARGIN);

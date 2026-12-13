@@ -3,7 +3,7 @@
 
 use rune::Tx;
 
-use super::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, drip_step};
+use super::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, Origin, drip_step};
 use super::wake::{EARLY_WAKE_GUARD, WakeEvent, WakeState, apply_wake};
 use super::{Poll, PollOutcome, drip_mut, set_watching};
 use crate::TimelineHost;
@@ -211,26 +211,30 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             } else { stopped || aborted };
             let superseded = !interrupted && (a.parts[i + 1..].iter().any(part_has_content) || last_content_mi.is_some_and(|last_mi| mi < last_mi));
             let part_live = live && !interrupted && !superseded && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
-            let (epoch, base) = t.text_append_lineage(mi, i)
-                .map_or((None, text.len()), |(proof, base)| (Some(proof.epoch), base));
-            let history = base.max(hold.observe(epoch, text.len()));
-            let arrived = prior_len.is_some() && !superseded && history < text.len()
-                && last_content_mi == Some(mi)
-                && !a.parts[i + 1..].iter().any(part_has_content);
+            let (origin, base) = if let Some((proof, base)) = t.text_append_lineage(mi, i) {
+                let seen = hold.observe(proof.epoch, text.len());
+                let watching = prior_len.is_some() && !superseded && last_content_mi == Some(mi)
+                    && !a.parts[i + 1..].iter().any(part_has_content);
+                let prefix = if watching { base.max(seen) } else { text.len() };
+                (Origin::Append { epoch: proof.epoch, prefix }, base)
+            } else {
+                (Origin::Snapshot, text.len())
+            };
+            let prefix = origin.prefix(text.len());
+            let arrived = prefix < text.len();
             let previous = drip_mut(&mut drip, sid, &a.id, i);
             if !part_live && previous.is_none() && !arrived { continue; }
 
             let text_cow = text.as_cow();
             let generation = a.part_gen(i);
-            let history = if arrived { history } else { text.len() };
-            // If a page and new words share one delivery, Rune must see the
-            // restored prefix once before it can fade just the suffix.
-            let seed = arrived && history > 0 && !coalesce && fade > 0.0
-                && previous.as_ref().is_none_or(|d| d.epoch != epoch);
-            let make = || Drip::new(&text_cow, part_live || arrived, history, instant && !seed, coalesce, now);
+            let reset = previous.as_ref().is_none_or(|d| {
+                d.origin.step(origin, generation == d.generation, base <= d.last_len && d.last_len <= text.len())
+            });
+            // A page and live suffix received together must paint their prefix first.
+            let seed = reset && arrived && prefix > 0 && !coalesce && fade > 0.0;
+            let make = || Drip::new(&text_cow, part_live || arrived, origin, instant && !seed, coalesce, now);
             let d = if let Some(d) = previous {
-                // Only a changed generation can invalidate a draining live cursor.
-                if generation != d.generation && (epoch.is_none() || epoch != d.epoch || text.len() < d.last_len || base > d.last_len) {
+                if reset {
                     *d = make();
                     tail_stepped = true;
                 }
@@ -239,10 +243,9 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                 let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
                 let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
                 let d = msg_map.entry(i).or_insert_with(make);
-                tail_stepped |= d.shown < text.len() || d.shown > d.history;
+                tail_stepped |= d.shown < text.len() || d.has_live_ink();
                 d
             };
-            d.epoch = epoch;
             d.generation = generation;
             let was_draining = d.draining();
             d.message = mi;

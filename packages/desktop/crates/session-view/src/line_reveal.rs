@@ -59,8 +59,7 @@ const SEEN_CAP: usize = 1024;
 impl Hold {
     /// Epochs belong to exactly one append-only part. A retry or snapshot
     /// cannot inherit an old cursor, even when message and part IDs match.
-    fn observe(&self, epoch: Option<NonZeroU64>, len: usize) -> usize {
-        let Some(epoch) = epoch else { return len };
+    fn observe(&self, epoch: NonZeroU64, len: usize) -> usize {
         let mut seen = self.seen.borrow_mut();
         if let Some(previous) = seen.get_mut(&epoch) {
             return std::mem::replace(previous, len).min(len);
@@ -96,7 +95,7 @@ impl Hold {
         let drip = self.drip.borrow();
         let part = drip.get(session).and_then(|m| m.get(message)).and_then(|p| p.get(&part));
         match part {
-            Some(d) if d.phase != DripPhase::AwaitingEnd => (Some(d.shown), if d.shown > d.history { fade } else { 0.0 }),
+            Some(d) if d.phase != DripPhase::AwaitingEnd => (Some(d.shown), if d.has_live_ink() { fade } else { 0.0 }),
             _ => (None, 0.0),
         }
     }
@@ -149,7 +148,7 @@ impl Hold {
         for (msg, parts) in msgs {
             for (&part, d) in parts {
                 let mut h = DefaultHasher::new();
-                (msg.as_str(), part, d.shown, d.shown > d.history, d.draining()).hash(&mut h);
+                (msg.as_str(), part, d.shown, d.has_live_ink(), d.draining()).hash(&mut h);
                 sum = sum.wrapping_add(h.finish());
             }
         }
