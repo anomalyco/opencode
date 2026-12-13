@@ -498,7 +498,7 @@ pub(super) fn try_complete_activation(host: &mut dyn ConnectHost, tx: &mut Tx) {
     if !ready {
         return;
     }
-    if machine::first_go_model(host.models()).is_none() {
+    if !machine::has_go_model(host.models()) {
         return;
     }
     let models = host.models().to_vec();

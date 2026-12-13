@@ -1,6 +1,6 @@
 //! Pure state machine for the OpenCode Go onboarding dialog
 //! (`packages/app/src/onboarding/go-machine.ts`, `packages/app/src/providers/console-url.ts`,
-//! `anomalyco/opencode#70437`, `#70448`).
+//! `packages/util/src/go-models.ts`, `anomalyco/opencode#70437`, `#70448`, `#70524`).
 
 use opencode_kit::model::Model;
 use opencode_ui::go_meter::GoUsage;
@@ -8,6 +8,14 @@ use opencode_ui::go_meter::GoUsage;
 /// OpenCode Console's public origin; core overrides it per credential when one names another.
 pub const CONSOLE_URL: &str = "https://opencode.ai/console";
 pub const GO_PROVIDER: &str = "opencode-go";
+
+/// Go models Console serves only to workspaces whose privacy settings allow Global regions
+/// ("Allow models hosted in China"), which a new workspace has off: inference refuses one with
+/// `Account.RegionUnavailable`. Onboarding skips them because the client is told neither a
+/// workspace's regions nor a model's. Mirrors `GLOBAL_REGION_MODELS` in
+/// `packages/util/src/go-models.ts` (`anomalyco/opencode#70524`), so keep it in sync when a Go
+/// model starts or stops needing Global regions.
+const GLOBAL_REGION_MODELS: &[&str] = &["deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"];
 
 /// The provider controller's device-sign-in poll interval.
 pub const SIGN_IN_POLL_MS: u64 = 500;
@@ -100,7 +108,8 @@ pub enum GoState {
         usage: GoUsageInfo,
         /// The Go model new sessions use, when one is selected or already chosen.
         model: Option<GoModelSelection>,
-        /// True when the catalog still has no Go model, so the dialog offers its picker.
+        /// True when the catalog has no Go model activation can select on its own, so the dialog
+        /// offers its picker.
         needs_model_choice: bool,
     },
     /// Reserved for a workspace member who cannot subscribe the workspace.
@@ -229,12 +238,26 @@ pub fn go_poll_delay(state: &GoState) -> Option<u64> {
     }
 }
 
-pub fn first_go_model(models: &[Model]) -> Option<&Model> {
-    models.iter().find(|m| m.provider() == GO_PROVIDER && !m.is_speed())
+/// Whether the catalog lists any non-speed OpenCode Go model (including ones that need Global
+/// regions), so activation finishes once Go models arrive instead of waiting out the sync timeout.
+pub fn has_go_model(models: &[Model]) -> bool {
+    models.iter().any(|m| m.provider() == GO_PROVIDER && !m.is_speed())
 }
 
-/// The model activation selects itself: the first Go model in catalog order, but only when the
-/// current selection is unset or a free model. A BYOK or configured model is never replaced.
+/// The first Go model a workspace with the default privacy regions can use, in catalog order:
+/// not a speed variant, and not one Console serves only where Global regions are allowed
+/// (`firstAllowedGoModel`, `packages/util/src/go-models.ts`). Deprecated entries are already
+/// filtered out when the catalog list is parsed.
+pub fn first_go_model(models: &[Model]) -> Option<&Model> {
+    models
+        .iter()
+        .find(|m| m.provider() == GO_PROVIDER && !m.is_speed() && !GLOBAL_REGION_MODELS.contains(&m.id()))
+}
+
+/// The model activation selects itself: the first non-deprecated Go model in catalog order that a
+/// workspace with the default privacy regions can use, but only when the current selection is
+/// unset or a free model. A BYOK or configured model is never replaced, and neither is a Go model
+/// the workspace already uses.
 pub fn select_go_model(models: &[Model], current: Option<&GoModelSelection>) -> Option<GoModelSelection> {
     if let Some(cur) = current {
         let selected = models
