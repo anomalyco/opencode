@@ -231,12 +231,7 @@ impl Settings {
 
     /// `rowWeight`: the entries a row renders. A closed group renders its header only.
     pub fn weight(&self, spec: &Spec, hide_thinking: bool, messages: &Messages<'_>) -> usize {
-        let group = match spec {
-            Spec::Group(group) => group,
-            // One line beside a paragraph, which weighs for both: a tail of short replies still fills the view.
-            Spec::Reply(_) => return 0,
-            _ => return 1,
-        };
+        let Spec::Group(group) = spec else { return 1 };
         self.group_weight(group, 0, hide_thinking, messages)
     }
 

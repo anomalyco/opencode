@@ -93,6 +93,8 @@ struct Inner {
     scroll: ScrollBox,
     hint: Text,
     hint_row: View,
+    /// Low's live line or closing line, at the left of the hint's row.
+    tail: quiet::Tail,
     background: background::Hint,
     revert: revert::Banner,
     /// The open group's or compaction's header over the first line, while the real one is above the view.
@@ -166,6 +168,8 @@ struct Model {
     settings: RowSettings,
     /// The rows, oldest first. Shared, so rows update from them while the model is not borrowed.
     specs: Rc<Vec<Spec>>,
+    /// The newest reply at Low verbosity, while the rows reach it.
+    reply: Option<quiet::Reply>,
     weights: Vec<usize>,
     /// Each visible message's key and [`shape`] at the last render, by position.
     shapes: Vec<(MessageKey, u64)>,
@@ -239,6 +243,7 @@ struct Look {
 /// A render's outcome, worked out from the model and the store before any widget is touched.
 struct Plan {
     specs: Vec<Spec>,
+    reply: Option<quiet::Reply>,
     weights: Vec<usize>,
     legacy: bool,
     /// The mounted rows, as a range of `specs`.
@@ -453,12 +458,18 @@ impl Transcript {
             .layout_mode(LayoutMode::List);
         crate::media::Media::watch_scroll(tui, &scroll);
         let hint = Text::new(app, "Loading session history…").fg(theme.text.feedback.info.base).visible(false);
-        let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End).child(&hint);
+        let status = View::new(app).row().height(1).shrink(0.0).justify(Justify::End);
+        // The blank row under the rows, above Low's line; it scrolls with them.
+        let gap = View::new(app).shrink(0.0).height(0);
+        let tail = quiet::Tail::new(tui, &status, &gap);
+        status.add(tail.root());
+        status.add(&hint);
         let root = View::new(app).column().grow(1.0).basis(Length::Auto).min_height(0).child(&scroll).child(&status);
         let background = background::Hint::new(app, &theme);
         let revert = revert::Banner::new(tui, &theme);
         scroll.add(background.root());
         scroll.add(revert.root());
+        scroll.add(&gap);
         // In the box's wrapper, which does not scroll: the wheel over it still reaches the box.
         let stuck = grouping::Stuck::new(app, tui.live_theme());
         scroll.wrapper_view().add(stuck.root());
@@ -467,6 +478,7 @@ impl Transcript {
             scroll,
             hint,
             hint_row: status.clone(),
+            tail,
             background,
             revert,
             stuck,
@@ -1242,7 +1254,7 @@ impl Model {
             .filter_map(|request| request.source.as_ref().filter(|source| source.r#type == "tool"))
             .map(|source| source.id.as_str())
             .collect();
-        let mut specs = if groups.quiet() {
+        let (mut specs, reply) = if groups.quiet() {
             let working = !self.detached
                 && (state.status(visible.session) == SessionStatus::Running
                     || Busy::read(state, visible.session).any());
@@ -1250,7 +1262,7 @@ impl Model {
         } else {
             let mut specs = grouping::project(rows, lookup, groups.verbosity.get());
             grouping::partition_pending(&mut specs, &blocked, lookup);
-            specs
+            (specs, None)
         };
         // Compactions waiting in the inbox go last (`createSessionRows`).
         specs.extend(state.pending(visible.session).iter().filter_map(|item| match item {
@@ -1269,7 +1281,7 @@ impl Model {
         let dropped = self.dropped.filter(|(frame, _)| *frame == layout.1).map_or(0.0, |(_, height)| height);
         let pin = (above && !self.pin.as_ref().is_some_and(|pin| pin.live(layout.1)))
             .then_some(Pin { height: layout.0 - dropped, frame: layout.1 });
-        Plan { specs, weights, legacy: legacy(lookup), window, wanted, pin }
+        Plan { specs, reply, weights, legacy: legacy(lookup), window, wanted, pin }
     }
 
     /// Takes `plan` as the transcript's rows, with `mounted` as the scroll box's children.
@@ -1299,7 +1311,7 @@ impl Model {
             Some(specs) => *specs = plan.specs,
             None => self.specs = Rc::new(plan.specs),
         }
-        (self.legacy, self.weights, self.mounted) = (plan.legacy, plan.weights, mounted);
+        (self.legacy, self.weights, self.mounted, self.reply) = (plan.legacy, plan.weights, mounted, plan.reply);
         self.revision += 1;
     }
 }
@@ -1881,7 +1893,7 @@ impl Inner {
             let cx = self.context(tui, state, &visible, (&paint, &keys), plan.legacy, find.as_ref());
             self.apply(&cx, &plan, changed, &mut mounted);
             self.model.borrow_mut().commit(plan, mounted, visible.lookup);
-            self.trailing(tui, &visible, &keys);
+            self.trailing(&cx, &visible);
             self.limits.check(visible.lookup.visible, &|id| state.has_input(&session, id))
         });
         for stop in stops {
@@ -1967,10 +1979,6 @@ impl Inner {
                 }
             }
         }
-        for (index, spec) in window.iter().enumerate() {
-            let previous = (plan.window.start + index).checked_sub(1).map(|index| &plan.specs[index]);
-            rows[&spec.key()].space(quiet::space(previous, spec));
-        }
         for (index, key) in window.iter().map(Spec::key).enumerate() {
             if mounted.get(index) == Some(&key) {
                 continue;
@@ -2022,7 +2030,7 @@ impl Inner {
             stale.dedup();
             let cx = self.context(tui, state, &visible, (&paint, &keys), legacy, find.as_ref());
             self.update(&cx, stale.iter().map(|index| &specs[*index]), Row::update);
-            self.trailing(tui, &visible, &keys);
+            self.trailing(&cx, &visible);
             stale.clear();
             self.model.borrow_mut().stale = stale;
             true
@@ -2092,7 +2100,7 @@ impl Inner {
             let visible = Visible::of(state, &session);
             let cx = self.context(tui, state, &visible, (&paint, &keys), legacy, find.as_ref());
             self.update(&cx, specs.iter(), each);
-            self.trailing(tui, &visible, &keys);
+            self.trailing(&cx, &visible);
             let check = check.then(|| self.limits.check(visible.lookup.visible, &|id| state.has_input(&session, id)));
             check.unwrap_or_default()
         })
@@ -2113,8 +2121,9 @@ impl Inner {
         }
     }
 
-    /// The background hint and the revert banner after the rows.
-    fn trailing(&self, tui: &Tui, visible: &Visible<'_>, keys: &Keys) {
+    /// The background hint and the revert banner after the rows, and Low's line under them.
+    fn trailing(&self, cx: &Context<'_>, visible: &Visible<'_>) {
+        let keys = cx.keys;
         self.background.update(visible.lookup.visible, keys.background.as_deref(), errors::now());
         // Short of the tail, the banner shows only when the loaded messages reach what a staged revert takes back, and
         // counts those as the least it takes back.
@@ -2124,8 +2133,9 @@ impl Inner {
             .and_then(|info| info.revert.as_ref())
             .filter(|revert| !detached || visible.all.iter().any(|message| message.id() == revert.message_id.as_str()))
             .map(|revert| (revert.message_id.as_str(), revert.files.as_deref().unwrap_or_default()));
-        let width = usize::from(self.model.borrow().content_width(tui));
+        let width = usize::from(self.model.borrow().content_width(cx.tui));
         self.revert.update(visible.session, revert, visible.all, detached, keys.redo.as_deref(), width);
+        self.tail.update(cx, self.model.borrow().reply.as_ref());
     }
 
     fn context<'a>(
@@ -2847,8 +2857,6 @@ pub enum Spec {
         previous: Option<footer::CacheUsage>,
     },
     Group(grouping::Group),
-    /// The row that ends a reply at Low verbosity.
-    Reply(quiet::Reply),
     /// A compaction waiting in the inbox, by inbox ID.
     CompactionQueued(String),
 }
@@ -2861,8 +2869,6 @@ pub enum RowKey {
     Footer(MessageKey),
     TurnUsage(MessageKey),
     Group(grouping::GroupId),
-    /// A reply's last row, by the message that started it.
-    Reply(MessageKey),
     /// A queued compaction, by a hash of its inbox ID.
     CompactionQueued(u64),
 }
@@ -2872,7 +2878,6 @@ impl RowKey {
     fn message(self) -> Option<MessageKey> {
         match self {
             Self::Message(key) | Self::Part(key, _) | Self::Footer(key) | Self::TurnUsage(key) => Some(key),
-            Self::Reply(key) => Some(key),
             Self::Group(id) => Some(id.message),
             Self::CompactionQueued(_) => None,
         }
@@ -2886,7 +2891,6 @@ impl RowKey {
             Self::Footer(_) => Self::Footer(key),
             Self::TurnUsage(_) => Self::TurnUsage(key),
             Self::Group(id) => Self::Group(grouping::GroupId { message: key, ..id }),
-            Self::Reply(_) => Self::Reply(key),
             Self::CompactionQueued(_) => self,
         }
     }
@@ -2905,7 +2909,6 @@ impl Spec {
                 kind: group.kind,
                 level: 0,
             })),
-            Self::Reply(reply) => RowKey::Reply(reply.start),
             Self::CompactionQueued(id) => {
                 let mut hasher = DefaultHasher::new();
                 id.hash(&mut hasher);
@@ -2921,7 +2924,6 @@ impl Spec {
             Self::Message(key) | Self::Footer(key) | Self::Part { message: key, .. } => each(*key),
             Self::TurnUsage { messages, .. } => messages.last().copied().into_iter().for_each(each),
             Self::Group(group) => group.each_entry(&mut |spec| spec.messages(each)),
-            Self::Reply(reply) => reply.messages.iter().copied().chain([reply.start]).for_each(each),
             // No message: it changes with every row.
             Self::CompactionQueued(_) => each(NO_MESSAGE),
         }
@@ -3052,8 +3054,6 @@ pub fn legacy(messages: Messages<'_>) -> bool {
 pub(crate) struct Row {
     pub(crate) wrapper: View,
     body: Body,
-    /// The blank rows above it.
-    above: Cell<u16>,
 }
 
 enum Body {
@@ -3069,21 +3069,14 @@ enum Body {
     Compaction(Rc<compaction::Compaction>),
     Queued(compaction::Queued),
     Error(errors::ExecutionError),
-    Tail(quiet::Tail),
 }
 
 impl Row {
     pub(crate) fn new(cx: &Context<'_>, spec: &Spec) -> Self {
         let wrapper = View::new(cx.app).column().shrink(0.0).margin_edge(Edge::Top, 1);
-        let body = Body::new(cx, spec, &wrapper);
+        let body = Body::new(cx, spec);
         wrapper.add(body.root());
-        Self { wrapper, body, above: Cell::new(1) }
-    }
-
-    fn space(&self, rows: u16) {
-        if self.above.replace(rows) != rows {
-            self.wrapper.margin_edge(Edge::Top, rows);
-        }
+        Self { wrapper, body }
     }
 
     /// The header of the open group or compaction the row shows, and where it is.
@@ -3115,8 +3108,6 @@ impl Row {
             Body::Compaction(view) => view.restyle(cx),
             Body::Queued(view) => view.restyle(cx),
             Body::Error(view) => view.restyle(cx),
-            // The update paints it.
-            Body::Tail(_) => {}
         }
     }
 
@@ -3178,8 +3169,6 @@ impl Row {
             (Body::Usage(view), Spec::TurnUsage { messages, previous }) => {
                 view.update(cx, messages, previous.as_ref());
             }
-            // It shows and hides this row, blank row above included, on its own timer as well.
-            (Body::Tail(view), Spec::Reply(reply)) => view.update(cx, reply),
             _ => {}
         }
     }
@@ -3207,7 +3196,7 @@ impl Row {
 }
 
 impl Body {
-    fn new(cx: &Context<'_>, spec: &Spec, wrapper: &View) -> Self {
+    fn new(cx: &Context<'_>, spec: &Spec) -> Self {
         match spec {
             Spec::Message(id) => match cx.message(*id) {
                 Some(SessionMessageInfo::User(_)) => Body::User(user::User::new(cx)),
@@ -3225,7 +3214,6 @@ impl Body {
             Spec::Footer(_) => Body::Footer(footer::Footer::new(cx)),
             Spec::TurnUsage { .. } => Body::Usage(footer::TurnUsage::new(cx)),
             Spec::Group(_) => Body::Group(grouping::GroupView::new(cx, 0)),
-            Spec::Reply(_) => Body::Tail(quiet::Tail::new(cx, wrapper)),
         }
     }
 
@@ -3243,7 +3231,6 @@ impl Body {
             Body::Compaction(view) => view.root(),
             Body::Queued(view) => view.root(),
             Body::Error(view) => view.root(),
-            Body::Tail(view) => view.root(),
         }
     }
 }
