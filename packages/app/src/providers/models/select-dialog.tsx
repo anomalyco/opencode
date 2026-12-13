@@ -88,6 +88,10 @@ const favoriteKeybind = parseKeybind("mod+f")
 
 const modelKey = (model: ModelItem) => `${model.provider.id}:${model.id}`
 
+// Recent models also stay in their provider, so a recent row needs its own key: the same model can be listed twice.
+const rowKey = (section: Pick<PickerSection<ModelItem>, "list">, item: ModelItem) =>
+  section.list === "recent" ? `recent:${modelKey(item)}` : modelKey(item)
+
 const sortModelGroups = (a: { category: string; items: ModelItem[] }, b: { category: string; items: ModelItem[] }) => {
   const aIndex = popularProviders.indexOf(a.category)
   const bIndex = popularProviders.indexOf(b.category)
@@ -636,11 +640,12 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
     return sections().flatMap((section) =>
       section.items.map((item): ModelRow => {
-        const row = kept.get(modelKey(item))
+        const id = rowKey(section, item)
+        const row = kept.get(id)
 
         return row?.item === item && row.section === section.key && row.list === section.list
           ? row
-          : { id: modelKey(item), item, section: section.key, list: section.list }
+          : { id, item, section: section.key, list: section.list }
       }),
     )
   }, [])
@@ -667,14 +672,15 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
     dispatch({ type: "keyboard", id: list?.active()?.id, repeat: false })
   }
 
-  // The row moves between Favorites and its group under the same key. From the keys, the highlight and its flyout
-  // follow it; from a click, the flyout would be left beside nothing.
+  // Recent rows stay in their group, while favoriting takes the item out of its group, so the active row can move
+  // between sections. Follow the item to the first row it is listed in now.
   const toggleFavorite = (item: ModelItem, input: "keyboard" | "pointer") => {
     controller.toggleFavorite(item)
 
     if (input === "pointer") return dispatch({ type: "dismissed" })
-    list?.setActive(modelKey(item))
-    dispatch({ type: "keyboard", id: modelKey(item), repeat: false })
+    const id = rows().find((row) => modelKey(row.item) === modelKey(item))?.id
+    list?.setActive(id)
+    dispatch({ type: "keyboard", id, repeat: false })
   }
 
   const activateMenu = (item: ModelItem, index: number, input: "keyboard" | "pointer") => {
@@ -1083,7 +1089,7 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
 
   const Row = (row: { model: ModelRow; attrs: SearchListRow }) => {
     const item = () => row.model.item
-    const selected = () => isSelected(row.model.id)
+    const selected = () => isSelected(modelKey(item()))
     const active = () => row.attrs["data-active"] !== undefined
     const budget = createMemo(() => usage(item()))
 

@@ -40,9 +40,9 @@ export type PickerSection<M> = {
 const modelKey = (model: Model) => `${model.provider.id}:${model.id}`
 
 /**
- * The model picker's sections in display order. Favorites and Recent lead until a search narrows the list, and their
- * models leave their provider. Every provider lists as its own section, and free models leave their provider for a
- * group of their own, always last.
+ * The model picker's sections in display order. Favorites and Recent lead until a search narrows the list. A favorite
+ * leaves its provider, while a recent model stays in its provider group: the recent row is a shortcut, not a move.
+ * Every provider lists as its own section, and free models leave their provider for a group of their own, always last.
  */
 export function pickerSections<M extends Model>(input: {
   /** Provider groups in the order the picker lists providers. */
@@ -60,10 +60,8 @@ export function pickerSections<M extends Model>(input: {
     ? input.recent.filter((item) => available.has(modelKey(item)) && !favored.has(modelKey(item)))
     : []
 
-  const listed = new Set([...favored, ...recent.map(modelKey)])
-
   const split = splitFreeModels(
-    input.groups.map((group) => ({ ...group, items: group.items.filter((item) => !listed.has(modelKey(item))) })),
+    input.groups.map((group) => ({ ...group, items: group.items.filter((item) => !favored.has(modelKey(item))) })),
   )
 
   return [
