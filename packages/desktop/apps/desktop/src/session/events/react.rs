@@ -77,9 +77,8 @@ impl App {
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let gate = session_view::TimelineHost::working_state(self)
-                    .fades
-                    .launch(&face.id);
+                let gate = session_view::TimelineHost::working_state(self).fades.launch(&face.id);
+                crate::queue::QueueHost::prepare_file_delivery(self, &key, &face.face, &face.id, tx);
                 tx.launch_gated(key, face.face.clone(), gate);
                 Some(face.row.clone())
             } else {

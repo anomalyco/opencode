@@ -136,7 +136,7 @@ async function verifyWebUi(url: string) {
   if (shell.status !== 200 || !html.includes("<html")) throw new Error("Compiled service did not serve the web UI")
   if (shell.headers.get("cache-control") !== "no-cache" || !shell.headers.get("etag"))
     throw new Error("Compiled web UI shell is missing no-cache/ETag headers")
-  const script = html.match(/<script\b[^>]*\bsrc="([^"]+\.js)"/i)?.[1]
+  const script = html.match(/<script\b[^>]*\bsrc="([^"?#]+\.js(?:\?[^"#]*)?)"/i)?.[1]
   if (!script) throw new Error("Compiled web UI names no entry script")
   const entryUrl = new URL(script, url)
   const entry = await fetch(entryUrl, { signal: AbortSignal.timeout(5_000) })

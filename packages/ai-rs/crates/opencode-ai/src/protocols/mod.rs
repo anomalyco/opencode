@@ -107,6 +107,8 @@ pub mod minimax_images;
 pub mod minimax_video;
 #[cfg(feature = "mistral")]
 pub mod mistral_chat;
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
+pub(crate) mod mistral_content;
 #[cfg(any(
     feature = "alibaba",
     feature = "amazon-bedrock",
