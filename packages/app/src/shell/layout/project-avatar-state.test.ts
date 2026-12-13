@@ -192,6 +192,28 @@ describe("project-avatar-state", () => {
     expect(state.env.listCalls()).toBe(0)
   })
 
+  test("a running shell keeps an idle session running", () => {
+    const env = createTestCtx()
+    env.data.session.remember(sessionInfo("ses_a"))
+    env.data.session.remember(sessionInfo("child_a", { parentID: "ses_a" }))
+
+    const withShells = (status: "running" | "exited") => ({
+      ...env.ctx,
+      data: {
+        ...env.ctx.data,
+        shell: {
+          ...env.ctx.data.shell,
+          // SAFETY: `running` reads only `status` of a shell.
+          listBySession: (id: string) => (id === "child_a" ? [{ status } as never] : []),
+        },
+      },
+    })
+
+    expect(sessionStatus(env.ctx, "ses_a", { root: true, autoApprove: false })).toBe("idle")
+    expect(sessionStatus(withShells("running"), "ses_a", { root: true, autoApprove: false })).toBe("running")
+    expect(sessionStatus(withShells("exited"), "ses_a", { root: true, autoApprove: false })).toBe("idle")
+  })
+
   test("sessionRequests resolves descendant requests for both root and non-root sessions without scanning session.list()", () => {
     const state = createRoot((dispose) => {
       restores.push(dispose)

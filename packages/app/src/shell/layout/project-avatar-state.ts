@@ -107,13 +107,20 @@ function attention(ctx: SessionRequestCtx, sessionId: string, autoApprove: boole
   return !!requests.permission || !!requests.form
 }
 
-// A root runs while any session in its family is busy.
+// A root runs while any session in its family is busy. A shell that outlives its turn (a background shell) keeps
+// the session running, like the "Shell" pill in the session.
 function running(data: ServerData, sessionId: string, root: boolean) {
-  if (!root) return sessionBusy(data, sessionId)
+  if (!root) return sessionBusy(data, sessionId) || shellRunning(data, sessionId)
 
-  if (sessionBusy(data, sessionId)) return true
+  if (sessionBusy(data, sessionId) || shellRunning(data, sessionId)) return true
 
-  return data.session.family(sessionId).some((id) => id !== sessionId && sessionBusy(data, id))
+  return data.session
+    .family(sessionId)
+    .some((id) => id !== sessionId && (sessionBusy(data, id) || shellRunning(data, id)))
+}
+
+function shellRunning(data: ServerData, sessionId: string) {
+  return data.shell.listBySession(sessionId).some((shell) => shell.status === "running")
 }
 
 export type SessionRequests = ReturnType<typeof sessionRequests>
