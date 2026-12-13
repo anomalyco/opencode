@@ -205,7 +205,7 @@ impl Pip {
         self.root.add(&title);
         self.root.add(&self.stage);
         self.root.add(&row);
-        opencode_ui::root::add(app, &self.root);
+        opencode_tui_ui::root::add(app, &self.root);
         let weak = Rc::downgrade(self);
         let handler = app.on_resize(move |_, _, _| {
             if let Some(pip) = weak.upgrade() {

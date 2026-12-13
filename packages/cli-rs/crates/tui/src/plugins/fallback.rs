@@ -46,12 +46,12 @@ fn show(tui: &Rc<Tui>, focus: Option<String>) {
                 .collect();
             let mut props = SelectProps::new("Plugins", options);
             props.focus_target = focus.clone();
-            let handle: Rc<RefCell<Option<opencode_ui::select::Select<String>>>> = Rc::default();
+            let handle: Rc<RefCell<Option<opencode_tui_ui::select::Select<String>>>> = Rc::default();
             let picked = Rc::downgrade(&handle);
             let errors: Vec<String> =
                 entries.iter().filter(|entry| error(entry).is_some()).map(|e| e.key.clone()).collect();
             let shown = weak.clone();
-            let mut view_error = opencode_ui::select::SelectAction::new(
+            let mut view_error = opencode_tui_ui::select::SelectAction::new(
                 "dialog.plugins.error",
                 "view error",
                 bind!(shown, |tui, option: &SelectOption<String>| {
@@ -71,7 +71,7 @@ fn show(tui: &Rc<Tui>, focus: Option<String>) {
                 let key = option.value.clone();
                 tui.app.defer(bind!(tui, |tui, _| pick(&tui, &key, by_input)));
             })));
-            let (view, select) = opencode_ui::select::select(cx, props);
+            let (view, select) = opencode_tui_ui::select::select(cx, props);
             handle.replace(Some(select));
             // Kept while the list is open; its close lets the select go.
             cx.on_close(opentui::keymap::Disposer::new(move || drop(handle.take())));

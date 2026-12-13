@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
-use opencode_ui::markdown::{
+use opencode_tui_ui::markdown::{
     CodeBlockKind, CodeBlockRenderers, MarkdownParser, ParsedMarkdown, ShownBlock, hyperlinks, tag_untagged_code_blocks,
 };
 use opentui::syntax::SyntaxTheme;
@@ -966,7 +966,7 @@ impl FindMarkdown {
                     has_dynamic: false,
                     theme: cx.theme.clone(),
                     syntax: cx.syntax.clone(),
-                    md_colors: opencode_ui::markdown::view_colors(cx.theme, cx.syntax),
+                    md_colors: opencode_tui_ui::markdown::view_colors(cx.theme, cx.syntax),
                     registered_langs: Vec::new(),
                     pass_active: false,
                     actual_total: 0,
@@ -1155,14 +1155,14 @@ impl FindMarkdown {
             inner.has_dynamic = has_dynamic;
             inner.theme = cx.theme.clone();
             inner.syntax = cx.syntax.clone();
-            inner.md_colors = opencode_ui::markdown::view_colors(cx.theme, cx.syntax);
+            inner.md_colors = opencode_tui_ui::markdown::view_colors(cx.theme, cx.syntax);
             (prepare_pass(&mut inner, &parsed, &active.pattern), in_place, nested_code_with_inline)
         };
         let install_hook = || {
             let weak_tui = cx.tui.weak();
             let weak_links = Rc::downgrade(links);
             let state_ref = state.clone();
-            opencode_ui::markdown::inline_hook(
+            opencode_tui_ui::markdown::inline_hook(
                 markdown,
                 cx.renderers,
                 move |spans: Vec<InlineSpan>, icx: &InlineContext<'_>| {
@@ -1341,7 +1341,7 @@ impl FindMarkdown {
         }
         let weak_tui = tui.weak();
         let weak_links = Rc::downgrade(links);
-        opencode_ui::markdown::inline_hook(markdown, renderers, move |spans, icx| {
+        opencode_tui_ui::markdown::inline_hook(markdown, renderers, move |spans, icx| {
             match (weak_tui.upgrade(), weak_links.upgrade()) {
                 (Some(tui), Some(links)) => links.transform(&tui, spans, icx),
                 _ => spans,

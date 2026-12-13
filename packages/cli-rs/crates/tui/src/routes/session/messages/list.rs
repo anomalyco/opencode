@@ -22,9 +22,9 @@ use opencode_local::cli_config::{Markdown as MarkdownMode, Resolved, TurnTokens,
 use opencode_plugin::claim::ToolClaims;
 use opencode_store::location::{Catalog, Location};
 use opencode_store::{Keep, LoadMore, MessageKey, Parts, State, Window};
-use opencode_ui::markdown::CodeBlockRenderers;
-use opencode_ui::theme::ThemeMode;
-use opencode_ui::tool_info::ToolKind;
+use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_tui_ui::theme::ThemeMode;
+use opencode_tui_ui::tool_info::ToolKind;
 use opentui::input::MouseEventKind;
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::{ScrollCause, ScrollEdge};
@@ -317,7 +317,7 @@ struct Paint {
 
 impl Paint {
     fn new(theme: Theme) -> Self {
-        let syntax = opencode_ui::code::syntax_theme(&theme);
+        let syntax = opencode_tui_ui::code::syntax_theme(&theme);
         let mut palette = Vec::new();
         for color in theme.categorical().iter().map(|scale| scale.step(400)) {
             if !palette.contains(&color) {
