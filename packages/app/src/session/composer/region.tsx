@@ -338,6 +338,9 @@ export function createActiveSessionRegion(input: {
       if (promptRef && !input.session.data.isChild()) promptRef.focus()
     },
     model: () => {
+      // A child Session shows no composer, and its subagent is not a selectable agent, so the selection would fall
+      // back to the default model. Compact it with the model it already has instead of switching it.
+      if (input.session.data.isChild()) return undefined
       const selection = controls().model.selection
       const model = selection.current()
 
