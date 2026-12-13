@@ -51,8 +51,6 @@ impl Platform for LocalizedPlatform {
     }
 
     fn install(&self) -> Result<(), String> {
-        #[cfg(windows)]
-        crate::windows::verify_staged_companion_dll()?;
         self.0.install()
     }
 
@@ -69,11 +67,6 @@ impl Platform for LocalizedPlatform {
     }
 
     fn install_on_quit(&self) {
-        #[cfg(windows)]
-        if let Err(err) = crate::windows::verify_staged_companion_dll() {
-            eprintln!("updater: skipping install-on-quit: {err}");
-            return;
-        }
         self.0.install_on_quit();
     }
 

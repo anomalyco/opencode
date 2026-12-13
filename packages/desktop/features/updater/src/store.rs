@@ -5,6 +5,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,6 +25,7 @@ const KEY_INSTALLED_BUNDLE: &str = "rune.installedBundle";
 const KEY_INSTALLED_RELEASE: &str = "rune.installedRelease";
 const KEY_FAILED_APPLY: &str = "rune.failedApply";
 const FAILED_APPLY_FILE: &str = "failed-apply.json";
+const FAILED_APPLY_CORRUPT_FILE: &str = "failed-apply.json.corrupt";
 
 /// Process-wide serialization lock so concurrent `UpdateStore::modify` calls never interleave
 /// read-modify-write cycles across `failed_apply`, `installed_release`, or `ready_version`.
@@ -31,7 +33,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Persistent store delegating legacy keys to OpenCode's `opencode_platform::storage` port and
-/// persisting `failed_apply` synchronously with `sync_all()` + atomic rename.
+/// persisting `failed_apply` synchronously with `sync_all()` + atomic rename (+ Unix dir sync).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct OpenCodeUpdateStore;
 
@@ -69,22 +71,46 @@ fn sync_key(key: &str, desired: Option<Value>) {
     }
 }
 
+#[cfg(unix)]
+fn sync_parent_dir(dir: &Path) -> Result<(), UpdateError> {
+    let handle = std::fs::File::open(dir)
+        .map_err(|e| UpdateError::io(format!("opening {} for dir sync: {e}", dir.display())))?;
+    handle
+        .sync_all()
+        .map_err(|e| UpdateError::io(format!("syncing directory {}: {e}", dir.display())))
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_dir: &Path) -> Result<(), UpdateError> {
+    Ok(())
+}
+
+fn read_failed_apply_mirror() -> Option<FailedApply> {
+    read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok())
+}
+
 fn read_failed_apply_durable() -> Result<Option<FailedApply>, UpdateError> {
     if let Some(dir) = crate::updates_dir() {
         let path = dir.join(FAILED_APPLY_FILE);
         match std::fs::read(&path) {
-            Ok(bytes) => {
-                let parsed: FailedApply = serde_json::from_slice(&bytes)
-                    .map_err(|e| UpdateError::format(format!("corrupt {}: {e}", path.display())))?;
-                return Ok(Some(parsed));
-            }
+            Ok(bytes) => match serde_json::from_slice::<FailedApply>(&bytes) {
+                Ok(parsed) => return Ok(Some(parsed)),
+                Err(e) => {
+                    eprintln!("updater: quarantining corrupt {}: {e}", path.display());
+                    let corrupt = dir.join(FAILED_APPLY_CORRUPT_FILE);
+                    if std::fs::rename(&path, &corrupt).is_ok() {
+                        sync_parent_dir(&dir).ok();
+                    }
+                    return Ok(read_failed_apply_mirror());
+                }
+            },
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(UpdateError::io(format!("reading {}: {e}", path.display())));
             }
         }
     }
-    Ok(read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok()))
+    Ok(read_failed_apply_mirror())
 }
 
 fn write_failed_apply_durable(failed: Option<&FailedApply>) -> Result<(), UpdateError> {
@@ -94,7 +120,7 @@ fn write_failed_apply_durable(failed: Option<&FailedApply>) -> Result<(), Update
     let path = dir.join(FAILED_APPLY_FILE);
     let Some(record) = failed else {
         return match std::fs::remove_file(&path) {
-            Ok(()) => Ok(()),
+            Ok(()) => sync_parent_dir(&dir),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             Err(e) => Err(UpdateError::io(format!("removing {}: {e}", path.display()))),
         };
@@ -135,7 +161,7 @@ fn write_failed_apply_durable(failed: Option<&FailedApply>) -> Result<(), Update
             path.display()
         )));
     }
-    Ok(())
+    sync_parent_dir(&dir)
 }
 
 fn load_unlocked() -> Result<StoreData, UpdateError> {
