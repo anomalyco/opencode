@@ -113,8 +113,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // A driver's view may cover only part of its backing buffer.
-    arrayBuffer: later(() => read(handle).pipe(Effect.map((bytes) => bytes.slice().buffer))),
+    arrayBuffer: later(() => read(handle).pipe(Effect.map(arrayBuffer))),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
     slice: (...args: ReadonlyArray<number | string | undefined>): unknown => {
@@ -142,6 +141,12 @@ const read = (handle: Handle) =>
       (result) => new Uint8Array(result.bytes.buffer, result.bytes.byteOffset, result.bytes.byteLength),
     ),
   )
+
+// Psychoscript copies the buffer into the program. Only shared or partial views need a copy here.
+const arrayBuffer = (bytes: Uint8Array) =>
+  bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : bytes.slice().buffer
 
 // As in Bun, only a file exists: a directory doesn't.
 const exists = (handle: Handle) =>
