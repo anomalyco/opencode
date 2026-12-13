@@ -20,9 +20,34 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
+    outputs:
+      build_desktop: ${{ steps.scope.outputs.build_desktop }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 2
+
+      - name: Detect desktop Nix pin changes
+        id: scope
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build_desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+          else
+            changed=""
+          fi
+
+          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/(desktop|node_modules|opencode)\.nix|nix/hashes\.json|\.github/workflows/check-nix\.yml|packages/desktop/Cargo\.lock|packages/desktop/crates/terminal/build_support\.rs)$'; then
+            echo "build_desktop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_desktop=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Setup Nix
         uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
@@ -78,7 +103,8 @@ jobs:
           echo "=== All evaluations passed ==="
 
   nix-build-desktop:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: nix-eval
+    if: ${{ !github.event.pull_request.draft && (needs.nix-eval.outputs.build_desktop == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 45
     steps:
@@ -92,32 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           nix config show | grep -E '^sandbox ' || true
-
-          # Build opencode CLI first; if dev's nix/hashes.json is waiting on bot-nix-hashes
-          # after a recent bun.lock change, refresh the x86_64-linux nodeModules hash in a
-          # scratch copy so desktop's own Rust/Zig/Ghostty hashes are still strictly tested.
-          build_ref="."
-          if ! nix build .#opencode --no-link 2>opencode-build.err; then
-            cat opencode-build.err >&2
-            if grep -q 'opencode-node_modules-.*\.drv' opencode-build.err && grep -q 'hash mismatch in fixed-output derivation' opencode-build.err; then
-              got_hash=$(grep -oP 'got:\s*\Ksha256-[A-Za-z0-9+/=]+' opencode-build.err | tail -n1 || true)
-              if [ -n "$got_hash" ]; then
-                echo "::warning::nix/hashes.json x86_64-linux hash is behind bun.lock (waiting on bot-nix-hashes); retrying desktop build in scratch copy with $got_hash"
-                scratch="$RUNNER_TEMP/nix-desktop-build"
-                rm -rf "$scratch"
-                cp -a . "$scratch"
-                jq --arg h "$got_hash" '.nodeModules["x86_64-linux"] = $h' "$scratch/nix/hashes.json" > "$scratch/nix/hashes.json.tmp"
-                mv "$scratch/nix/hashes.json.tmp" "$scratch/nix/hashes.json"
-                build_ref="path:$scratch"
-              else
-                exit 1
-              fi
-            else
-              exit 1
-            fi
-          fi
-
-          nix build "${build_ref}#desktop" -L
+          nix build .#desktop -L
 
       - name: Smoke-test desktop binary and bundled CLI
         run: |

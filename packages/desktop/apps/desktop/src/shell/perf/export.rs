@@ -214,6 +214,7 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
         tab_count,
         running_plugin_count,
         server_count,
+        ..ExportMeta::default()
     }
 }
 
