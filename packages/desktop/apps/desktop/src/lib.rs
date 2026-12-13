@@ -444,10 +444,15 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 if !focused {
                     popup::dismiss_rune_fallback(s, tx);
                 }
+                incoming::on_focus(s, focused, tx);
             })
             .on_open_url(deep_links::open)
-            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake.
-            .on_power(tabs::snooze::on_power)
+            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake,
+            // and stream backlogs discard + resync instead of replaying as live.
+            .on_power(|s, event, tx| {
+                tabs::snooze::on_power(s, event, tx);
+                incoming::on_power(s, event, tx);
+            })
             // The page's server's copy of the session data moves into the window whose turn it is.
             .turn_scope(servers::runtime::enter, servers::runtime::leave)
             .on_modifiers(view::home_modifiers)
@@ -724,6 +729,7 @@ pub fn run_native() {
                 popup::dismiss_rune_fallback(s, tx);
             }
             crate::view::tab_preview::on_window_focus(s, focused, tx);
+            incoming::on_focus(s, focused, tx);
         })
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));

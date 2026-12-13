@@ -167,6 +167,10 @@ impl RequestReads {
         !self.sessions.is_empty() && self.is_key_read_or_active(&(id.to_owned(), None))
     }
 
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.sessions.values().any(|s| matches!(s, SessionRead::InFlight { .. }))
+    }
+
     pub(super) fn is_settled(&self, id: &str) -> bool {
         matches!(self.sessions.get(&(id.to_owned(), None)), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }

@@ -735,6 +735,7 @@ fn hide_snapshot_due(s: &mut App, now: f64) -> bool {
 /// A window shown or hidden: hidden flushes restore/draft state asynchronously (obeying
 /// [`HIDE_SNAPSHOT_COOLDOWN_SECS`] and skipping forced mid-turn preview rewrites); `wasm32` also runs full rest.
 pub(crate) fn visibility(s: &mut App, shown: bool, tx: &mut Tx) {
+    incoming::on_visibility(s, shown, tx);
     let scheduler = s.kernel.scheduler.clone();
     scheduler.run_visibility(s, shown, tx);
     if !shown && s.persists() {

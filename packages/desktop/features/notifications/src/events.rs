@@ -32,6 +32,11 @@ fn decide(host: &dyn NotificationsHost, ty: &str, data: &Value, sid: &str, runni
             Some((Kind::Error, Kind::Error.title(), sid.to_owned(), body))
         }
         "permission.asked" | "form.created" => {
+            let req_id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
+            let req_id = req_id.as_str().unwrap_or("");
+            if req_id.is_empty() || !host.has_pending_request(req_id) {
+                return None;
+            }
             let (kind, title, asker) = request(ty, data, sid)?;
             // `notification.tsx:430-433` (`opencode#67687`): `metadata.required === true` notifies even under auto-approve.
             let required = data["metadata"]["required"].as_bool() == Some(true);
@@ -104,5 +109,109 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     let focused = host.is_window_focused();
     let note = Note { id, kind, title, body, session, ask, window };
     host.notifier_mut().post(note, &server, focused);
+    true
+}
+
+/// Posts at most one reconciled notification for a session that finished or failed during a gap
+/// resync, honoring preferences, silence, root-session checks, and unfocused gating.
+pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed: bool) -> bool {
+    crate::ensure_sink(host);
+    if !host.notifier().shows() || host.is_window_focused() {
+        return false;
+    }
+    if host.is_session_silenced(sid) || !host.is_root_session(sid) {
+        return false;
+    }
+    let prefs = host.notification_prefs();
+    let (kind, title, body) = if failed {
+        if !prefs.errors {
+            return false;
+        }
+        let Some(tab_title) = host.tab_title(sid) else { return false };
+        let body = if tab_title.is_empty() {
+            opencode_i18n::t!("notification.session.error.fallbackDescription").to_owned()
+        } else {
+            tab_title
+        };
+        (Kind::Error, Kind::Error.title(), body)
+    } else {
+        if !prefs.agent {
+            return false;
+        }
+        let Some(tab_title) = host.tab_title(sid) else { return false };
+        let body = if tab_title.is_empty() { sid.to_owned() } else { tab_title };
+        (Kind::Agent, Kind::Agent.title(), body)
+    };
+    let server = host.active_server_key().as_str().to_owned();
+    let window = host.window_id().to_owned();
+    let note = Note {
+        id: format!("run-{sid}"),
+        kind,
+        title,
+        body,
+        session: sid.to_owned(),
+        ask: None,
+        window,
+    };
+    host.notifier_mut().post(note, &server, false);
+    true
+}
+
+/// Posts at most one reconciled notification for a still-pending permission or form request that
+/// arrived during a gap resync, claiming it in [`COORDINATOR`] so duplicate toasts never fire.
+pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencode_kit::model::Pending) -> bool {
+    crate::ensure_sink(host);
+    if !host.notifier().shows() || host.is_window_focused() {
+        return false;
+    }
+    let req_id = pending.id();
+    if req_id.is_empty() || !host.has_pending_request(req_id) {
+        return false;
+    }
+    let prefs = host.notification_prefs();
+    let (kind, title, asker) = match pending {
+        opencode_kit::model::Pending::Permission { session, required, .. } => {
+            if host.is_session_silenced(session)
+                || !prefs.get(Kind::Permission)
+                || (!*required && host.auto_accepts_permission(session))
+            {
+                return false;
+            }
+            (Kind::Permission, Kind::Permission.title(), session.as_str())
+        }
+        opencode_kit::model::Pending::Form { secret: Some(_), .. } => return false,
+        opencode_kit::model::Pending::Form { session, .. } => {
+            if host.is_session_silenced(session) || !prefs.get(Kind::Question) {
+                return false;
+            }
+            (Kind::Question, Kind::Question.title(), session.as_str())
+        }
+    };
+    let target = if host.tab_title(asker).is_some() {
+        asker.to_owned()
+    } else {
+        host.root_session_id(asker).to_owned()
+    };
+    if host.tab_title(&target).is_none() {
+        return false;
+    }
+    let server = host.active_server_key().as_str().to_owned();
+    if !COORDINATOR.with_borrow_mut(|c| c.claim(&server, req_id)) {
+        return false;
+    }
+    let session_body = host.session_title(asker).filter(|t| !t.is_empty()).unwrap_or_else(|| asker.to_owned());
+    let ask = actions::ask_from_pending(pending);
+    let body = actions::body(&session_body, &ask);
+    let window = host.window_id().to_owned();
+    let note = Note {
+        id: format!("req-{req_id}"),
+        kind,
+        title,
+        body,
+        session: target,
+        ask: Some(ask),
+        window,
+    };
+    host.notifier_mut().post(note, &server, false);
     true
 }

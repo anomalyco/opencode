@@ -86,6 +86,93 @@ pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
     play(id);
 }
 
+/// Priority ordering when settling multiple alerts after a sleep/unfocus resync
+/// (`Permission`/`Question` > `Error` > `Agent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResyncSoundPriority {
+    Agent = 1,
+    Error = 2,
+    Request = 3,
+}
+
+/// Candidate alert settled after a gap resync.
+#[derive(Clone, Copy)]
+pub enum ResyncSoundKind<'a> {
+    Session { sid: &'a str, failed: bool, stamp: i64 },
+    Pending(&'a opencode_kit::model::Pending),
+}
+
+/// Decides whether `kind` should sound using the same rules as [`decide`] and claims its dedup
+/// key via [`claim_key`] so subsequent resync ticks or sibling windows never replay it.
+pub fn claim_and_decide_resync<'a>(
+    app: &'a App,
+    kind: ResyncSoundKind<'_>,
+) -> Option<(ResyncSoundPriority, &'a str)> {
+    if !app.persists() {
+        return None;
+    }
+    let server = crate::servers::runtime::active(app);
+    if crate::servers::registry::is_hidden(app, server) {
+        return None;
+    }
+    match kind {
+        ResyncSoundKind::Session { sid, failed, stamp } => {
+            let ty = if failed { "session.execution.failed" } else { "session.execution.succeeded" };
+            let (clip, _) = decide(app, ty, &serde_json::Value::Null, sid, false)?;
+            let key = format!("{}\0resync:{ty}:{sid}:{stamp}", server.as_str());
+            if !claim_key(&key) {
+                return None;
+            }
+            let prio = if failed { ResyncSoundPriority::Error } else { ResyncSoundPriority::Agent };
+            Some((prio, clip))
+        }
+        ResyncSoundKind::Pending(pending) => {
+            let sounds = &app.settings.sounds;
+            let (kind_tag, asker, req_id, clip) = match pending {
+                opencode_kit::model::Pending::Permission { id, session, required, .. } => {
+                    if !*required && app.auto_accepts(session) {
+                        return None;
+                    }
+                    ("permission", session.as_str(), id.as_str(), sounds.permissions.as_deref()?)
+                }
+                opencode_kit::model::Pending::Form { secret: Some(_), .. } => return None,
+                opencode_kit::model::Pending::Form { id, session, .. } => {
+                    ("question", session.as_str(), id.as_str(), sounds.questions.as_deref()?)
+                }
+            };
+            if req_id.is_empty()
+                || crate::session_menu::preferences::silenced(app, server, asker)
+                || !(app.session_alert_title(asker).is_some()
+                    || app.session_alert_title(app.root_of(asker)).is_some())
+                || !app.pending.iter().any(|p| p.id() == req_id)
+            {
+                return None;
+            }
+            let key = format!("{}\0{kind_tag}:{req_id}", server.as_str());
+            if !claim_key(&key) {
+                return None;
+            }
+            Some((ResyncSoundPriority::Request, clip))
+        }
+    }
+}
+
+/// Claims dedup keys for every settled candidate and plays at most one audio clip (highest
+/// priority wins: `Permission`/`Question` > `Error` > `Agent`) so audio players never cut off.
+pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool {
+    let mut best: Option<(ResyncSoundPriority, &str)> = None;
+    for &cand in candidates {
+        if let Some((prio, clip)) = claim_and_decide_resync(app, cand)
+            && best.is_none_or(|(cur, _)| prio > cur)
+        {
+            best = Some((prio, clip));
+        }
+    }
+    let Some((_, clip)) = best else { return false };
+    play(clip);
+    true
+}
+
 fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, running_child: bool) -> Option<(&'a str, Option<String>)> {
     let sounds = &app.settings.sounds;
     // A tab (or listed session in list-based navigation layouts) on the event's server: the window is checked out
