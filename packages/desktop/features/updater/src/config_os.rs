@@ -32,109 +32,126 @@ use crate::transport::NetTrustTransport;
 
 /// Thin `Platform` decorator preserving OpenCode's localized user-facing check/apply errors
 /// (`rune.updater.checkFailed` / `rune.updater.applyFailed`) while logging raw technical errors.
-struct LocalizedPlatform(Arc<dyn Platform>);
+struct LocalizedPlatform {
+    inner: Arc<dyn Platform>,
+    #[cfg(windows)]
+    windows: Option<Arc<rune_update::windows::WindowsPlatform>>,
+}
 
 impl Platform for LocalizedPlatform {
     fn version(&self) -> &str {
-        self.0.version()
+        self.inner.version()
     }
 
     fn check(&self) -> Result<Option<Target>, String> {
-        self.0.check().map_err(|why| {
+        self.inner.check().map_err(|why| {
             eprintln!("updater: check failed: {why}");
             opencode_i18n::t!("rune.updater.checkFailed").into()
         })
     }
 
     fn stage(&self, report: Report<'_>) -> Result<(), String> {
-        self.0.stage(report)
+        self.inner.stage(report)
     }
 
     fn install(&self) -> Result<(), String> {
-        self.0.install()
+        self.inner.install()
     }
 
     fn relaunches(&self) -> bool {
-        self.0.relaunches()
+        self.inner.relaunches()
     }
 
     fn supports_install_on_quit(&self) -> bool {
-        self.0.supports_install_on_quit()
+        self.inner.supports_install_on_quit()
     }
 
     fn installs_on_quit(&self) -> bool {
-        self.0.installs_on_quit()
+        self.inner.installs_on_quit()
     }
 
     fn install_on_quit(&self) {
         if crate::host::relaunch_on_quit() && !rune::session_ending() {
-            match self.0.install() {
-                Ok(()) => crate::host::mark_quit_install_handed_off(),
+            #[cfg(windows)]
+            if let Some(win) = &self.windows {
+                match win.hand_off_child(true) {
+                    Ok(Some(_child)) => crate::host::mark_quit_install_handed_off(),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("updater: couldn't install and relaunch on quit: {e}"),
+                }
+                return;
+            }
+            match self.inner.install() {
+                Ok(()) => {
+                    if !self.inner.relaunches() {
+                        crate::host::mark_quit_install_handed_off();
+                    }
+                }
                 Err(e) => eprintln!("updater: couldn't install and relaunch on quit: {e}"),
             }
             return;
         }
-        self.0.install_on_quit();
+        self.inner.install_on_quit();
     }
 
     fn auto_install(&self) -> bool {
-        self.0.auto_install()
+        self.inner.auto_install()
     }
 
     fn external(&self) -> bool {
-        self.0.external()
+        self.inner.external()
     }
 
     fn external_install(&self, url: &str) -> Result<(), String> {
-        self.0.external_install(url)
+        self.inner.external_install(url)
     }
 
     fn external_install_system(&self, url: &str) -> Result<(), String> {
-        self.0.external_install_system(url)
+        self.inner.external_install_system(url)
     }
 
     fn fallback_download_url(&self) -> Option<String> {
-        self.0.fallback_download_url()
+        self.inner.fallback_download_url()
     }
 
     fn has_staged(&self) -> bool {
-        self.0.has_staged()
+        self.inner.has_staged()
     }
 
     fn take_last_error(&self) -> Option<String> {
         // macOS and Windows already route through `OpenCodeUpdateHooks::format_error`; only format
         // unformatted raw strings (e.g. Linux `take_apply_failure`) so messages never double-format.
-        self.0
+        self.inner
             .take_last_error()
             .map(|raw| format_raw_apply_error(&raw).unwrap_or(raw))
     }
 
     fn peek_last_apply_failure(&self) -> Option<LastApplyFailure> {
-        self.0.peek_last_apply_failure().map(localize_apply_failure)
+        self.inner.peek_last_apply_failure().map(localize_apply_failure)
     }
 
     fn clear_last_apply_failure(&self) {
-        self.0.clear_last_apply_failure();
+        self.inner.clear_last_apply_failure();
     }
 
     fn take_last_apply_failure(&self) -> Option<LastApplyFailure> {
-        self.0.take_last_apply_failure().map(localize_apply_failure)
+        self.inner.take_last_apply_failure().map(localize_apply_failure)
     }
 
     fn pending_version_digest(&self) -> Option<(String, Option<String>)> {
-        self.0.pending_version_digest()
+        self.inner.pending_version_digest()
     }
 
     fn staged_digest(&self) -> Option<String> {
-        self.0.staged_digest()
+        self.inner.staged_digest()
     }
 
     fn is_install_intact(&self) -> bool {
-        self.0.is_install_intact()
+        self.inner.is_install_intact()
     }
 
     fn stage_allows_external_fallback(&self) -> bool {
-        self.0.stage_allows_external_fallback()
+        self.inner.stage_allows_external_fallback()
     }
 }
 
@@ -279,62 +296,71 @@ pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
     let store: Arc<dyn UpdateStore> = Arc::new(OpenCodeUpdateStore);
     let hooks: Arc<dyn UpdateHooks> = Arc::new(OpenCodeUpdateHooks);
 
-    let inner: Option<Arc<dyn Platform>> = {
-        #[cfg(windows)]
-        {
-            let force_owned = cfg!(debug_assertions) && is_loopback_http(&service);
-            crate::windows::build_platform(crate::windows::WindowsBuildArgs {
-                exe: &exe,
-                config: cfg,
-                feed,
-                transport,
-                store,
-                hooks,
-                product: crate::windows_product(),
-                force_owned,
-            })
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let engine = Arc::new(rune_update::engine::UpdateEngine::new(
-                cfg.clone(),
-                feed,
-                transport,
-                store,
-            ));
-            let skip_gk = debug_skip_gatekeeper() && is_loopback_http(&service);
-            let mac_cfg = rune_update::macos::MacUpdateConfig {
-                warm: mac_warm_config(),
-                legacy_stage_slug: Some("OpenCode-Rune".to_owned()),
-                skip_gatekeeper: skip_gk,
-                require_gatekeeper: Some(!skip_gk),
-                auto_install_env: Some("OPENCODE_RUNE_AUTO_INSTALL_ON_READY".to_owned()),
-                allow_any_bundle_id: false,
-                allowed_bundle_ids: Vec::new(),
-                preferred_targets: Vec::new(),
-                external_target_suffix: rune_update::macos::DEFAULT_EXTERNAL_TARGET_SUFFIX
-                    .to_owned(),
-            };
-            rune_update::macos::MacPlatform::with_engine(&exe, cfg, mac_cfg, engine, hooks)
-                .map(|p| Arc::new(p) as Arc<dyn Platform>)
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let engine = Arc::new(rune_update::engine::UpdateEngine::new(
-                cfg.clone(),
-                feed,
-                transport,
-                store,
-            ));
-            let linux_cfg = build_linux_config(&cfg);
-            rune_update::linux::Linux::with_engine(&exe, linux_cfg, engine, hooks)
-                .map(|p| Arc::new(p) as Arc<dyn Platform>)
-        }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (exe, cfg, feed, transport, store, hooks);
-            None
-        }
-    };
-    inner.map(|p| Arc::new(LocalizedPlatform(p)) as Arc<dyn Platform>)
+    #[cfg(windows)]
+    {
+        let force_owned = cfg!(debug_assertions) && is_loopback_http(&service);
+        let windows = crate::windows::build_platform(crate::windows::WindowsBuildArgs {
+            exe: &exe,
+            config: cfg,
+            feed,
+            transport,
+            store,
+            hooks,
+            product: crate::windows_product(),
+            force_owned,
+        })?;
+        let inner: Arc<dyn Platform> = windows.clone();
+        Some(Arc::new(LocalizedPlatform {
+            inner,
+            windows: Some(windows),
+        }) as Arc<dyn Platform>)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let inner: Option<Arc<dyn Platform>> = {
+            #[cfg(target_os = "macos")]
+            {
+                let engine = Arc::new(rune_update::engine::UpdateEngine::new(
+                    cfg.clone(),
+                    feed,
+                    transport,
+                    store,
+                ));
+                let skip_gk = debug_skip_gatekeeper() && is_loopback_http(&service);
+                let mac_cfg = rune_update::macos::MacUpdateConfig {
+                    warm: mac_warm_config(),
+                    legacy_stage_slug: Some("OpenCode-Rune".to_owned()),
+                    skip_gatekeeper: skip_gk,
+                    require_gatekeeper: Some(!skip_gk),
+                    auto_install_env: Some("OPENCODE_RUNE_AUTO_INSTALL_ON_READY".to_owned()),
+                    allow_any_bundle_id: false,
+                    allowed_bundle_ids: Vec::new(),
+                    preferred_targets: Vec::new(),
+                    external_target_suffix: rune_update::macos::DEFAULT_EXTERNAL_TARGET_SUFFIX
+                        .to_owned(),
+                };
+                rune_update::macos::MacPlatform::with_engine(&exe, cfg, mac_cfg, engine, hooks)
+                    .map(|p| Arc::new(p) as Arc<dyn Platform>)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let engine = Arc::new(rune_update::engine::UpdateEngine::new(
+                    cfg.clone(),
+                    feed,
+                    transport,
+                    store,
+                ));
+                let linux_cfg = build_linux_config(&cfg);
+                rune_update::linux::Linux::with_engine(&exe, linux_cfg, engine, hooks)
+                    .map(|p| Arc::new(p) as Arc<dyn Platform>)
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                let _ = (exe, cfg, feed, transport, store, hooks);
+                None
+            }
+        };
+        inner.map(|inner| Arc::new(LocalizedPlatform { inner }) as Arc<dyn Platform>)
+    }
 }

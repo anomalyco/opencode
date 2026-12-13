@@ -27,7 +27,7 @@ pub(crate) struct WindowsBuildArgs<'a> {
 #[cfg(windows)]
 pub(crate) fn build_platform(
     args: WindowsBuildArgs<'_>,
-) -> Option<std::sync::Arc<dyn rune_update::platform::Platform>> {
+) -> Option<std::sync::Arc<rune_update::windows::WindowsPlatform>> {
     let preferred_targets = if cfg!(target_arch = "aarch64") {
         vec!["windows-arm64-zst".to_owned(), "windows-arm64".to_owned()]
     } else {
@@ -50,7 +50,6 @@ pub(crate) fn build_platform(
         Some(args.hooks),
         opts,
     )
-    .map(|p| p as std::sync::Arc<dyn rune_update::platform::Platform>)
 }
 
 #[cfg(windows)]
