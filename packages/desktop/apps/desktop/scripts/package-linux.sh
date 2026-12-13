@@ -12,8 +12,8 @@ expected="opencode-rune $version (${OPENCODE_RUNE_BUILD_CHANNEL:?})"
 # (packages/desktop/src/main/identity.ts; apps/desktop/src/workspace/lifecycle/launch/boot.rs).
 case $OPENCODE_RUNE_BUILD_CHANNEL in
   stable)
-    app_name=OpenCode
-    wm_class=ai.opencode.desktop
+    app_name=${OPENCODE_RUNE_APP_NAME:-OpenCode}
+    wm_class=${OPENCODE_RUNE_BUNDLE_ID:-ai.opencode.desktop}
     icon_assets=$(dirname "$0")/../assets/icon-prod
     slug=opencode
     deb_replaces=$'Replaces: opencode\n'
@@ -21,8 +21,8 @@ case $OPENCODE_RUNE_BUILD_CHANNEL in
     compat_relaunch_link=opt/OpenCode/ai.opencode
     ;;
   dev)
-    app_name="OpenCode Dev"
-    wm_class=ai.opencode.desktop.dev
+    app_name=${OPENCODE_RUNE_APP_NAME:-OpenCode Dev}
+    wm_class=${OPENCODE_RUNE_BUNDLE_ID:-ai.opencode.desktop.dev}
     icon_assets=$(dirname "$0")/../assets/icon-dev
     slug=opencode-dev
     deb_replaces=$'Replaces: opencode-dev\n'

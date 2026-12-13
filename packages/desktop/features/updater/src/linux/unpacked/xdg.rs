@@ -65,6 +65,29 @@ pub fn default_prefix() -> Option<PathBuf> {
     home.is_absolute().then(|| home.join(".local/lib").join(PACKAGE))
 }
 
+/// Narrowly recognizes a pre-channel-split unpacked beta install (whose receipt was tagged
+/// `"dev"` when `feed::CHANNEL` collapsed non-stable builds) using independent beta layout
+/// evidence, without accepting arbitrary Dev installs.
+pub(super) fn has_legacy_beta_evidence(root: &Path, receipt: &InstallReceipt) -> bool {
+    if !root.join("bin/opencode-rune").is_file() || root.join("bin/opencode-dev").exists() {
+        return false;
+    }
+    let has_beta_scheme = |path: &Path, require_managed: bool| {
+        fs::read_to_string(path).is_ok_and(|text| {
+            text.lines().any(|l| l.trim() == "MimeType=x-scheme-handler/opencode-rune-beta;")
+                && (!require_managed || text.lines().any(|l| l.trim() == MANAGED_MARKER))
+        })
+    };
+    let packaged = root.join("share/applications/opencode-rune.desktop");
+    if packaged.is_file() {
+        return has_beta_scheme(&packaged, false);
+    }
+    receipt.xdg_registered
+        && xdg_data_home()
+            .map(|dir| dir.join("applications/opencode-rune.desktop"))
+            .is_some_and(|path| has_beta_scheme(&path, true))
+}
+
 /// Default user CLI symlink directory: `$HOME/.local/bin`.
 pub fn local_bin_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;

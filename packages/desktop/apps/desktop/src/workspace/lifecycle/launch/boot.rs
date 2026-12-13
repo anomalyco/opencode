@@ -218,7 +218,7 @@ pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
 #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
 pub fn apply_app_icon() {
     #[cfg(target_os = "linux")]
-    rune::set_app_id(product().id());
+    rune::set_app_id(product().linux_id());
     #[cfg(all(target_os = "macos", not(bundle_assets)))]
     {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());

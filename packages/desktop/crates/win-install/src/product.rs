@@ -51,6 +51,15 @@ fn default_id(channel: Option<&str>) -> &'static str {
     }
 }
 
+fn default_linux_id(channel: Option<&str>) -> &'static str {
+    match channel {
+        Some("stable") => STABLE_ID,
+        Some("dev") => DEV_ID,
+        Some("beta") => "opencode-rune",
+        _ => LOCAL_ID,
+    }
+}
+
 fn default_scheme(channel: Option<&str>) -> &'static str {
     match channel {
         Some("stable" | "dev") => OPENCODE_SCHEME,
@@ -66,6 +75,7 @@ pub struct Product {
     name: String,
     folder: String,
     id: String,
+    linux_id: String,
     scheme: String,
     version: String,
 }
@@ -82,12 +92,14 @@ impl Product {
         }
         let name = set(title).unwrap_or_else(|| default_name(channel));
         let id = set(bundle_id).unwrap_or_else(|| default_id(channel)).to_owned();
+        let linux_id = set(bundle_id).unwrap_or_else(|| default_linux_id(channel)).to_owned();
         // Electron production and dev install under their app IDs (packages/desktop/resources/windows/installer.nsh).
         let folder = if id == STABLE_ID || id == DEV_ID { id.clone() } else { folder_of(name) };
         Product {
             name: name.to_owned(),
             folder,
             id,
+            linux_id,
             scheme: set(scheme).unwrap_or_else(|| default_scheme(channel)).to_ascii_lowercase(),
             version: version.to_owned(),
         }
@@ -101,6 +113,12 @@ impl Product {
     /// The AppUserModelID: the taskbar button, the toasts, and the uninstall entry's key.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// The Linux desktop application ID (Wayland `app_id`, X11 `WM_CLASS`, `.desktop` stem, and
+    /// freedesktop notification `desktop-entry`), matching `apps/desktop/scripts/package-linux.sh`.
+    pub fn linux_id(&self) -> &str {
+        &self.linux_id
     }
 
     /// The app's own URL scheme: toast clicks (`<scheme>://notification/…`) and the app's links.
@@ -121,7 +139,9 @@ impl Product {
     /// taskbar button, jump list and toasts (and any registration a proof writes for them) are
     /// its own, never an install's or another run's.
     pub fn with_id(mut self, id: impl Into<String>) -> Product {
-        self.id = id.into();
+        let id = id.into();
+        self.linux_id = id.clone();
+        self.id = id;
         self
     }
 

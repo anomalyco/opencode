@@ -103,16 +103,34 @@ pub fn write_install_receipt(root: &Path, receipt: &InstallReceipt) -> Result<()
     xdg::write_file_atomic(root, INSTALL_RECEIPT_NAME, &bytes, 0o644)
 }
 
+fn receipt_matches_channel(root: &Path, receipt: &InstallReceipt, running_from_root: bool) -> bool {
+    if receipt.channel == RECEIPT_CHANNEL {
+        if LINUX_CHANNEL == LinuxChannel::Dev
+            && !running_from_root
+            && root.join("bin/opencode-rune").is_file()
+            && !root.join("bin/opencode-dev").is_file()
+        {
+            return false;
+        }
+        return true;
+    }
+    LINUX_CHANNEL == LinuxChannel::Beta
+        && receipt.channel == "dev"
+        && (running_from_root || xdg::has_legacy_beta_evidence(root, receipt))
+}
+
 /// Carries `<installed_root>/install.json` forward into `<staged_unpacked>/install.json` before
-/// swapping so the replacement install keeps its channel, XDG registration, and managed icon list.
+/// swapping so the replacement install keeps its XDG registration and managed icon list and
+/// normalizes any migrated legacy beta receipt to `RECEIPT_CHANNEL`.
 pub fn carry_install_receipt(installed_root: &Path, staged_unpacked: &Path) -> Result<(), String> {
-    let receipt = read_install_receipt(installed_root).unwrap_or_else(|| InstallReceipt {
+    let mut receipt = read_install_receipt(installed_root).unwrap_or_else(|| InstallReceipt {
         schema: INSTALL_SCHEMA,
         channel: RECEIPT_CHANNEL.to_owned(),
         installed_at: now_unix_secs(),
         xdg_registered: false,
         installed_icons: Vec::new(),
     });
+    receipt.channel = RECEIPT_CHANNEL.to_owned();
     write_install_receipt(staged_unpacked, &receipt)
 }
 
@@ -243,7 +261,7 @@ pub fn detect_unpacked(exe: &Path) -> Option<(PathBuf, (u64, u64))> {
         return None;
     }
     let receipt = read_install_receipt(&root)?;
-    if receipt.channel != RECEIPT_CHANNEL {
+    if !receipt_matches_channel(&root, &receipt, true) {
         return None;
     }
     match check_writable(&root) {
@@ -461,7 +479,7 @@ pub fn install_linux(
                         prefix.display()
                     ));
                 };
-                if prev.channel != RECEIPT_CHANNEL {
+                if !receipt_matches_channel(&prefix, &prev, false) {
                     return Err(format!(
                         "refusing to overwrite {} install at {} with a {RECEIPT_CHANNEL} build",
                         prev.channel,
@@ -670,7 +688,7 @@ pub fn uninstall_linux(prefix_override: Option<&Path>) -> Result<(), String> {
             prefix.display()
         ));
     };
-    if receipt.channel != RECEIPT_CHANNEL {
+    if !receipt_matches_channel(&prefix, &receipt, false) {
         return Err(format!(
             "refusing to uninstall {} install at {} using a {RECEIPT_CHANNEL} build",
             receipt.channel,

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::product::LEGACY_RUNE_ID;
-use crate::{DEV_ID, EXE, OPENCODE_SCHEME, Product};
+use crate::{DEV_ID, EXE, LOCAL_ID, OPENCODE_SCHEME, Product};
 
 mod electron;
 pub(crate) mod folders;
@@ -41,6 +41,19 @@ pub fn other_installs(p: &Product) -> Vec<String> {
 /// The root `p`'s uninstall entry names, when it's installed.
 pub fn installed_root(p: &Product) -> Option<PathBuf> {
     registry::entry_root(p.id())
+}
+
+/// Resolves the effective registered `Product` owning `root`: returns `p` when `p` is registered
+/// at `root`, or the legacy `OpenCode (Rune)` product when an updated `DEV_ID` binary runs from a
+/// coexisting or un-adopted legacy Rune install at `root`.
+pub fn registered_product_for_root(p: &Product, root: &Path) -> Option<Product> {
+    if installed_root(p).as_deref().is_some_and(|r| same_path(r, root)) {
+        return Some(p.clone());
+    }
+    if p.id() == DEV_ID && registry::entry_root(LEGACY_RUNE_ID).as_deref().is_some_and(|r| same_path(r, root)) {
+        return Some(legacy_rune_product(p.version()));
+    }
+    None
 }
 
 /// Only builds with a separate scheme give up a legacy claim to `opencode://`.
@@ -102,10 +115,14 @@ fn classify_refresh_owner(p: &Product, root: &Path) -> RefreshOwner {
         return RefreshOwner::RegisteredHere;
     }
     if p.id() == DEV_ID && registry::entry_root(LEGACY_RUNE_ID).is_some_and(|r| same_path(&r, root)) {
-        let other_live_dev = dev_root
+        let other_live_rune_dev = dev_root
             .as_deref()
             .is_some_and(|r| r.is_absolute() && r.join(EXE).is_file());
-        return if other_live_dev {
+        let live_electron_dev = electron::ChannelSpec::for_id(DEV_ID).is_some_and(|spec| {
+            electron::find_electron_root(spec, default_root(p).as_deref(), None)
+                .is_some_and(|r| !same_path(&r, root) || r.join(spec.exe).is_file())
+        });
+        return if other_live_rune_dev || live_electron_dev {
             RefreshOwner::CoexistWithLegacyRune
         } else {
             RefreshOwner::AdoptLegacyRune
@@ -349,7 +366,11 @@ pub fn remove_dir(dir: &Path) -> bool {
 }
 
 fn link_name(p: &Product) -> String {
-    format!("{}.lnk", p.name())
+    if p.id() == LOCAL_ID {
+        format!("{} (Local).lnk", p.name())
+    } else {
+        format!("{}.lnk", p.name())
+    }
 }
 
 /// What the install takes on disk, for Apps & features.

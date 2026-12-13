@@ -89,16 +89,16 @@ impl Args {
 }
 
 fn uninstall(a: &Args) -> i32 {
-    let p = crate::launch::product();
+    let built = crate::launch::product();
     let Some(root) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)) else { return 1 };
-    let registered = win_install::installed_root(&p);
-    if !registered.as_deref().is_some_and(|r| same(r, &root)) {
-        a.log(&format!("{} isn't where {} is installed ({registered:?}); nothing removed", root.display(), p.name()));
+    let Some(p) = win_install::registered_product_for_root(&built, &root) else {
+        let registered = win_install::installed_root(&built);
+        a.log(&format!("{} isn't where {} is installed ({registered:?}); nothing removed", root.display(), built.name()));
         if !a.quiet {
-            dialog::error(&p, &format!("This copy of {} wasn't installed by its setup, so there's nothing to uninstall here.", p.name()));
+            dialog::error(&built, &format!("This copy of {} wasn't installed by its setup, so there's nothing to uninstall here.", built.name()));
         }
         return 1;
-    }
+    };
     // The uninstall entry is the user's to write: what it names must still be an install folder.
     if let Err(why) = check_root(&root) {
         a.log(&format!("{} can't be uninstalled from ({why}); nothing removed", root.display()));

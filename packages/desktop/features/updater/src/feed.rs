@@ -66,13 +66,6 @@ pub fn preferred_targets() -> &'static [&'static str] {
     }
 }
 
-/// Only an explicit stable build uses the production feed and install identity.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) const STABLE: bool = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-    Some(channel) => matches!(channel.as_bytes(), b"stable"),
-    None => false,
-};
-
 
 /// The service base URL this build follows (honoring debug feed overrides).
 pub(crate) fn active_service_url() -> String {
