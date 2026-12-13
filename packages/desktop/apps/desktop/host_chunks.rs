@@ -31,6 +31,12 @@ const WASM_HOST_CHUNKS: &[HostChunkSpec] = &[
     },
     HostChunkSpec {
         rel_path: "src/plugin_host/bridge/ctx.rs",
+        source: HostChunkSource::Const("FREEZE_OPTIONS_JS"),
+        name: "=ctx.options",
+        out_file: "ctx_options.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "src/plugin_host/bridge/ctx.rs",
         source: HostChunkSource::Const("LAZY_SERVICES_JS"),
         name: "=ctx.services",
         out_file: "ctx_services.psbc",

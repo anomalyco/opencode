@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "OpenCode plugin manifest (contract 1.19)",
+  "title": "OpenCode plugin manifest (contract 1.20)",
   "description": "plugin.toml: a plugin folder's manifest. Generated from crates/opencode-plugin-spec/contract.json.",
   "type": "object",
   "required": [
@@ -72,6 +72,28 @@
         ]
       },
       "description": "The app channels it loads in. Omit it for all."
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "process",
+          "network",
+          "workspace-write",
+          "terminal",
+          "server-write",
+          "servers",
+          "secrets",
+          "embeds",
+          "windows",
+          "microphone",
+          "clipboard-read",
+          "power"
+        ]
+      },
+      "description": "Privileged host capabilities this plugin requests. Third-party and package plugins are default-deny and must declare every privileged capability they call."
     },
     "authors": {
       "type": "array",

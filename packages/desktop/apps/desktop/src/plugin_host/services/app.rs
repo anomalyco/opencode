@@ -30,12 +30,12 @@ pub(crate) fn channel() -> opencode_plugin_spec::Channel {
 }
 
 struct SystemHost {
-    plugin: Rc<str>,
+    half: Rc<crate::plugin_host::plugin::Half>,
 }
 
 impl sys_binding::Service for SystemHost {
     fn copy_text(&self, _ctx: &mut HostCtx<'_>, text: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::CopyText(text));
+        cx::ask(&self.half.id, Request::CopyText(text));
         Ok(())
     }
 
@@ -44,20 +44,21 @@ impl sys_binding::Service for SystemHost {
         _ctx: &mut HostCtx<'_>,
         done: TypedCompleter<Data>,
     ) -> JsResult<()> {
+        self.half.require(spec::Capability::ClipboardRead, "System.ClipboardImageAsync")?;
         if cx::with_app(|_| ()).is_none() {
             return Err(JsError::runtime("System.ClipboardImageAsync needs a window"));
         }
-        cx::ask(&self.plugin, Request::ReadClipboardImage { done: done.into_raw() });
+        cx::ask(&self.half.id, Request::ReadClipboardImage { done: done.into_raw() });
         Ok(())
     }
 
     fn open_external(&self, _ctx: &mut HostCtx<'_>, url: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::OpenExternal(url));
+        cx::ask(&self.half.id, Request::OpenExternal(url));
         Ok(())
     }
 
     fn reveal(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<()> {
-        cx::ask(&self.plugin, Request::Reveal(path));
+        cx::ask(&self.half.id, Request::Reveal(path));
         Ok(())
     }
 
@@ -82,7 +83,7 @@ impl sys_binding::Service for SystemHost {
     }
 
     fn open_path(&self, _ctx: &mut HostCtx<'_>, path: String) -> JsResult<bool> {
-        Ok(open_confined_path(&self.plugin, &path))
+        Ok(open_confined_path(&self.half.id, &path))
     }
 }
 
@@ -144,7 +145,7 @@ impl app_binding::Service for AppHost {
         &self,
         _ctx: &mut HostCtx<'_>,
     ) -> JsResult<Encoded<BTreeMap<String, serde_json::Value>>> {
-        let map: BTreeMap<String, serde_json::Value> = match app_meta::plugin_options(&self.vmx.half.id) {
+        let map: BTreeMap<String, serde_json::Value> = match self.vmx.half.resolved_options() {
             serde_json::Value::Object(m) => m.into_iter().collect(),
             _ => BTreeMap::new(),
         };
@@ -218,7 +219,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         return lazy_signals(ctx, vmx, obj, app_binding::SERVICE, app_binding::signals(half));
     }
 
-    sys_binding::register(ctx, obj, half, Rc::new(SystemHost { plugin: p }))
+    sys_binding::register(ctx, obj, half, Rc::new(SystemHost { half: vmx.half.clone() }))
 }
 
 struct OffsetCache {

@@ -130,10 +130,14 @@ pub fn settings_section(s: &App, p: &Pal) -> Option<El> {
 }
 
 fn status(lp: &Plugin, dev: bool) -> String {
+    let source = match lp.half.provenance.borrow().as_deref().filter(|s| !s.is_empty()) {
+        Some(prov) => format!("{} ({prov})", lp.tier.label()),
+        None => lp.tier.label().to_owned(),
+    };
     let mut meta = if dev {
-        format!("{} · JS {} · {}", lp.tier.label(), lp.manifest.contract, lp.life.label())
+        format!("{source} · JS {} · {}", lp.manifest.contract, lp.life.label())
     } else {
-        format!("{} · {}", lp.tier.label(), lp.life.label())
+        format!("{source} · {}", lp.life.label())
     };
     if dev {
         let mem = lp.memory_bytes();
@@ -144,6 +148,15 @@ fn status(lp: &Plugin, dev: bool) -> String {
     }
     let mut parts = vec![meta];
     parts.extend(lp.manifest.description.clone().filter(|d| !d.is_empty()));
+    if !opencode_plugin_runtime::capabilities::is_privileged_tier(lp.tier) {
+        let declared = opencode_plugin_runtime::capabilities::CapabilitySet::declared(&lp.manifest);
+        if declared.is_empty() {
+            parts.push(opencode_i18n::t!("rune.plugins.capabilities.readOnly").to_owned());
+        } else {
+            let list = opencode_plugin_runtime::capabilities::summary(declared);
+            parts.push(opencode_i18n::t!("rune.plugins.capabilities.list", list = &list));
+        }
+    }
     parts.extend(lp.life.why().map(str::to_owned));
     if dev || lp.tier != Tier::Bundled {
         parts.push(lp.origin.describe());

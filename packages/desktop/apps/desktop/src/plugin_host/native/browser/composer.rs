@@ -388,6 +388,7 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn send_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
+        self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SendAttachment")?;
         self.mutate_attachment("Composer.SendAttachment", id, true, crate::quote::QuoteHost::can_send_comment, |id| Request::ComposerSendAttachment { id })
     }
 }

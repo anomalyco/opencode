@@ -352,7 +352,7 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         && runs_here(&first.manifest)
         && !app.plugins.disabled.contains(&first.manifest.id)
         && first.manifest.id != "opencode"
-        && !(first.tier == Tier::User && sources::builtin_ids().any(|b| b == first.manifest.id.as_str()))
+        && !(matches!(first.tier, Tier::User | Tier::Package) && sources::builtin_ids().any(|b| b == first.manifest.id.as_str()))
         && Trust::at_launch(
             first.tier.needs_trust(),
             first.hash.as_deref().unwrap_or_default(),
@@ -366,7 +366,9 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         first_screen::migrate_pairing_keep_screen_active(app, &manifest.id);
         let folder = super::lifecycle::plugin_folder(&first.origin, &manifest.id);
         let sources = first.origin.own_scripts(&folder, &entry);
-        app_half::ensure(app, first.tier, &manifest, catalogs, &first.origin, sources, None);
+        let opts = std::sync::Arc::new(first.options.clone().unwrap_or_else(|| serde_json::Value::Object(Default::default())));
+        let prov = first.provenance.clone();
+        app_half::ensure(app, first.tier, &manifest, catalogs, &first.origin, sources, None, opts, prov);
         tx.instant();
         return;
     }
@@ -505,7 +507,7 @@ fn adopt_pipelined(app: &mut App, found: Vec<sources::Found>) {
         if !seen_ids.insert(id) {
             continue;
         }
-        let shadows = f.tier == Tier::User && builtins.contains(id);
+        let shadows = matches!(f.tier, Tier::User | Tier::Package) && builtins.contains(id);
         let existing = app.plugins.find(id);
         let replaces = existing.filter(|&i| app.plugins.list[i].tier > f.tier);
         if existing.is_some() && replaces.is_none() && !shadows {
@@ -649,7 +651,7 @@ pub(super) fn adopt_one(
 ) {
     let builtins: Vec<&str> = sources::builtin_ids().collect();
     let id = found.manifest.id.clone();
-    let shadows = found.tier == Tier::User && builtins.contains(&id.as_str());
+    let shadows = matches!(found.tier, Tier::User | Tier::Package) && builtins.contains(&id.as_str());
     let existing = app.plugins.find(&id);
     let replaces = existing.filter(|&i| app.plugins.list[i].tier > found.tier);
     if existing.is_some() && replaces.is_none() && !shadows {
@@ -673,6 +675,8 @@ pub(super) fn adopt_one(
     } else {
         LifeEvent::Load
     };
+    let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(&found.manifest, found.tier);
+    let opts = std::sync::Arc::new(found.options.unwrap_or_else(|| serde_json::Value::Object(Default::default())));
     let plugin = Plugin {
         manifest: found.manifest,
         origin: found.origin,
@@ -680,7 +684,7 @@ pub(super) fn adopt_one(
         life: Life::Discovered,
         trust,
         hot: Hot::Idle,
-        half: Half::new(&id, plugin::Kind::Window, found.tier),
+        half: Half::new(&id, plugin::Kind::Window, found.tier, caps, opts, found.provenance),
         precompiled,
     };
     let i = match replaces {

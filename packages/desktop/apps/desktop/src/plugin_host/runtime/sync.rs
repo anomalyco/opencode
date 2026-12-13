@@ -569,6 +569,7 @@ mod imp {
             if let Origin::Dir { files, .. } = &mut app.plugins.list[idx].origin {
                 *files = Arc::clone(new_files);
             }
+            app.plugins.list[idx].refresh_manifest_from_files(new_files);
             app.plugins.list[idx].precompiled = None;
             precompile::clear(app, &id);
         }
