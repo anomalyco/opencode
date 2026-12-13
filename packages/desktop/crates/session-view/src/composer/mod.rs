@@ -230,6 +230,8 @@ pub trait ComposerHost: TimelineHost {
     fn composer_stop(&mut self, tx: &mut Tx);
 
     fn composer_attachments(&self) -> &[Attachment] { &[] }
+    /// Shared surface for the first file card when a file-only draft goes to the queue.
+    fn composer_queue_card_key(&self, _file: &str) -> Option<String> { None }
     fn composer_remove_attachment(&mut self, _identity: &str) {}
     fn composer_paste_attachment(&mut self, _attachment: Attachment) -> bool { false }
     /// Whether the currently selected model accepts inline image attachments.

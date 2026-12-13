@@ -207,6 +207,11 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
         rune::Tracked::version(&s.composer_ext.attach.store),
     )
         .hash(&mut h);
+    // A file-only send in another tab advances the window's next card match.
+    // A warm composer must rebuild its source even when the draft itself is unchanged.
+    if !attach.files.is_empty() || !attach.paths.is_empty() {
+        s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).card.generation().hash(&mut h);
+    }
     attach.files.len().hash(&mut h);
     for f in &attach.files {
         (

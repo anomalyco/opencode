@@ -173,6 +173,9 @@ impl ComposerHost for App {
     fn composer_attachments(&self) -> &[Attachment] {
         &self.composer_ext.attach.files
     }
+    fn composer_queue_card_key(&self, file: &str) -> Option<String> {
+        Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
+    }
     fn composer_remove_attachment(&mut self, id: &str) {
         let removed_keys: Vec<String> = self
             .composer_ext

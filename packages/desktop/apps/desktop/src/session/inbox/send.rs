@@ -278,6 +278,13 @@ impl App {
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
             opencode_kit::model::set_user_secrets(&local, attached_secrets);
             crate::session::composer::secrets::clear_attached(self);
+            let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
+                self.composer_ext.attach.files.iter().find(|f| !f.is_image())
+                    .map(opencode_kit::prompt::inline_attachment_key)
+                    .or_else(|| prompt.attachments.first().map(|f| opencode_kit::prompt::path_attachment_key(&f.path)))
+            } else {
+                None
+            };
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted && clear_draft {
                 self.cancel_pending_draft_blobs(&id);
@@ -292,7 +299,14 @@ impl App {
                         tx.follow_edge();
                     }
                     tx.motion(opencode_ui::roll::SLIDE);
-                    tx.launch(from.as_str(), format!("queued-{local}"));
+                    if admitted && let Some(file) = queue_card {
+                        // The empty editor has no outgoing text. Carry the file surface
+                        // out of its scroll clip into the localized queue summary instead.
+                        crate::queue::transfer::enqueue_card(self, local, &file, tx);
+                        tx.unclipped_flights();
+                    } else {
+                        tx.launch(from.as_str(), format!("queued-{local}"));
+                    }
                 } else {
                     tx.instant();
                 }

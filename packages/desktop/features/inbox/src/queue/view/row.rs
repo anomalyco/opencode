@@ -36,6 +36,7 @@ pub(super) struct RowState {
     dragging: bool,
     offset: f32,
     key: String,
+    card_key: Option<String>,
     transfer_flying: bool,
     edit_gen: u64,
     reduced_motion: bool,
@@ -54,6 +55,11 @@ pub(super) fn row_state(host: &dyn QueueHost, session: &str, r: &QueueRow, k: us
         dragging: host.queue_drag().active(session),
         offset: host.queue_drag().offset(session, k),
         key: row_key(ops, r),
+        card_key: if r.files > 0 && r.text.is_empty() && r.preview.is_none() {
+            host.queue_card().key_for(&r.id)
+        } else {
+            None
+        },
         transfer_flying: ops.and_then(|q| q.descent_for(&r.id)).is_some_and(Descent::is_flying),
         edit_gen: ops.map_or(0, |q| q.edit_gen(&r.id)),
         reduced_motion: host.reduced_motion(),
@@ -175,20 +181,26 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         (false, true) => Shown::Never,
         (false, false) => Shown::OnHover,
     };
+    let flying = st.transfer_flying || st.card_key.is_some();
     let (entry, reveal) = st.reveals.resolve(
         session,
         &st.key,
         shown,
         r.pending,
-        st.transfer_flying,
+        flying,
         st.reduced_motion,
         st.edit_gen,
     );
     let (hover_entry, focus_entry) = (Rc::clone(&entry), entry);
     let dim = st.editing || r.pending;
     let rtl = r.text.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
-    let match_key = (st.transfer_flying && !session.is_empty() && !rtl)
-        .then(|| format!("pending-words-{session}-{}", r.id));
+    // The queue shows a count, not a filename (packages/app/src/session/composer/queue-panel.tsx).
+    // Morph the card into just that line, leaving the reorder handle and actions in the tray.
+    let match_key = if st.transfer_flying && !session.is_empty() && !rtl {
+        Some(format!("pending-words-{session}-{}", r.id))
+    } else {
+        st.card_key
+    };
     let match_full = match_key.as_deref().filter(|_| reveal.flight == FlightOwner::Full);
     let match_words = match_key.as_deref().filter(|_| reveal.flight == FlightOwner::Words);
 
@@ -319,7 +331,7 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         .min_w(0.0)
         .center_y()
         .child(words_launch);
-    if st.transfer_flying || st.lifted {
+    if flying || st.lifted {
         words_slot = words_slot.inert();
     }
     let left = row()
@@ -331,7 +343,7 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         .min_w(0.0)
         .gap(8.0)
         .center_y()
-        .child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending || st.transfer_flying))
+        .child(handle::<H>(p, session, &r.id, ids, st.index, st.changing || r.pending || flying))
         .child(words_slot);
 
     let actions = if r.pending {
@@ -374,7 +386,7 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
             )
             .child(marker(format!("remove-{}", st.index))),
         );
-        if st.changing || st.dragging || st.lifted || st.transfer_flying { actions.inert() } else { actions }
+        if st.changing || st.dragging || st.lifted || flying { actions.inert() } else { actions }
     };
 
     let row_el = row()

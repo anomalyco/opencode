@@ -90,6 +90,9 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Per-window, per-server persistent `Live<f32>` row reveal channels for this server checkout.
     fn queue_reveals(&self) -> RowReveals;
+    /// Window-scoped file card handoff and its persistent source generation.
+    fn queue_card(&self) -> &transfer::CardHandoff;
+    fn queue_card_mut(&mut self) -> &mut transfer::CardHandoff;
 
     /// Whether the app is running against an offline fixture (mutates locally without a server).
     fn is_fixture(&self) -> bool { false }
@@ -480,16 +483,20 @@ pub fn poll_timers_parked(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
 }
 
 fn poll_timers_inner(host: &mut dyn QueueHost, tx: &mut Tx, arm_wake: bool) -> bool {
-    if host.queue_ops().is_empty() {
+    // A plain enqueue has no rewrite operation. Its window-level flight still needs
+    // the active poll, even if a different server is now in the foreground.
+    if host.queue_ops().is_empty() && (!arm_wake || !host.queue_card().is_flying()) {
         if arm_wake && let Some(armed) = host.timers_wake() && armed.replace(None).is_some() {
             tx.cancel_wake(QUEUE_TIMERS_WAKE_KEY);
         }
         return false;
     }
     let now = host.clock();
-    let raw_scale = host.time_scale();
-    let scale = if raw_scale.is_finite() { raw_scale.max(0.0) } else { 1.0 };
+    let scale = transfer::animation_scale(host);
     let mut changed = transfer::settle(host, now, tx.t(), scale, arm_wake) | transfer::expire(host);
+    if arm_wake {
+        changed |= transfer::settle_card(host, now, tx.t(), scale);
+    }
     let due: Vec<String> = host
         .queue_ops()
         .iter()
@@ -527,6 +534,7 @@ fn arm_timers_wake(host: &dyn QueueHost, now: f64, scale: f32, tx: &mut Tx) {
         .queue_ops()
         .values()
         .filter_map(|q| q.active_wake_due(now, scale))
+        .chain(host.queue_card().wake_due(now, scale))
         .filter(|d| d.is_finite())
         .reduce(f64::min);
     let Some(armed) = host.timers_wake() else {

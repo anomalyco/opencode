@@ -1,4 +1,4 @@
-//! One pending steer's descent into the queue tray (its menu's Move to queue).
+//! Matched flights into the queue tray from Pending and the composer's file card.
 //!
 //! A steered prompt rests in the timeline as its Pending bubble (`u-{id}/bubble`). Moving it back
 //! to the queue mounts the tray row in the same commit that unmounts the bubble, handing single
@@ -65,6 +65,73 @@ impl ClockWindow {
             now + 1e-6 >= self.until
         }
     }
+}
+
+/// The match only lives until landing. The source generation outlives the flight so
+/// reattaching the same file never reuses a key from a warm composer.
+#[derive(Default)]
+pub struct CardHandoff {
+    generation: u64,
+    flight: CardFlight,
+}
+
+#[derive(Default)]
+enum CardFlight {
+    #[default]
+    Settled,
+    Flying { prompt: String, key: String, window: ClockWindow },
+}
+
+impl CardHandoff {
+    pub fn generation(&self) -> u64 { self.generation }
+
+    pub fn next_key(&self, file: &str) -> String {
+        format!("queue-card:{}:{file}", self.generation)
+    }
+
+    pub(super) fn is_flying(&self) -> bool { matches!(self.flight, CardFlight::Flying { .. }) }
+
+    pub(super) fn key_for(&self, prompt: &str) -> Option<String> {
+        match &self.flight {
+            CardFlight::Flying { prompt: id, key, .. } if id == prompt => Some(key.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn wake_due(&self, now: f64, scale: f32) -> Option<f64> {
+        let CardFlight::Flying { window, .. } = &self.flight else { return None };
+        (scale > 0.0 && window.until > now + 1e-6).then_some(window.until)
+    }
+}
+
+/// Hand the current source key to the count and arm the shared queue wake immediately.
+pub fn enqueue_card(host: &mut dyn QueueHost, prompt: String, file: &str, tx: &mut Tx) {
+    let now = host.clock();
+    let scale = animation_scale(host);
+    let window = ClockWindow::new(now, tx.t(), FLIGHT_SETTLE_SECS, scale);
+    let card = host.queue_card_mut();
+    card.flight = CardFlight::Flying { prompt, key: card.next_key(file), window };
+    card.generation = card.generation.wrapping_add(1);
+    super::arm_timers_wake(host, now, scale, tx);
+}
+
+pub(super) fn settle_card(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32) -> bool {
+    // Avoid touching the tracked queue slot on every frame of travel.
+    let CardFlight::Flying { window, .. } = &host.queue_card().flight else { return false };
+    if !window.needs_settle(now, now_t, scale, true) { return false; }
+    let card = host.queue_card_mut();
+    if let CardFlight::Flying { window, .. } = &mut card.flight
+        && window.step(now, now_t, scale, true)
+    {
+        card.flight = CardFlight::Settled;
+        return true;
+    }
+    false
+}
+
+pub(super) fn animation_scale(host: &dyn QueueHost) -> f32 {
+    let scale = host.time_scale();
+    if scale.is_finite() { scale.max(0.0) } else { 1.0 }
 }
 
 /// How far a Pending face has got on its way down into its new tray row.
@@ -153,8 +220,7 @@ pub fn flush(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
         })
         .collect();
     let now = host.clock();
-    let raw_scale = host.time_scale();
-    let scale = if raw_scale.is_finite() { raw_scale.max(0.0) } else { 1.0 };
+    let scale = animation_scale(host);
     let mut begun = false;
     for (session, d) in armed {
         if !host.queue_flights(&session) || host.dock_shown() {

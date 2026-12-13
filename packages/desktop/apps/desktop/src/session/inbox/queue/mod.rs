@@ -27,9 +27,15 @@ pub(crate) struct ServerQueues {
     empty: HashMap<String, machine::Queue>,
     /// Window-scoped deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     armed_wake: Cell<Option<f64>>,
+    /// Window-scoped composer → queue match, independent of the timeline's Pending gate.
+    pub(crate) card: transfer::CardHandoff,
 }
 
 impl ServerQueues {
+    pub(crate) fn next_card_key(&self, file: &str) -> String {
+        self.card.next_key(file)
+    }
+
     pub(crate) fn for_server(&self, server: &ServerKey) -> &HashMap<String, machine::Queue> {
         self.by_server.get(server).unwrap_or(&self.empty)
     }
@@ -180,6 +186,14 @@ impl QueueHost for App {
             map.insert(key.clone(), r.clone());
             r
         })
+    }
+
+    fn queue_card(&self) -> &transfer::CardHandoff {
+        &self.kernel.slots.get(&QUEUE_OPS).card
+    }
+
+    fn queue_card_mut(&mut self) -> &mut transfer::CardHandoff {
+        &mut self.kernel.slots.get_mut(&QUEUE_OPS).card
     }
 
     fn is_fixture(&self) -> bool {

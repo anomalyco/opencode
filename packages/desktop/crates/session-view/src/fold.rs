@@ -551,7 +551,14 @@ fn veil(surface: Color) -> El {
 }
 
 fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
-    let (id, label) = (id.to_owned(), if open { opencode_i18n::t!("ui.message.showLess") } else { opencode_i18n::t!("ui.message.readMore") });
+    let id = id.to_owned();
+    let more = opencode_i18n::t!("ui.message.readMore");
+    let less = opencode_i18n::t!("ui.message.showLess");
+    let label = if open { less } else { more };
+    // Keep the instant flip from packages/session-ui/src/components/message-part.css,
+    // but reserve both translations' advances so the chevron rotates in place.
+    let width = |s: &str| rune::text::measure(s, &[], UI_MED, None).0;
+    let label_w = width(more).max(width(less));
     row()
         .key("fold-toggle")
         .role("button")
@@ -570,7 +577,7 @@ fn toggle<S: TimelineHost>(p: &Pal, id: &str, open: bool, past: bool) -> El {
         // The label and the chevron flip in the press's frame.
         .instant_changes()
         .on_press(move |s: &mut S, tx: &mut Tx| flip(s, &id, past, tx))
-        .child(text(label).font(UI_MED).color(p.muted).group_color(p.text))
+        .child(text(label).font(UI_MED).min_w(label_w).color(p.muted).group_color(p.text))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted).icon_rotation(if open { std::f32::consts::PI } else { 0.0 }).motion(rune::Spring::NONE))
 }
 

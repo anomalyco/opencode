@@ -410,6 +410,10 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     let active_att = s.composer_active_attachment();
     let alt_held = s.composer_alt_held();
     let att_epoch = s.working_state().fades.launches();
+    let queue_card = |card: El, file: &str| match s.composer_queue_card_key(file) {
+        Some(key) => card.matched(key),
+        None => card,
+    };
     let chip_fade = opencode_ui::popover::motion::slide(s.knobs());
     let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
     // Chips come and go as the composer's height is already animating; their own exit must not
@@ -442,7 +446,11 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
             None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
-            None => (160.0, with_alt_mention::<S>(card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above(), alt_held, &att_key)),
+            None => {
+                let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
+                let face = if f.is_image() { face } else { queue_card(face, &att_key) };
+                (160.0, with_alt_mention::<S>(face, alt_held, &att_key))
+            }
         };
         let gone = id.clone();
         let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
@@ -454,7 +462,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let active = active_att.as_deref() == Some(att_key.as_str());
         let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
         // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let body = with_alt_mention::<S>(path_card(p, f).help(f.path.clone()).help_above(), alt_held, &att_key);
+        let body = with_alt_mention::<S>(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key);
         r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
     }
     // An upload's card and its cancel (`editor.tsx:880-899`).

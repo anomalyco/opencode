@@ -325,7 +325,13 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 })
                 // Shell mode sends no attachments or secrets, so it shows none (`editor.tsx:345`).
                 .children(if s.composer_shell_mode() { None } else { s.composer_secret_editor(p) })
-                .children(if s.composer_shell_mode() { None } else { attachments::chips(s, p) })
+                // Keep a zero-height slot even when empty. Its clip opens on the same
+                // layout spring that moves the editor below ComposerAttachments
+                // (packages/app/src/composer/editor/editor.tsx), including on reversal.
+                .child(
+                    col().key("attachment-slot").w_full().clip_y()
+                        .children(if s.composer_shell_mode() { None } else { attachments::chips(s, p) }),
+                )
                 .child(editor)
                 .children((!docked || !s.composer_shell_mode()).then(|| {
                     let trailing_items = s.composer_toolbar_trailing(p, scope);

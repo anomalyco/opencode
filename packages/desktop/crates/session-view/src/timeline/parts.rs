@@ -237,6 +237,11 @@ pub fn user_bubble<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, bod
     let quotes_below = quotes.is_some() && has_body;
     let words = if has_body { match_pending(words) } else { words };
     let (words, folded) = crate::fold::view(s, p, id, fold_src, words, fold, quotes_below, surface, if quotes_below { 0.0 } else { 8.0 });
+    // The fold lays out at eight lines immediately on close. Keep the rounded surface
+    // behind the still-visible lines and both gutters until the growth clip catches up.
+    if folded && matches!(s.expanded().get_prefixed(crate::fold::KEY_PREFIX, id), Some(crate::disclosure::Disclosure::Shutting { .. })) {
+        bubble = bubble.reflow_motion(crate::disclosure::fold(s.knobs()));
+    }
     let mut face = match quotes {
         Some(quotes) if inline => bubble.pb(8.0).child(match_pending(quotes)),
         Some(cards) if !has_body => match_pending(cards.key("bubble")),
