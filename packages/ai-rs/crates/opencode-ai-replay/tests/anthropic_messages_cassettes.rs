@@ -82,7 +82,7 @@ async fn replays_anthropic_opus_4_7_image_tool_result() {
         "anthropic-messages/anthropic-opus-4-7-image-tool-result",
         anthropic_version_replay_options(),
     );
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-opus-4-7");
 
@@ -149,7 +149,7 @@ async fn replays_anthropic_cache_writes_then_reads_on_identical_second_call() {
         "anthropic-messages-cache/writes-then-reads-cache-control-on-identical-second-call",
         anthropic_version_replay_options(),
     );
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
@@ -180,7 +180,7 @@ async fn replays_anthropic_cache_keeps_long_tool_turn_inside_lookback() {
         "anthropic-messages-cache/keeps-a-long-tool-turn-inside-the-cache-lookback",
         anthropic_version_replay_options(),
     );
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
@@ -245,10 +245,12 @@ async fn replays_minimax_m3_anthropic_compatible_text_with_small_chunks() {
         "anthropic-compatible-messages/minimax-m3-anthropic-compatible-text",
         opts,
     );
-    let model =
-        anthropic_compatible::provider_with_id("minimax", "https://api.minimax.io/anthropic/v1")
-            .api_key("fixture")
-            .model("MiniMax-M3");
+    let model = anthropic_compatible::AnthropicCompatible::with_id(
+        "minimax",
+        "https://api.minimax.io/anthropic/v1",
+    )
+    .api_key("fixture")
+    .model("MiniMax-M3");
 
     let req = Request::prompt(model, "Reply exactly with: Hello!")
         .system("You are concise.")
@@ -268,10 +270,12 @@ async fn replays_minimax_m3_anthropic_compatible_tool_call() {
         "anthropic-compatible-messages/minimax-m3-anthropic-compatible-tool-call",
         anthropic_version_replay_options(),
     );
-    let model =
-        anthropic_compatible::provider_with_id("minimax", "https://api.minimax.io/anthropic/v1")
-            .api_key("fixture")
-            .model("MiniMax-M3");
+    let model = anthropic_compatible::AnthropicCompatible::with_id(
+        "minimax",
+        "https://api.minimax.io/anthropic/v1",
+    )
+    .api_key("fixture")
+    .model("MiniMax-M3");
 
     let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
         .system("Call tools exactly as requested.")
@@ -296,10 +300,12 @@ async fn replays_minimax_m3_anthropic_compatible_tool_loop() {
         "anthropic-compatible-messages/minimax-m3-anthropic-compatible-tool-loop",
         anthropic_version_replay_options(),
     );
-    let model =
-        anthropic_compatible::provider_with_id("minimax", "https://api.minimax.io/anthropic/v1")
-            .api_key("fixture")
-            .model("MiniMax-M3");
+    let model = anthropic_compatible::AnthropicCompatible::with_id(
+        "minimax",
+        "https://api.minimax.io/anthropic/v1",
+    )
+    .api_key("fixture")
+    .model("MiniMax-M3");
 
     let sys = "Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.";
     let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
@@ -342,14 +348,14 @@ async fn replays_minimax_m3_anthropic_compatible_tool_loop() {
 #[tokio::test]
 async fn replays_pdf_anthropic_user_input() {
     let (client, transport) = client_for("pdf/anthropic-user-input", ReplayOptions::default());
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
     let req = Request::messages(
         model,
         [Message::user_parts([
-            MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+            MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                 .filename("verification.pdf")
                 .into(),
             "Return only the verification code from the PDF.".into(),
@@ -368,7 +374,7 @@ async fn replays_pdf_anthropic_user_input() {
 #[tokio::test]
 async fn replays_pdf_anthropic_tool_result() {
     let (client, transport) = client_for("pdf/anthropic-tool-result", ReplayOptions::default());
-    let model = anthropic::provider()
+    let model = anthropic::Anthropic::from_env()
         .api_key("fixture")
         .model("claude-haiku-4-5-20251001");
 
@@ -426,7 +432,7 @@ async fn replays_pdf_anthropic_tool_result() {
 async fn replays_opencode_answers_over_messages() {
     let (client, transport) =
         client_for("opencode/answers-over-messages", ReplayOptions::default());
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
         .unwrap();

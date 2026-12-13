@@ -1,3 +1,4 @@
+import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Schema, Stream } from "effect"
 import { ProgressEvent, type AwaitOptions, type Job, type JobOptions, type Status } from "./generation.js"
 import { Media } from "./media.js"
@@ -141,14 +142,7 @@ export const collectTranscriptionResponse = (
 ): Effect.Effect<TranscriptionResponse, AIError> => {
   const finish = events.find((event) => event.type === "finish")
   if (finish === undefined)
-    return Effect.fail(
-      new AIError({
-        reason: new AIError.Provider({
-          message: "The transcription stream completed without a finish event",
-          problem: "incomplete-stream",
-        }),
-      }),
-    )
+    return Effect.fail(incompleteStreamError("The transcription stream completed without a finish event"))
   const { type: _type, ...transcript } = finish
   return Effect.succeed(new TranscriptionResponse(transcript))
 }

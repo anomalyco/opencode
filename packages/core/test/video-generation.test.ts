@@ -54,8 +54,10 @@ const app = (dir: string, state: State) =>
             Generate.Service,
             Generate.Service.of({
               text: () => Effect.die("unused"),
+              speech: () => Effect.die("unused"),
               image: () => Effect.die("unused"),
               decisions: () => Effect.die("unused"),
+              transcription: () => Effect.die("unused"),
               video: {
                 start: () => Effect.sync(() => ({ id: `remote_${++state.submitted}` })),
                 status: (_, remote) => Effect.sync(() => state.status.get(remote) ?? { status: "running" }),
@@ -184,4 +186,41 @@ test("videoPath suffixes Windows drive, UNC, and POSIX paths without stripping d
     "\\\\server\\share\\Project.v2\\out-1",
   )
   expect(VideoGeneration.videoPath("/work/Project.v2/out", 1)).toBe("/work/Project.v2/out-1")
+})
+
+test("toJobProgress maps rendering windows and refining steps onto generic Job.Progress", () => {
+  expect(VideoGeneration.toJobProgress({ status: "running" })).toBeUndefined()
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      progress: 0.45,
+      window: 3,
+      totalWindows: 6,
+      renderedSeconds: 15.2,
+      etaSeconds: 42,
+      phase: "rendering",
+      previewUrls: ["https://cdn.example/p0.mp4"],
+    }),
+  ).toEqual({
+    progress: 0.45,
+    message: "15s rendered · Window 3/6",
+    phase: "rendering",
+    etaSeconds: 42,
+    previews: ["https://cdn.example/p0.mp4"],
+  })
+  expect(
+    VideoGeneration.toJobProgress({
+      status: "running",
+      phase: "refining",
+      refineStep: 2,
+      refineTotal: 4,
+      etaSeconds: 18,
+    }),
+  ).toEqual({
+    progress: 2,
+    total: 4,
+    message: "Refining 2 of 4",
+    phase: "refining",
+    etaSeconds: 18,
+  })
 })

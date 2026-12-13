@@ -15,7 +15,8 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { foldProvider } from "./configured.js"
+import { configuredAPIKey, foldProvider } from "./configured.js"
+import { fingerprint, gatewayURL } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("portkey")
@@ -32,6 +33,8 @@ const nonChat = /embed|rerank|moderation|whisper|transcribe|tts|dall-e|image-gen
 // When several models.dev providers serve a model ID, its maker's entry has the limits and prices Portkey passes on.
 const makers = ["openai", "anthropic", "google", "xai", "mistral", "deepseek"]
 const maxPages = 50
+// Portkey normalizes its gateway URL with or without `/v1`, so both spellings name the same gateway.
+const versionPath = "/v1"
 
 const Listed = Schema.Struct({
   id: Schema.NonEmptyString,
@@ -84,7 +87,6 @@ export const PortkeyPlugin = define({
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
-    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
     const readConfigured = Effect.fnUntraced(function* () {
@@ -96,8 +98,7 @@ export const PortkeyPlugin = define({
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
       return {
-        identity:
-          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        identity: provider?.experimental?.identity ?? configured.identity,
         headers: provider?.headers ?? configured.headers ?? {},
         apiKey:
           configured.env.map((name) => process.env[name]).find(Boolean) ??
@@ -118,7 +119,7 @@ export const PortkeyPlugin = define({
           label: "Portkey API key",
           // A URL from config or the environment is used instead, so the form would only collect an ignored value.
           form:
-            resolveRoot(configured.settings?.baseURL ?? process.env[baseURLEnv]) === undefined
+            gatewayURL(configured.settings?.baseURL ?? process.env[baseURLEnv], versionPath) === undefined
               ? Form.Fields.make([baseURLField])
               : undefined,
         },
@@ -161,8 +162,9 @@ export const PortkeyPlugin = define({
             ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
             : undefined
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const explicit = resolveRoot(
+        const explicit = gatewayURL(
           configured.settings?.baseURL ?? credential?.metadata?.baseURL ?? process.env[baseURLEnv],
+          versionPath,
         )
         const apiKey = named ? undefined : credential?.type === "key" ? credential.key : request.apiKey
         // Portkey Cloud always needs a key, so without one or a gateway of its own this provider isn't in use.
@@ -200,7 +202,7 @@ export const PortkeyPlugin = define({
       const request = yield* requestAuth()
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
-        resolveRoot(configured.settings?.baseURL),
+        gatewayURL(configured.settings?.baseURL, versionPath),
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
@@ -370,14 +372,6 @@ function reason(body: string) {
   return detail?.message ?? (typeof detail?.error === "string" ? detail.error : detail?.error?.message)
 }
 
-// Portkey normalizes its gateway URL with or without `/v1`, so both spellings name the same gateway.
-function resolveRoot(input: unknown) {
-  if (typeof input !== "string") return undefined
-  const url = URL.parse(input.trim())
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "").replace(/\/v1$/, "")
-}
-
 function hasAuthHeader(headers: Readonly<Record<string, string>>) {
   return Object.keys(headers).some((key) => [keyHeader, "authorization"].includes(key.toLowerCase()))
 }
@@ -386,12 +380,4 @@ function hasAuthHeader(headers: Readonly<Record<string, string>>) {
 function withPortkeyKey(headers: Headers) {
   const token = headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1]
   if (token && !headers.has(keyHeader)) headers.set(keyHeader, token)
-}
-
-function configuredAPIKey(settings: Provider.Settings | undefined) {
-  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
-}
-
-function fingerprint(secret: string | undefined) {
-  return secret ? SharedCache.fingerprint(secret) : ""
 }

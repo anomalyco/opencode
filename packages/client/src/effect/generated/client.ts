@@ -123,6 +123,10 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateSpeechInput,
+  ExperimentalGenerateSpeechOutput,
+  ExperimentalGenerateTranscriptionInput,
+  ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
   ExperimentalGenerateVideoCreateOutput,
   ExperimentalGenerateVideoGetInput,
@@ -1054,6 +1058,33 @@ const EndpointExperimentalGenerateImage =
       ),
     )
 
+const EndpointExperimentalGenerateSpeech =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateSpeechInput) =>
+    preserveEffect<ExperimentalGenerateSpeechOutput>()(
+      raw["generate.speech"]({
+        payload: {
+          model: input["model"],
+          text: input["text"],
+          voice: input["voice"],
+          format: input["format"],
+          speed: input["speed"],
+          language: input["language"],
+          instructions: input["instructions"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalGenerateTranscription =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
+    preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
+      raw["generate.transcription"]({
+        payload: { model: input["model"], audio: input["audio"], language: input["language"], prompt: input["prompt"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalGenerateVideoCreate =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateVideoCreateInput) =>
     preserveEffect<ExperimentalGenerateVideoCreateOutput>()(
@@ -1098,6 +1129,8 @@ const EndpointExperimentalGenerateDecisions =
 const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
   text: EndpointExperimentalGenerateText(raw),
   image: EndpointExperimentalGenerateImage(raw),
+  speech: EndpointExperimentalGenerateSpeech(raw),
+  transcription: EndpointExperimentalGenerateTranscription(raw),
   video: { create: EndpointExperimentalGenerateVideoCreate(raw), get: EndpointExperimentalGenerateVideoGet(raw) },
   decisions: EndpointExperimentalGenerateDecisions(raw),
 })

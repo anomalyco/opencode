@@ -9,13 +9,8 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
-use opencode_ai::LanguageProtocol;
 use opencode_ai::providers::openai::{self, ImageGenerationOptions};
 use opencode_ai::providers::opencode;
-use opencode_ai::transport::websocket::{
-    ChannelCheckpoint, ChannelMode, ChannelObservation, WebSocketChannelExecution,
-};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, CachePolicy, Client, FinishReason, MediaAsset, MediaPart,
     Message, ModelDefinition, NetworkDelivery, NetworkRecovery, Request, RunOptions, StreamEvent,
@@ -82,14 +77,19 @@ const PDF_BASE64: &str = "JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyAvUGFnZX
 #[tokio::test]
 async fn replays_openai_responses_gpt_5_5_reasoning() {
     let (client, transport) = client_for("openai-responses/openai-responses-gpt-5-5-reasoning");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
 
     let req = Request::prompt(model, "Think briefly, then reply exactly with: Hello!")
         .system("Show concise reasoning when the provider supports visible reasoning summaries.")
         .cache(CachePolicy::None)
         .max_tokens(120)
-        .native_entry("reasoningEffort", "low")
-        .native_entry("reasoningSummary", "auto");
+        .provider_options(
+            opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                .reasoning_summary("auto"),
+        );
 
     let res = client.generate(req).await.unwrap();
     assert_eq!(res.finish.reason, FinishReason::Stop);
@@ -112,7 +112,9 @@ async fn replays_openai_responses_gpt_5_5_reasoning() {
 async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     let (client, transport) =
         client_for("openai-responses/openai-responses-gpt-5-5-reasoning-continuation");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
 
     let first_req = Request::prompt(
         model.clone(),
@@ -121,10 +123,13 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     .system("Show concise reasoning when the provider supports visible reasoning summaries.")
     .cache(CachePolicy::None)
     .max_tokens(120)
-    .native_entry("store", false)
-    .native_entry("include", json!(["reasoning.encrypted_content"]))
-    .native_entry("reasoningEffort", "low")
-    .native_entry("reasoningSummary", "auto");
+    .provider_options(
+        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+            .store(false)
+            .include(["reasoning.encrypted_content"])
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning_summary("auto"),
+    );
 
     let mut stream = client.stream(first_req).await.unwrap();
     let mut events = Vec::new();
@@ -147,19 +152,19 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
         "expected encrypted content string"
     );
 
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    for ev in events {
-        fold.push(ev);
-    }
-    let first = fold.complete().unwrap();
+    let first = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter(
+        events.into_iter().map(Ok),
+    )))
+    .collect_response()
+    .await
+    .unwrap();
     assert_eq!(first.finish.reason, FinishReason::Stop);
     assert!(first.message.text().trim().starts_with("Hello"));
 
     // Mirror TS golden scenario assistantMessageFromResponse (reasoning with native + plain text).
     let assistant_msg = Message::assistant_parts([
         AssistantContentPart::Reasoning(
-            opencode_ai::ReasoningPart::new(first.message.reasoning())
-                .with_native(reasoning_native),
+            opencode_ai::ReasoningPart::new(first.message.reasoning()).native(reasoning_native),
         ),
         AssistantContentPart::Text(TextPart::new(first.message.text())),
     ]);
@@ -174,10 +179,13 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     )
     .cache(CachePolicy::None)
     .max_tokens(40)
-    .native_entry("store", false)
-    .native_entry("include", json!(["reasoning.encrypted_content"]))
-    .native_entry("reasoningEffort", "low")
-    .native_entry("reasoningSummary", "auto");
+    .provider_options(
+        opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+            .store(false)
+            .include(["reasoning.encrypted_content"])
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+            .reasoning_summary("auto"),
+    );
 
     let second = client.generate(second_req).await.unwrap();
     assert_eq!(second.finish.reason, FinishReason::Stop);
@@ -192,7 +200,9 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
 #[tokio::test]
 async fn replays_openai_responses_gpt_5_5_tool_loop() {
     let (client, transport) = client_for("openai-responses/openai-responses-gpt-5-5-tool-loop");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.";
 
     let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
@@ -239,7 +249,9 @@ async fn replays_openai_responses_gpt_5_5_tool_loop() {
 async fn replays_openai_responses_gpt_5_5_image_tool_result() {
     let (client, transport) =
         client_for("openai-responses/openai-responses-gpt-5-5-image-tool-result");
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let image = restroom_png_base64();
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "type": "object",
@@ -301,7 +313,9 @@ async fn replays_openai_responses_gpt_5_5_image_tool_result() {
 async fn replays_openai_responses_cache_reports_cached_tokens() {
     let (client, transport) =
         client_for("openai-responses-cache/reports-cached-tokens-on-identical-second-call");
-    let model = openai::provider().api_key("fixture").model("gpt-4.1-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4.1-mini");
 
     let req = Request::prompt(model, "Say hi.")
         .system(large_cacheable_system())
@@ -328,13 +342,15 @@ async fn replays_openai_responses_cache_reports_cached_tokens() {
 async fn replays_openai_responses_cache_gpt_6_2_sol() {
     let (client, transport) =
         client_for("openai-responses-cache/caches-the-system-prompt-on-gpt-6-2-sol");
-    let model = openai::provider().api_key("fixture").model("gpt-6.2-sol");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.2-sol");
 
     let req = Request::prompt(model, "Say hi.")
         .system(large_cacheable_system())
         .max_tokens(64)
         .affinity("recorded-cache-test-gpt-6-2")
-        .native_entry("reasoningEffort", "low");
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     let first = client.generate(req.clone()).await.unwrap();
     assert!(
@@ -375,7 +391,7 @@ fn async_weather_tool() -> ToolDefinition {
         "Read a weather snapshot for a city. Slow: the result arrives later.",
         schema,
     )
-    .with_async(true)
+    .is_async(true)
 }
 
 const ASYNC_SYSTEM: &str = "Start the weather lookup and answer the independent question without waiting for it. Use the weather result only once it arrives, and never invent it. While a lookup is running and you have nothing else to do, wait for it.";
@@ -387,7 +403,7 @@ fn async_request(model: opencode_ai::Model, messages: Vec<Message>) -> Request {
         .system(ASYNC_SYSTEM)
         .tools([async_weather_tool()])
         .max_tokens(2048)
-        .native_entry("reasoningEffort", "low")
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
 }
 
 #[tokio::test]
@@ -395,7 +411,9 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
     let (client, transport) = client_for(
         "openai-responses-async-tools/continues-past-a-running-call-and-uses-its-late-result",
     );
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
     assert!(model.capabilities().async_tools());
 
     let first = client
@@ -422,7 +440,7 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -452,7 +470,9 @@ async fn replays_async_tools_continues_past_running_call_and_uses_late_result() 
 async fn replays_async_tools_history_with_running_call() {
     let (client, transport) =
         client_for("openai-responses-async-tools/replays-a-history-with-a-running-call");
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
 
     let first = client
         .generate(async_request(
@@ -471,7 +491,7 @@ async fn replays_async_tools_history_with_running_call() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
 
@@ -502,7 +522,7 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
     let (client, transport) = client_for(
         "openai-responses-async-tools/switches-mid-session-to-a-model-without-async-tools",
     );
-    let provider = openai::provider().api_key("fixture");
+    let provider = openai::OpenAi::from_env().api_key("fixture");
     let async_model = provider.model("gpt-6-luna");
     let ordinary = provider.model("gpt-5.6");
     assert!(!ordinary.capabilities().async_tools());
@@ -524,7 +544,7 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
                 &call.name,
                 ToolResultValue::text("Started job 7. The lookup is still running."),
             )
-            .with_running(true),
+            .running(true),
         ),
     ];
     let second = client
@@ -552,12 +572,14 @@ async fn replays_async_tools_switches_mid_session_to_ordinary_model() {
 async fn replays_async_tools_awaits_in_loop_like_any_tool() {
     let (client, transport) =
         client_for("openai-responses-async-tools/awaits-an-async-tool-in-ai-loop-like-any-tool");
-    let model = openai::provider().api_key("fixture").model("gpt-6-luna");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6-luna");
 
     let first_req = Request::prompt(model.clone(), "What's the weather in Paris? Use the tool.")
         .tools([async_weather_tool()])
         .max_tokens(2048)
-        .native_entry("reasoningEffort", "low");
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     let first = client.generate(first_req).await.unwrap();
     let calls = first.message.tool_calls();
@@ -580,7 +602,7 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
             Request::messages(model, history)
                 .tools([async_weather_tool()])
                 .max_tokens(2048)
-                .native_entry("reasoningEffort", "low"),
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
         )
         .await
         .unwrap();
@@ -597,7 +619,9 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
 async fn replays_openai_responses_hosted_image_generation_and_edit() {
     let (client, transport) =
         client_for("openai-responses-images/generates-and-edits-an-image-with-the-hosted-tool");
-    let model = openai::provider().api_key("fixture").model("gpt-5-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5-mini");
     let tools = [openai::image_generation(
         ImageGenerationOptions::new()
             .action("auto")
@@ -673,6 +697,65 @@ async fn replays_openai_responses_hosted_image_generation_and_edit() {
 }
 
 // =============================================================================
+// openai-responses-video/* (1/1)
+// =============================================================================
+
+#[tokio::test]
+async fn replays_openai_responses_hosted_video_read_and_follow_up() {
+    let (client, transport) = client_for(
+        "openai-responses-video/reads-an-uploaded-video-and-replays-the-reads-in-a-follow-up",
+    );
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-6.3-astra");
+    let video = Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-FDnSyDSpr9NK2RWUs6wz1E")
+                .media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new(
+            "Which colors appear, and at what time does it change? Answer in one sentence.",
+        )),
+    ]);
+    let first = client
+        .generate(
+            Request::messages(model.clone(), [video.clone()])
+                .tools([openai::video_read()])
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    let reads = first
+        .message
+        .content
+        .iter()
+        .filter(|part| {
+            matches!(part, AssistantContentPart::ToolResult(tr) if tr.name == "video_read" && tr.provider_executed == Some(true))
+        })
+        .count();
+    assert!(reads >= 2);
+    let text = first.message.text().to_lowercase();
+    assert!(text.contains("red") && text.contains("blue"));
+
+    let second = client
+        .generate(
+            Request::messages(
+                model,
+                [
+                    video,
+                    Message::assistant(first.message),
+                    Message::user("What does the audio sound like? Answer in one sentence."),
+                ],
+            )
+            .tools([openai::video_read()])
+            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
+        .await
+        .unwrap();
+    assert!(!second.message.text().is_empty());
+    transport.assert_exhausted();
+}
+// =============================================================================
 // openai-responses-websocket/* (3/3)
 // =============================================================================
 
@@ -694,7 +777,9 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Call get_weather once, then reply exactly: Paris is sunny.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-1"));
 
@@ -704,7 +789,8 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
         .max_tokens(50)
         .cache(CachePolicy::None);
     let first = client
-        .generate_with(first_req, ws_opts.clone())
+        .generate(first_req)
+        .run_options(ws_opts.clone())
         .await
         .unwrap();
     let call = first.message.tool_calls()[0].clone();
@@ -726,7 +812,11 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
     .max_tokens(50)
     .cache(CachePolicy::None);
 
-    let second = client.generate_with(second_req, ws_opts).await.unwrap();
+    let second = client
+        .generate(second_req)
+        .run_options(ws_opts)
+        .await
+        .unwrap();
     assert_eq!(second.message.text(), "Paris is sunny.");
     pool.close_all().await;
     ws.assert_exhausted();
@@ -750,18 +840,20 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
         .build()
         .unwrap();
 
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
     let system = "Follow the user's exact reply instruction.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-2"));
 
     let first = client
-        .generate_with(
+        .generate(
             Request::prompt(model.clone(), "Reply exactly: Alpha.")
                 .system(system)
                 .max_tokens(30)
                 .cache(CachePolicy::None),
-            ws_opts.clone(),
         )
+        .run_options(ws_opts.clone())
         .await
         .unwrap();
     assert_eq!(first.message.text(), "Alpha.");
@@ -769,7 +861,7 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
     pool.close("ws-2").await;
 
     let second = client
-        .generate_with(
+        .generate(
             Request::messages(
                 model,
                 [
@@ -781,8 +873,8 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
             .system(system)
             .max_tokens(30)
             .cache(CachePolicy::None),
-            ws_opts,
         )
+        .run_options(ws_opts)
         .await
         .unwrap();
     assert_eq!(second.message.text(), "Beta.");
@@ -792,68 +884,125 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
 
 #[tokio::test]
 async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_rejection() {
+    use opencode_ai::transport::{WebSocketChannel, WsBoxFuture};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct SwapChannel {
+        ws: CassetteWebSocketConnector,
+        handshake: WebSocketHandshake,
+        inner: Option<Box<dyn WebSocketChannel>>,
+        swap_next: Arc<AtomicBool>,
+        parked: Arc<std::sync::Mutex<Option<Box<dyn WebSocketChannel>>>>,
+        park_on_close: bool,
+    }
+
+    impl WebSocketChannel for SwapChannel {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async move {
+                if self.swap_next.swap(false, Ordering::SeqCst) {
+                    if let Some(mut old) = self.inner.take() {
+                        let _ = old.close().await;
+                    }
+                    self.inner = Some(self.ws.connect("ws-3", self.handshake.clone()).await?);
+                    self.park_on_close = true;
+                }
+                self.inner.as_mut().unwrap().send(frame).await
+            })
+        }
+
+        fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+            self.inner.as_mut().unwrap().recv()
+        }
+
+        fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async move {
+                if self.park_on_close {
+                    *self.parked.lock().unwrap() = self.inner.take();
+                    return Ok(());
+                }
+                if let Some(mut ch) = self.inner.take() {
+                    ch.close().await?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    struct SwapConnector {
+        ws: CassetteWebSocketConnector,
+        swap_next: Arc<AtomicBool>,
+        parked: Arc<std::sync::Mutex<Option<Box<dyn WebSocketChannel>>>>,
+    }
+
+    impl WebSocketConnector for SwapConnector {
+        fn connect(
+            &self,
+            session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            let ws = self.ws.clone();
+            let swap_next = self.swap_next.clone();
+            let parked = self.parked.clone();
+            let session = session.to_owned();
+            Box::pin(async move {
+                let existing = parked.lock().unwrap().take();
+                let inner = match existing {
+                    Some(ch) => ch,
+                    None => ws.connect(&session, handshake.clone()).await?,
+                };
+                Ok(Box::new(SwapChannel {
+                    ws,
+                    handshake,
+                    inner: Some(inner),
+                    swap_next,
+                    parked,
+                    park_on_close: false,
+                }) as Box<dyn WebSocketChannel>)
+            })
+        }
+    }
+
     let ws = CassetteWebSocketConnector::load(
         "openai-responses-websocket/recovers-from-explicit-continuation-rejection",
         RedactOptions::default(),
     )
     .unwrap();
-    let client = Client::builder().build().unwrap();
-    let model = openai::provider().api_key("fixture").model("gpt-5.5");
-    let system = "Follow the user's exact reply instruction.";
-    let ws_support = opencode_ai::protocols::openai_responses::OpenAiResponsesProtocol
-        .websocket_support()
+    let swap_next = Arc::new(AtomicBool::new(false));
+    let parked = Arc::new(std::sync::Mutex::new(None));
+    let pool = WebSocketPool::new(
+        WebSocketPoolSettings::new()
+            .connector(Arc::new(SwapConnector {
+                ws: ws.clone(),
+                swap_next: swap_next.clone(),
+                parked,
+            }))
+            .fallback(WebSocketFallback::Never),
+    )
+    .unwrap();
+    let client = Client::builder()
+        .websocket_pool_arc(pool.clone())
+        .build()
         .unwrap();
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-5.5");
+    let system = "Follow the user's exact reply instruction.";
+    let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-3"));
 
-    // Connection 0: full send -> "Ready." + checkpoint.
     let req1 = Request::prompt(model.clone(), "Reply exactly: Ready.")
         .system(system)
         .max_tokens(30)
         .cache(CachePolicy::None);
-    let compiled1 = client.compile_request(&req1).unwrap();
-    let mut driver1 = (ws_support.make_driver)(&compiled1.body).unwrap();
-    let create1 = driver1.create(None).unwrap();
-    assert_eq!(create1.mode, ChannelMode::Full);
-
-    let mut ch0 = ws
-        .connect(
-            "ws-3",
-            WebSocketHandshake::new("wss://api.openai.com/v1/responses"),
-        )
-        .await
-        .unwrap();
-    ch0.send(WebSocketFrame::Text(create1.message.clone()))
-        .await
-        .unwrap();
-    let mut frames1 = Vec::new();
-    let mut checkpoint: Option<ChannelCheckpoint> = None;
-    while let Some(WebSocketFrame::Text(frame)) = ch0.recv().await.unwrap() {
-        match driver1.observe(&create1, &frame).unwrap() {
-            ChannelObservation::Frame { frame } => frames1.push(frame),
-            ChannelObservation::Completed {
-                frame,
-                checkpoint: cp,
-            } => {
-                frames1.push(frame);
-                checkpoint = cp;
-                break;
-            }
-            other => panic!("unexpected observation: {other:?}"),
-        }
-    }
-    ch0.close().await.unwrap();
-    assert!(checkpoint.is_some());
-
-    let exec1 = WebSocketChannelExecution::from_frames(
-        Box::pin(futures_util::stream::iter(frames1.into_iter().map(Ok))),
-        None,
-    );
-    let first = (ws_support.decode_ws_stream)(&req1, exec1)
-        .collect_response()
+    let first = client
+        .generate(req1)
+        .run_options(ws_opts.clone())
         .await
         .unwrap();
     assert_eq!(first.message.text(), "Ready.");
 
-    // Connection 1: send incremental with stale checkpoint -> rejected with RetryFull -> retry full.
+    // Simulate a server-side reconnect with a stale continuation checkpoint (same as TS `channel.reconnect(true)`).
+    swap_next.store(true, Ordering::SeqCst);
+
     let req2 = Request::messages(
         model,
         [
@@ -865,67 +1014,23 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
     .system(system)
     .max_tokens(30)
     .cache(CachePolicy::None);
-    let compiled2 = client.compile_request(&req2).unwrap();
-    let mut driver2 = (ws_support.make_driver)(&compiled2.body).unwrap();
-    let create2_inc = driver2.create(checkpoint.as_ref()).unwrap();
-    assert_eq!(create2_inc.mode, ChannelMode::Incremental);
-
-    let mut ch1 = ws
-        .connect(
-            "ws-3",
-            WebSocketHandshake::new("wss://api.openai.com/v1/responses"),
-        )
+    let rejected = client
+        .generate(req2.clone())
+        .run_options(ws_opts.clone())
         .await
-        .unwrap();
-    ch1.send(WebSocketFrame::Text(create2_inc.message.clone()))
-        .await
-        .unwrap();
-    let Some(WebSocketFrame::Text(err_frame)) = ch1.recv().await.unwrap() else {
-        panic!("expected rejection frame");
-    };
-    match driver2.observe(&create2_inc, &err_frame).unwrap() {
-        ChannelObservation::Rejected { error, recovery } => {
-            assert_eq!(recovery, NetworkRecovery::RetryFull);
-            assert!(matches!(
-                error.reason(),
-                AiErrorReason::Network {
-                    delivery: Some(NetworkDelivery::Rejected),
-                    recovery: Some(NetworkRecovery::RetryFull),
-                    ..
-                }
-            ));
+        .unwrap_err();
+    assert!(matches!(
+        rejected.reason(),
+        AiErrorReason::Network {
+            delivery: Some(NetworkDelivery::Rejected),
+            recovery: Some(NetworkRecovery::RetryFull),
+            ..
         }
-        other => panic!("expected Rejected, got {other:?}"),
-    }
+    ));
 
-    let mut driver2_full = (ws_support.make_driver)(&compiled2.body).unwrap();
-    let create2_full = driver2_full.create(None).unwrap();
-    assert_eq!(create2_full.mode, ChannelMode::Full);
-    ch1.send(WebSocketFrame::Text(create2_full.message.clone()))
-        .await
-        .unwrap();
-    let mut frames2 = Vec::new();
-    while let Some(WebSocketFrame::Text(frame)) = ch1.recv().await.unwrap() {
-        match driver2_full.observe(&create2_full, &frame).unwrap() {
-            ChannelObservation::Frame { frame } => frames2.push(frame),
-            ChannelObservation::Completed { frame, .. } => {
-                frames2.push(frame);
-                break;
-            }
-            other => panic!("unexpected observation: {other:?}"),
-        }
-    }
-    ch1.close().await.unwrap();
-
-    let exec2 = WebSocketChannelExecution::from_frames(
-        Box::pin(futures_util::stream::iter(frames2.into_iter().map(Ok))),
-        None,
-    );
-    let res2 = (ws_support.decode_ws_stream)(&req2, exec2)
-        .collect_response()
-        .await
-        .unwrap();
+    let res2 = client.generate(req2).run_options(ws_opts).await.unwrap();
     assert_eq!(res2.message.text(), "Recovered.");
+    pool.close_all().await;
     ws.assert_exhausted();
 }
 
@@ -936,13 +1041,15 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
 #[tokio::test]
 async fn replays_pdf_openai_user_input() {
     let (client, transport) = client_for("pdf/openai-user-input");
-    let model = openai::provider().api_key("fixture").model("gpt-4o-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4o-mini");
 
     let req = Request::prompt_parts(
         model,
         [
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+                MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                     .filename("verification.pdf"),
             ),
             UserContentPart::Text(TextPart::new(
@@ -963,7 +1070,9 @@ async fn replays_pdf_openai_user_input() {
 #[tokio::test]
 async fn replays_pdf_openai_tool_result() {
     let (client, transport) = client_for("pdf/openai-tool-result");
-    let model = openai::provider().api_key("fixture").model("gpt-4o-mini");
+    let model = openai::OpenAi::from_env()
+        .api_key("fixture")
+        .model("gpt-4o-mini");
 
     let schema: Map<String, Value> = serde_json::from_value(json!({
         "type": "object",
@@ -1018,7 +1127,7 @@ async fn replays_pdf_openai_tool_result() {
 #[tokio::test]
 async fn replays_opencode_answers_over_responses() {
     let (client, transport) = client_for("opencode/answers-over-responses");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with("gpt-5-nano", ModelDefinition::api("responses"))
         .unwrap();

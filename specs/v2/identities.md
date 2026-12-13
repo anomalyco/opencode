@@ -1,6 +1,6 @@
 # Identities
 
-Status: **Draft.** Partly implemented behind the `identities` flag; see [Implementation status](#implementation-status).
+Status: **Shipped**, without a flag, with the parts listed under [Implementation status](#implementation-status) still to do. User docs: `services/site/src/docs/content/enterprise.mdx` ("Company sign-in" and "AI gateways").
 
 ## Overview
 
@@ -138,7 +138,7 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 
 ## Sign-in
 
-- An identity shows in `/connect` under each provider that uses it, not as an entry of its own. The provider keeps its own name ("Acme AI", or "LiteLLM" for `litellm`) and offers "Sign in with Acme SSO" as its first method, ahead of any it already has (an API key, its own sign-in). A provider with no integration of its own (a custom provider such as `acme-ai`) gets an entry with just that method.
+- An identity shows in `/connect` under each provider that uses it, not as an entry of its own. The provider keeps its own name ("Acme AI", or "LiteLLM" for `litellm`) and offers only "Sign in with Acme SSO": the identity's token is what it sends, so its own methods (an API key, its own sign-in) aren't offered. Connections made earlier with them stay listed. A provider with no integration of its own (a custom provider such as `acme-ai`) gets an entry with just that method.
 - A remote MCP server that uses an identity offers the same "Sign in with Acme SSO" in the MCP dialog, in place of its own OAuth.
 - Signing in through any of them stores one credential, for the identity. Every provider and MCP server that uses the identity then shows as connected with that sign-in, labelled with the person and the identity ("alice@acme.com · Acme SSO"), and their sign-out confirmation says that signing out applies to all of them.
 - An identity has one sign-in. Once it is signed in, its providers offer no "Add account" and no rename for it: another account would only sign in again, and the label belongs to everything that uses the identity. Signing in again (when the sign-in needs renewing) replaces it.
@@ -167,12 +167,12 @@ A plugin reads the token through the provider's identity, so it works the same w
 
 ## Rollout
 
-- Behind the `identities` flag: on in local and dev builds, off in releases unless `experimental.identities: true` or `OPENCODE_FLAGS=identities` (or `all`).
-- First target: Kong with Okta. Then LiteLLM with JWT auth, then Portkey.
+- Built behind the `identities` flag, then shipped without it together with the LiteLLM provider, after an end-to-end check with Okta and LiteLLM Enterprise's JWT auth.
+- Kong and Portkey can use identities, but stay behind their own `kong` and `portkey` flags.
 
 ## Implementation Status
 
-Implemented behind the `identities` flag:
+Implemented:
 
 - The `identities` config with `oidc` and `command` entries, `identity` on providers and remote MCP servers, and `{identity:<id>}` in provider and model `headers`.
 - "Sign in with <identity>" under each provider and remote MCP server that uses an `oidc` identity: discovery from `issuer`, PKCE, the loopback callback and the pasted redirect URL, refresh, and one credential in the global store under `identity:<id>`, bound to the issuer and client.

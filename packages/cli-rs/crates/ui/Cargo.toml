@@ -1,5 +1,5 @@
 [package]
-name = "opencode-ui"
+name = "opencode-tui-ui"
 description = "UI kit on opentui: themes, keymap, dialogs, and content widgets."
 version.workspace = true
 edition.workspace = true

@@ -17,6 +17,7 @@ use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::provider_options::EmbeddingProviderOptions;
 use crate::secret::Secret;
 use crate::transport::{HttpRequest, RequestExecutor};
 
@@ -26,7 +27,9 @@ const BATCH_CONCURRENCY: usize = 4;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum EmbeddingValue {
+    /// Text variant.
     Text(String),
+    /// Media variant.
     Media(MediaAsset),
 }
 
@@ -54,21 +57,30 @@ impl From<MediaAsset> for EmbeddingValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EmbeddingInputType {
+    /// Query variant.
     Query,
+    /// Document variant.
     Document,
 }
 
 /// Canonical plain-data embedding request.
 #[derive(Debug, Clone)]
 pub struct EmbeddingRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Ordered input values to embed.
     pub values: Vec<EmbeddingValue>,
     /// Requested vector length for models supporting Matryoshka/shortened outputs.
     pub dimensions: Option<u32>,
+    /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider embedding options.
+    pub provider_options: Option<EmbeddingProviderOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native: NativeOptions,
 }
 
 impl EmbeddingRequest {
@@ -79,37 +91,38 @@ impl EmbeddingRequest {
             values: values.into_iter().map(Into::into).collect(),
             dimensions: None,
             input_type: None,
-            native: NativeOptions::new(),
+            provider_options: None,
             http: HttpOptions::default(),
             api_key: None,
+            native: NativeOptions::new(),
         }
     }
 
+    /// Set dimensions.
     pub fn dimensions(mut self, dimensions: u32) -> Self {
         self.dimensions = Some(dimensions);
         self
     }
 
+    /// Set input type.
     pub fn input_type(mut self, input_type: EmbeddingInputType) -> Self {
         self.input_type = Some(input_type);
         self
     }
 
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
+    /// Attach typed, protocol-checked per-provider embedding options.
+    pub fn provider_options(mut self, options: impl Into<EmbeddingProviderOptions>) -> Self {
+        self.provider_options = Some(options.into());
         self
     }
 
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -119,9 +132,12 @@ impl EmbeddingRequest {
 /// Embedding vectors returned in input value order, with optional token usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingResponse {
+    /// Generated embedding vectors in input order.
     pub embeddings: Vec<Vec<f64>>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
@@ -138,20 +154,27 @@ pub(crate) async fn execute_embedding(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Embedding(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "embedding.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not an embedding API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "embedding.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
+    let mut request = request;
+    if let Some(opts) = &request.provider_options {
+        opts.validate_for(protocol.id())?;
+        deep_merge_json(&mut request.native, opts.to_wire_map());
+    }
     let expected_len = request.values.len();
     let max_values = request
         .model
@@ -160,13 +183,15 @@ pub(crate) async fn execute_embedding(
 
     let response = match max_values {
         Some(0) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: request.model.provider().to_owned(),
+                },
+                format!(
                     "Embedding API `{}` configured invalid max_values of 0",
                     request.model.api().name()
                 ),
-                provider: request.model.provider().to_owned(),
-            }));
+            ));
         }
         Some(max) if expected_len > max => {
             let chunks: Vec<EmbeddingRequest> = request
@@ -237,14 +262,16 @@ async fn execute_single(
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
     let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: request.model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 request.model.provider(),
                 request.model.api().name()
             ),
-            provider: request.model.provider().to_owned(),
-        })
+        )
     })?;
 
     let default_path = protocol.path(request.model.id());
@@ -280,10 +307,11 @@ async fn execute_single(
     for (k, v) in request.model.headers() {
         http_request.set_header(k.clone(), v.clone());
     }
-    if let Some((auth_header, auth_value)) = request
+    for (auth_header, auth_value) in request
         .model
         .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
+        .resolve_async(request.model.provider(), request.api_key.as_ref())
+        .await?
     {
         http_request.set_header(auth_header, auth_value);
     }
@@ -392,7 +420,7 @@ mod tests {
             .unwrap();
         let err = client
             .embed(EmbeddingRequest::new(
-                provider.embedding("embed-1"),
+                provider.try_embedding("embed-1").unwrap(),
                 ["hello"],
             ))
             .await
@@ -401,5 +429,72 @@ mod tests {
             err.reason(),
             AiErrorReason::ProviderConfiguration { .. }
         ));
+    }
+
+    struct AsyncBearerResolver(&'static str);
+
+    impl crate::provider::AuthResolver for AsyncBearerResolver {
+        fn resolve<'a>(
+            &'a self,
+            _provider: &'a str,
+            _override_key: Option<&'a Secret>,
+        ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
+            let token = self.0;
+            Box::pin(async move { Ok(vec![("authorization".into(), format!("Bearer {token}"))]) })
+        }
+    }
+
+    struct RecordingJsonTransport {
+        seen_auth: Arc<std::sync::Mutex<Option<String>>>,
+        body: &'static str,
+    }
+
+    impl Transport for RecordingJsonTransport {
+        fn send(
+            &self,
+            req: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            *self.seen_auth.lock().unwrap() = req.headers.get("authorization").cloned();
+            let body = Bytes::from_static(self.body.as_bytes());
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn resolves_async_auth_for_embeddings() {
+        let seen_auth = Arc::new(std::sync::Mutex::new(None));
+        let provider = Provider::builder("async-embed")
+            .base_url("https://example.test/v1")
+            .auth(crate::provider::AuthSource::async_resolver(Arc::new(
+                AsyncBearerResolver("adc-token-123"),
+            )))
+            .api(crate::protocols::openai_embeddings::api())
+            .build()
+            .unwrap();
+        let client = Client::builder()
+            .transport(Arc::new(RecordingJsonTransport {
+                seen_auth: seen_auth.clone(),
+                body: r#"{"data":[{"index":0,"embedding":[0.25,0.75]}]}"#,
+            }))
+            .build()
+            .unwrap();
+        let res = client
+            .embed(EmbeddingRequest::new(
+                provider.try_embedding("embed-1").unwrap(),
+                ["hello"],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.embeddings, vec![vec![0.25, 0.75]]);
+        assert_eq!(
+            seen_auth.lock().unwrap().as_deref(),
+            Some("Bearer adc-token-123")
+        );
     }
 }

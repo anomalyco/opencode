@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::google_vertex;
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthResolver, AuthSource, Client,
@@ -132,13 +131,15 @@ async fn sends_vertex_gemini_global_with_labels_and_service_tier_header() {
     let transport = CaptureTransport::fixed_sse(sse_events(&[json!({
         "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hello." }] }, "finishReason": "STOP" }]
     })]));
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("global")
         .project("vertex-project")
         .labels([("component", "opencode"), ("environment", "test")])
         .service_tier("flex")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")
+        .unwrap();
 
     let res = client_with(transport.clone())
         .generate(Request::prompt(model, "Say hello."))
@@ -173,11 +174,13 @@ async fn routes_tuned_gemini_models_and_rejects_express_mode() {
     let t = CaptureTransport::fixed_sse(sse_events(&[json!({
         "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hello." }] }, "finishReason": "STOP" }]
     })]));
-    let tuned = google_vertex::provider()
+    let tuned = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("us-central1")
         .project("vertex-project")
-        .model("endpoints/1234567890");
+        .build()
+        .model("endpoints/1234567890")
+        .unwrap();
     client_with(t.clone())
         .generate(Request::prompt(tuned, "Say hello."))
         .await
@@ -187,8 +190,9 @@ async fn routes_tuned_gemini_models_and_rejects_express_mode() {
         "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/vertex-project/locations/us-central1/endpoints/1234567890:streamGenerateContent?alt=sse"
     );
 
-    let err = google_vertex::provider()
+    let err = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
+        .build()
         .model_with("endpoints/1234567890", ModelDefinition::default())
         .unwrap_err();
     assert!(matches!(
@@ -203,10 +207,12 @@ async fn routes_tuned_gemini_models_and_rejects_express_mode() {
 
 #[tokio::test]
 async fn round_trips_vertex_gemini_metadata() {
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("vertex-project")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")
+        .unwrap();
     let body = sse_events(&[json!({
         "candidates": [{
             "content": {
@@ -223,18 +229,13 @@ async fn round_trips_vertex_gemini_metadata() {
         "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 2, "thoughtsTokenCount": 1 }
     })]);
     let client = client_with(CaptureTransport::fixed_sse(body));
-    let mut stream = client
+    let stream = client
         .stream(Request::prompt(model.clone(), "Check the weather."))
         .await
         .unwrap();
-    let mut events = Vec::new();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    while let Some(ev) = stream.next().await {
-        let e = ev.unwrap();
-        events.push(e.clone());
-        fold.push(e);
-    }
-    let res = fold.complete().unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
 
     let reasoning_end = events
         .iter()
@@ -303,14 +304,18 @@ async fn round_trips_vertex_gemini_metadata() {
 async fn sends_per_request_api_key_in_x_goog_api_key_on_express_capable_apis() {
     let cap = CaptureTransport::new(vec![(400, "{}".into()), (400, "{}".into())]);
     let client = client_with(cap.clone());
-    let express = google_vertex::provider()
+    let express = google_vertex::GoogleVertex::builder()
         .api_key("k1")
-        .model("gemini-2.5-flash");
-    let oauth = google_vertex::provider()
+        .build()
+        .model("gemini-2.5-flash")
+        .unwrap();
+    let oauth = google_vertex::GoogleVertex::builder()
         .access_token("t1")
         .project("p")
         .location("us-central1")
-        .model("gemini-2.5-flash");
+        .build()
+        .model("gemini-2.5-flash")
+        .unwrap();
     let _ = client
         .generate(Request::prompt(express, "Hi").api_key("k2"))
         .await;
@@ -339,10 +344,11 @@ async fn projects_anthropic_messages_with_cache_control_onto_vertex() {
         json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 2 } }),
         json!({ "type": "message_stop" }),
     ]));
-    let claude = google_vertex::provider()
+    let claude = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("eu")
         .project("vertex-project")
+        .build()
         .model_with("claude-sonnet-4-6", ModelDefinition::api("messages"))
         .unwrap();
     let res = client_with(msg_t.clone())
@@ -389,10 +395,11 @@ async fn sends_maas_chat_completions_and_ignores_data_keepalives() {
         ])
     );
     let chat_t = CaptureTransport::fixed_sse(chat_sse);
-    let maas = google_vertex::provider()
+    let maas = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("global")
         .project("vertex-project")
+        .build()
         .model_with(
             "deepseek-ai/deepseek-v3.2-maas",
             ModelDefinition::api("chat-completions"),
@@ -420,10 +427,11 @@ async fn sends_grok_requests_through_vertex_responses() {
         json!({ "type": "response.output_text.delta", "item_id": "msg_1", "delta": "Hello." }),
         json!({ "type": "response.completed", "response": { "id": "resp_1" } }),
     ]));
-    let grok = google_vertex::provider()
+    let grok = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("global")
         .project("vertex-project")
+        .build()
         .model_with("xai/grok-4.20-reasoning", ModelDefinition::api("responses"))
         .unwrap();
     let res = client_with(resp_t.clone())
@@ -450,10 +458,11 @@ async fn sends_mistral_requests_through_vertex_stream_raw_predict_without_cache_
             json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }] }),
         ])
     ));
-    let mistral = google_vertex::provider()
+    let mistral = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("us-central1")
         .project("vertex-project")
+        .build()
         .model_with("mistral-large-2411", ModelDefinition::api("mistral-chat"))
         .unwrap();
     let res = client_with(mis_t.clone())
@@ -479,8 +488,9 @@ fn rejects_api_keys_on_oauth_only_vertex_apis() {
         ("messages", "Messages"),
         ("mistral-chat", "Mistral"),
     ] {
-        let err = google_vertex::provider()
+        let err = google_vertex::GoogleVertex::builder()
             .api_key("k")
+            .build()
             .model_with("some-model", ModelDefinition::api(api))
             .unwrap_err();
         assert_eq!(
@@ -506,13 +516,13 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
     let raw = Value::Object(input_schema.clone());
     let tool = ToolDefinition::new("lookup", "Lookup.", input_schema);
 
-    let vertex = google_vertex::provider()
+    let vertex = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("us-central1")
         .project("vertex-project")
         .build();
 
-    let tuned = vertex.model("endpoints/1234567890");
+    let tuned = vertex.model("endpoints/1234567890").unwrap();
     assert_eq!(
         client
             .compile_request(&Request::prompt(tuned.clone(), "Use tool.").tools([tool.clone()]))
@@ -521,10 +531,15 @@ fn applies_gemini_schema_rules_to_gemini_api_and_gemini_models_unless_opted_out(
         normalized
     );
 
-    let opted_out = tuned.with_compatibility(Compatibility {
-        sanitizer: Some(ToolSchemaSanitizer::None),
-        ..Compatibility::default()
-    });
+    let opted_out = vertex
+        .model_with(
+            "endpoints/1234567890",
+            ModelDefinition::default().compatibility(Compatibility {
+                sanitizer: Some(ToolSchemaSanitizer::None),
+                ..Compatibility::default()
+            }),
+        )
+        .unwrap();
     assert_eq!(
         client
             .compile_request(&Request::prompt(opted_out, "Use tool.").tools([tool.clone()]))
@@ -608,31 +623,32 @@ async fn vertex_interactions_streams_global_oauth_with_service_tier() {
             }),
         ])
     ));
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .location("global")
         .project("vertex-project")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
-    let mut stream = client_with(t.clone())
+    let stream = client_with(t.clone())
         .stream(
             Request::prompt(model, "Say hello.")
                 .system("Be concise.")
-                .native_entry("serviceTier", "flex")
-                .native_entry("thinkingLevel", "low"),
+                .provider_options(
+                    opencode_ai::providers::google::GoogleInteractionsOptions::default()
+                        .service_tier("flex")
+                        .thinking_level("low"),
+                ),
         )
         .await
         .unwrap();
-    let mut fold = opencode_ai::response::ResponseFold::new();
-    let mut finish_native = None;
-    while let Some(ev) = stream.next().await {
-        let ev = ev.unwrap();
-        if let StreamEvent::Finish(ref f) = ev {
-            finish_native = f.native.clone();
-        }
-        fold.push(ev);
-    }
-    let res = fold.complete().unwrap();
+    let (res, events) = opencode_ai_replay::collect_stream_events(stream)
+        .await
+        .unwrap();
+    let finish_native = events.iter().find_map(|ev| match ev {
+        StreamEvent::Finish(f) => f.native.clone(),
+        _ => None,
+    });
     assert_eq!(res.message.text(), "Hello.");
     assert_eq!(res.usage.as_ref().unwrap().cache_read_input_tokens, Some(4));
     assert_eq!(
@@ -660,8 +676,9 @@ async fn vertex_interactions_uses_project_free_express_endpoint_with_api_key() {
         "event_type": "interaction.completed",
         "interaction": { "status": "completed" }
     })]));
-    let exp_model = google_vertex::provider()
+    let exp_model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     client_with(exp_t.clone())
@@ -720,11 +737,12 @@ async fn vertex_interactions_resolves_rotating_auth_on_every_request() {
             ]),
         ),
     ]);
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .base_url("https://vertex.test/v1beta1/locations/global")
         .auth(AuthSource::async_resolver(Arc::new(RotatingAuth(
             Mutex::new(vec!["first-token".into(), "refreshed-token".into()]),
         ))))
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     let client = client_with(t.clone());
@@ -749,9 +767,10 @@ async fn vertex_interactions_resolves_rotating_auth_on_every_request() {
 
 #[test]
 fn vertex_interactions_uses_jurisdictional_host_and_rejects_invalid_config() {
-    let eu = google_vertex::provider()
+    let eu = google_vertex::GoogleVertex::builder()
         .project("vertex-project")
         .location("eu")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     assert_eq!(
@@ -761,9 +780,10 @@ fn vertex_interactions_uses_jurisdictional_host_and_rejects_invalid_config() {
         )
     );
 
-    let conflict = google_vertex::provider()
+    let conflict = google_vertex::GoogleVertex::builder()
         .api_key("key")
         .access_token("token")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap_err();
     assert_eq!(
@@ -771,9 +791,10 @@ fn vertex_interactions_uses_jurisdictional_host_and_rejects_invalid_config() {
         "Google Vertex apiKey cannot be combined with accessToken or auth"
     );
 
-    let missing_proj = google_vertex::provider()
+    let missing_proj = google_vertex::GoogleVertex::builder()
         .project("")
         .access_token("token")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap_err();
     assert_eq!(
@@ -784,8 +805,9 @@ fn vertex_interactions_uses_jurisdictional_host_and_rejects_invalid_config() {
 
 #[tokio::test]
 async fn vertex_interactions_ignores_unknown_events_and_rejects_malformed_known_ones() {
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     let ok = client_with(CaptureTransport::fixed_sse(sse_events(&[
@@ -812,8 +834,9 @@ async fn vertex_interactions_ignores_unknown_events_and_rejects_malformed_known_
 
 #[tokio::test]
 async fn vertex_interactions_classifies_failed_interactions_by_reported_errors() {
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     for (errors, expected_tag, expected_msg) in [
@@ -835,7 +858,7 @@ async fn vertex_interactions_classifies_failed_interactions_by_reported_errors()
             .await
             .unwrap_err();
         let tag = match err.reason() {
-            AiErrorReason::Authentication { .. } => "Authentication",
+            AiErrorReason::Authentication => "Authentication",
             AiErrorReason::QuotaExceeded { .. } => "QuotaExceeded",
             AiErrorReason::Provider { .. } => "Provider",
             other => panic!("unexpected reason {other:?}"),
@@ -847,9 +870,10 @@ async fn vertex_interactions_classifies_failed_interactions_by_reported_errors()
 
 #[tokio::test]
 async fn vertex_interactions_round_trips_tool_signatures_and_sentinel() {
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("vertex-project")
+        .build()
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     let res = client_with(CaptureTransport::fixed_sse(sse_events(&[

@@ -797,6 +797,7 @@ interface Resume {
 const sse = HttpTransport.sseJson.with<Body>()
 const WireEvent = Protocol.jsonEvent(Event)
 const decodeEvent = Schema.decodeUnknownEffect(WireEvent)
+const decodedEvents = new WeakSet<object>()
 
 export const transport: Transport<Body, Prepared, Event | NextRequest> = {
   id: sse.id,
@@ -825,6 +826,7 @@ export const transport: Transport<Body, Prepared, Event | NextRequest> = {
                 ),
                 Effect.map((event) => {
                   raw.set(event, frame)
+                  decodedEvents.add(event)
                   switch (event.event_type) {
                     case "interaction.created":
                       owner = event.interaction.id
@@ -959,7 +961,12 @@ export const protocol = Protocol.make({
   nativeKeys: Object.keys(Options.fields),
   toolUpdates,
   stream: {
-    event: Schema.Union([Schema.instanceOf(NextRequest), Schema.toType(Event), WireEvent]),
+    event: Schema.Union([
+      Schema.instanceOf(NextRequest),
+      Schema.declare((value): value is Event => typeof value === "object" && value !== null && decodedEvents.has(value)),
+      Schema.toType(Event),
+      WireEvent,
+    ]),
     initial: (request): ParserState => ({
       route: `${request.model.provider}/${request.model.api.name}`,
       metadataKey: request.model.api.metadataKey ?? request.model.provider,

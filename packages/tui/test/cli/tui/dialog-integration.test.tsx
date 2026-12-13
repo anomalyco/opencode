@@ -319,6 +319,30 @@ test("search matches integrations by ID as well as name", async () => {
   expect(frame).toContain("Google AI Ultra plan")
 })
 
+test("lists Claude Agent's account and sign-in under Anthropic", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("Anthropic") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+  expect(
+    fixture.app
+      .captureCharFrame()
+      .split("\n")
+      .filter((line) => line.includes("Claude Agent") && !line.includes("Anthropic")),
+  ).toEqual([])
+
+  // Searching for the plan finds the row it is listed under.
+  await fixture.app.mockInput.typeText("claude")
+  await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  fixture.app.mockInput.pressEnter()
+  const accounts = await fixture.app.waitForFrame((frame) => frame.includes("Connected accounts"))
+  expect(accounts.split("\n").find((line) => line.includes("Claude Agent"))).toContain("\u25cf")
+
+  fixture.app.mockInput.pressEnter()
+  const methods = await fixture.app.waitForFrame((frame) => frame.includes("Connect Anthropic"))
+  expect(methods).toMatch(/Claude Agent[\s\S]*API key/)
+})
+
 async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
@@ -327,6 +351,13 @@ async function renderMenu(integrationID?: string) {
       location: { directory, project: { id: "proj_test", directory, canonical: directory } },
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
+        { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+        {
+          id: "claude-agent",
+          name: "Claude Agent",
+          methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
+          connections: [{ type: "credential", id: "cred_claude", label: "Claude Agent", method: "external" }],
+        },
         { id: "google", name: "Gemini API key", methods: [{ type: "key", label: "Gemini API key" }], connections: [] },
         {
           id: "google-ai-plan",

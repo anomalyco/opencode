@@ -46,13 +46,6 @@ pub const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_valid
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
 const MIN_THINKING_BUDGET: i64 = 512;
 
-pub const NATIVE_KEYS: &[&str] = &[
-    "cachedContent",
-    "safetySettings",
-    "serviceTier",
-    "thinkingConfig",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolCallIdMode {
     Keep,
@@ -108,11 +101,14 @@ fn tool_call_id_mode(model_id: &str) -> ToolCallIdMode {
 /// Safety setting shared by Gemini GenerateContent and Google Interactions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafetySetting {
+    /// Category.
     pub category: String,
+    /// Threshold.
     pub threshold: String,
 }
 
 impl SafetySetting {
+    /// Create a new `SafetySetting`.
     pub fn new(category: impl Into<String>, threshold: impl Into<String>) -> Self {
         Self {
             category: category.into(),
@@ -124,71 +120,77 @@ impl SafetySetting {
 /// Typed `thinkingConfig` for Gemini GenerateContent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeminiThinkingConfig {
+    /// Thinking budget.
     #[serde(rename = "thinkingBudget", skip_serializing_if = "Option::is_none")]
     pub thinking_budget: Option<i64>,
+    /// Include thoughts.
     #[serde(rename = "includeThoughts", skip_serializing_if = "Option::is_none")]
     pub include_thoughts: Option<bool>,
+    /// Thinking level.
     #[serde(rename = "thinkingLevel", skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<String>,
 }
 
 impl GeminiThinkingConfig {
+    /// Set budget.
     pub fn budget(mut self, budget: i64) -> Self {
         self.thinking_budget = Some(budget);
         self
     }
 
+    /// Set include thoughts.
     pub fn include_thoughts(mut self, include: bool) -> Self {
         self.include_thoughts = Some(include);
         self
     }
 
+    /// Set level.
     pub fn level(mut self, level: impl Into<String>) -> Self {
         self.thinking_level = Some(level.into());
         self
     }
 }
 
-/// Typed provider-native options for Gemini GenerateContent; unknown keys pass through into
-/// `generationConfig`.
+/// Typed provider-native options for Gemini GenerateContent. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GeminiOptions {
+    /// Cached content.
     #[serde(rename = "cachedContent", skip_serializing_if = "Option::is_none")]
     pub cached_content: Option<String>,
+    /// Safety settings.
     #[serde(rename = "safetySettings", skip_serializing_if = "Option::is_none")]
     pub safety_settings: Option<Vec<SafetySetting>>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Thinking config.
     #[serde(rename = "thinkingConfig", skip_serializing_if = "Option::is_none")]
     pub thinking_config: Option<GeminiThinkingConfig>,
-    /// Unknown provider-native keys pass through unchanged into `generationConfig`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl GeminiOptions {
+    /// Set cached content.
     pub fn cached_content(mut self, cached_content: impl Into<String>) -> Self {
         self.cached_content = Some(cached_content.into());
         self
     }
 
+    /// Set safety settings.
     pub fn safety_settings(mut self, settings: impl IntoIterator<Item = SafetySetting>) -> Self {
         self.safety_settings = Some(settings.into_iter().collect());
         self
     }
 
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Gemini service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set thinking config.
     pub fn thinking_config(mut self, config: GeminiThinkingConfig) -> Self {
         self.thinking_config = Some(config);
-        self
-    }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
         self
     }
 }
@@ -224,14 +226,6 @@ impl LanguageProtocol for GeminiProtocol {
             "/models/{}:streamGenerateContent?alt=sse",
             request.model.id()
         ))
-    }
-
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("generationConfig")
     }
 
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
@@ -538,13 +532,13 @@ pub(crate) fn execute_gemini_stream(
                     return Err(err);
                 }
                 if finish_reason.as_deref() == Some(CONTINUATION) {
-                    return Err(AiError::new(AiErrorReason::InvalidOutput {
-                        message: "Gemini continued the response without a token".into(),
-                        body: None,
-                        http: Some(drv.parser.http.clone()),
-                        code: None,
-                        route: Some(drv.parser.route.clone()),
-                    }));
+                    return Err(AiError::new(
+                        AiErrorReason::InvalidOutput {
+                            route: Some(drv.parser.route.clone()),
+                        },
+                        "Gemini continued the response without a token",
+                    )
+                    .with_http(Some(drv.parser.http.clone())));
                 }
                 Ok(false)
             }
@@ -1169,13 +1163,15 @@ fn signature_metadata(key: &str, signature: Option<&str>) -> Option<NativeMetada
 
 fn invalid_stream_event(route: &str, body: Option<String>, http: Option<HttpContext>) -> AiError {
     let code = reported_code(body.as_deref(), http.as_ref());
-    AiError::new(AiErrorReason::InvalidOutput {
-        message: format!("Invalid {route} stream event"),
-        body,
-        http,
-        code,
-        route: Some(ADAPTER.to_owned()),
-    })
+    AiError::new(
+        AiErrorReason::InvalidOutput {
+            route: Some(ADAPTER.to_owned()),
+        },
+        format!("Invalid {route} stream event"),
+    )
+    .with_body(body)
+    .with_http(http)
+    .with_code(code)
 }
 
 /// Intentionally strict Gemini response `role` decoder (`"user"` | `"model"` only).
@@ -1383,17 +1379,15 @@ impl ParserState {
                 })
                 .unwrap_or("Gemini provider error")
                 .to_owned();
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message,
-                    status,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: Some(raw.clone()),
-                    http: Some(self.http.clone()),
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message,
+                status,
+                raw_body: Some(raw_str.to_owned()),
+                data: Some(raw.clone()),
+                http: Some(self.http.clone()),
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         if let Some(pf) = obj.get("promptFeedback").and_then(Value::as_object) {
@@ -1445,26 +1439,20 @@ impl ParserState {
         {
             let body = Some(raw_str.to_owned());
             let code = reported_code(body.as_deref(), Some(&self.http));
-            let message = format!("Gemini stopped with {r}");
             let reason = if is_recoverable_finish_reason(r) {
                 AiErrorReason::Provider {
-                    message,
-                    body,
-                    http: Some(self.http.clone()),
-                    code,
                     problem: ProviderProblem::IncompleteStream,
-                    retry_after_ms: None,
+                    retry_after: None,
                 }
             } else {
                 AiErrorReason::InvalidOutput {
-                    message,
-                    body,
-                    http: Some(self.http.clone()),
-                    code,
                     route: Some(self.route.clone()),
                 }
             };
-            return Err(AiError::new(reason));
+            return Err(AiError::new(reason, format!("Gemini stopped with {r}"))
+                .with_body(body)
+                .with_http(Some(self.http.clone()))
+                .with_code(code));
         }
 
         let content = match candidate.get("content") {
@@ -1518,7 +1506,7 @@ impl ParserState {
                     signature,
                 } => {
                     events.push(StreamEvent::Media(MediaEvent {
-                        media: MediaAsset::base64(data, mime_type),
+                        media: MediaAsset::from_base64(data, mime_type),
                         native: signature_metadata(&self.metadata_key, signature),
                     }));
                 }
