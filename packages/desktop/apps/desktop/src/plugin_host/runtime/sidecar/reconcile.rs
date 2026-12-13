@@ -21,7 +21,6 @@ pub(super) fn reconcile_window_packages(
 ) -> bool {
     let desired_ids: BTreeSet<&str> = desired.iter().map(|(id, _, _)| id.as_str()).collect();
     let mut changed = false;
-    let mut watcher_dirty = false;
 
     // Remove any `Tier::Package` plugins in this window that are no longer in `desired`.
     let stale: Vec<String> = app
@@ -43,7 +42,7 @@ pub(super) fn reconcile_window_packages(
 
     // Adopt new packages or apply settled updates to existing `Tier::Package` plugins.
     for (id, snap, ver) in desired {
-        if sync::has_pending_teardown(&id) {
+        if sync::has_pending_package_teardown(&id) {
             // Wait until every live sibling window has released the previous generation and the
             // shared `Tier::Package` app half has stopped once; `on_package_teardown_completed`
             // bumps `snapshot_rev` and wakes every window as soon as the barrier completes.
@@ -61,7 +60,6 @@ pub(super) fn reconcile_window_packages(
         match existing {
             None => {
                 boot::adopt_one(app, snap.into_found(), None, None);
-                watcher_dirty = true;
                 changed = true;
             }
             Some(idx) if app.plugins.list[idx].tier != Tier::Package => {
@@ -94,7 +92,6 @@ pub(super) fn reconcile_window_packages(
                     // Barrier already drained any previous running generation; swap cleanly.
                     let _ = reap::remove_package_plugin(app, &id);
                     boot::adopt_one(app, snap.into_found(), None, None);
-                    watcher_dirty = true;
                     changed = true;
                 }
             }
@@ -108,8 +105,5 @@ pub(super) fn reconcile_window_packages(
             .insert(id, ver);
     }
 
-    if watcher_dirty {
-        boot::refresh_watcher(app);
-    }
     changed
 }

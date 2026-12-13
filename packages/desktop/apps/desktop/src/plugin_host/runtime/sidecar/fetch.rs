@@ -308,12 +308,27 @@ fn sanitize_id(raw: &str) -> String {
     }
 }
 
+const MAX_MANIFEST_ID_LEN: usize = 64;
+
 fn alloc_refusal_id(
     server_id: &str,
     claimed_real: &BTreeMap<String, String>,
     reserved_refusals: &mut BTreeSet<String>,
 ) -> String {
-    let base = format!("pkg-conflict-{}", sanitize_id(server_id));
+    let prefix = "pkg-conflict-";
+    let slug = sanitize_id(server_id);
+    let max_slug = MAX_MANIFEST_ID_LEN - prefix.len();
+    let trimmed_slug = slug
+        .chars()
+        .take(max_slug)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_owned();
+    let base = if trimmed_slug.is_empty() {
+        format!("{prefix}plugin")
+    } else {
+        format!("{prefix}{trimmed_slug}")
+    };
     let is_free = |cand: &str, real: &BTreeMap<String, String>, refused: &BTreeSet<String>| {
         !real.contains_key(cand)
             && !refused.contains(cand)
@@ -325,7 +340,15 @@ fn alloc_refusal_id(
         return base;
     }
     for n in 2usize.. {
-        let candidate = format!("{base}-{n}");
+        let suffix = format!("-{n}");
+        let keep = MAX_MANIFEST_ID_LEN.saturating_sub(suffix.len());
+        let stem = base
+            .chars()
+            .take(keep)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_owned();
+        let candidate = format!("{stem}{suffix}");
         if is_free(&candidate, claimed_real, reserved_refusals) {
             reserved_refusals.insert(candidate.clone());
             return candidate;
@@ -337,15 +360,30 @@ fn alloc_refusal_id(
 /// Resolves plugin ID ownership deterministically from the complete current fetched set in
 /// sorted `server_id` order (completely independent of discovery history).
 ///
-/// Real manifest IDs and generated refusal IDs are reserved in separate maps so:
-/// - When a winning claimant disappears, an unchanged duplicate survivor is immediately unblocked.
-/// - Adding a lexically earlier claimant later yields the exact same ownership as a cold start.
-/// - Two refused/colliding packages never receive the same synthetic refusal ID.
+/// Pass 1 reserves every valid real manifest ID across the complete inventory; Pass 2 allocates
+/// unique refusal IDs (strictly within the 64-byte manifest ID limit) against that full reserved
+/// set and previously allocated refusal IDs so a later valid package can never collide with or
+/// overwrite an earlier refusal ID.
 pub(super) fn resolve_packages(
     fetched: &BTreeMap<String, FetchedPackage>,
     log_conflicts: bool,
 ) -> BTreeMap<String, PackageSnapshot> {
+    // Pass 1: reserve every valid, non-builtin real manifest ID across the entire set.
     let mut claimed_real: BTreeMap<String, String> = BTreeMap::new();
+    for (server_id, pkg) in fetched {
+        if pkg.found.error.is_some() {
+            continue;
+        }
+        let raw_id = pkg.found.manifest.id.as_str();
+        if raw_id == "opencode" || sources::builtin_ids().any(|b| b == raw_id) {
+            continue;
+        }
+        claimed_real
+            .entry(raw_id.to_owned())
+            .or_insert_with(|| server_id.clone());
+    }
+
+    // Pass 2: build resolved entries and allocate conflict-free refusal IDs against `claimed_real`.
     let mut reserved_refusals: BTreeSet<String> = BTreeSet::new();
     let mut resolved: BTreeMap<String, PackageSnapshot> = BTreeMap::new();
 
@@ -372,7 +410,10 @@ pub(super) fn resolve_packages(
             let mut m = found.manifest.clone();
             m.id = cid.clone();
             (cid, m, Some(msg), None)
-        } else if let Some(owner) = claimed_real.get(raw_id) {
+        } else if let Some(owner) = claimed_real
+            .get(raw_id)
+            .filter(|owner| owner.as_str() != server_id.as_str())
+        {
             let cid = alloc_refusal_id(server_id, &claimed_real, &mut reserved_refusals);
             let msg = format!(
                 "Package {} declared duplicate id {:?} (already claimed by {owner})",
@@ -385,7 +426,6 @@ pub(super) fn resolve_packages(
             m.id = cid.clone();
             (cid, m, Some(msg), None)
         } else {
-            claimed_real.insert(raw_id.to_owned(), server_id.clone());
             (
                 raw_id.to_owned(),
                 found.manifest.clone(),

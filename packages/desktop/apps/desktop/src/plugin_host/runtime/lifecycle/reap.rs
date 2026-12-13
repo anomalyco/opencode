@@ -4,7 +4,7 @@
 use rune::Tx;
 use rune_psychoscript::Script;
 
-use super::super::{boot, dormant, plugin, poll_state, precompile};
+use super::super::{dormant, plugin, poll_state, precompile};
 use super::drive;
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Tier, bump, cx, services};
@@ -122,7 +122,6 @@ pub(in crate::plugin_host::runtime) fn remove_package_plugin(app: &mut App, id: 
     app.plugins.clear_model_badges(id, None);
     precompile::clear(app, id);
     app.plugins.list.remove(i);
-    boot::refresh_watcher(app);
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);

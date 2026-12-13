@@ -3,10 +3,9 @@
 use std::sync::Arc;
 
 use super::super::super::drive;
-use super::super::super::reap;
 use super::super::super::super::trust::step_trust_local;
 use super::super::super::super::{boot, dormant, poll_state, precompile, sources};
-use super::{AuthIntent, DirFiles, PluginAuth, TrustSync};
+use super::{DirFiles, PluginAuth, TrustSync};
 use crate::App;
 use crate::plugin_host::{Life, LifeEvent, Origin, Tier, Trust, TrustEvent, bump};
 
@@ -52,13 +51,9 @@ fn sync_dir_origin(app: &mut App, idx: usize, files: Option<&DirFiles>) -> bool 
 }
 
 pub(super) fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-    if matches!(auth.intent, AuthIntent::PackageRemoved | AuthIntent::PackageReplacing) {
-        return reap::remove_package_plugin(app, id);
-    }
     let mut changed = false;
-    let disabled = auth.intent == AuthIntent::Disabled;
     let invalidated = matches!(auth.trust, TrustSync::Invalidated { .. });
-    if disabled {
+    if auth.disabled {
         changed |= app.plugins.disabled.insert(id.to_owned());
     }
     if matches!(auth.trust, TrustSync::Revoked | TrustSync::Invalidated { .. }) {
@@ -72,7 +67,7 @@ pub(super) fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) 
             }
         }
         dormant::forget(app, id);
-        changed |= transition_stopped(app, idx, invalidated && !disabled);
+        changed |= transition_stopped(app, idx, invalidated && !auth.disabled);
         if matches!(auth.trust, TrustSync::Revoked) {
             step_trust_local(app, idx, TrustEvent::Revoke);
         }
@@ -85,12 +80,8 @@ pub(super) fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) 
 }
 
 pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) -> bool {
-    match auth.intent {
-        AuthIntent::PackageRemoved | AuthIntent::PackageReplacing => {
-            return reap::remove_package_plugin(app, id);
-        }
-        AuthIntent::Disabled => return stop_plugin_in_window(app, id, auth),
-        AuthIntent::Enabled => {}
+    if auth.disabled {
+        return stop_plugin_in_window(app, id, auth);
     }
     let mut changed = app.plugins.disabled.remove(id);
     match &auth.trust {

@@ -426,6 +426,7 @@ fn start_one_later(app: &mut App, tx: &mut Tx) {
     if !app.plugins.boot.later().is_empty() {
         app.later(Box::new(start_one_later));
     } else {
+        super::poll_state::mark_dirty(app);
         crate::purge_free_pages_soft();
     }
 }
@@ -438,6 +439,7 @@ fn spawn_read_folders(app: &mut App) {
             adopt(app, found);
             folders_read(app);
             app.plugins.boot.step(BootEvent::FoldersLoaded);
+            super::poll_state::mark_dirty(app);
             tx.instant();
         }));
     });
@@ -710,11 +712,13 @@ pub(super) fn adopt_one(
 }
 
 /// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
-/// owner of each plugin ID. Watches all folder-backed plugins under `--plugin-hot` / debug builds
-/// and always watches active `Tier::Package` folders on native builds so script-only package edits
-/// trigger re-verification and trust invalidation in release builds too.
+/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
+/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
 pub(super) fn refresh_watcher(app: &mut App) {
-    let watch_all = crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless());
+    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
+        app.plugins.watcher = None;
+        return;
+    }
     let mut seen = std::collections::HashSet::new();
     let mut dirs = Vec::new();
     for p in &app.plugins.list {
@@ -724,7 +728,7 @@ pub(super) fn refresh_watcher(app: &mut App) {
         if !seen.insert(p.manifest.id.as_str()) {
             continue;
         }
-        if !watch_all && p.tier != Tier::Package {
+        if p.tier == Tier::Package {
             continue;
         }
         if let Some(dir) = p.origin.dir() {

@@ -8,10 +8,12 @@
 //!   `!flag("--no-plugins")`, and a valid absolute user home directory is available so an adopted
 //!   `service.json` daemon started inside an untrusted repo never leaks project
 //!   `.opencode/opencode.json` plugins into global GUI discovery.
-//! - Every lifecycle phase (`Unstarted`, `Unavailable`, `Fetching`, `Synced`, `RetryWait`,
-//!   `Failed`, `ResyncQueued`) lives inside [`opencode_plugin_runtime::sidecar_gui::SidecarGuiMachine`].
-//! - Remote servers never run `/api/plugin/gui`; observing `features.gui == true` or
-//!   `plugin.updated` on a remote server logs a single diagnostic notice per server key.
+//! - Per-window package adoption waits until higher-priority folder scans (`Dev`, `Override`,
+//!   `Bundled`, `User`) and deferred boot entries have finished so a package plugin never races
+//!   ahead of a higher-priority owner.
+//! - A coordinator-owned resync-only watcher monitors all discovered package directories
+//!   (including folders whose last read failed/refused) in both debug and release builds so
+//!   fixing a broken or oversized script triggers rediscovery automatically.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod fetch;
@@ -58,10 +60,12 @@ mod imp {
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::OnceLock;
+    use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
     use std::time::Duration;
 
     use opencode_kit::servers::ServerKey;
+    use opencode_plugin_runtime::hot::DirResyncWatcher;
     use opencode_plugin_runtime::sidecar_gui::{
         SidecarGuiEffect, SidecarGuiEvent, SidecarGuiMachine, UnavailableReason,
     };
@@ -105,6 +109,10 @@ mod imp {
         fetched: BTreeMap<String, FetchedPackage>,
         /// Stateless deterministic resolution of `fetched` (`plugin_id -> ActivePackage`).
         packages: BTreeMap<String, ActivePackage>,
+        /// Coordinator-owned resync-only watcher over all discovered package directories
+        /// (including failed/refused reads) in both debug and release builds.
+        watched_dirs: Vec<PathBuf>,
+        dir_watcher: Option<DirResyncWatcher>,
         /// Remote server keys already logged once for unsupported remote GUI plugins.
         noted_remote_servers: BTreeSet<ServerKey>,
     }
@@ -117,6 +125,15 @@ mod imp {
         static EPOCH: OnceLock<Instant> = OnceLock::new();
         let start = *EPOCH.get_or_init(Instant::now);
         u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// True once this window has finished higher-priority folder scanning (`Dev`, `Override`,
+    /// `User`), drained higher-priority deferred boot entries, and loaded persisted plugin records.
+    fn window_ready_for_packages(app: &App) -> bool {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        plugins.boot.folders_read()
+            && !plugins.boot.has_higher_priority_later()
+            && plugins.records_known
     }
 
     enum SidecarTarget {
@@ -158,16 +175,11 @@ mod imp {
         }
     }
 
-    /// Cheap O(1) check used by `poll_state/quiescence.rs` so sidecar GUI completions, retries,
-    /// `sidecar_stamp` changes, or unapplied cross-window snapshots break quiescence immediately,
-    /// while settled `Synced` and settled `Unavailable` (remote-only) windows stay quiescent at 0%.
+    /// Cheap O(1) check used by `poll_state/quiescence.rs` so sidecar GUI completions, directory
+    /// saves, retries, `sidecar_stamp` changes, or unapplied cross-window snapshots break
+    /// quiescence immediately, while settled `Synced` and `Unavailable` windows stay quiescent.
     pub(crate) fn has_pending_work(app: &App) -> bool {
-        if crate::flag("--no-plugins") || !app.live() {
-            return false;
-        }
-        let ready = rune::Tracked::untracked(&app.plugins).boot.is_started()
-            && rune::Tracked::untracked(&app.plugins).records_known;
-        if !ready {
+        if crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
             return false;
         }
         if fetch::has_pending_outcomes() {
@@ -179,7 +191,9 @@ mod imp {
         let stamp = crate::servers::runtime::sidecar_stamp();
         let ms = now_ms();
         COORD.with_borrow(|c| {
-            slot.applied_rev.get() != c.snapshot_rev || c.machine.needs_poll(stamp, ms)
+            c.dir_watcher.as_ref().is_some_and(DirResyncWatcher::has_dirty)
+                || slot.applied_rev.get() != c.snapshot_rev
+                || c.machine.needs_poll(stamp, ms)
         })
     }
 
@@ -195,8 +209,8 @@ mod imp {
         }
     }
 
-    /// Queues an explicit local-sidecar GUI resync (triggered by SSE `plugin.updated` or a
-    /// watched `Tier::Package` folder changing on disk).
+    /// Queues an explicit local-sidecar GUI resync (triggered by SSE `plugin.updated`, manual
+    /// Reload on a `Tier::Package` plugin, or a discovered package directory changing on disk).
     pub(crate) fn request_resync(app: &mut App) {
         if crate::flag("--no-plugins") {
             return;
@@ -220,7 +234,7 @@ mod imp {
         }
     }
 
-    /// Called by `sync::finish_completed_teardowns` once a `PackageOnly` teardown barrier finishes
+    /// Called by `sync::finish_completed_package_teardowns` once a package teardown barrier finishes
     /// across all live windows so waiting replacements adopt immediately.
     pub(crate) fn on_package_teardown_completed() {
         COORD.with_borrow_mut(|c| {
@@ -242,18 +256,50 @@ mod imp {
         }
     }
 
+    fn sync_package_dir_watcher(c: &mut Coordinator, waker: Option<rune::Waker>) {
+        let mut next_dirs: Vec<PathBuf> = c
+            .fetched
+            .values()
+            .map(|p| PathBuf::from(&p.entry.directory))
+            .collect();
+        next_dirs.sort();
+        next_dirs.dedup();
+        if next_dirs == c.watched_dirs {
+            return;
+        }
+        c.watched_dirs = next_dirs.clone();
+        let wake: Option<rune::Waker> = Some(Arc::new(move || {
+            if let Some(w) = &waker {
+                w();
+            }
+            crate::windows::wake_all_windows();
+        }));
+        c.dir_watcher = DirResyncWatcher::spawn(next_dirs, wake);
+    }
+
     /// Polls local-sidecar GUI plugin synchronization and reconciles this window's `Tier::Package`
     /// plugins with the coordinator's resolved snapshot.
     pub(crate) fn poll_window(app: &mut App, tx: &mut Tx) -> bool {
-        if crate::flag("--no-plugins")
-            || !app.live()
-            || !app.plugins.boot.is_started()
-            || !app.plugins.records_known
-        {
+        if crate::flag("--no-plugins") || !app.live() || !window_ready_for_packages(app) {
             return false;
         }
         let mut changed = false;
         let ms = now_ms();
+
+        // 0. Drain coordinator-owned package directory watcher (covers valid AND failed/refused reads).
+        let dir_changed = COORD.with_borrow_mut(|c| {
+            let dirty = c
+                .dir_watcher
+                .as_ref()
+                .is_some_and(DirResyncWatcher::take_dirty);
+            if dirty {
+                let _ = c.machine.step(SidecarGuiEvent::ResyncRequested);
+            }
+            dirty
+        });
+        if dir_changed {
+            changed = true;
+        }
 
         // 1. Drain completed background fetches first.
         for outcome in take_outcomes() {
@@ -397,14 +443,16 @@ mod imp {
     ) -> bool {
         let next_resolved = resolve_packages(&next_fetched, true);
         let mut removed_ids: Vec<String> = Vec::new();
-        let mut added_ids: Vec<String> = Vec::new();
         let mut replaced: Vec<(String, bool, bool)> = Vec::new(); // (id, only_options, now_refused)
+        let mut added_any = false;
+        let waker = app.plugins.waker.clone();
 
         COORD.with_borrow_mut(|c| {
             let prev_packages = std::mem::take(&mut c.packages);
             c.fetched = next_fetched;
+            sync_package_dir_watcher(c, waker);
 
-            for (id, _) in &prev_packages {
+            for id in prev_packages.keys() {
                 if !next_resolved.contains_key(id) {
                     removed_ids.push(id.clone());
                 }
@@ -416,7 +464,7 @@ mod imp {
                     None => {
                         c.next_pkg_version = c.next_pkg_version.wrapping_add(1).max(1);
                         let version = c.next_pkg_version;
-                        added_ids.push(id.clone());
+                        added_any = true;
                         updated_packages.insert(
                             id,
                             ActivePackage {
@@ -460,7 +508,7 @@ mod imp {
         for id in &removed_ids {
             let had_local = reap::remove_package_plugin(app, id);
             changed |= had_local;
-            sync::broadcast_package_removed(app, id, had_local);
+            sync::broadcast_package_teardown(app, id, true, had_local);
         }
 
         for (id, only_opts, now_refused) in &replaced {
@@ -480,20 +528,16 @@ mod imp {
                         )
                 });
             if skip_teardown {
-                sync::clear_package_removed(id);
                 continue;
             }
-            // Coordinate replacement once across every live window + shared `Tier::Package` app half.
+            // Coordinate package-only teardown once across every live window without mutating
+            // the owner's `PluginAuth` (preserves disabled switches and higher-priority owners).
             let had_local = reap::remove_package_plugin(app, id);
             changed |= had_local;
-            sync::broadcast_package_replacing(app, id, *now_refused || !*only_opts, had_local);
+            sync::broadcast_package_teardown(app, id, *now_refused || !*only_opts, had_local);
         }
 
-        for id in &added_ids {
-            sync::clear_package_removed(id);
-        }
-
-        if !removed_ids.is_empty() || !replaced.is_empty() || !added_ids.is_empty() {
+        if !removed_ids.is_empty() || !replaced.is_empty() || added_any {
             crate::windows::wake_all_windows();
         }
         changed

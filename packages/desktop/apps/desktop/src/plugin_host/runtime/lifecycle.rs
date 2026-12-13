@@ -315,15 +315,28 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     if !p.running() && !matches!(p.life, Life::Errored { .. }) {
         return;
     }
+    if p.tier == crate::plugin_host::Tier::Package {
+        super::sidecar::request_resync(app);
+        return;
+    }
     let prepared = match prepared {
         Some(prep) => prep,
         // A folder is read again on a worker, never on the app's thread.
         None if p.origin.dir().is_some() => {
+            let origin_dir = p.origin.dir().map(std::path::Path::to_path_buf);
+            let half_instance = p.half.instance_id;
             let (origin, manifest, id, deliver) = (p.origin.clone(), p.manifest.clone(), p.manifest.id.clone(), app.deliverer());
             tasks::run(move || {
                 let prepared = hot::prepare(&origin, &manifest);
                 deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
-                    let Some(i) = app.plugins.find(&id) else { return };
+                    let Some(i) = app.plugins.list.iter().position(|p| {
+                        p.manifest.id == id
+                            && p.half.instance_id == half_instance
+                            && !matches!(p.life, Life::Refused(_))
+                            && p.origin.dir() == origin_dir.as_deref()
+                    }) else {
+                        return;
+                    };
                     match prepared { Ok(prep) => reload(app, i, Some(prep)), Err(e) => console::push(&id, LogLevel::Error, &e) }
                     tx.instant();
                 }));
@@ -539,10 +552,6 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
                     continue;
                 };
                 if app.plugins.list[i].tier == crate::plugin_host::Tier::Package {
-                    if matches!(event, opencode_plugin_runtime::machines::HotEvent::Compiled(_)) {
-                        super::sidecar::request_resync(app);
-                        post_c = true;
-                    }
                     continue;
                 }
                 let hot = std::mem::replace(&mut app.plugins.list[i].hot, Hot::Idle);
