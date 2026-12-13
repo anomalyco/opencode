@@ -1,3 +1,4 @@
+import { SessionMessage } from "@opencode/schema/session-message"
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
@@ -507,6 +508,46 @@ describe("OpenAIPlugin", () => {
       expect(yield* prepare("high", first)).toEqual(first)
       expect(yield* prepare("persistent", first, "gpt-6.2-astra")).toEqual(first)
     }),
+  )
+
+  it.effect(
+    "reminds only root Persistent steps, renewing the budget from the actual wake and restoring it on compaction",
+    () =>
+      Effect.gen(function* () {
+        yield* addPlugin()
+        const hooks = yield* PluginHooks.Service
+        const turn = { id: "first", started: 0, state: {} }
+        const sample = (started: number, variant = "persistent", compacted = false, child = false) =>
+          hooks
+            .trigger("session", "experimental.step", {
+              sessionID: Session.ID.make("ses_clock"),
+              parentID: child ? Session.ID.make("ses_parent") : undefined,
+              agent: Agent.ID.make("build"),
+              model: Model.Ref.make({
+                providerID: Provider.ID.openai,
+                id: Model.ID.make("gpt-6.3-astra"),
+                variant: Model.VariantID.make(variant),
+              }),
+              turn,
+              step: { id: SessionMessage.ID.create(), started },
+              compactionID: compacted ? SessionMessage.ID.make("msg_compact") : undefined,
+              messages: [],
+            })
+            .pipe(Effect.map((event) => event.messages.map((m) => m.text)))
+        expect(yield* sample(0, "high")).toEqual([])
+        expect(yield* sample(1, "persistent", false, true)).toEqual([])
+        expect((yield* sample(2000))[1]).toContain("1970-01-02 00:00:00 UTC")
+        expect(yield* sample(2999)).toEqual([])
+        expect(yield* sample(3000)).toEqual([
+          "<current_time_reminder>It is 1970-01-01 00:00:03 UTC.</current_time_reminder>",
+        ])
+        expect((yield* sample(3001, "persistent", true))[1]).toContain("1970-01-02 00:00:00 UTC")
+        const renewed = yield* sample(46_800_000, "persistent", true)
+        expect(renewed[1]).toContain("1970-01-02 13:00:00 UTC")
+        expect(renewed[1]).toContain("replaces")
+        expect(yield* sample(46_801_000, "persistent", true)).toHaveLength(1)
+        expect(yield* sample(46_802_000, "high")).toEqual([])
+      }),
   )
 
   it.effect("exposes the persistent variant on OpenAI gpt-6.3-astra for both API key and OAuth", () =>

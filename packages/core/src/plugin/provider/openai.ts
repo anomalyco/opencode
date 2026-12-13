@@ -1,7 +1,7 @@
 import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionRequest } from "@opencode/plugin/effect/session"
+import type { SessionRequest, SessionStep } from "@opencode/plugin/effect/session"
 import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
@@ -263,11 +263,51 @@ function persistentInstructions(event: SessionRequest) {
     event.messages.splice(
       i + 1,
       0,
-      Message.system(active ? persistent : "Persistent mode is disabled. Its instructions no longer apply."),
+      Message.system(
+        active ? persistent : "Persistent mode is disabled. Its instructions and task deadline no longer apply.",
+      ),
     )
     active = previous
   }
   if (active) event.messages.unshift(Message.system(persistent))
+}
+
+const budgetKey = "openai.persistent"
+const budget = Schema.is(
+  Schema.Struct({
+    start: Schema.Number,
+    last: Schema.Number,
+    window: Schema.NullOr(Schema.String),
+  }),
+)
+const day = 86_400_000
+const utc = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " ") + " UTC"
+
+function persistentTime(event: SessionStep) {
+  const state = event.turn.state
+  if (event.parentID || event.model.id !== "gpt-6.3-astra" || event.model.variant !== "persistent") {
+    delete state[budgetKey]
+    return
+  }
+  const now = event.step.started
+  const previous = state[budgetKey]
+  const prior = budget(previous) ? previous : undefined
+  const window = event.compactionID ?? null
+  const initial = !prior || prior.window !== window
+  const start = prior?.start ?? event.turn.started
+  const renew = now - start >= day / 2
+  if (!initial && !renew && now - prior.last < 1000) return
+  const anchor = renew ? now : start
+  state[budgetKey] = { start: anchor, last: now, window }
+  event.messages.push({ type: "system", text: `<current_time_reminder>It is ${utc(now)}.</current_time_reminder>` })
+  if (!initial && !renew) return
+  const deadline = `The task deadline is ${utc(anchor + day)}.`
+  event.messages.push({
+    type: "system",
+    text: initial
+      ? `<developer_instructions>Use your 24-hour budget for thorough work and verification. It renews after 12 hours. Respect earlier user limits and finish when the goal is met.</developer_instructions>\n${deadline}`
+      : `<developer_instructions>${deadline} This replaces the previous task deadline.</developer_instructions>`,
+  })
 }
 
 export const OpenAIPlugin = define({
@@ -379,6 +419,9 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
+    yield* ctx.session.hook("experimental.step", (event) => Effect.sync(() => persistentTime(event)), {
+      providerID: Provider.ID.openai,
+    })
     yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
       providerID: Provider.ID.openai,
     })
