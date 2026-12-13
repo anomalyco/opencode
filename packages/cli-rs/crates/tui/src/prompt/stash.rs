@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use opencode_local::jsonl::{self, MAX_STASH_ENTRIES};
 use opencode_local::lock;
 use opencode_local::serial::Serial;
-use opencode_ui::dialog::FocusId;
+use opencode_tui_ui::dialog::FocusId;
 use tokio::sync::oneshot;
 
 use super::editor::{Inner, Mode};

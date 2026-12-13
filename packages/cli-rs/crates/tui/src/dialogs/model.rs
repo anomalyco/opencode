@@ -6,11 +6,11 @@ use std::time::Instant;
 use opencode_api::generated::{ModelInfo, ModelInfoStatus, ProviderInfo};
 use opencode_api::js::locale_compare;
 use opencode_local::model_pref::Model;
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::fuzzy;
-use opencode_ui::keymap::Slash;
-use opencode_ui::motion::Spinner;
-use opencode_ui::select::{ActionRun, SelectAction};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::select::{ActionRun, SelectAction};
 
 use crate::local::{Local, ModelIndex};
 use crate::prelude::*;
@@ -138,7 +138,7 @@ fn open(local: &Rc<Local>, integration: Option<String>, filter: String, discover
 }
 
 fn build(
-    cx: &Rc<opencode_ui::dialog::DialogCx>,
+    cx: &Rc<opencode_tui_ui::dialog::DialogCx>,
     local: &Rc<Local>,
     integration: Option<String>,
     filter: &str,

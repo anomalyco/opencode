@@ -4,7 +4,7 @@ use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessage
 use opencode_plugin::abi::v2::{Node, Place, Surface};
 use opencode_plugin::abi::{self, Changed, Command, Layout, Placement, Span};
 use opencode_plugin::slot;
-use opencode_ui::tool_info::{Todo, TodoStatus, parse_todos, todo_marker};
+use opencode_tui_ui::tool_info::{Todo, TodoStatus, parse_todos, todo_marker};
 
 use super::sidebar_mcp::{section, unfolded};
 use super::{hidden, kept, recent};

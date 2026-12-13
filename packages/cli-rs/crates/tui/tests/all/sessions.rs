@@ -590,7 +590,7 @@ fn a_running_current_session_keeps_the_current_marker_color_on_its_spinner() {
         let col = line[..line.find('⋯').unwrap()].chars().count();
         capture.cells[row * capture.width as usize + col].fg
     };
-    let selected = harness.tui.page().surface(opencode_ui::theme::Surface::Dialog).text.formfield.selected;
+    let selected = harness.tui.page().surface(opencode_tui_ui::theme::Surface::Dialog).text.formfield.selected;
     assert_eq!(spinner_fg("session-B"), selected);
     assert_ne!(spinner_fg("session-A"), selected);
 }

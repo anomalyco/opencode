@@ -1,5 +1,5 @@
 use opencode_api_types::{SessionMessageAssistantTool, ToolContent};
-use opencode_ui::tool_info::{
+use opencode_tui_ui::tool_info::{
     ToolInline, execute_call_summary, execute_calls, primitive_input_summary, read_display_text, tool_inline_info,
     tool_output_text, tool_path, web_search_provider_label,
 };
