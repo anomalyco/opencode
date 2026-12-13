@@ -644,6 +644,7 @@ impl crate::App {
         let raw_len = slice.len();
         let added = slice.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
         let cold = self.launch.cold_transcripts.contains_key(id);
+        let unsent = rune::Tracked::untracked(&self.unsent);
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
         let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
@@ -694,6 +695,7 @@ impl crate::App {
             if !split_older.is_empty() { crate::attachments::reconcile(echoes, t, &split_older); }
             let echo_dropped = t.messages.len() != before_reconcile;
             let delivered: Vec<_> = split_older.iter().chain(messages.iter()).map(|m| m.id().to_owned()).collect();
+            let lifted = if !page.history && unsent.has_unresolved_for_session(id) { crate::send_failed::lift_unresolved_echoes(unsent, t, &messages) } else { Vec::new() };
             let disjoint_preview = cold && !page.history && !t.messages.is_empty() && !messages.is_empty() && !messages.iter().any(|m| t.contains_id(m.id()));
             if cold && !page.history && added == raw_len && page.cursor.is_some() && let Some(last) = t.messages.last() {
                 gaps.insert(id.clone(), last.id().to_owned());
@@ -745,7 +747,9 @@ impl crate::App {
                     None => t.merge_from(messages),
                 }
             };
-            let dirty = if echo_dropped { 0 } else { dirty };
+            let lifted_any = !lifted.is_empty();
+            if lifted_any { t.messages.extend(lifted); t.bump_structural_rev(); }
+            let dirty = if echo_dropped || lifted_any { 0 } else { dirty };
             ((dirty != usize::MAX).then_some(dirty), (first, delivered))
         });
         if first && !page.history {
@@ -764,6 +768,7 @@ impl crate::App {
         let active_srv = crate::servers::runtime::active(self).clone();
         crate::restore::clear_boot_preview(self, &active_srv, id);
         if cold { self.launch.cold_transcripts.remove(id); }
+        if rune::Tracked::untracked(&self.unsent).has_unresolved_for_session(id) { self.show_outbox(); }
         // Seed `History::Expanding` before `land_place` projects rows so `more_above` stays
         // true across boot preview -> `LATEST` -> `Filling` -> `Idle` without flipping the
         // `"above"` spacer or row 0's top spacing.
