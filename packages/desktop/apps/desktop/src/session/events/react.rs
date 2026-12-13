@@ -7,7 +7,7 @@ use rune::Tx;
 use serde_json::Value;
 
 use super::{
-    STREAM_GAPS, StreamEvent, TAIL_CHANGE, TailChange, animates_transcript, event_ms,
+    StreamEvent, TAIL_CHANGE, TailChange, animates_transcript, event_ms,
     is_execution_ended, is_shutdown_interrupt, reply_request_id, tail_event,
 };
 use crate::{App, Route, Source, servers};
@@ -141,13 +141,7 @@ impl App {
             return;
         };
         // Only a step the drop left open is a gap: `UNSEEN` alone marks none yet.
-        let has_gap = self
-            .kernel
-            .slots
-            .untracked(&STREAM_GAPS)
-            .0
-            .get(id)
-            .is_some_and(|g| g.iter().any(|s| s != opencode_kit::model::UNSEEN));
+        let has_gap = self.transcript_edits.has_visible_gap(id);
         if *self.route != route
             || !self.timeline_fx.ends.at_end(id)
             || self.timeline_fx.ends.due(id)
@@ -321,7 +315,6 @@ impl App {
         changed |=
             crate::go_limit::on_event(self, ty, sid, data, &done.deleted, done.selected.is_some());
         if !sid.is_empty() {
-            let reloads = &self.kernel.slots.untracked(&STREAM_GAPS).1;
             match ty {
                 "session.execution.started"
                 | "session.inbox.delivered"
@@ -330,39 +323,37 @@ impl App {
                     if self.showing_here(sid)
                         || rune::Tracked::untracked(&self.transcripts).contains_key(sid) =>
                 {
-                    let mut set = reloads.borrow_mut();
-                    if set.len() >= 64 {
-                        set.retain(|id| {
-                            rune::Tracked::untracked(&self.transcripts).contains_key(id)
-                        });
+                    let transcripts = rune::Tracked::untracked(&self.transcripts);
+                    let reloads = self.transcript_edits.step_reloads();
+                    if reloads.len() >= 64 {
+                        reloads.retain(|id| transcripts.contains_key(id));
                     }
-                    set.insert(sid.to_owned());
+                    reloads.insert(sid.to_owned());
                 }
                 "session.deleted" => {
-                    let mut set = reloads.borrow_mut();
-                    set.remove(sid);
-                    for del in &done.deleted {
-                        set.remove(del);
-                    }
+                    self.transcript_edits
+                        .retain_gaps(|id| id != sid && !done.deleted.iter().any(|d| d == id));
                 }
                 t if is_execution_ended(t) && !is_shutdown_interrupt(ty, data) => {
-                    reloads.borrow_mut().remove(sid);
+                    self.transcript_edits.step_reloads().remove(sid);
                 }
-                "session.step.started" if self.showing_here(sid) => {
-                    // Re-read only on the first step after a new execution, prompt, or inbox delivery,
-                    // or when not yet synced/running or recovering from a stream gap.
-                    let prompted = reloads.borrow_mut().remove(sid);
-                    if prompted
-                        || !rune::Tracked::untracked(&self.running).contains(sid)
-                        || !rune::Tracked::untracked(&self.transcripts).contains_key(sid)
-                        || !self.pages.sync.live(sid)
-                        || self
-                            .kernel
-                            .slots
-                            .untracked(&STREAM_GAPS)
-                            .0
-                            .contains_key(sid)
+                "session.step.started" => {
+                    if self.showing_here(sid) {
+                        // Re-read only on the first step after a new execution, prompt, or inbox delivery,
+                        // or when not yet synced/running or recovering from a stream gap.
+                        let prompted = self.transcript_edits.step_reloads().remove(sid);
+                        if prompted
+                            || !rune::Tracked::untracked(&self.running).contains(sid)
+                            || !rune::Tracked::untracked(&self.transcripts).contains_key(sid)
+                            || !self.pages.sync.live(sid)
+                            || self.transcript_edits.has_unhealed_gap(sid)
+                        {
+                            self.reload_session(sid);
+                        }
+                    } else if rune::Tracked::untracked(&self.transcripts).contains_key(sid)
+                        && self.transcript_edits.has_unhealed_gap(sid)
                     {
+                        self.transcript_edits.step_reloads().remove(sid);
                         self.reload_session(sid);
                     }
                 }

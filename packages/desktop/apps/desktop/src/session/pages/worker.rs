@@ -37,11 +37,19 @@ impl RetryState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn attempts(self) -> u8 {
+        match self { Self::Ready => 0, Self::Backoff { attempt, .. } => attempt }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn after_transient(self, at: Instant) -> Self {
-        let attempt = match self { Self::Ready => 0, Self::Backoff { attempt, .. } => attempt };
+        let attempt = self.attempts();
         Self::Backoff { not_before: at + backoff(u32::from(attempt)), attempt: attempt.saturating_add(1) }
     }
 }
+
+/// Maximum transient retry attempts for background `Lane::Resident` refreshes and reconnect bridges.
+const MAX_BG_TRANSIENT_RETRIES: u8 = 3;
 
 /// Selects the next ready job for `foreground`'s lane at priority `tier`:
 /// - Foreground (`tier 0` -> `tier 1`): active routed session's newest page first (`P0`), then
@@ -312,11 +320,22 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                         TagAbort::Stopped => return false,
                     }
                 }
-                if let opencode_kit::wire_error::WireKind::TooLarge { limit: cap, length } = error.kind {
-                    if !job.one && effective_limit > 1 { effective_limit = shrink_limit(effective_limit, cap, length); continue; }
-                    if explicit_open && !single_large { single_large = true; continue; }
+                match &error.kind {
+                    opencode_kit::wire_error::WireKind::TooLarge { limit: cap, length } => {
+                        if !job.one && effective_limit > 1 { effective_limit = shrink_limit(effective_limit, *cap, *length); continue; }
+                        if explicit_open && !single_large { single_large = true; continue; }
+                    }
+                    opencode_kit::wire_error::WireKind::PartialOutput { .. } if !job.one && effective_limit > 1 => {
+                        effective_limit = (effective_limit / 2).max(1);
+                        continue;
+                    }
+                    _ => {}
                 }
-                if !foreground || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
+                #[cfg(not(target_arch = "wasm32"))]
+                let bg_retry = !foreground && job.lane == Lane::Resident && job.retry.attempts() < MAX_BG_TRANSIENT_RETRIES;
+                #[cfg(target_arch = "wasm32")]
+                let bg_retry = !foreground && job.lane == Lane::Resident && attempt < u32::from(MAX_BG_TRANSIENT_RETRIES);
+                if (!foreground && !bg_retry) || !error.transient() || epoch_changed(q, job.epoch) { break Err(error); }
                 eprintln!("opencode-rune: session read failed, retrying: {error}");
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -327,12 +346,20 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                         match &mut *state {
                             QueueState::Running(inner) if inner.epoch == job.epoch => {
                                 inner.active.remove(&job.active_key());
-                                // Do not retry a transient failure for a tab the reader already left.
-                                if job.cursor.is_none() && inner.active_session.as_deref() != Some(job.key.id.as_str()) {
+                                let inactive_newest = foreground
+                                    && job.cursor.is_none()
+                                    && inner.active_session.as_deref() != Some(job.key.id.as_str());
+                                // Do not retry a transient failure for a non-resident tab the reader already left.
+                                if inactive_newest && !job.had_resident {
                                     forgive_if_no_fg(inner);
                                     Requeue::Dropped
                                 } else {
-                                    inner.health.step(LaneHealthEvent::TransientFailure(at));
+                                    if inactive_newest {
+                                        job.lane = Lane::Resident;
+                                        forgive_if_no_fg(inner);
+                                    } else if foreground {
+                                        inner.health.step(LaneHealthEvent::TransientFailure(at));
+                                    }
                                     job.limit = effective_limit;
                                     job.retry = job.retry.after_transient(at);
                                     if !inner.jobs.iter().any(|j| j.key.id == job.key.id && j.cursor == job.cursor && j.one == job.one) {
@@ -359,6 +386,8 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                         match &mut *state {
                             QueueState::Running(inner)
                                 if inner.epoch == job.epoch
+                                    && foreground
+                                    && !job.had_resident
                                     && job.cursor.is_none()
                                     && inner.active_session.as_deref() != Some(job.key.id.as_str()) =>
                             {
@@ -367,14 +396,17 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
                                 true
                             }
                             _ => {
-                                state.step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
+                                if foreground {
+                                    state.step(QueueEvent::Health(LaneHealthEvent::TransientFailure(now())));
+                                }
                                 false
                             }
                         }
                     };
                     if dropped { return true; }
                     wake();
-                    match pause(q, backoff(attempt), job.epoch, job.cursor.is_none().then_some(job.key.id.as_str())) {
+                    let active_watch = (foreground && !job.had_resident && job.cursor.is_none()).then_some(job.key.id.as_str());
+                    match pause(q, backoff(attempt), job.epoch, active_watch) {
                         Pause::Waited => {}
                         Pause::Abandoned => {
                             let mut state = q.lock_mut();
@@ -408,7 +440,7 @@ pub(super) fn read(q: &Shared, fetch: &Fetch, out: &Sender<DeliveredPage>, wake:
             {
                 let mut state = q.lock_mut();
                 if let QueueState::Running(inner) = &mut *state {
-                    if job.epoch == inner.epoch && job.cursor.is_none() {
+                    if job.epoch == inner.epoch && job.cursor.is_none() && !explicit_open {
                         inner.failed.insert(job.key.clone(), Instant::now() + Duration::from_secs(30));
                     }
                     inner.active.remove(&job.active_key());

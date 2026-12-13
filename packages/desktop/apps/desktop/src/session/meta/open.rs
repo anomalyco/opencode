@@ -591,7 +591,8 @@ impl App {
     }
 
     /// The event stream came back, in each window: reset per-window request and worktree marks,
-    /// then re-read the open session's inbox, requests, shells, worktrees, latest page, and subagents' pages.
+    /// then re-read the open session's inbox, requests, shells, worktrees, latest page, running or
+    /// gapped resident tabs, and subagents' pages (runs after `stream_back()` bumps the pool epoch).
     pub(crate) fn resync_view(&mut self) {
         self.forget_request_reads();
         self.forget_refreshed_worktrees();
@@ -615,6 +616,18 @@ impl App {
             self.read_open_requests(id);
             self.ensure_session_worktrees(id, false);
             self.reload_session(id);
+        }
+        let to_reload: Vec<String> = rune::Tracked::untracked(&self.transcripts)
+            .keys()
+            .filter(|sid| {
+                open_id.as_deref() != Some(sid.as_str())
+                    && (rune::Tracked::untracked(&self.running).contains(sid.as_str())
+                        || self.transcript_edits.has_step_gap(sid))
+            })
+            .cloned()
+            .collect();
+        for sid in to_reload {
+            self.reload_session(&sid);
         }
         crate::reconnect::catch_up(self);
     }

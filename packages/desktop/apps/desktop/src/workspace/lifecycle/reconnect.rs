@@ -357,18 +357,13 @@ pub fn link_of(s: &App, server: &str) -> Link {
     s.services.server_links.state(server)
 }
 
-/// Arms the `STREAM_GAPS` barrier for every currently open transcript step so deltas arriving
-/// after an SSE drop or deliberate lifecycle resync wait for whole-text reconciliation before
-/// appending (`transcript.rs:126-150`).
+/// Arms the per-server stream-gap barrier and pre-gap anchors for every resident transcript so
+/// deltas arriving after an SSE drop, unanswered check, or lifecycle resync wait for whole-text
+/// reconciliation and cannot mask missed messages before a newest-page bridge.
 pub fn arm_stream_gaps(s: &mut App) {
-    if !s.transcripts.is_empty() {
-        let gaps = &mut s.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
-        for (sid, t) in s.transcripts.iter() {
-            let open = t.open_steps();
-            if !open.is_empty() {
-                gaps.entry(sid.clone()).or_default().extend(open);
-            }
-        }
+    let transcripts = rune::Tracked::untracked(&s.transcripts);
+    if !transcripts.is_empty() {
+        s.transcript_edits.arm_stream_gaps(transcripts);
     }
 }
 
@@ -418,6 +413,7 @@ pub fn unanswered(s: &mut App, e: opencode_kit::wire_error::WireError, tx: &mut 
     s.stream_lost();
     let Some(server) = server_of(s) else { return };
     let now = *s.clock;
+    arm_stream_gaps(s);
     *s.diag.status = e.to_string();
     step_link(s, &server, Event::Unanswered { now, error: Some(e) }, tx);
 }
@@ -674,10 +670,26 @@ pub fn catch_up(s: &mut App) {
 }
 
 fn refresh(s: &mut App, server: &str, id: String) {
-    let Source::Live { requests: Some(r), .. } = &*s.source else { return };
-    if s.services.server_links.refreshing.entry(server.to_owned()).or_default().insert(id.clone()) {
+    if s.queue.starts.has(&id) || !matches!(&*s.source, Source::Live { requests: Some(_), .. }) {
+        return;
+    }
+    if !s.services.server_links.refreshing.entry(server.to_owned()).or_default().insert(id.clone()) {
+        return;
+    }
+    if s.pages.has_pool() {
+        s.reload_session(&id);
+    } else if let Source::Live { requests: Some(r), .. } = &*s.source {
         r.send(Request::Session(id)).ok();
     }
+}
+
+/// Whether `id` is a subagent currently awaiting a post-reconnect page refresh.
+pub(crate) fn is_refreshing(s: &App, id: &str) -> bool {
+    let Some(server) = server_of(s) else { return false };
+    rune::Tracked::untracked(&s.services.server_links)
+        .refreshing
+        .get(&server)
+        .is_some_and(|ids| ids.contains(id))
 }
 
 /// The server's running sessions: families we don't know are looked up, and right after a

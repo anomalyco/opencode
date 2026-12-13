@@ -490,7 +490,9 @@ impl Pages {
     }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
     pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
-    pub(super) fn adopt(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::adopt_arc(&mut q.ready, &q.protected_tabs, page)); }
+    pub(super) fn release_loaded(&self, page: &Arc<Page>) { self.with_queue_mut((), |q| ready::release_loaded(&mut q.ready, page)); }
+    pub(super) fn adopt_meta(&self, page: &Page) { self.with_queue_mut((), |q| ready::adopt_meta(&mut q.ready, &q.protected_tabs, page)); }
+    pub(super) fn evict_ready(&self, id: &str) { self.with_queue_mut((), |q| ready::evict_id(&mut q.ready, id)); }
     pub(super) fn consume_taken(&self, page: &Arc<Page>) -> bool { self.with_queue_mut(false, |q| ready::consume_taken(&mut q.taken_pending, page)) }
     pub(super) fn set_bridge_users(&self, id: String, uids: Vec<String>) {
         self.with_queue_mut((), |q| if uids.is_empty() { q.bridge_users.remove(&id); } else { q.bridge_users.insert(id, uids); });
@@ -504,6 +506,8 @@ impl Pages {
     pub fn request_resident(&self, key: Key) { self.enqueue(Job::new(key, Lane::Resident, true, None, LATEST)); }
     /// The `limit` messages before `cursor`.
     pub fn history(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Speculative, false, Some(cursor), limit)); }
+    /// Older page read for a reconnect bridge: runs on `Lane::Resident` so transient failures retry.
+    pub(super) fn bridge(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Resident, true, Some(cursor), limit)); }
 
     fn enqueue(&self, mut job: Job) {
         let mut guard = self.shared.lock_mut();
@@ -594,55 +598,79 @@ fn is_timed_history(h: Option<&History>) -> bool {
 }
 
 impl crate::App {
-    pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, tx); }
+    pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, false, tx); }
 
-    pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
+    pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<Vec<Message>>, from_cache: bool, tx: &mut rune::Tx) {
         self.tail_page(&page.key.id);
         let shown = Instant::now();
-        self.merge_page(page, owned, tx);
+        self.merge_page(page, owned, from_cache, tx);
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    pub(super) fn merge_joined(&mut self, page: &Page, owned: Option<Vec<Message>>, tx: &mut rune::Tx) {
+    pub(super) fn merge_joined(&mut self, page: &Page, owned: Option<Vec<Message>>, from_cache: bool, tx: &mut rune::Tx) {
+        let id = &page.key.id;
         let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
-        if page.explicit_open && !page.history && page.epoch == cur_epoch { self.pages.sync.server_read(&page.key.id); }
+        let stale_cache = !page.explicit_open
+            || (from_cache && (page.epoch != cur_epoch || self.page_key(id).updated > page.key.updated));
+        if !page.history && !from_cache && let Some(pool) = &self.pages.pool { pool.adopt_meta(page); }
+        if page.explicit_open && !page.history && !from_cache && page.epoch == cur_epoch { self.pages.sync.server_read(id); }
         // A page this window read goes into the server's copy, for its other windows too.
         crate::windows::peer::touch(self);
-        if let Some(o) = &mut *self.opening && o.id == page.key.id && !page.history { o.step(OpenEvent::Received); }
-        crate::session_state::known(self, &page.key.id, tx);
+        if let Some(o) = &mut *self.opening && o.id == *id && !page.history { o.step(OpenEvent::Received); }
+        crate::session_state::known(self, id, tx);
         self.composer_ext.attach.adopt(&page.images);
-        let id = &page.key.id;
-        let stale = self.page_key(id).updated > page.key.updated;
         let mut messages = owned.unwrap_or_else(|| page.messages.clone());
         self.note_start_page(id, messages.iter().any(|m| !matches!(m, Message::User { .. })), tx);
         let raw_len = messages.len();
         let added = messages.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();
         let cold = self.launch.cold_transcripts.contains_key(id);
-        let first_raw = cold.then(|| messages.first().map(|m| m.id().to_owned())).flatten();
         let echoes = &mut self.composer_ext.attach.echoes;
         let gaps = &mut self.pages.gaps;
-        let stream_gaps = &mut self.kernel.slots.get_mut(&crate::events::STREAM_GAPS).0;
-        let (first, delivered) = self.transcript_edits.edit_or_insert(&mut self.transcripts, id, |t, first| {
+        let (first, delivered) = self.transcript_edits.edit_or_insert_with_gap(&mut self.transcripts, id, |t, first, stream_gap| {
             let island = if page.history { gaps.get(id.as_str()).cloned() } else { None };
-            let closed = island.as_deref().is_some_and(|isl| page.cursor.is_none() || messages.iter().any(|m| m.id() <= isl));
             if page.history && t.has_cold() { t.unpack_all(); }
+            let overlap_at = island.as_deref().and_then(|isl| {
+                let end = t.messages.iter().position(|m| m.id() == isl).map_or(t.messages.len(), |i| i + 1);
+                messages.iter().position(|m| m.id() == isl || t.messages[..end].iter().any(|o| o.id() == m.id()))
+            });
+            let closed = island.is_some() && (page.cursor.is_none() || overlap_at.is_some());
             // Memory and older history must never rewind a live delta or local echo.
-            if page.history || stale { messages.retain(|m| !t.contains_id(m.id())); }
+            let mut split_older = Vec::new();
+            if page.history && island.is_some() {
+                if let Some(at) = overlap_at {
+                    let newer = messages.split_off(at);
+                    split_older = std::mem::replace(&mut messages, newer);
+                    split_older.retain(|m| !t.contains_id(m.id()));
+                }
+                messages.retain(|m| !t.contains_id(m.id()));
+            } else if page.history || stale_cache {
+                messages.retain(|m| !t.contains_id(m.id()));
+            }
             let before_reconcile = t.messages.len();
             crate::attachments::reconcile(echoes, t, &messages);
+            if !split_older.is_empty() {
+                crate::attachments::reconcile(echoes, t, &split_older);
+            }
             let echo_dropped = t.messages.len() != before_reconcile;
-            let delivered: Vec<_> = messages.iter().map(|m| m.id().to_owned()).collect();
-            if cold && !page.history && added == raw_len && let (Some(last), Some(next)) = (t.messages.last(), first_raw.as_deref()) && next > last.id() {
+            let delivered: Vec<_> = split_older.iter().chain(messages.iter()).map(|m| m.id().to_owned()).collect();
+            let disjoint_preview = cold
+                && !page.history
+                && !t.messages.is_empty()
+                && !messages.is_empty()
+                && !messages.iter().any(|m| t.contains_id(m.id()));
+            if cold && !page.history && added == raw_len && page.cursor.is_some() && let Some(last) = t.messages.last() {
                 gaps.insert(id.clone(), last.id().to_owned());
             }
             let dirty = if page.history {
+                let prev_len = t.messages.len();
                 match island {
                     Some(island) => {
                         let under = t.messages.iter().position(|m| m.id() == island).map_or(0, |i| i + 1);
-                        let (newer, mut older): (Vec<_>, Vec<_>) = messages.into_iter().partition(|m| m.id() > island.as_str());
-                        t.messages.splice(under..under, newer);
-                        older.append(&mut t.messages);
-                        t.messages = older;
+                        t.messages.splice(under..under, messages);
+                        if !split_older.is_empty() {
+                            split_older.append(&mut t.messages);
+                            t.messages = split_older;
+                        }
                         if closed { gaps.remove(id.as_str()); }
                     }
                     None if !messages.is_empty() => {
@@ -651,9 +679,26 @@ impl crate::App {
                     }
                     None => {}
                 }
+                if t.messages.len() != prev_len { t.bump_structural_rev(); }
                 0
+            } else if disjoint_preview {
+                if !stale_cache && let Some(gapped) = stream_gap {
+                    let unseen = gapped.remove(opencode_kit::model::UNSEEN);
+                    for m in &messages {
+                        let Message::Assistant(new) = m else { continue };
+                        let open = new.completed.is_none() && !new.has_error();
+                        if unseen && open { gapped.insert(new.id.clone()); }
+                        if !open { gapped.remove(&new.id); }
+                    }
+                }
+                let from = t.messages.len();
+                t.messages.extend(messages);
+                t.bump_structural_rev();
+                from
+            } else if stale_cache {
+                t.merge_from(messages)
             } else {
-                match stream_gaps.get_mut(id.as_str()) {
+                match stream_gap {
                     Some(gapped) => { t.merge_caught(messages, gapped); 0 }
                     None => t.merge_from(messages),
                 }
@@ -668,7 +713,11 @@ impl crate::App {
             self.pages.remove_bridge(id);
             self.pages.cursor_recovered.remove(id);
         }
-        if !page.history && !stale && page.epoch == cur_epoch { crate::subagents::marks::note_transcript(self, id); }
+        if !page.history && !stale_cache {
+            self.transcript_edits.clear_gap_anchor(id);
+            crate::reconnect::page_in(self, id);
+            if page.epoch == cur_epoch { crate::subagents::marks::note_transcript(self, id); }
+        }
         self.settle_inbox(id, &delivered);
         let active_srv = crate::servers::runtime::active(self).clone();
         crate::restore::clear_boot_preview(self, &active_srv, id);
@@ -690,10 +739,12 @@ impl crate::App {
             let id = id.clone();
             if let bridge::ReadOf::Before(sent) = &page.read_of {
                 let oldest = crate::context_window::oldest_position(&page.stubs);
-                self.step_history(&id, HistoryEvent::Landed { sent, cursor: page.cursor.clone(), oldest, added }, tx);
+                let gap_open = self.pages.gaps.contains_key(&id);
+                self.step_history(&id, HistoryEvent::Landed { sent, cursor: page.cursor.clone(), oldest, added, gap_open, now: Instant::now() }, tx);
             }
             // Wait one frame for layout/anchoring before reconciling proximity for the next page.
             self.pages.note_page_landed(&id, tx);
+            if self.timeline_fx.ends.due(&id) { tx.wake_after(Duration::ZERO); }
             self.context_window_landed(&id);
         }
         self.window_read(&page.key.id, &page.stubs, page.history, page.cursor.is_none() || page.stubs.len() < page.asked);

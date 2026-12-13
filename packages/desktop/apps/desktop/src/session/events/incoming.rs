@@ -434,9 +434,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             let has_inbox = Tracked::untracked(&s.inboxes).contains_key(&session);
             let echoes = &mut s.composer_ext.attach.echoes;
-            let has_gap = s.kernel.slots.untracked(&crate::events::STREAM_GAPS).0.contains_key(&session);
-            let gaps_slot = &mut s.kernel.slots;
-            let (first, delivered) = s.transcript_edits.edit_or_insert(&mut s.transcripts, &session, |t, first| {
+            let (first, delivered) = s.transcript_edits.edit_or_insert_with_gap(&mut s.transcripts, &session, |t, first, gapped| {
                 let before_reconcile = t.messages.len();
                 attachments::reconcile(echoes, t, &messages);
                 let echo_dropped = t.messages.len() != before_reconcile;
@@ -445,17 +443,14 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 } else {
                     Vec::new()
                 };
-                let dirty = if has_gap
-                    && let Some(gapped) = gaps_slot.get_mut(&crate::events::STREAM_GAPS).0.get_mut(&session)
-                {
-                    t.merge_caught(messages, gapped);
-                    0
-                } else {
-                    t.merge_from(messages)
+                let dirty = match gapped {
+                    Some(gapped) => { t.merge_caught(messages, gapped); 0 }
+                    None => t.merge_from(messages),
                 };
                 let dirty = if echo_dropped { 0 } else { dirty };
                 ((dirty != usize::MAX).then_some(dirty), (first, delivered))
             });
+            s.transcript_edits.clear_gap_anchor(&session);
             if Tracked::untracked(&s.queue.starts).has_promoted_rollback(&session) && s.has_server_turn(&session) { s.confirm_start_turn(&session); }
             crate::subagents::marks::note_transcript(s, &session);
             reconnect::page_in(s, &session);

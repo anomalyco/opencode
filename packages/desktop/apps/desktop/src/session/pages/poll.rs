@@ -329,7 +329,8 @@ impl crate::App {
                     Ok(page)
                         if self.route == crate::Route::here(page.key.id.clone())
                             || self.opening.as_ref().is_some_and(|o| o.id == page.key.id)
-                            || self.transcripts.contains_key(&page.key.id) =>
+                            || self.transcripts.contains_key(&page.key.id)
+                            || crate::reconnect::is_refreshing(self, &page.key.id) =>
                     {
                         self.land_polled_page(page, tx);
                         shown += 1;
@@ -346,6 +347,9 @@ impl crate::App {
                         );
                     }
                     Err((key, bridge::ReadOf::Newest, _, error)) => {
+                        if let Some(pool) = &self.pages.pool {
+                            pool.evict_ready(&key.id);
+                        }
                         let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
                         let is_routed = self.route == crate::Route::here(key.id.clone());
                         let is_404 = error.status() == Some(404);

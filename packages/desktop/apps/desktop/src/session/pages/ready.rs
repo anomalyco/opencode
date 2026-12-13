@@ -148,7 +148,7 @@ pub(super) fn insert_loaded(
 /// without looping when all `Adopted` entries are protected or within `unkept_cap`.
 ///
 /// INVARIANT (Desktop open-tab residency): Both active-server trimming (`insert_loaded` /
-/// `adopt_arc` via `Queue::protected_tabs`) and parked-server trimming (`rest_with_inner` /
+/// `adopt_meta` via `Queue::protected_tabs`) and parked-server trimming (`rest_with_inner` /
 /// `trim_active` via `keep`) protect every open session tab on that server. Evicting an open
 /// tab's `Adopted` freshness stub (`epoch`, `key`, `explicit_open`, `cursor`, oldest stub) forces
 /// `take_for_open` to return `OpenCache::Miss` (`fresh == false`) on switch-back, triggering a
@@ -180,38 +180,53 @@ fn trim_meta_keeping(
     });
 }
 
-/// Replaces `Loaded(slot)` matching `page` by pointer identity with `Adopted(meta_stub(page))`
-/// so the caller's `Arc::try_unwrap(page)` moves `messages` with zero clones. Also records an
-/// `Adopted` stub when an oversized explicit newest page skipped `Loaded` storage.
-pub(super) fn adopt_arc(
-    ready: &mut VecDeque<ReadyEntry>,
-    protected: &HashSet<String>,
-    page: &Arc<Page>,
-) {
+/// Removes a `Loaded` slot matching `page` by pointer identity without inserting `Adopted`, so
+/// the caller's `Arc::try_unwrap(page)` moves `messages` with zero clones while `adopt_meta`
+/// records the freshness stub only once the page actually merges into `App::transcripts`.
+pub(super) fn release_loaded(ready: &mut VecDeque<ReadyEntry>, page: &Arc<Page>) {
     if page.history {
         return;
     }
-    if let Some(entry) = ready.iter_mut().find(|e| matches!(e, ReadyEntry::Loaded { page: s, .. } if Arc::ptr_eq(s, page))) {
-        *entry = ReadyEntry::Adopted(meta_stub(page));
+    if let Some(pos) = ready.iter().position(|e| matches!(e, ReadyEntry::Loaded { page: s, .. } if Arc::ptr_eq(s, page))) {
+        ready.remove(pos);
+    }
+}
+
+/// Records or updates the metadata-only `Adopted` stub once a newest page merges into
+/// `App::transcripts`, capping unkept stubs outside `protected` at `META_ENTRIES`.
+pub(super) fn adopt_meta(
+    ready: &mut VecDeque<ReadyEntry>,
+    protected: &HashSet<String>,
+    page: &Page,
+) {
+    if page.history || !should_store(ready, page) {
         return;
     }
-    if !should_store(ready, page) {
-        return;
-    }
+    let mut changed = false;
     if let Some(existing) = ready.iter_mut().find(|e| e.page().key.id == page.key.id) {
         let same_stub = matches!(existing, ReadyEntry::Adopted(s) if s.epoch == page.epoch && s.key == page.key && s.explicit_open == page.explicit_open && s.cursor == page.cursor);
         if !same_stub {
             *existing = ReadyEntry::Adopted(meta_stub(page));
+            changed = true;
         }
-        return;
+    } else {
+        ready.push_back(ReadyEntry::Adopted(meta_stub(page)));
+        changed = true;
     }
-    ready.push_back(ReadyEntry::Adopted(meta_stub(page)));
-    trim_meta_keeping(ready, META_ENTRIES, &|id| protected.contains(id));
+    if changed {
+        trim_meta_keeping(ready, META_ENTRIES, &|id| protected.contains(id));
+    }
 }
 
-/// Takes a `Loaded` page out for `open_page`, demoting its cache slot to `Adopted` in place.
-/// Records a weak marker in `taken_pending` when `strong_count > 1` so an undrained duplicate
-/// `Arc<Page>` in `pool.results` is skipped even if a newer read later replaces the stub.
+/// Removes any `Loaded` or `Adopted` ready entry for session `id`.
+pub(super) fn evict_id(ready: &mut VecDeque<ReadyEntry>, id: &str) {
+    ready.retain(|e| e.page().key.id != id);
+}
+
+/// Takes a `Loaded` page out for `open_page` without inserting an `Adopted` stub yet
+/// (`merge_joined` records the stub via `adopt_meta` only once the page merges). Records a weak
+/// marker in `taken_pending` when `strong_count > 1` so an undrained duplicate `Arc<Page>` in
+/// `pool.results` is skipped even if a newer read later replaces the stub.
 pub(super) fn take_for_open(
     ready: &mut VecDeque<ReadyEntry>,
     taken_pending: &mut Vec<Weak<Page>>,
@@ -229,7 +244,6 @@ pub(super) fn take_for_open(
             if Arc::strong_count(&page) > 1 {
                 taken_pending.push(Arc::downgrade(&page));
             }
-            ready.push_back(ReadyEntry::Adopted(meta_stub(&page)));
             OpenCache::Loaded(page)
         }
         ReadyEntry::Adopted(stub) => {
@@ -316,7 +330,7 @@ impl super::Pages {
 
 impl super::State {
     /// Syncs `Queue::protected_tabs` from `App::tabs` when its tracked version changes so both
-    /// worker-side `insert_loaded` and UI-side `adopt_arc` preserve every open tab's `Adopted` stub.
+    /// worker-side `insert_loaded` and UI-side `adopt_meta` preserve every open tab's `Adopted` stub.
     pub(super) fn sync_protected_tabs(
         &self,
         tabs_ver: u64,

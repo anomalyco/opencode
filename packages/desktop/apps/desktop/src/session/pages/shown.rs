@@ -242,7 +242,7 @@ impl crate::App {
             || (has_t && matches!(&cached, ready::OpenCache::Adopted(p) if p.epoch == cur_epoch && p.key == key && p.explicit_open));
         if !synced || key.updated == 0 || crate::reconnect::down(self) || !fresh { pages.request(key, true); }
         match cached {
-            ready::OpenCache::Loaded(page) => self.show_page_arc(page, tx),
+            ready::OpenCache::Loaded(page) => self.show_page_cached(page, !fresh, tx),
             ready::OpenCache::Adopted(page) if synced => self.schedule_history(&page, tx),
             ready::OpenCache::Adopted(_) | ready::OpenCache::Miss => {}
         }
@@ -534,17 +534,27 @@ impl crate::App {
                     && let Some(pages) = &self.pages.pool
                 {
                     pages.request(self.page_key(&id), true);
+                } else if explicit_open
+                    && !crate::reconnect::down(self)
+                    && !self.queue.starts.has(&id)
+                    && self.transcripts.contains_key(&id)
+                    && self.transcript_edits.has_unhealed_gap(&id)
+                {
+                    self.reload_session(&id);
                 }
                 false
             }
             super::bridge::ReadOf::Before(cursor) => {
                 if self.pages.bridges.get(&id).is_some_and(|h| h.awaits(&cursor)) {
                     self.pages.remove_bridge(&id);
-                    let is_active = self.route == crate::Route::here(id.clone());
-                    if is_active && !crate::reconnect::down(self) && !self.queue.starts.has(&id)
-                        && let Some(pages) = &self.pages.pool
-                    {
-                        pages.request(self.page_key(&id), true);
+                    if let Some(pages) = &self.pages.pool {
+                        pages.evict_ready(&id);
+                    }
+                    let relevant = self.route == crate::Route::here(id.clone())
+                        || self.opening.as_ref().is_some_and(|o| o.id == id)
+                        || self.transcripts.contains_key(&id);
+                    if relevant && !crate::reconnect::down(self) && !self.queue.starts.has(&id) {
+                        self.reload_session(&id);
                     }
                 }
                 self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)

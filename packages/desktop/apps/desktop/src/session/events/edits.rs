@@ -2,7 +2,7 @@
 //! collapse `transcript_changed_from` to `None` (`from = 0`) or rebuild an unrelated timeline.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use opencode_kit::model::Transcript;
 use rustc_hash::FxHashMap;
@@ -59,6 +59,12 @@ pub(crate) struct TranscriptEdits {
     /// Shared per-server unpack timestamps (retained for `UNPACK_GRACE` so sibling windows sharing
     /// `ServerData` all observe the full post-unpack grace period).
     unpacked_at: FxHashMap<String, Instant>,
+    /// Per-server assistant steps left open when the event stream dropped (`Transcript::apply_caught_from`).
+    stream_gaps: HashMap<String, HashSet<String>>,
+    /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
+    gap_anchors: HashMap<String, String>,
+    /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
+    step_reloads: HashSet<String>,
 }
 
 impl TranscriptEdits {
@@ -88,6 +94,9 @@ impl TranscriptEdits {
             }
             if self.cell != cell {
                 self.unpacked_at.clear();
+                self.stream_gaps.clear();
+                self.gap_anchors.clear();
+                self.step_reloads.clear();
             }
             self.turn_or_tool_settled_seq = self.turn_or_tool_settled_seq.wrapping_add(1);
             self.bump_session_signal();
@@ -152,6 +161,20 @@ impl TranscriptEdits {
         is_running: bool,
         f: impl FnOnce(&mut Transcript) -> (Option<usize>, R),
     ) -> Option<(R, bool)> {
+        self.edit_event_with_gap(map, id, ty, data, is_running, |t, _| f(t))
+    }
+
+    /// Like [`Self::edit_event`], passing `id`'s active stream-gap set in the same borrow and
+    /// pruning the entry once cleared.
+    pub(super) fn edit_event_with_gap<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+        ty: &str,
+        data: &Value,
+        is_running: bool,
+        f: impl FnOnce(&mut Transcript, Option<&mut HashSet<String>>) -> (Option<usize>, R),
+    ) -> Option<(R, bool)> {
         if !rune::Tracked::untracked(map).contains_key(id) { return None; }
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
@@ -159,7 +182,11 @@ impl TranscriptEdits {
         let t = rows.get_mut(id)?;
         let pre = EventPreCheck::before(ty, data, t);
         let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
-        let (dirty, out) = f(t);
+        let gap = (!self.stream_gaps.is_empty()).then(|| self.stream_gaps.get_mut(id)).flatten();
+        let (dirty, out) = f(t, gap);
+        if !self.stream_gaps.is_empty() && self.stream_gaps.get(id).is_some_and(HashSet::is_empty) {
+            self.stream_gaps.remove(id);
+        }
         let cold_after = t.cold_chunks().len();
         if cold_after < cold_before {
             self.note_unpacked(id);
@@ -195,6 +222,17 @@ impl TranscriptEdits {
         id: &str,
         f: impl FnOnce(&mut Transcript, bool) -> (Option<usize>, R),
     ) -> R {
+        self.edit_or_insert_with_gap(map, id, |t, first, _| f(t, first))
+    }
+
+    /// Like [`Self::edit_or_insert`], passing `id`'s active stream-gap set in the same borrow and
+    /// pruning the entry once cleared.
+    pub(crate) fn edit_or_insert_with_gap<R>(
+        &mut self,
+        map: &mut rune::Tracked<HashMap<String, Transcript>>,
+        id: &str,
+        f: impl FnOnce(&mut Transcript, bool, Option<&mut HashSet<String>>) -> (Option<usize>, R),
+    ) -> R {
         let (cell, before) = (rune::Tracked::id(map), rune::Tracked::version(map));
         let rows = &mut **map;
         self.sync_before_write(cell, before);
@@ -212,7 +250,11 @@ impl TranscriptEdits {
             }
         };
         let (len_before, cold_before) = (t.messages.len(), t.cold_chunks().len());
-        let (dirty, out) = f(t, first);
+        let gap = (!self.stream_gaps.is_empty()).then(|| self.stream_gaps.get_mut(id)).flatten();
+        let (dirty, out) = f(t, first, gap);
+        if !self.stream_gaps.is_empty() && self.stream_gaps.get(id).is_some_and(HashSet::is_empty) {
+            self.stream_gaps.remove(id);
+        }
         let cold_after = t.cold_chunks().len();
         if cold_after < cold_before {
             self.note_unpacked(id);
@@ -237,6 +279,9 @@ impl TranscriptEdits {
         let removed = rows.remove(id);
         self.sessions.remove(id);
         self.unpacked_at.remove(id);
+        self.stream_gaps.remove(id);
+        self.gap_anchors.remove(id);
+        self.step_reloads.remove(id);
         if let Ok(mut cache) = self.stamp_cache.try_borrow_mut() { cache.forget_child(id); }
         if removed.is_some() {
             // Keep `base_epoch` untouched so every other open/loaded session retains warm caches;
@@ -382,5 +427,95 @@ impl TranscriptEdits {
         } else {
             (self.unaccounted_epochs(cell, now).0, 0)
         }
+    }
+
+    /// Arms the stream-gap barrier and preserves the earliest pre-gap tail anchor for every
+    /// resident transcript when the event stream drops, goes unanswered, or resyncs.
+    pub(crate) fn arm_stream_gaps(&mut self, transcripts: &HashMap<String, Transcript>) {
+        for (sid, t) in transcripts {
+            let open = t.open_steps();
+            if !open.is_empty() {
+                self.stream_gaps.entry(sid.clone()).or_default().extend(open);
+            }
+            if let Some(last) = t
+                .messages
+                .last()
+                .map(opencode_kit::model::Message::id)
+                .or_else(|| t.cold_chunks().last().map(opencode_kit::model::ColdChunk::last_id))
+            {
+                self.gap_anchors.entry(sid.clone()).or_insert_with(|| last.to_owned());
+            }
+        }
+    }
+
+    pub(crate) fn gap_anchor(&self, id: &str) -> Option<&str> {
+        self.gap_anchors.get(id).map(String::as_str)
+    }
+
+    pub(crate) fn clear_gap_anchor(&mut self, id: &str) {
+        self.gap_anchors.remove(id);
+    }
+
+    /// True when `id` has at least one open assistant step captured across a stream gap
+    /// (excluding the `UNSEEN` sentinel alone).
+    pub(crate) fn has_step_gap(&self, id: &str) -> bool {
+        self.stream_gaps
+            .get(id)
+            .is_some_and(|g| g.iter().any(|s| s != opencode_kit::model::UNSEEN))
+    }
+
+    /// True when `id` has any unhealed stream gap (`UNSEEN`, open step, or pre-gap anchor).
+    pub(crate) fn has_unhealed_gap(&self, id: &str) -> bool {
+        self.stream_gaps.contains_key(id) || self.gap_anchors.contains_key(id)
+    }
+
+    /// True when `id` has an open gapped step blocking smooth tail-growth animation.
+    pub(crate) fn has_visible_gap(&self, id: &str) -> bool {
+        self.has_step_gap(id)
+    }
+
+    pub(crate) fn step_reloads(&mut self) -> &mut HashSet<String> {
+        &mut self.step_reloads
+    }
+
+    pub(crate) fn retain_gaps(&mut self, keep: impl Fn(&str) -> bool) {
+        self.stream_gaps.retain(|id, _| keep(id));
+        self.gap_anchors.retain(|id, _| keep(id));
+        self.step_reloads.retain(|id| keep(id));
+    }
+
+    pub(crate) fn absorb_gaps(&mut self, from: &mut Self, transcripts: &HashMap<String, Transcript>) {
+        for (id, gaps) in std::mem::take(&mut from.stream_gaps) {
+            self.stream_gaps.entry(id).or_default().extend(gaps);
+        }
+        for (id, incoming) in std::mem::take(&mut from.gap_anchors) {
+            match self.gap_anchors.get_mut(&id) {
+                None => {
+                    self.gap_anchors.insert(id, incoming);
+                }
+                Some(existing) if existing.as_str() != incoming.as_str() => {
+                    if let Some(t) = transcripts.get(&id) {
+                        let incoming_earlier = match (anchor_order(t, &incoming), anchor_order(t, existing)) {
+                            (Some(inc), Some(cur)) => inc < cur,
+                            (Some(_), None) => true,
+                            _ => false,
+                        };
+                        if incoming_earlier {
+                            *existing = incoming;
+                        }
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        self.step_reloads.extend(std::mem::take(&mut from.step_reloads));
+    }
+}
+
+fn anchor_order(t: &Transcript, id: &str) -> Option<(u8, usize)> {
+    if let Some(chunk) = t.cold.chunk_index_of(id) {
+        Some((0, chunk))
+    } else {
+        t.hot_index_of(id).map(|idx| (1, idx))
     }
 }

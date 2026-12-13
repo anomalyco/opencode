@@ -4,8 +4,8 @@
 //! each shows and does itself: its view, plugins, notifications and sounds (each claimed
 //! once per event, [`Claim`]), its own sends and stops.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_kit::client::{Incoming, Request};
@@ -46,18 +46,6 @@ pub(crate) enum TailChange {
 }
 
 pub(crate) static TAIL_CHANGE: opencode_kernel::Slot<TailChange> = opencode_kernel::Slot::new();
-
-/// Each session's assistant steps that were open when its event stream dropped: their text grows
-/// again only from whole text (`Transcript::apply_caught`, the catching-up barrier). Stored in
-/// `App::kernel.slots`.
-#[derive(Default)]
-pub(crate) struct StreamGaps(
-    pub(crate) HashMap<String, HashSet<String>>,
-    /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
-    RefCell<HashSet<String>>,
-);
-
-pub(crate) static STREAM_GAPS: opencode_kernel::Slot<StreamGaps> = opencode_kernel::Slot::new();
 
 pub struct StreamEvent {
     pub ty: String,
@@ -225,8 +213,8 @@ impl App {
                 })
             }
             Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
-            // Arm `STREAM_GAPS` before any post-resync delta in the same batch is applied (crucial
-            // when deliberate lifecycle resyncs reopen at 0 ms without emitting `Incoming::StreamDown`).
+            // Arm per-server stream gaps before any post-resync delta in the same batch is applied
+            // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {
                 crate::reconnect::arm_stream_gaps(self);
                 self.resync_shared();
@@ -249,18 +237,11 @@ impl App {
     }
 
     fn apply_transcript_event(&mut self, ty: &str, data: &Value, sid: &str, now: i64) -> (bool, bool) {
-        let has_gap = self.kernel.slots.untracked(&STREAM_GAPS).0.contains_key(sid);
         let is_running = rune::Tracked::untracked(&self.running).contains(sid);
-        let gaps_slot = &mut self.kernel.slots;
-        let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event(&mut self.transcripts, sid, ty, data, is_running, |t| {
-            let (dirty, reread) = if has_gap {
-                let gaps = gaps_slot.get_mut(&STREAM_GAPS);
-                let Some(gapped) = gaps.0.get_mut(sid) else { unreachable!("checked contains_key") };
-                let res = t.apply_caught_from(ty, data, now, gapped);
-                if gapped.is_empty() { gaps.0.remove(sid); }
-                res
-            } else {
-                (t.apply_from(ty, data, now), false)
+        let Some(((applied, reread), child_summary)) = self.transcript_edits.edit_event_with_gap(&mut self.transcripts, sid, ty, data, is_running, |t, gapped| {
+            let (dirty, reread) = match gapped {
+                Some(gapped) => t.apply_caught_from(ty, data, now, gapped),
+                None => (t.apply_from(ty, data, now), false),
             };
             (dirty, (dirty.is_some(), reread))
         }) else {
