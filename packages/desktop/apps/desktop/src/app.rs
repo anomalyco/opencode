@@ -767,7 +767,9 @@ impl App {
             return view::home::browse::start(self, tx);
         }
         let here = if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+            crate::projects::home::selected_checkout(self).or_else(|| {
+                self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+            })
         } else {
             match &*self.route {
                 Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()),

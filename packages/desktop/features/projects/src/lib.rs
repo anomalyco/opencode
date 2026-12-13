@@ -467,7 +467,7 @@ pub fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_se
     let id = ensure_local_project(host, &dir, None);
     let resolved = host.project(&id).map_or_else(|| dir.clone(), |p| p.directory.clone());
     touch_project(host, &id);
-    home::note_project_opened(host, &dir, &dir, &resolved, tx);
+    home::note_project_opened(host, &dir, &dir, &resolved, None, tx);
     host.sort_projects();
     if start_session {
         let ses = make_fixture_session(host, &id, &dir);
@@ -510,7 +510,15 @@ pub fn apply_project_opened(
         .project(&project_id)
         .map_or_else(|| if root == "/" { dir.clone() } else { root.clone() }, |p| p.directory.clone());
     touch_project(host, &project_id);
-    home::note_project_opened(host, requested, &dir, &resolved, tx);
+    // An independent clone is its own Git root even when the shared project lists another clone.
+    let checkout = (project_id != "global"
+        && location.project_id == project_id
+        && !location.canonical.is_empty()
+        && !location.project_directory.is_empty()
+        && path::same(&root, &clean_dir(&location.project_directory))
+        && !path::same(&root, &clean_dir(&resolved)))
+        .then_some(root);
+    home::note_project_opened(host, requested, &dir, &resolved, checkout, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

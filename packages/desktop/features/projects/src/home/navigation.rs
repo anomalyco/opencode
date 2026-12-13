@@ -17,6 +17,15 @@ pub fn selection(host: &dyn ProjectsHost) -> Selection {
     host.home_state().machine.selection()
 }
 
+/// The independent checkout selected while Home displays the shared project.
+pub fn selected_checkout(host: &dyn ProjectsHost) -> Option<String> {
+    let selection = selection(host);
+    if selection.server.as_ref() == Some(&host.active_server()) {
+        return selection.checkout;
+    }
+    None
+}
+
 /// The server Home shows: the selection's, else the app's own.
 pub fn server(host: &dyn ProjectsHost) -> ServerKey {
     if host.project_navigation()
@@ -203,7 +212,7 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
                 .unwrap_or(false);
                 if !started {
                     host.home_state_mut().adding = Adding::Idle;
-                    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+                    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None, checkout: None });
                     run(host, fx, tx);
                 }
             }
@@ -225,6 +234,7 @@ pub(crate) fn note_project_opened(
     requested: &str,
     opened_dir: &str,
     resolved_root: &str,
+    checkout: Option<String>,
     tx: &mut Tx,
 ) {
     let hr: &dyn ProjectsHost = host;
@@ -255,12 +265,12 @@ pub(crate) fn note_project_opened(
     let (attempt, server) = (*attempt, server.clone());
     let Some(target_dir) = target else {
         host.home_state_mut().adding = Adding::Idle;
-        let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+        let fx = step(host, machine::Event::ProjectAdded { attempt, project: None, checkout: None });
         run(host, fx, tx);
         tx.instant();
         return;
     };
-    host.home_state_mut().adding = Adding::Landed { attempt, server, directory: target_dir };
+    host.home_state_mut().adding = Adding::Landed { attempt, server, directory: target_dir, checkout };
     tx.wake_after(std::time::Duration::ZERO);
 }
 
@@ -276,7 +286,7 @@ pub fn note_project_open_failed(host: &mut dyn ProjectsHost, directory: &str, tx
         return;
     }
     host.home_state_mut().adding = Adding::Idle;
-    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None, checkout: None });
     run(host, fx, tx);
     tx.instant();
 }
@@ -290,11 +300,11 @@ fn added(host: &mut dyn ProjectsHost) {
         Adding::Waiting { attempt, server, .. } => {
             if host.home_state().servers.iter().find(|v| v.key == server).is_none_or(ServerView::failed) {
                 host.home_state_mut().adding = Adding::Idle;
-                let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
+                let fx = step(host, machine::Event::ProjectAdded { attempt, project: None, checkout: None });
                 run(host, fx, &mut Tx::default());
             }
         }
-        Adding::Landed { attempt, server, directory } => {
+        Adding::Landed { attempt, server, directory, checkout } => {
             let server_view = host.home_state().servers.iter().find(|v| v.key == server);
             let target_trimmed = opencode_kit::path::trim(&directory);
             let project = server_view
@@ -306,7 +316,7 @@ fn added(host: &mut dyn ProjectsHost) {
                 })
                 .map(machine_project);
             host.home_state_mut().adding = Adding::Idle;
-            let fx = step(host, machine::Event::ProjectAdded { attempt, project });
+            let fx = step(host, machine::Event::ProjectAdded { attempt, project, checkout });
             run(host, fx, &mut Tx::default());
         }
     }

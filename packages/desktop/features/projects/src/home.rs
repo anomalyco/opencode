@@ -15,7 +15,7 @@ mod navigation;
 mod polling;
 
 pub(crate) use navigation::note_project_opened;
-pub use navigation::{add, focus, note_project_open_failed, selected, selected_id, selection, server, show, toggle};
+pub use navigation::{add, focus, note_project_open_failed, selected, selected_checkout, selected_id, selection, server, show, toggle};
 pub use polling::{list_view, poll, retry};
 
 use std::cell::RefCell;
@@ -92,7 +92,7 @@ enum Adding {
     #[default]
     Idle,
     Waiting { attempt: Attempt, server: ServerKey, directory: String },
-    Landed { attempt: Attempt, server: ServerKey, directory: String },
+    Landed { attempt: Attempt, server: ServerKey, directory: String, checkout: Option<String> },
 }
 
 /// `home/projects/landing.tsx` restores once per visit. A slow or failed session open
@@ -144,7 +144,8 @@ fn parse_store(read: impl Fn(&str, &str) -> Option<Value>) -> Store {
     let (layout, servers, server) = (json("layout"), json("home.servers"), json("server"));
     let key = |v: &Value| v.as_str().filter(|k| !k.is_empty()).map(ServerKey::new);
     let sel = &layout["home"]["selection"];
-    let selection = Selection::new(key(&sel["server"]), sel["directory"].as_str().map(str::to_owned));
+    let selection = Selection::new(key(&sel["server"]), sel["directory"].as_str().map(str::to_owned))
+        .with_checkout(sel["checkout"].as_str().map(str::to_owned));
     let collapsed = servers["collapsed"]
         .as_object()
         .into_iter()
@@ -212,6 +213,7 @@ fn write_store(mut target: StoreTarget<'_>, f: impl FnOnce(&mut Store)) {
         let selection = json!({
             "server": s.selection.server.as_ref().map(ServerKey::as_str),
             "directory": s.selection.directory,
+            "checkout": s.selection.checkout,
         });
         let collapsed: Map<String, Value> = s.collapsed.iter().map(|(k, b)| (k.as_str().to_owned(), json!(b))).collect();
         let hidden: Map<String, Value> = s.hidden.iter().map(|k| (k.as_str().to_owned(), json!(true))).collect();

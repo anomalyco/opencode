@@ -10,6 +10,7 @@ use rune_core::machine::{Attempt, Effects};
 pub struct Selection {
     pub server: Option<ServerKey>,
     pub directory: Option<String>,
+    pub checkout: Option<String>,
 }
 
 impl Selection {
@@ -17,21 +18,29 @@ impl Selection {
     /// an empty directory is none.
     pub fn new(server: Option<ServerKey>, directory: Option<String>) -> Selection {
         let Some(server) = server else { return Selection::default() };
-        Selection { server: Some(server), directory: directory.filter(|d| !d.is_empty()) }
+        Selection { server: Some(server), directory: directory.filter(|d| !d.is_empty()), checkout: None }
+    }
+
+    pub fn with_checkout(mut self, checkout: Option<String>) -> Self {
+        if self.directory.is_some() {
+            self.checkout = checkout.filter(|dir| !dir.is_empty());
+        }
+        self
     }
 
     pub fn server(server: ServerKey) -> Selection {
-        Selection { server: Some(server), directory: None }
+        Selection::new(Some(server), None)
     }
 
     /// `toggleHomeProjectSelection` (`shell/layout/helpers.ts:15-23`).
     pub fn toggle(&self, server: &ServerKey, directory: &str) -> Selection {
         if self.server.as_ref() == Some(server)
+            && self.checkout.is_none()
             && self.directory.as_deref().is_some_and(|d| same_directory_key(d) == same_directory_key(directory))
         {
             return Selection::server(server.clone());
         }
-        Selection { server: Some(server.clone()), directory: Some(directory.to_owned()) }
+        Selection::new(Some(server.clone()), Some(directory.to_owned()))
     }
 }
 
@@ -102,8 +111,8 @@ pub struct Base {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Hydrating { base: Base, user: Option<Selection> },
-    Verifying { base: Base, server: ServerKey, directory: String },
-    Ready { base: Base, server: ServerKey, project: Option<Project> },
+    Verifying { base: Base, server: ServerKey, directory: String, checkout: Option<String> },
+    Ready { base: Base, server: ServerKey, project: Option<Project>, checkout: Option<String> },
     Disposed,
 }
 
@@ -120,7 +129,7 @@ pub enum Event {
     ServerFocused(ServerKey),
     ProjectToggled { server: ServerKey, directory: String },
     ProjectAdd { server: ServerKey, directories: Vec<String> },
-    ProjectAdded { attempt: Attempt, project: Option<Project> },
+    ProjectAdded { attempt: Attempt, project: Option<Project>, checkout: Option<String> },
     WorktreesListed { attempt: Attempt },
     Disposed,
 }
@@ -151,8 +160,8 @@ impl State {
     fn with_base(&self, base: Base) -> State {
         match self {
             State::Hydrating { user, .. } => State::Hydrating { base, user: user.clone() },
-            State::Verifying { server, directory, .. } => State::Verifying { base, server: server.clone(), directory: directory.clone() },
-            State::Ready { server, project, .. } => State::Ready { base, server: server.clone(), project: project.clone() },
+            State::Verifying { server, directory, checkout, .. } => State::Verifying { base, server: server.clone(), directory: directory.clone(), checkout: checkout.clone() },
+            State::Ready { server, project, checkout, .. } => State::Ready { base, server: server.clone(), project: project.clone(), checkout: checkout.clone() },
             State::Disposed => State::Disposed,
         }
     }
@@ -162,15 +171,16 @@ impl State {
     pub fn selection(&self) -> Selection {
         match self {
             State::Disposed => Selection::default(),
-            State::Verifying { server, directory, .. } => Selection { server: Some(server.clone()), directory: Some(directory.clone()) },
-            State::Ready { server, project, .. } => Selection { server: Some(server.clone()), directory: project.as_ref().map(|p| p.worktree.clone()) },
+            State::Verifying { server, directory, checkout, .. } => Selection::new(Some(server.clone()), Some(directory.clone())).with_checkout(checkout.clone()),
+            State::Ready { server, project, checkout, .. } => Selection::new(Some(server.clone()), project.as_ref().map(|p| p.worktree.clone())).with_checkout(checkout.clone()),
             State::Hydrating { base, user } => {
                 let target = user.as_ref().unwrap_or(&base.stored);
                 let Some(entry) = base.servers.iter().find(|s| Some(&s.key) == target.server.as_ref()) else {
                     return base.servers.first().map(|s| Selection::server(s.key.clone())).unwrap_or_default();
                 };
                 let Some(dir) = &target.directory else { return Selection::server(entry.key.clone()) };
-                Selection { server: Some(entry.key.clone()), directory: Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree.clone())) }
+                Selection::new(Some(entry.key.clone()), Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree.clone())))
+                    .with_checkout(target.checkout.clone())
             }
         }
     }
@@ -202,7 +212,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             base.adding = Some(Adding { attempt, server: server.clone() });
             Effects::one(Effect::ProjectAdd { attempt, server, directories })
         }
-        Event::ProjectAdded { attempt, project } => {
+        Event::ProjectAdded { attempt, project, checkout } => {
             let Some(adding) = base.adding.clone().filter(|a| a.attempt == attempt) else { return Effects::none() };
             match project {
                 None => {
@@ -211,7 +221,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
                     }
                     Effects::none()
                 }
-                Some(project) => choose(state, Selection { server: Some(adding.server), directory: Some(project.worktree) }),
+                Some(project) => choose(state, Selection::new(Some(adding.server), Some(project.worktree)).with_checkout(checkout)),
             }
         }
         Event::WorktreesListed { attempt } => {
@@ -230,7 +240,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
 /// `synced` (`:189-212`).
 fn synced(state: &mut State, env: Env) -> Effects<Effect> {
     let Some(base) = state.base() else { return Effects::none() };
-    let stored = Selection::new(env.stored.server.clone(), env.stored.directory.clone());
+    let stored = env.stored;
     if let State::Hydrating { user, .. } = &*state {
         let next = Base { servers: env.servers, stored: stored.clone(), ..base.clone() };
         // Until everything loaded, the stored server may be missing only because its source
@@ -243,7 +253,7 @@ fn synced(state: &mut State, env: Env) -> Effects<Effect> {
         return place(state, next, target);
     }
     // Another part of the app wrote the selection, such as a session's "Show in Home".
-    let external = env.stored != base.stored;
+    let external = stored != base.stored;
     let next = Base {
         servers: env.servers,
         stored: if external { stored } else { base.stored.clone() },
@@ -259,7 +269,7 @@ fn choose(state: &mut State, target: Selection) -> Effects<Effect> {
     let Some(base) = state.base() else { return Effects::none() };
     let base = Base { adding: None, ..base.clone() };
     if matches!(state, State::Hydrating { .. }) {
-        let next = State::Hydrating { base, user: Some(Selection::new(target.server, target.directory)) };
+        let next = State::Hydrating { base, user: Some(target) };
         return finish(state, next, Effects::none());
     }
     place(state, base, target)
@@ -282,8 +292,11 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         (Some(e), Some(dir)) => (e.key.clone(), None, find_project(e, dir).cloned()),
     };
     let mut next = match verify {
-        Some(directory) => State::Verifying { base, server, directory },
-        None => State::Ready { base, server, project },
+        Some(directory) => State::Verifying { base, server, directory, checkout: target.checkout },
+        None => {
+            let checkout = project.as_ref().and(target.checkout);
+            State::Ready { base, server, project, checkout }
+        }
     };
     let persisted = next.selection();
     let Some(b) = next.base_mut() else { return Effects::none() };
