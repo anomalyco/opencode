@@ -1,8 +1,12 @@
 import { builtinCatalog } from "@opencode/plugin/gui/builtin"
-import { Plugin } from "@opencode/plugin/gui"
+import { Plugin, Store } from "@opencode/plugin/gui"
+import { Schema } from "effect"
 import en from "./i18n/en"
 
 export default Plugin.define({
+  stores: {
+    identities: Store.global(Schema.Record(Schema.String, Schema.String), {}),
+  },
   i18n: builtinCatalog({
     en,
     am: () => import("./i18n/am"),

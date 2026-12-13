@@ -5,6 +5,7 @@ import { onIdle } from "@opencode/plugin/gui/builtin"
 import { Ssh, type SshConfig, type SshItem } from "./contract"
 import { SshCover } from "./cover"
 import type definition from "./index"
+import { previousSshID, sshTargetKey } from "./identity"
 import { sshName, sshServerState } from "./name"
 import { createSshController } from "./state"
 import {
@@ -120,6 +121,7 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
     open(module, () => (
       <module.DialogSsh
         ssh={ssh}
+        previousID={(target) => previousSshID(target, ctx.stores.identities.value, (id) => !!ssh.item(id))}
         onOpenProject={
           effect.openProject
             ? (id) => {
@@ -150,13 +152,19 @@ const setup: Plugin.Setup<typeof definition> = (ctx) => {
       http: item.http,
       reconnect: (signal) => ssh.resolve(id, signal),
       connect: () => new Promise((resolve) => ssh.connect(config(), { onConnected: resolve })),
-      remove: () => {
+      remove: async () => {
+        const key = await sshTargetKey(config().target)
+
+        if (ctx.signal.aborted) throw new Error(ctx.t("error.unavailable"))
+        await ctx.stores.identities.update((ids) => {
+          ids[key] = id
+        })
+
         const live = ipc()
 
         // Loading or gone, main keeps the server: the removal fails rather than leaving it saved behind the list.
-        if (live.status !== "active") return Promise.reject(new Error(ctx.t("error.unavailable")))
-
-        return live.value.forget({ id })
+        if (ctx.signal.aborted || live.status !== "active") throw new Error(ctx.t("error.unavailable"))
+        await live.value.forget({ id })
       },
       row: (row) => (
         <Suspense>

@@ -52,7 +52,7 @@ export type SshDialogEvent =
   | { readonly type: "target.changed"; readonly value: string }
   | { readonly type: "name.changed"; readonly value: string }
   | { readonly type: "response.changed"; readonly prompt: string; readonly value: string }
-  | { readonly type: "submitted"; readonly snapshot: SshDialogSnapshot }
+  | { readonly type: "submitted"; readonly snapshot: SshDialogSnapshot; readonly id?: string }
   | { readonly type: "responded"; readonly snapshot: SshDialogSnapshot }
   | { readonly type: "synced"; readonly snapshot: SshDialogSnapshot }
   | { readonly type: "disposed" }
@@ -114,10 +114,12 @@ export function transitionSshDialog(state: SshDialogState, event: SshDialogEvent
     if (isBusy(state, event.snapshot) || !state.target.trim() || (state.status === "active" && state.challenge))
       return unchanged(state)
 
+    const id = state.mode === "add" ? (event.id ?? state.id) : state.id
+
     // Each start forgets the prompts shown before it.
     return {
       state: {
-        id: state.id,
+        id,
         mode: state.mode,
         target: state.target,
         name: state.name,
@@ -127,7 +129,7 @@ export function transitionSshDialog(state: SshDialogState, event: SshDialogEvent
       effects: [
         {
           type: "connect",
-          config: { id: state.id, target: state.target, name: state.name },
+          config: { id, target: state.target, name: state.name },
           replace: event.snapshot.item?.stage === "incompatible",
         },
       ],
