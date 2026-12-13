@@ -373,7 +373,7 @@ export const Plugin = {
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
                 })
               const aspect = input.aspect
-              const duration = input.duration ?? configuredDuration(yield* config.entries())
+              const duration = input.duration ?? configuredDuration(yield* config.entries(), model)
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               const base = target ? FileAccess.parent(target) : undefined
               const sibling =
@@ -537,16 +537,13 @@ function configuredModel(entries: readonly Entry[]) {
   return typeof value === "object" ? value.model : undefined
 }
 
-function configuredDuration(entries: readonly Entry[]) {
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (entry?.type !== "document") continue
-    const value = entry.info.experimental?.video_generate
-    if (value === undefined) continue
-    if (typeof value !== "object") return undefined
-    if (value.duration !== undefined) return value.duration
-  }
-  return undefined
+// The default length only goes with the configured model, so a fallback or agent-picked model with a shorter limit
+// never gets a duration it would reject.
+function configuredDuration(entries: readonly Entry[], model: { providerID: string; id: string }) {
+  const value = videoGenerate(entries)
+  if (typeof value !== "object" || value.model === undefined) return undefined
+  if (value.model.providerID !== model.providerID || value.model.model !== model.id) return undefined
+  return value.duration
 }
 
 function urlType(url: string) {

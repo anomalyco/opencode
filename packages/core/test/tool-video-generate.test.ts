@@ -217,20 +217,35 @@ describe("generate_video", () => {
     }),
   )
 
-  it.effect("applies experimental.video_generate.duration when caller omits duration and lets explicit duration override it", () =>
+  it.effect("sends experimental.video_generate.duration only with the configured model, unless the call sets one", () =>
     Effect.gen(function* () {
       yield* videoModel("test", "director")
+      yield* videoModel("test", "short")
       const { run } = yield* setup()
-      yield* configure({ duration: 30 })
+      const director = { providerID: Provider.ID.make("test"), model: Model.ID.make("director") }
 
+      yield* configure({ model: director })
+      yield* run({ prompt: "no default" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ model: director, duration: 30 })
+      fixture.starts.length = 0
       const defaulted = yield* run({ prompt: "ocean sunset" })
       expect(defaulted.status).toBe("completed")
       expect(fixture.starts[0]?.duration).toBe(30)
 
       fixture.starts.length = 0
-      const explicit = yield* run({ prompt: "short clip", duration: 8 })
-      expect(explicit.status).toBe("completed")
+      yield* run({ prompt: "short clip", duration: 8 })
       expect(fixture.starts[0]?.duration).toBe(8)
+
+      fixture.starts.length = 0
+      yield* run({ prompt: "other model", model: "test/short" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
+
+      yield* configure({ duration: 30 })
+      fixture.starts.length = 0
+      yield* run({ prompt: "automatic pick" })
+      expect(fixture.starts[0]?.duration).toBeUndefined()
     }),
   )
 

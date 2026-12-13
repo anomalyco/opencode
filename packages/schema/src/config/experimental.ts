@@ -35,7 +35,7 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
       }),
       duration: Schema.Int.check(Schema.isGreaterThan(0)).pipe(optional).annotate({
         description:
-          "Default video length in seconds for the generate_video tool when the caller does not specify duration.",
+          "Default video length in seconds when the generate_video tool uses the configured model and the agent doesn't set one. Other models keep their own default.",
       }),
     }),
   ])
