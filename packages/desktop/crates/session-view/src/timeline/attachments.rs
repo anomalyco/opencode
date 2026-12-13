@@ -33,36 +33,37 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     if files.is_empty() && refs.is_empty() && secrets.is_empty() {
         return None;
     }
-    let mut items = row().key("attachments").w_frac(0.82).max_w(BUBBLE_MAX).gap(8.0).flex_wrap().justify_end().items_start();
-    // Only a single file has one title at the tray count's origin. Never
-    // reinterpret a mixed strip (in particular, a leading thumbnail) as a card.
-    if let [file] = files.as_ref()
-        && !file.is_image() && refs.is_empty() && secrets.is_empty() && !s.reduced_motion()
-    {
+    // One tray count and one text-bearing card share an origin. A mixed
+    // strip or a thumbnail has no such one-to-one handoff.
+    let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
+    let delivery = if single && !s.reduced_motion() {
         let working = s.working_state();
-        if let Some(d) = working.fades.file_delivery(id, working.poll_clock()) {
-            // Keep the title first for launch_gated and keep the same button,
-            // hover target and text paths after landing. Only the count leaves.
-            let label = text(opencode_i18n::plural!("session.queue.attachments", 1))
-                .key("delivery-count").font(UI).color(p.text).w_full().truncate_fade()
-                .live_opacity(&d.count).live_blur(&d.soften);
-            let overlay = row().pin(Some(0.0), Some(0.0), Some(0.0), None).justify_end()
-                .inert().a11y_hidden().transition(rune::Transition::none())
-                .child(card_slot().child(label));
-            items = items.child(file_card::<S>(p, 0, file).live_opacity(&d.card)).child(overlay);
-            return Some(row().w_full().justify_end().child(items));
-        }
-    }
+        working.fades.file_delivery(id, working.poll_clock())
+    } else { None };
+    let arrive = |card: El| match &delivery {
+        Some(d) => card.live_opacity(&d.card),
+        None => card,
+    };
     // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
     for (i, sec) in secrets.iter().enumerate() {
         items = items.child(secret_card(p, &sec.name, sec.scope, false).key(format!("secret-{i}")));
     }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
-        items = items.child(path_card(p, r).key(format!("ref-{i}")).help(r.path.clone()));
+        items = items.child(arrive(path_card(p, r).key(format!("ref-{i}")).help(r.path.clone())));
     }
     for (i, f) in files.iter().enumerate() {
-        items = items.child(if f.is_image() { thumb(s, p, id, &files, i) } else { file_card::<S>(p, i, f) });
+        items = items.child(if f.is_image() { thumb(s, p, id, &files, i) } else { arrive(file_card::<S>(p, i, f)) });
+    }
+    if let Some(d) = delivery {
+        // The real title stays first for launch_gated and never changes parent.
+        let label = text(opencode_i18n::plural!("session.queue.attachments", 1))
+            .key("delivery-count").font(UI).color(p.text).w_full().truncate_fade()
+            .live_opacity(&d.count).live_blur(&d.soften);
+        let overlay = row().pin(Some(0.0), Some(0.0), Some(0.0), None).justify_end()
+            .inert().a11y_hidden().transition(rune::Transition::none())
+            .child(card_slot().child(label));
+        items = items.child(overlay);
     }
     Some(row().w_full().justify_end().child(items))
 }

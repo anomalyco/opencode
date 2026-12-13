@@ -208,6 +208,22 @@ impl QueueHost for App {
         crate::knobs::time_scale(self)
     }
 
+    fn prepare_file_delivery(&self, from: &str, target: &str, id: &str, tx: &mut Tx) {
+        if !target.ends_with("/attachments") { return; }
+        // Each tray row must have been visible itself: several launches may
+        // share the status gate in this commit.
+        let prompt = id.to_owned();
+        tx.read_presented(from, move |s: &mut App, drawn, tx| {
+            tx.local_only();
+            if let Some(([_, _, w, h], opacity)) = drawn
+                && w > 0.0 && h > 0.0 && opacity > 0.0
+            {
+                let scale = QueueHost::time_scale(s);
+                session_view::TimelineHost::working_state(s).fades.deliver_files(prompt, scale, tx.clock());
+            }
+        });
+    }
+
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> {
         Some(&self.kernel.slots.untracked(&QUEUE_OPS).armed_wake)
     }

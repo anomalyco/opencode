@@ -104,6 +104,8 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn is_read_only(&self) -> bool { false }
     /// Window animation clock multiplier (`1.0` normal, `< 1.0` slow motion, `0.0` paused).
     fn time_scale(&self) -> f32 { 1.0 }
+    /// Soften a visible tray count into its arriving file card.
+    fn prepare_file_delivery(&self, from: &str, target: &str, id: &str, tx: &mut Tx);
     /// Window-scoped cell tracking the deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> { None }
     /// Sends a server write; returns `false` when the write could not be queued.

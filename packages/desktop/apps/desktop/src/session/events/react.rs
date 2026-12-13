@@ -77,22 +77,8 @@ impl App {
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let fades = &session_view::TimelineHost::working_state(self).fades;
-                let gate = fades.launch(&face.id);
-                if face.face.ends_with("/attachments") {
-                    // Check this row before the commit. Another launch can take
-                    // ownership of the shared status gate even in the same frame.
-                    let prompt = face.id.clone();
-                    tx.read_presented(key.as_str(), move |s: &mut App, drawn, tx| {
-                        tx.local_only();
-                        if let Some(([_, _, w, h], opacity)) = drawn
-                            && w > 0.0 && h > 0.0 && opacity > 0.0
-                        {
-                            let scale = crate::queue::QueueHost::time_scale(s);
-                            session_view::TimelineHost::working_state(s).fades.deliver_files(prompt, scale, tx.clock());
-                        }
-                    });
-                }
+                let gate = session_view::TimelineHost::working_state(self).fades.launch(&face.id);
+                crate::queue::QueueHost::prepare_file_delivery(self, &key, &face.face, &face.id, tx);
                 tx.launch_gated(key, face.face.clone(), gate);
                 Some(face.row.clone())
             } else {
