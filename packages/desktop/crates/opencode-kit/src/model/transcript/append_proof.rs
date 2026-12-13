@@ -52,6 +52,7 @@ struct AppendSlot {
     epoch: NonZeroU64,
     part_gen: NonZeroU64,
     len: usize,
+    base_len: usize,
     prev_len: usize,
 }
 
@@ -182,6 +183,7 @@ impl TextAppendTracker {
                         epoch: next_append_epoch(),
                         part_gen,
                         len,
+                        base_len: 0,
                         prev_len: len,
                     },
                 );
@@ -226,6 +228,7 @@ impl TextAppendTracker {
                             epoch: next_append_epoch(),
                             part_gen: after_gen,
                             len: after_len,
+                            base_len: before_len,
                             prev_len: before_len,
                         },
                     );
@@ -290,7 +293,7 @@ impl TextAppendTracker {
         part_idx: usize,
         part_gen: NonZeroU64,
         len: usize,
-    ) -> Option<TextAppendProof> {
+    ) -> Option<(TextAppendProof, usize)> {
         let Self::Active(b) = self else {
             return None;
         };
@@ -300,10 +303,7 @@ impl TextAppendTracker {
                 && s.part_gen == part_gen
                 && s.len == len
                 && s.msg_id.as_ref() == msg_id)
-                .then_some(TextAppendProof {
-                    epoch: s.epoch,
-                    prev_len: s.prev_len,
-                })
+                .then_some((TextAppendProof { epoch: s.epoch, prev_len: s.prev_len }, s.base_len))
         })
     }
 

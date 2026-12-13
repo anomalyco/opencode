@@ -650,16 +650,16 @@ fn table_bleed_style<S: TimelineHost>(s: &S, p: &Pal, body: &str, allow_bleed: b
 /// words arrive.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn markdown_view_find_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>) -> El {
-    markdown_view_inner(s, p, session, row_key, src, fade, streaming, message, prompt, false, None, &[], None).0
+    markdown_view_inner(s, p, session, row_key, src, fade, streaming, message, prompt, None, None, &[], None).0
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
-    markdown_view_inner(s, p, session, row_key, src, fade, streaming, message, prompt, true, scan, media_skip, stream_key)
+pub(super) fn markdown_view_top<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, part: (&str, usize), prompt: Option<rune::Direction>, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
+    markdown_view_inner(s, p, session, row_key, src, fade, streaming, Some(part.0), prompt, Some(part.1), scan, media_skip, stream_key)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, allow_bleed: bool, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
+fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32, streaming: bool, message: Option<&str>, prompt: Option<rune::Direction>, text_part: Option<usize>, scan: Option<super::row_height::TextScan>, media_skip: &[String], stream_key: Option<rune_kit::markdown::StreamSourceKey>) -> (El, f32, f32) {
     use super::row_height::{FLAG_SES, FLAG_TICK, FLAG_VIDEO};
     // Session ids read as chips, except while Find marks the text as written.
     let hits = s.find_row_hits(row_key);
@@ -681,15 +681,23 @@ fn markdown_view_inner<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: 
         {
             return (view, col_w, 0.0);
         }
-        let (style, bool_code_ov, row_max_w, row_pl) = table_bleed_style(s, p, body, allow_bleed, scan);
+        let (style, bool_code_ov, row_max_w, row_pl) = table_bleed_style(s, p, body, text_part.is_some(), scan);
         if streaming && section_hits.is_none()
             && let Some(split_el) = super::stream_prefix::try_render_split(
                 s, p, session, row_key, body, fade, animate, message, prompt, scan, &tips, stream_key,
                 &style, bool_code_ov, row_max_w, row_pl, msg_rc.as_ref(), &make_media,
             )
         {
-            return (split_el, row_max_w, row_pl);
+            if let Some((id, part)) = message.zip(text_part) {
+                s.line_hold().document_fade(session, id, part, true, fade);
+            }
+            return (split_el.key(format!("{row_key}-markdown")), row_max_w, row_pl);
         }
+        // A split reply can become one document when a later delimiter changes
+        // how its prefix parses. Its remounted paragraphs are already on screen.
+        let fade = if streaming && let Some((id, part)) = message.zip(text_part) {
+            s.line_hold().document_fade(session, id, part, false, fade)
+        } else { fade };
         let wrap = crate::style::CodeWrap::of(s, row_key)
             .with_overflow_frame(bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten());
         let el = crate::style::markdown_styled_wrap_scanned::<S, _>(

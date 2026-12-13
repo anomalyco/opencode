@@ -76,6 +76,12 @@ impl Transcript {
 
     /// Verified append-only lineage proof for `Part::Text` at `(message, part)`.
     pub fn text_append_proof(&self, message: usize, part: usize) -> Option<TextAppendProof> {
+        self.text_append_lineage(message, part).map(|(proof, _)| proof)
+    }
+
+    /// Verified append proof and the byte length *before* this epoch. Unlike
+    /// `prev_len`, that boundary survives several appends between paints.
+    pub fn text_append_lineage(&self, message: usize, part: usize) -> Option<(TextAppendProof, usize)> {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Text { text }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
@@ -87,7 +93,7 @@ impl Transcript {
         let Message::Assistant(a) = self.messages.get(message)? else { return None };
         let Some(Part::Reasoning { text, .. }) = a.parts.get(part) else { return None };
         let part_gen = a.part_gen(part)?;
-        self.append_proofs.proof_for(&a.id, part, part_gen, text.len())
+        self.append_proofs.proof_for(&a.id, part, part_gen, text.len()).map(|(proof, _)| proof)
     }
 
     /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (`0` when idle).
@@ -685,27 +691,25 @@ impl Transcript {
                 unmark_streaming(&mid, want_text, stream_ordinal(&a.parts, want_text, ordinal));
                 let idx = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
                 if let Some(k) = idx {
-                    let (before_gen, had_full) = (a.part_gen(k), full.is_some());
-                    let mut final_len = 0usize;
-                    a.parts.update(k, |part| match part {
-                        Part::Text { text } => {
-                            if let Some(f) = full { text.replace_live(f.to_owned()); }
-                            text.shrink_live_slack();
-                            final_len = text.len();
-                        }
-                        Part::Reasoning { text, completed, .. } => {
+                    let before_gen = a.part_gen(k);
+                    let replaced = if want_text {
+                        let changed = a.parts.finish_text(k, full);
+                        if let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) { a.set_text_phase(k, phase); }
+                        changed
+                    } else {
+                        let len = a.parts.update(k, |part| {
+                            let Part::Reasoning { text, completed, .. } = part else { unreachable!() };
                             if let Some(f) = full { text.set_settled(f); } else { text.settle(); }
                             *completed = OptTimestamp::some(now);
-                            final_len = text.len();
+                            text.len()
+                        })?;
+                        if full.is_none() && let Some(after_gen) = a.part_gen(k) {
+                            self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len });
                         }
-                        Part::Tool(_) => {}
-                    });
-                    if want_text && let Some(phase) = super::TextPhase::parse(&d["native"]["phase"]) { a.set_text_phase(k, phase); }
-                    let after_gen = (!had_full).then(|| a.part_gen(k)).flatten();
-                    if had_full {
+                        full.is_some()
+                    };
+                    if replaced {
                         self.append_proofs.step(AppendEvent::InvalidatePart { msg_id: &mid, part_idx: k });
-                    } else if let Some(after_gen) = after_gen {
-                        self.append_proofs.step(AppendEvent::NoopGenBump { msg_id: &mid, part_idx: k, before_gen, after_gen, len: final_len });
                     }
                 } else {
                     let f = full?;

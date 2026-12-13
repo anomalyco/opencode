@@ -5,7 +5,7 @@ use rune::Tx;
 
 use super::drip::{Drip, DripEvent, DripPhase, DripRole, MAX_ARMED_SPAN, drip_step};
 use super::wake::{EARLY_WAKE_GUARD, WakeEvent, WakeState, apply_wake};
-use super::{Hold, Poll, PollOutcome, drip_mut, set_watching};
+use super::{Poll, PollOutcome, drip_mut, set_watching};
 use crate::TimelineHost;
 
 /// Fast-path skip decision when the watched session's transcript version is unchanged.
@@ -19,7 +19,7 @@ enum PollSkip {
 pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut Tx) -> PollOutcome {
     let stopped = s.is_session_stopped(sid);
     let live = !stopped && s.is_session_live(sid);
-    let instant = s.reduced_motion();
+    let instant = s.reduced_motion() || !crate::experiments::drip(s.knobs());
     let coalesce = !instant && s.software_decorative_reduced();
     let version = s.transcript_version(sid);
     let hold = s.line_hold();
@@ -71,42 +71,11 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
         matches!(m, opencode_kit::model::Message::User { .. })
             || matches!(m, opencode_kit::model::Message::Notice(n) if n.kind == opencode_kit::model::NoticeKind::Idle)
     };
-    if !live && hold.is_empty() && (!stopped || prior_len.is_none() || instant) {
-        apply_wake(&hold.wake, WakeEvent::Disarm, tx);
-        let same_poll = |len: usize, p: &Poll| {
-            matches!(p, Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, len: n }
-                if session == sid && *v == version && *l == live && *i == instant && *c == coalesce && *n == len)
-        };
-        if let Some(len) = s.with_transcript(sid, |t| t.messages.len()) {
-            if !same_poll(len, &hold.poll.borrow()) || !hold.pending.borrow().is_empty() {
-                let mut seen = hold.seen.borrow_mut();
-                let mut seen_order = hold.seen_order.borrow_mut();
-                s.with_transcript(sid, |t| {
-                    for m in t.messages.iter().rev().take_while(|m| !turn_boundary(m)) {
-                        let opencode_kit::model::Message::Assistant(a) = m else { continue };
-                        for (pi, p) in a.parts.iter().enumerate() {
-                            if let opencode_kit::model::Part::Text { text } = p
-                                && !text.is_blank()
-                            {
-                                Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, pi);
-                            }
-                        }
-                    }
-                });
-                set_watching(&mut hold.poll.borrow_mut(), sid, version, live, instant, coalesce, len);
-                hold.pending.borrow_mut().clear();
-            }
-        } else {
-            *hold.poll.borrow_mut() = Poll::Unwatched;
-            hold.pending.borrow_mut().clear();
-        }
-        return PollOutcome { retired, tail_stepped: false };
-    }
     let from = prior.map_or(0, |(v, _)| {
         if Some(v) == version { usize::MAX } else { s.transcript_changed_from(sid, v).unwrap_or(0) }
     });
     let step_dt = drip_step(s.display_hz());
-    let fade = f64::from(crate::experiments::stream_edge_for(s.knobs(), coalesce).word_fade);
+    let fade = if s.reduced_motion() { 0.0 } else { f64::from(crate::experiments::stream_edge_for(s.knobs(), coalesce).word_fade) };
     let mut next = f64::INFINITY;
     let mut checked = None;
     let mut tail_stepped = false;
@@ -120,8 +89,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
         {
             let mut pending = hold.pending.borrow_mut();
             let mut drip = hold.drip.borrow_mut();
-            let mut seen = hold.seen.borrow_mut();
-            let mut seen_order = hold.seen_order.borrow_mut();
             let mut keep_len = 0usize;
             let mut any_done = false;
             let remove_sess = if let Some(sess_map) = drip.get_mut(sid) {
@@ -147,9 +114,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                             next = next.min(w);
                             pending[keep_len] = (mi, pi);
                             keep_len += 1;
-                        }
-                        if d.shown >= d.last_len && d.last_len > 0 {
-                            Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, pi);
                         }
                         if matches!(d.phase, DripPhase::Done) {
                             msg_map.remove(&pi);
@@ -194,8 +158,12 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
         // Keep just that owner's pending work across the user barrier.
         let mut turn_start = 0;
         if let Some(messages) = drip.get(sid) {
-            for parts in messages.values() {
-                pending.extend(parts.iter().filter(|(_, d)| d.role == DripRole::Interrupted).map(|(&pi, d)| (d.message, pi)));
+            for (id, parts) in messages {
+                if parts.values().any(|d| d.role == DripRole::Interrupted)
+                    && let Some(mi) = t.hot_index_of(id)
+                {
+                    pending.extend(parts.iter().filter(|(_, d)| d.role == DripRole::Interrupted).map(|(&pi, _)| (mi, pi)));
+                }
             }
         }
         let mut last_idle = None;
@@ -231,8 +199,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
         }
         pending.sort_unstable();
         pending.dedup();
-        let mut seen = hold.seen.borrow_mut();
-        let mut seen_order = hold.seen_order.borrow_mut();
         let mut keep_len = 0usize;
         let mut live_keys = hold.live_keys_scratch.borrow_mut();
         live_keys.clear();
@@ -242,7 +208,6 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
             let Some(opencode_kit::model::Part::Text { text }) = a.parts.get(i) else { continue };
             if text.is_blank() {
                 if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) && d.last_len > 0 {
-                    Hold::unmark_seen(&mut seen, sid, &a.id, i);
                     let _ = d.step(DripEvent { text: "", live: false, superseded: false, instant: true, coalesce: false, now, step_dt });
                     tail_stepped = true;
                 }
@@ -253,40 +218,55 @@ pub(super) fn poll_watched<S: TimelineHost>(s: &S, sid: &str, now: f64, tx: &mut
                 aborted || drip_mut(&mut drip, sid, &a.id, i).is_some_and(|d| d.role == DripRole::Interrupted)
             } else { stopped || aborted };
             let superseded = !interrupted && (a.parts[i + 1..].iter().any(part_has_content) || last_content_mi.is_some_and(|last_mi| mi < last_mi));
-            let existing = drip.get(sid).and_then(|sm| sm.get(&a.id)).is_some_and(|p| p.contains_key(&i));
             let part_live = live && !interrupted && !superseded && a.completed.is_none() && last_idle.is_none_or(|idle_mi| mi > idle_mi);
-            let arrived = interrupted && !instant && prior_len.is_some() && last_content_mi == Some(mi)
-                && !a.parts[i + 1..].iter().any(part_has_content) && !Hold::has_seen(&seen, sid, &a.id, i);
-            if !part_live && !existing && !arrived {
-                Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
-                continue;
-            }
+            let (epoch, base) = t.text_append_lineage(mi, i)
+                .map_or((None, text.len()), |(proof, base)| (Some(proof.epoch), base));
+            let history = base.max(hold.observe(epoch, text.len()));
+            let arrived = prior_len.is_some() && !superseded && history < text.len()
+                && last_content_mi == Some(mi) && (interrupted || a.completed.is_none())
+                && !a.parts[i + 1..].iter().any(part_has_content);
+            let previous = drip_mut(&mut drip, sid, &a.id, i);
+            if !part_live && previous.is_none() && !arrived { continue; }
+
             let text_cow = text.as_cow();
-            let (d, created_behind) = if let Some(d) = drip_mut(&mut drip, sid, &a.id, i) {
-                (d, false)
+            let generation = a.part_gen(i);
+            let history = if arrived { history } else { text.len() };
+            // If a page and new words share one delivery, Rune must see the
+            // restored prefix once before it can fade just the suffix.
+            let seed = arrived && history > 0 && !coalesce && fade > 0.0
+                && previous.as_ref().is_none_or(|d| d.epoch != epoch);
+            let make = || Drip::new(&text_cow, part_live || arrived, history, instant && !seed, coalesce, now);
+            let d = if let Some(d) = previous {
+                // Execution end clears the append tracker without editing the part.
+                // Only a changed generation can invalidate a draining live cursor.
+                if generation != d.generation && (epoch.is_none() || epoch != d.epoch || text.len() < d.last_len || base > d.last_len) {
+                    *d = make();
+                    tail_stepped = true;
+                }
+                d
             } else {
-                // Entering a session, completed assistant steps, and non-trailing parts start
-                // at full length so only bytes arriving while viewing this session animate.
-                let already_seen = prior_len.is_none() || a.completed.is_some() || superseded || Hold::has_seen(&seen, sid, &a.id, i);
                 let sess_map = match drip.get_mut(sid) { Some(m) => m, None => drip.entry(sid.to_owned()).or_default() };
                 let msg_map = match sess_map.get_mut(&a.id) { Some(m) => m, None => sess_map.entry(a.id.clone()).or_default() };
-                let d = msg_map.entry(i).or_insert_with(|| Drip::new(&text_cow, part_live || arrived, already_seen && !arrived, instant, coalesce, now));
-                let behind = d.shown < text.len();
-                (d, behind)
+                let d = msg_map.entry(i).or_insert_with(make);
+                tail_stepped |= d.shown < text.len() || d.shown > d.history;
+                d
             };
+            d.epoch = epoch;
+            d.generation = generation;
             let was_draining = d.draining();
             d.message = mi;
             d.role = if interrupted { DripRole::Interrupted } else { DripRole::from_flags(part_live, superseded) };
             let open = stopped && mi >= turn_start && a.completed.is_none() && !a.has_error();
-            let effects = d.advance(DripEvent { text: &text_cow, live: part_live, superseded, instant, coalesce, now, step_dt }, fade, open);
-            tail_stepped |= created_behind || effects.shown_changed || (d.draining() != was_draining);
+            let effects = if seed {
+                super::drip::DripEffects { shown_changed: true, next_wake: Some(step_dt) }
+            } else {
+                d.advance(DripEvent { text: &text_cow, live: part_live, superseded, instant, coalesce, now, step_dt }, fade, open)
+            };
+            tail_stepped |= effects.shown_changed || (d.draining() != was_draining);
             if let Some(w) = effects.next_wake {
                 next = next.min(w);
                 pending[keep_len] = (mi, i);
                 keep_len += 1;
-            }
-            if d.shown >= d.last_len && d.last_len > 0 {
-                Hold::mark_seen(&mut seen, &mut seen_order, sid, &a.id, i);
             }
             live_keys.push((mi, i));
         }
