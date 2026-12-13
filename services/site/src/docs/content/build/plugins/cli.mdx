@@ -527,6 +527,9 @@ context.keymap.layer(() => ({
 Slots insert or replace JSX at `app`, `home.footer`, `home.footer.status`, `prompt.footer`, `prompt.footer.status`,
 `prompt.footer.file`, `session.composer.top`, `sidebar.content`, or `sidebar.footer`.
 
+`sidebar.content` and `sidebar.footer` stay available when `session.sidebar_content` is `empty`. That setting disables
+the built-in sidebar widgets and hides the session title, so a plugin can fill the panel on its own.
+
 ```tsx
 return context.ui.slot({
   append: "sidebar.content",

@@ -47,6 +47,19 @@ test("validates the session tabs setting", () => {
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
 
+test("validates the sidebar content setting", () => {
+  expect(decodeInfo({ session: { sidebar_content: "empty" } })).toEqual({ session: { sidebar_content: "empty" } })
+  expect(() => decodeInfo({ session: { sidebar_content: "hide" } })).toThrow()
+})
+
+test("shows the sidebar content default in settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.sidebar_content")).toMatchObject({
+    category: "Session",
+    default: "show",
+    values: ["show", "empty"],
+  })
+})
+
 test("resolves nested config and keybind defaults", () => {
   const config = resolve(
     {
