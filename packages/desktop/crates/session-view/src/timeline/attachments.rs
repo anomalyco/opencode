@@ -33,6 +33,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     if files.is_empty() && refs.is_empty() && secrets.is_empty() {
         return None;
     }
+    let mut items = row().key("attachments").w_frac(0.82).max_w(BUBBLE_MAX).gap(8.0).flex_wrap().justify_end().items_start();
     // One tray count and one text-bearing card share an origin. A mixed
     // strip or a thumbnail has no such one-to-one handoff.
     let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
