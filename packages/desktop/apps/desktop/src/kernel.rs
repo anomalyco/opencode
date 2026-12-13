@@ -228,7 +228,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::surfaces::egg::EggFeature);
     #[cfg(feature = "office")]
     b.with_feature(&crate::surfaces::office::OfficeFeature);
-    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::updater::UpdaterFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::surfaces::browser::BrowserFeature);
