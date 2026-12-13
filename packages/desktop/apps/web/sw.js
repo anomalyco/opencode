@@ -84,33 +84,96 @@ async function verifyAndWrapIndexResponse(response) {
   // Verify the embedded `"build":"<BUILD>"` page marker and matching `?v=<BUILD>` shell asset
   // references rather than an exact byte-for-byte SHA-256 hash so reverse proxies/CDNs that
   // inject analytics beacons or minify HTML do not break SW installation.
-  const pageMatch = html.match(/<script\b[^>]*\sid=(?:"page"|'page'|page(?=\s|>))[^>]*>([\s\S]*?)<\/script>/i);
-  if (!pageMatch) {
+  const pinnedPaths = new Set([
+    'boot.js',
+    'app.js',
+    'app_bg.wasm',
+    ...SHELL.filter(path => path.startsWith('snippets/')),
+  ]);
+  const seenPreloads = new Set();
+  let seenBootScript = false;
+  let pageJsonText = null;
+  const parseAttrs = (attrSrc) => {
+    const attrs = new Map();
+    for (const m of attrSrc.matchAll(/([^\s"'\/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\`]+)))?/g)) {
+      const name = m[1].toLowerCase();
+      if (!attrs.has(name)) attrs.set(name, m[2] ?? m[3] ?? m[4] ?? '');
+    }
+    return attrs;
+  };
+  const checkTag = (tagName, attrs) => {
+    const rawUrl = tagName === 'script' ? attrs.get('src') : attrs.get('href');
+    if (!rawUrl) return;
+    let resolved;
+    try {
+      resolved = new URL(rawUrl.replaceAll('&amp;', '&'), scope);
+    } catch {
+      return;
+    }
+    if (resolved.origin !== scope.origin || !resolved.pathname.startsWith(scope.pathname)) return;
+    const relPath = resolved.pathname.slice(scope.pathname.length);
+    if (!pinnedPaths.has(relPath)) return;
+    const ver = resolved.searchParams.get('v');
+    if (ver !== BUILD) {
+      throw new Error(`index.html ${relPath} reference mismatch: expected ${BUILD}, got ${ver ?? 'missing'}`);
+    }
+    if (tagName === 'script') {
+      if (relPath === 'boot.js' && (attrs.get('type') ?? '').trim().toLowerCase() === 'module') {
+        seenBootScript = true;
+      }
+    } else {
+      const relTokens = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+      const asVal = (attrs.get('as') ?? '').trim().toLowerCase();
+      if (relPath === 'app_bg.wasm') {
+        if (relTokens.includes('preload') && asVal === 'fetch') seenPreloads.add(relPath);
+      } else if (relTokens.includes('modulepreload')) {
+        seenPreloads.add(relPath);
+      }
+    }
+  };
+  // Single pass over comment-stripped HTML: skip raw <script> bodies (supporting optional HTML
+  // whitespace before `>` in `</script >`), capture the first live `<script id="page">` body,
+  // and validate real `<script>` / `<link>` start tags only.
+  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  const tagRe = /<(script|link)(?=[\s\/>])((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+  const endScriptRe = /<\/script\s*>/gi;
+  let cursor = 0;
+  while (cursor < withoutComments.length) {
+    tagRe.lastIndex = cursor;
+    const m = tagRe.exec(withoutComments);
+    if (!m) break;
+    const tagName = m[1].toLowerCase();
+    const attrs = parseAttrs(m[2]);
+    cursor = tagRe.lastIndex;
+    if (tagName === 'script') {
+      endScriptRe.lastIndex = cursor;
+      const end = endScriptRe.exec(withoutComments);
+      const bodyEnd = end ? end.index : withoutComments.length;
+      if (pageJsonText === null && attrs.get('id') === 'page') {
+        pageJsonText = withoutComments.slice(cursor, bodyEnd);
+      }
+      cursor = end ? endScriptRe.lastIndex : withoutComments.length;
+    }
+    checkTag(tagName, attrs);
+  }
+  if (pageJsonText === null) {
     throw new Error('index.html is missing the embedded page metadata script');
   }
   let pageBuild = null;
   try {
-    pageBuild = JSON.parse(pageMatch[1])?.build ?? null;
+    pageBuild = JSON.parse(pageJsonText)?.build ?? null;
   } catch {
     throw new Error('index.html has invalid embedded page JSON');
   }
   if (pageBuild !== BUILD) {
     throw new Error(`index.html build mismatch: expected ${BUILD}, got ${pageBuild ?? 'missing'}`);
   }
-  const requiredRefs = [
-    `boot.js?v=${BUILD}`,
-    `app.js?v=${BUILD}`,
-    `app_bg.wasm?v=${BUILD}`,
-    ...SHELL.filter(path => path.startsWith('snippets/')).map(path => `${path}?v=${BUILD}`),
-  ];
-  for (const ref of requiredRefs) {
-    if (!html.includes(ref)) {
-      throw new Error(`index.html missing build-pinned reference: ${ref}`);
-    }
+  if (!seenBootScript) {
+    throw new Error(`index.html missing build-pinned boot.js script: boot.js?v=${BUILD}`);
   }
-  for (const [, ver] of html.matchAll(/(?:boot\.js|app\.js|app_bg\.wasm|snippets\/[^"'?\s<>]+\.js)\?v=([^"'&\s<>]+)/g)) {
-    if (ver !== BUILD) {
-      throw new Error(`index.html shell reference mismatch: expected ${BUILD}, got ${ver}`);
+  for (const path of pinnedPaths) {
+    if (!seenPreloads.has(path)) {
+      throw new Error(`index.html missing build-pinned preload: ${path}?v=${BUILD}`);
     }
   }
   const bytes = new TextEncoder().encode(html);
