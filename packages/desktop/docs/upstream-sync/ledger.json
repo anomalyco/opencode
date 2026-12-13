@@ -5,9 +5,9 @@
   "upstream_head": "3310abff2ae33ecab384d84908421c4d73010434",
   "upstream_pre_window_base": "3751be8138ebcf33343eb3f3d011b32fc814103c",
   "rune_desktop_repo": "anomalyco/opencode-rune",
-  "rune_desktop_head": "4186a5e1d7",
-  "post_1114_commit_count": 1884,
-  "post_1114_in_ledger": 585,
+  "rune_desktop_head": "3164889b92",
+  "post_1114_commit_count": 1885,
+  "post_1114_in_ledger": 586,
   "post_1114_skipped": 1299,
   "post_1114_skipped_breakdown": {
     "test-only": 118,
@@ -18,10 +18,10 @@
     "server-core-ai-codemode-internal": 760
   },
   "pre_1114_carryover_rows": 15,
-  "total_ledger_rows": 606,
+  "total_ledger_rows": 607,
   "status_counts": {
     "have it": 425,
-    "not applicable": 174,
+    "not applicable": 175,
     "differs on purpose": 1,
     "partly": 2,
     "missing": 4
@@ -16843,6 +16843,40 @@
       "status": "not applicable",
       "rune_files": [],
       "status_evidence": "Server-side core/AI/schema/protocol/cli-rs job progress plumbing and regenerated TS SDK types only (zero packages/app, packages/desktop, packages/ui, or packages/session-ui hunks): adds Job.Progress in packages/schema/src/job.ts, Job.progress and listing propagation in packages/core/src/job{,.ts,/list.ts}, video render progress streaming and model#variant handling in packages/ai/src/{generation,protocols/xai-video}.ts and packages/core/src/{video-generation,tool/plugin/{image,video}-generate}.ts, plus regenerated packages/protocol/openapi.json, packages/cli-rs/crates/{api-types/src/types.rs,plugin/src/script/opencode-plugin.d.ts}, and packages/client/src/promise/generated/types.ts. Rune desktop's background job parser (crates/opencode-kit/src/model/job.rs:parse_job) leniently reads known fields and safely ignores the optional progress field without breaking job tracking.",
+      "depends_on": "none",
+      "risks": "none",
+      "workstream": "N/A"
+    },
+    {
+      "id": "UP-586",
+      "window": "post-1120",
+      "pr": 70518,
+      "sha": "a7723cb18e",
+      "title": "feat(core): allow disabling wait in Code Mode",
+      "merged": "2026-12-12",
+      "packages": [
+        "cli-rs",
+        "client",
+        "core",
+        "protocol",
+        "schema"
+      ],
+      "main_files": [
+        "packages/schema/src/config/flag.ts",
+        "packages/core/src/flag/resolve.ts",
+        "packages/core/src/tool/wait-guidance.ts",
+        "packages/core/src/tool.ts",
+        "packages/core/src/tool/plugin/wait.ts",
+        "packages/core/src/codemode/tool.ts",
+        "packages/core/src/codemode/job.ts",
+        "packages/protocol/openapi.json",
+        "packages/client/src/promise/generated/types.ts"
+      ],
+      "summary": "Adds the codemode_wait experimental flag (enabled by default whenever full_codemode is enabled) across schema, core flag resolution, OpenAPI, cli-rs, and generated TS SDK types so users can disable the Code Mode wait tool and its model-facing wait guidance while keeping full Code Mode enabled.",
+      "size": "S",
+      "status": "not applicable",
+      "rune_files": [],
+      "status_evidence": "Server-side core/schema/protocol/cli-rs flag plumbing, tool registration/guidance, and regenerated TS SDK types only (zero packages/app, packages/desktop, packages/ui, or packages/session-ui hunks): adds codemode_wait in packages/schema/src/config/flag.ts, default resolution tied to full_codemode in packages/core/src/flag/resolve.ts, waitOffered gating in packages/core/src/tool/wait-guidance.ts, packages/core/src/tool.ts, packages/core/src/tool/plugin/{wait,shell,subagent,image-generate,video-generate}.ts, and packages/core/src/codemode/{job,tool}.ts, plus regenerated packages/protocol/openapi.json, packages/cli-rs/crates/{api-types/src/types.rs,local/src/generated/flags.rs,plugin/src/script/opencode-plugin.d.ts}, and packages/client/src/promise/generated/types.ts. Rune desktop dynamically collects boolean flags from GET /api/experimental/flag into a BTreeMap (crates/opencode-kit/src/client/plugins.rs:flags) and does not register or special-case the server-side wait tool.",
       "depends_on": "none",
       "risks": "none",
       "workstream": "N/A"
