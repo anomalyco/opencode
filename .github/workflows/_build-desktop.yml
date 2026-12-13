@@ -503,16 +503,19 @@ jobs:
           OPENCODE_DRY_RUN: ${{ inputs.dry_run }}
           OPENCODE_ALLOW_EMPTY_DESKTOP_FEED: ${{ vars.OPENCODE_ALLOW_EMPTY_DESKTOP_FEED }}
         run: |
-          command -v zstd > /dev/null || { sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd; }
           chmod +x "$UPDATE_DELTA_BIN"
           mkdir -p "$OUT_DIR"
           printf '[]\n' > "$OUT_DIR/patches.json"
           rc=0
-          timeout --kill-after=30s 900 bash .github/release/generate-desktop-deltas.sh || rc=$?
-          if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
-            echo "::warning::Delta generation hit 15m wall-clock timeout (rc=$rc); keeping completed verified patches" >&2
-          elif [ "$rc" != 0 ]; then
-            echo "::warning::Optional delta generation exited $rc; keeping completed verified patches" >&2
+          if command -v zstd > /dev/null || timeout --kill-after=15s 120 bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd'; then
+            timeout --kill-after=30s 900 bash .github/release/generate-desktop-deltas.sh || rc=$?
+            if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+              echo "::warning::Delta generation hit 15m wall-clock timeout (rc=$rc); keeping completed verified patches" >&2
+            elif [ "$rc" != 0 ]; then
+              echo "::warning::Optional delta generation exited $rc; keeping completed verified patches" >&2
+            fi
+          else
+            echo "::warning::Optional zstd install failed or timed out; shipping full updates without deltas" >&2
           fi
           rm -f "$OUT_DIR"/*.tmp
           if ! jq -e 'type == "array"' "$OUT_DIR/patches.json" > /dev/null 2>&1; then
