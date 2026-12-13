@@ -65,7 +65,8 @@ The desktop starts without CEF and downloads the embedded browser engine on firs
 
 - **Windows (`windows-x64`, `windows-arm64`) release builds:** `publisher:Anomaly Innovations, Inc https://anoma.ly/` — verifies the Authenticode signature of every `.exe` and `.dll` in both the CEF runtime and wrapper archives against `features/updater/src/windows.rs` (`EXPECTED_PUBLISHER`). Windows debug builds keep the local stand-in (`http://127.0.0.1:47981/index.json`, `local`).
 - **macOS (`macos-arm64`, `macos-x64`):** `publisher:5NZ4Q7NXJ4` — verifies `OpenCode Browser Engine.app` before cloning CEF and independently verifies `Chromium Embedded Framework.framework` with `codesign --verify --deep --strict` against Developer ID team `5NZ4Q7NXJ4`.
-- **Linux (`linux-x64`, `linux-arm64`):** defaults to the index URL with empty trust rules; the release workflow pins `OPENCODE_BROWSER_ENGINE_TRUST=sha256:<wrapper-hex>` and `OPENCODE_BROWSER_CEF_TRUST=sha256:<cef-hex>` at build time for each architecture. A Linux build without trust pins fails closed at startup as `Fault::NotPublished`.
+- **Channel fail-closed default (`OPENCODE_RUNE_BUILD_CHANNEL`):** `stable`/`latest` selects `api/latest`, `dev` selects `api/dev`, unset/empty/`local` fails closed with an empty `SOURCE` (`Fault::NotPublished`, never silently querying the `dev` feed), and any unknown channel fails at compile time.
+- **Linux (`linux-x64`, `linux-arm64`):** release builds set `OPENCODE_RUNE_BUILD_CHANNEL` and pin `OPENCODE_BROWSER_ENGINE_TRUST=sha256:<wrapper-hex>` and `OPENCODE_BROWSER_CEF_TRUST=sha256:<cef-hex>` at build time for each architecture. A Linux build without both a channel/source and trust pins fails closed at startup as `Fault::NotPublished`.
 
 ### Versioning and installed-app updates
 
@@ -79,12 +80,22 @@ An engine release version is `<cef>-<ENGINE_REVISION>` (`crates/browser-pane/src
 
 CEF comes from Anomaly's prebuilt proprietary-codec releases in `anomalyco/cef-builds`. Bump it with `apps/browser-engine/scripts/bump-cef.sh <cef-builds-release-tag>` (for example `158.0.7+g8900448+chromium-158.0.8127.108`). The script verifies every archive's SHA-256 against its sibling `.sha256` and the GitHub asset digest plus its build-provenance attestation, prints the vendor patch and Chromium diffs, updates the packaging pins and windows-arm64's stock archive, resolves the `cef`/`cef-dll-sys` crates when the CEF build changes, and re-records `scripts/guardrails/engine-inputs.txt` with a `--same-revision` reason. `bump-cef.sh --check` verifies the current pin without editing.
 
-### Testing a local browser engine index
+### Testing a local or `dev` browser engine index
 
-`.github/workflows/release.yml` plans and publishes sidecar engines automatically on `dev` and `latest` releases (gated with CLI and Docker builds/publishes). To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build, point the client at the local index:
+`.github/workflows/release.yml` plans and publishes sidecar engines automatically on `dev` and `latest` releases (gated with CLI and Docker builds/publishes). Local debug builds (`cargo run`, `scripts/dev-fast.sh`) leave `OPENCODE_RUNE_BUILD_CHANNEL` unset so `SOURCE` fails closed as empty on macOS/Linux (do **not** set `OPENCODE_RUNE_BUILD_CHANNEL=dev` during local dev, since `apps/desktop/build.rs` treats non-`local` channels as packaged builds and disables `--plugin-hot`).
+
+- To test a locally built or downloaded engine bundle (`index.json`, `.tar.zst`, and `SHA256SUMS`) against a debug desktop build:
 
 ```sh
 OPENCODE_BROWSER_ENGINE_SOURCE=file:$PWD/index.json OPENCODE_BROWSER_ENGINE_TRUST=local cargo run -p opencode-desktop
+```
+
+- To pull live `dev` sidecar engines in a local macOS debug build without switching build channel:
+
+```sh
+OPENCODE_BROWSER_ENGINE_SOURCE=https://opencode.ai/update/api/dev/browser-engine/opencode \
+OPENCODE_OFFICE_ENGINE_SOURCE=https://opencode.ai/update/api/dev/office-engine/opencode \
+  cargo run -p opencode-desktop
 ```
 
 ## Office engine
@@ -95,7 +106,8 @@ The desktop starts without BetterOffice or Vello and downloads the standalone `o
 
 - **Windows (`windows-x64`, `windows-arm64`) release builds:** `publisher:Anomaly Innovations, Inc https://anoma.ly/` — verifies the Authenticode signature of `opencode-office-engine.exe` against `features/updater/src/windows.rs` (`EXPECTED_PUBLISHER`). Windows debug builds read `http://127.0.0.1:47982/index.json` (`local`) via `bun apps/office-engine/scripts/serve.ts`.
 - **macOS (`macos-arm64`, `macos-x64`):** `publisher:5NZ4Q7NXJ4` — verifies `OpenCode Office Engine.app` with `codesign --verify --deep --strict` against Developer ID team `5NZ4Q7NXJ4`.
-- **Linux (`linux-x64`, `linux-arm64`):** defaults to the index URL with an empty trust rule; the release workflow passes `OPENCODE_OFFICE_ENGINE_TRUST=sha256:<hex>` at build time for each architecture. A Linux build without it fails closed as `Fault::NotPublished`.
+- **Channel fail-closed default (`OPENCODE_RUNE_BUILD_CHANNEL`):** matches `browser-pane` (`stable`/`latest` -> `api/latest`, `dev` -> `api/dev`, unset/empty/`local` -> empty `SOURCE` / `Fault::NotPublished`, unknown values -> compile-time error).
+- **Linux (`linux-x64`, `linux-arm64`):** release builds set `OPENCODE_RUNE_BUILD_CHANNEL` and pass `OPENCODE_OFFICE_ENGINE_TRUST=sha256:<hex>` at build time for each architecture. A Linux build without both a channel/source and trust pin fails closed as `Fault::NotPublished`.
 
 ### Versioning and installed-app updates
 
@@ -106,8 +118,12 @@ An office engine release version is `<betteroffice>-<OFFICE_ENGINE_REVISION>` (`
 
 ## Revoking or rolling back a sidecar engine
 
-- **1-click kill switch (`revoke_engine` workflow dispatch):** Trigger `.github/workflows/release.yml` via `workflow_dispatch` on `dev` with `revoke_engine` set to `<dev|latest>:<browser|office>:<version>` (for example `dev:browser:158.0.7-60` or `latest:office:0.5.1-11`). Only releasers (`thdxr`, `Hona`, `rekram1-node`) can run it. The dispatch skips `plan` and all CLI/engine build jobs, runs `.github/release/engine-feed.sh --revoke` inside the `release` environment (serialized per channel with `publish-engines`), appends `<version>` to `revoked_versions`, and automatically promotes the newest non-revoked entry from `metadata.history` to active. If no prior non-revoked entry exists in `metadata.history`, the active row stays marked revoked in `revoked_versions` so clients fail closed (`Distrust::Rule`) and `engine-feed.sh --plan` refuses to re-activate it until the engine revision is bumped.
-- **Manual rollback (`opencode.ai/update/admin`):** For out-of-band inspection or rollback, open `https://opencode.ai/update/admin`, select the `browser-engine` or `office-engine` artifact (`distribution=opencode`) for the affected channel (`dev` or `latest`), and either promote a known-good prior entry from `metadata.history` or add the bad version to `metadata.revoked_versions`.
+- **1-click revocation (`revoke_engine` workflow dispatch — use this for any revocation):** Trigger `.github/workflows/release.yml` via `workflow_dispatch` on `dev` with `revoke_engine` set to `<dev|latest>:<browser|office>:<version>` (for example `dev:browser:158.0.7-60` or `latest:office:0.5.1-11`). Only releasers (`thdxr`, `Hona`, `rekram1-node`) can run it. The dispatch skips `plan` and all CLI/engine build jobs, runs `.github/release/engine-feed.sh --revoke` inside the `release` environment (serialized per channel via `release-engines-<channel>`), waits for the update Worker's 60-second isolate read-cache TTL before reading and after writing, verifies the fetched row is authoritative (`active: true` matching `<channel>/<artifact>/opencode`), and appends `<version>` to `metadata.revoked_versions`:
+  - **Revoking the active version:** promotes the newest complete, non-revoked entry from `metadata.history` to active while carrying forward the updated `revoked_versions` list. If no complete non-revoked history entry exists, the active row keeps its version and targets while marking `<version>` in `revoked_versions` so clients fail closed (`Distrust::Rule`) and `engine-feed.sh --plan` refuses to re-activate it until the engine revision is bumped.
+  - **Revoking a historical version:** preserves the current active version and targets while recording the historical version in `revoked_versions` so older clients cannot fall back to it.
+  - **Rollouts:** if the channel has an active rollout (`duration_hours > 0`) and the lookup returns an inactive fallback row (`active: false`), `engine-feed.sh` stops instead of mutating stale history. Set rollout duration to `0` hours in `https://opencode.ai/update/admin`, wait 60 seconds for the isolate cache to expire, and re-run `revoke_engine`.
+  - **Confirming the result:** `engine-feed.sh --revoke` automatically verifies the live feed after cache expiry; you can also confirm directly with `curl -fsS https://opencode.ai/update/api/<channel>/<browser-engine|office-engine>/opencode | jq '{active, version, revoked: .metadata.revoked_versions}'`.
+- **Manual `opencode.ai/update/admin` Activate fallback (emergency row switch only — does not edit revocations):** `https://opencode.ai/update/admin` can **Activate** an already-stored artifact row, set/clear a `minimum` on `latest`, or configure channel rollout duration — it cannot promote entries out of `metadata.history` or edit `metadata.revoked_versions`. Activating an older row restores **that row's own stored `metadata`**, which will not include revocations published later; if you ever use **Activate** for an emergency rollback, immediately follow up with `revoke_engine` dispatch(es) to re-record every revoked version in `metadata.revoked_versions` and verify the live feed after the 60-second cache TTL.
 - **Legacy `anoma.ly/release` feeds:** `https://anoma.ly/release/opencode-rune/browser-engine/stable.json` and `https://anoma.ly/release/opencode-rune/office-engine/stable.json` remain untouched for existing installs that still read the legacy `anoma.ly/release` index.
 
 ## Security boundary

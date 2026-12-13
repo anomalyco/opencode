@@ -72,11 +72,27 @@ upload_files() {
   done | jq -s 'add'
 }
 
-# Uploads one file to R2 with If-None-Match: * (refusing to overwrite an existing key) and confirms the stored object
-# has the local size: upload_file <file> <name> <type>. Transient failures are retried; HTTP 412 / PreconditionFailed
-# fails immediately without retrying.
+# Verifies an existing R2 object's ContentLength and Metadata.sha256 against the local file.
+# Returns 0 on exact match, 1 on mismatch or missing sha256 metadata, or 2 on transient head-object failure.
+check_uploaded_object() {
+  local key=$1 endpoint=$2 want_size=$3 want_sha=$4 head_out got_size="" got_sha=""
+  head_out=$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
+    --query '[ContentLength, Metadata.sha256]' --output text 2>/dev/null | tr -d '\r') || return 2
+  read -r got_size got_sha <<< "$head_out" || true
+  [ "$got_size" = "$want_size" ] && [ "$got_sha" = "$want_sha" ]
+}
+
+# Uploads one file to R2 with If-None-Match: * (never overwriting an existing key) and verifies the stored object's
+# ContentLength and Metadata.sha256: upload_file <file> <name> <type>.
+# PUT retries are separated from HEAD verification so a transient HEAD blip never re-runs PUT into a 412.
+# HTTP 412 / PreconditionFailed succeeds idempotently only when HEAD proves both ContentLength and Metadata.sha256
+# match the local file; any content mismatch or missing sha256 metadata fails immediately without retrying.
 upload_file() {
-  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com" attempt err rc
+  local key="bin/$OPENCODE_VERSION/$2" endpoint="https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com"
+  local want_size want_sha attempt head_attempt err rc head_rc uploaded=false
+  want_size=$(size "$1")
+  want_sha=$(sha256 "$1" | cut -c1-64)
+
   for attempt in 1 2 3; do
     err=""
     rc=0
@@ -84,21 +100,50 @@ upload_file() {
       --endpoint-url "$endpoint" --content-type "$3" \
       --content-disposition "attachment; filename=\"$2\"" \
       --cache-control "public, max-age=31536000, immutable" \
+      --metadata "sha256=$want_sha" \
       --if-none-match '*' 2>&1 > /dev/null) || rc=$?
-    if [ "$rc" = 0 ] &&
-      [ "$(aws s3api head-object --bucket opencode-production-files --key "$key" --endpoint-url "$endpoint" \
-        --query ContentLength --output text)" = "$(size "$1")" ]; then
-      return
+    if [ "$rc" = 0 ]; then
+      uploaded=true
+      break
     fi
     if [ -n "$err" ]; then
       printf '%s\n' "$err" >&2
     fi
-    if [ "$rc" != 0 ] && [[ "$err" == *PreconditionFailed* || "$err" == *"(412)"* || "$err" == *"HTTP 412"* || "$err" == *"status code: 412"* ]]; then
-      echo "::error::Refusing to overwrite existing R2 object: $key" >&2
+    if [[ "$err" == *PreconditionFailed* || "$err" == *"(412)"* || "$err" == *"HTTP 412"* || "$err" == *"status code: 412"* ]]; then
+      for head_attempt in 1 2 3; do
+        head_rc=0
+        check_uploaded_object "$key" "$endpoint" "$want_size" "$want_sha" || head_rc=$?
+        if [ "$head_rc" = 0 ]; then
+          echo "R2 object already exists with matching size and sha256: $key" >&2
+          return 0
+        fi
+        if [ "$head_rc" = 1 ]; then
+          echo "::error::Refusing to overwrite existing R2 object: $key" >&2
+          return 1
+        fi
+        echo "::warning::HEAD verification after 412 attempt $head_attempt failed: $2" >&2
+        [ "$head_attempt" = 3 ] || sleep $((head_attempt * 5))
+      done
+      echo "::error::Could not verify existing R2 object after 412: $key" >&2
       return 1
     fi
     echo "::warning::Upload attempt $attempt failed: $2" >&2
-    sleep $((attempt * 5))
+    [ "$attempt" = 3 ] || sleep $((attempt * 5))
+  done
+  [ "$uploaded" = true ] || return 1
+
+  for attempt in 1 2 3; do
+    head_rc=0
+    check_uploaded_object "$key" "$endpoint" "$want_size" "$want_sha" || head_rc=$?
+    if [ "$head_rc" = 0 ]; then
+      return 0
+    fi
+    if [ "$head_rc" = 1 ]; then
+      echo "::error::Uploaded R2 object size/sha256 mismatch: $key" >&2
+      return 1
+    fi
+    echo "::warning::Upload verification attempt $attempt failed: $2" >&2
+    [ "$attempt" = 3 ] || sleep $((attempt * 5))
   done
   return 1
 }
