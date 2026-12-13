@@ -7,6 +7,7 @@ pub mod appearance;
 pub mod console_link;
 pub mod experimental;
 pub mod extensions;
+pub mod font_suggest;
 pub mod general;
 pub mod go_usage;
 pub mod models;
@@ -30,7 +31,7 @@ pub mod worktrees;
 use opencode_i18n::t;
 use opencode_ui::popup::{self, Menu, MenuButton as _, PopupHost};
 use rune::{El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, text};
-use rune_kit::{Select, TextInput};
+use rune_kit::Select;
 use rune_theme_opencode::icons as ic;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
@@ -142,6 +143,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if host.settings_pages().page == Page::General {
         sidebar_nav::commit_show_days_on_leave(host);
     }
+    font_suggest::dispose(host);
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
     if was_confirm {
@@ -517,66 +519,6 @@ pub fn filter_field<H: SettingsHost + 'static>(
         box_el = box_el.box_shadow(rune::Shadow { spread: 1.0, color: p.v2.border_focus, inset: true, ..rune::Shadow::default() });
     }
     el().w_full().px(1.0).child(box_el)
-}
-
-/// `TextInput appearance="base"` at 220 pt, in its own font, as Appearance's font rows have it.
-#[allow(clippy::too_many_arguments)]
-pub fn text_field<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &str,
-    label: &str,
-    placeholder: &str,
-    edit: &TextEdit,
-    style: TextStyle,
-    field: fn(&mut State) -> &mut TextEdit,
-    change: fn(&mut dyn SettingsHost, &mut Tx),
-) -> El {
-    text_field_inner::<H>(p, key, label, placeholder, edit, style, field, change, None)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn text_field_with_commit<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &str,
-    label: &str,
-    placeholder: &str,
-    edit: &TextEdit,
-    style: TextStyle,
-    field: fn(&mut State) -> &mut TextEdit,
-    change: fn(&mut dyn SettingsHost, &mut Tx),
-    commit: fn(&mut dyn SettingsHost, &mut Tx),
-) -> El {
-    text_field_inner::<H>(p, key, label, placeholder, edit, style, field, change, Some(commit))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn text_field_inner<H: SettingsHost + 'static>(
-    p: &Pal,
-    key: &str,
-    label: &str,
-    placeholder: &str,
-    edit: &TextEdit,
-    style: TextStyle,
-    field: fn(&mut State) -> &mut TextEdit,
-    change: fn(&mut dyn SettingsHost, &mut Tx),
-    commit: Option<fn(&mut dyn SettingsHost, &mut Tx)>,
-) -> El {
-    let input = TextInput::new(edit)
-        .placeholder(placeholder.to_owned())
-        .label(label.to_owned())
-        .width(if crate::rows_wrap() { None } else { Some(220.0) })
-        .text_style(style)
-        .height(28.0)
-        .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
-        .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx));
-    let built = match commit {
-        Some(commit) => input
-            .on_submit(move |s: &mut H, tx: &mut Tx| commit(s, tx))
-            .on_blur(move |s: &mut H, tx: &mut Tx| commit(s, tx))
-            .build(&kit(p)),
-        None => input.build(&kit(p)),
-    };
-    built.key(key.to_owned())
 }
 
 /// `button-v2` ghost or ghost-muted with an optional leading icon.
