@@ -701,7 +701,9 @@ export const make = (id: Environment.ID): Interface => {
         if (input.outputFile !== undefined && !current.hello.capabilities?.includes("output-file"))
           return Effect.fail(
             platform("spawn")(
-              new Error(`${id}'s worker does not support output-file; update opencode-worker on that machine`),
+              new Error(
+          `${id}'s worker does not support output-file; reinstall the rolling latest opencode-worker and restart it, or run opencode machine update ${id} --wait with a configured update source`,
+        ),
             ),
           )
         processes.set(processID, process)

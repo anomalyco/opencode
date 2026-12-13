@@ -595,7 +595,7 @@ describe("machine driver", () => {
         }),
       )
       expect(unsupported.message).toContain(
-        "gpu's worker does not support output-file; update opencode-worker on that machine",
+        "gpu's worker does not support output-file; reinstall the rolling latest opencode-worker and restart it, or run opencode machine update gpu --wait with a configured update source",
       )
       expect(legacy.received).toEqual([])
       expect(legacy.runs).toEqual([])
