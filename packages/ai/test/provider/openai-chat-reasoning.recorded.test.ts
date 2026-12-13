@@ -1,13 +1,12 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent } from "../../src/effect.js"
-import { LLMResponse } from "../../src/schema/index.js"
 import * as OpenAICompatible from "../../src/providers/openai-compatible.js"
 import * as OpenRouter from "../../src/providers/openrouter.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
-import { generateResponse } from "../lib/response.js"
+import { generateResponse, responseOf } from "../lib/response.js"
 
 const cases = [
   {
@@ -123,9 +122,7 @@ for (const item of cases) {
 
           expectWeatherToolLoop(events)
           expect(
-            LLMResponse.text({
-              events: events.slice(events.findIndex((event) => event.type === "step-finish") + 1),
-            }).trim(),
+            responseOf(events.slice(events.findIndex((event) => event.type === "step-finish") + 1))?.text.trim(),
           ).toMatch(/^Paris is sunny\.?$/)
           const details = events
             .filter((event) => event.type === "reasoning-end")

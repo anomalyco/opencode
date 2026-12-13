@@ -293,3 +293,48 @@ test("a rejected session.update keeps the live call open", async () => {
   result.transport.send({ type: "response.create", event_id: "del_1_4" })
   expect(result.peer.channel.sent.at(-1)).toEqual({ type: "response.create", event_id: "del_1_4" })
 })
+
+test("negotiation only defaults voice and delegator model for OpenAI's GPT-Live", async () => {
+  const openai = open()
+  void openai.transport.join({ id: "ses_1" }, "")
+  await settle()
+
+  expect(openai.session.mock.calls[0][0]).toMatchObject({
+    session: {
+      audio: { output: { voice: "marin" } },
+      delegation: { responses: { model: "gpt-6.1-sol" } },
+    },
+  })
+
+  const result = open(() => Promise.resolve({ models: [{ ...live, model: "opencode/jeff-live", provider: "opencode" }] }))
+  void result.transport.join({ id: "ses_1" }, "")
+  await settle()
+
+  const call = result.session.mock.calls[0][0]
+  const raw = JSON.parse(JSON.stringify(call.session ?? {}))
+  expect(raw.audio).toBeUndefined()
+  expect(raw.delegation?.responses?.model).toBeUndefined()
+
+  const customSession = jest.fn<Voice["session"]>(() =>
+    Promise.resolve({ transport: { type: "webrtc", sdp: "v=0 answer" } }),
+  )
+
+  const custom = new VoiceTransport({
+    voice: { models: () => Promise.resolve({ models: [live] }), session: customSession },
+    event: () => {},
+    levels: () => {},
+    dropped: () => {},
+    outputVoice: "bay",
+    delegatorModel: "deepseek-v4.1-flash",
+  })
+
+  void custom.join({ id: "ses_1" }, "")
+  await settle()
+
+  expect(customSession.mock.calls[0][0]).toMatchObject({
+    session: {
+      audio: { output: { voice: "bay" } },
+      delegation: { responses: { model: "deepseek-v4.1-flash" } },
+    },
+  })
+})

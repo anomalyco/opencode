@@ -98,7 +98,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             database.db,
             selection.session.id,
             selection.instructions,
-            model.ref,
+            model,
           )
           const transcript = SessionModelRequest.baseTranscript({
             agent: selection.agent.info,
@@ -106,6 +106,7 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
             tools: selection.tools,
             initial: history.initial,
             messages: history.messages,
+            attachmentPaths: yield* context.attachmentPaths(history.messages),
           })
           const req = yield* context.request.generate({
             session: selection.session,
@@ -169,7 +170,7 @@ const toolChoice = (input: Input) =>
 
 const isToolChoiceRejected = (error: unknown): error is AIError => {
   if (!(error instanceof AIError)) return false
-  if (error.reason._tag === "UnsupportedOperation") return true
+  if (error.reason._tag === "Unsupported") return true
   if (error.reason._tag !== "InvalidRequest") return false
   if (error.reason.parameter === "tool_choice" || error.reason.parameter === "toolChoice") return true
   return /tool[_ ]?choice/i.test(`${error.reason.message}\n${error.reason.body ?? ""}`)

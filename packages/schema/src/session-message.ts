@@ -3,6 +3,7 @@ export * as SessionMessage from "./session-message.js"
 import { Schema } from "effect"
 import { optional } from "./schema.js"
 import { Content } from "./tool.js"
+import { Credential } from "./credential.js"
 import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
@@ -227,6 +228,8 @@ export const Assistant = Schema.Struct({
   type: Schema.tag("assistant"),
   agent: Agent.ID,
   model: Model.Ref,
+  /** The stored credential that served the step. Unset for an environment key or an identity token. */
+  credentialID: Credential.ID.pipe(optional),
   /** Read by the session search index's SQL (`packages/core/src/session/search-index.ts`); a rename needs its `Version` bumped. */
   content: AssistantContent.pipe(Schema.Array),
   snapshot: Schema.Struct({
@@ -275,6 +278,8 @@ export const CompactionCompleted = Schema.Struct({
   status: Schema.tag("completed"),
   reason: Schema.Literals(["auto", "manual"]),
   model: Model.Ref.pipe(optional),
+  /** The stored credential that served the compaction, as on {@link Assistant}. */
+  credentialID: Credential.ID.pipe(optional),
   /** A provider compaction stores its replacement window in `native.messages`, replayed instead of `summary`. */
   native: Native.pipe(optional),
   /** Read by the session search index's SQL (`packages/core/src/session/search-index.ts`); a rename needs its `Version` bumped. */

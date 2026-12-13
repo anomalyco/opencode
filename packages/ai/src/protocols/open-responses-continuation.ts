@@ -1,4 +1,4 @@
-import { AIError, TransportError } from "../schema/index.js"
+import { AIError } from "../schema/index.js"
 import type {
   ChannelCheckpoint,
   ChannelCreate,
@@ -12,12 +12,14 @@ import { OpenResponses } from "./open-responses.js"
 const PROTOCOL = "open-responses.websocket.v1"
 const VERSION = 1
 
-interface CheckpointValue {
-  readonly version: typeof VERSION
-  readonly responseID: string
-  readonly request: Readonly<Record<string, unknown>>
-  readonly output: ReadonlyArray<unknown>
-}
+const CheckpointValue = Schema.Struct({
+  version: Schema.Literal(VERSION),
+  responseID: Schema.String.check(Schema.makeFilter((id) => id.trim().length > 0)),
+  request: Schema.Record(Schema.String, Schema.Unknown),
+  output: Schema.Array(Schema.Unknown),
+})
+type CheckpointValue = typeof CheckpointValue.Type
+const decodeCheckpointValue = Schema.decodeUnknownOption(CheckpointValue)
 
 /**
  * Fields to send next to `previous_response_id` on an incremental step, or undefined to send the step in full.
@@ -37,19 +39,8 @@ export interface DriverInput {
   readonly continuation?: Shape
 }
 
-const checkpointValue = (checkpoint: ChannelCheckpoint | undefined): CheckpointValue | undefined => {
-  if (checkpoint?.protocol !== PROTOCOL || !ProviderShared.isRecord(checkpoint.value)) return undefined
-  if (checkpoint.value.version !== VERSION) return undefined
-  if (typeof checkpoint.value.responseID !== "string" || checkpoint.value.responseID.trim().length === 0)
-    return undefined
-  if (!ProviderShared.isRecord(checkpoint.value.request) || !Array.isArray(checkpoint.value.output)) return undefined
-  return {
-    version: VERSION,
-    responseID: checkpoint.value.responseID,
-    request: checkpoint.value.request,
-    output: checkpoint.value.output,
-  }
-}
+const checkpointValue = (checkpoint: ChannelCheckpoint | undefined) =>
+  checkpoint?.protocol === PROTOCOL ? Option.getOrUndefined(decodeCheckpointValue(checkpoint.value)) : undefined
 
 const canonical = (value: unknown): string => {
   if (value === undefined) return "undefined"
@@ -135,7 +126,7 @@ const rejected = (
   type: "rejected",
   recovery,
   error: new AIError({
-    reason: new TransportError({
+    reason: new AIError.Network({
       message: observation.error.message,
       body: observation.error.reason.body,
       http: observation.error.reason.http,
@@ -184,11 +175,7 @@ export const driver = (input: DriverInput): WebSocketChannelDriver => {
           // Only the continuation distinguishes an incremental send from a full one, so an unclassified
           // invalid request there is retried full; Codex reports a stale previous_response_id that way, with
           // no code. Classified failures such as context overflow keep their runner-owned recovery.
-          if (
-            create.mode === "incremental" &&
-            observation.error.reason._tag === "InvalidRequest" &&
-            observation.error.reason.classification === undefined
-          )
+          if (create.mode === "incremental" && observation.error.reason._tag === "InvalidRequest")
             return rejected(observation, "retry-full")
         }
         if (observation.type !== "completed") return observation

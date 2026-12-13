@@ -170,6 +170,8 @@ export interface MockServerConfig {
   onBackground?: (input: { sessionID: string }) => void
   // Serves `/api/experimental/automation*`; defaults to an empty list.
   automations?: AutomationInfo[]
+  // Serves `/api/experimental/flag`; every flag is off unless named here.
+  flags?: Record<string, boolean>
   // Serves the session-scoped persistent PTY routes and their connect WebSockets (`e2e/utils/persistent-pty.ts`).
   // Without it, the server has a working daemon and no terminals; `capability: false` makes the routes answer 503.
   persistentPty?: MockPersistentPtyConfig
@@ -973,9 +975,11 @@ function mockHandlers(
           Effect.sync(() => ({ location: location(config), data: resolve(config.websearchProviders ?? []) })),
         // No scenario signs in to an OpenCode Console workspace, so none has usage limits.
         usageLimits: () => Effect.succeed({ location: location(config), data: null }),
-        // No scenario turns on a feature flag, so every flag is off.
         flagList: (ctx) =>
-          Effect.sync(() => ({ location: location(config, requestDirectory(config, ctx.request)), data: {} })),
+          Effect.sync(() => ({
+            location: location(config, requestDirectory(config, ctx.request)),
+            data: config.flags ?? {},
+          })),
         // No scenario runs background jobs (Code Mode scripts or subagent work), so none is running.
         jobList: () => Effect.succeed({ data: [] }),
         automationList: (ctx) =>

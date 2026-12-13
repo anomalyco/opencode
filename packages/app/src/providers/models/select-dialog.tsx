@@ -70,6 +70,7 @@ import { providerAccounts } from "@/settings/providers/accounts"
 import { useProviderAccountActions } from "@/settings/providers/account-actions"
 import { accountSection, pickerSections, signInAccounts, splitFreeModels, type PickerSection } from "./picker-sections"
 import { WorkspaceHeader } from "./picker-header"
+import { balanceTwins, goFirst } from "@opencode/util/go-models"
 import "@/settings/settings.css"
 import "@/shell/commands/dialog.css"
 import "./select-dialog.css"
@@ -211,6 +212,9 @@ const ModelList: Component<{
                   </Tooltip>
                   <Show when={isFreeModel(item)}>
                     <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
+                  </Show>
+                  <Show when={controller.billsBalance(item)}>
+                    <Badge class="shrink-0">{language.t("model.tag.balance")}</Badge>
                   </Show>
                   <Show when={item.latest}>
                     <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
@@ -476,6 +480,15 @@ function createModelSelectorController(input: {
   const visible = (item: ModelItem) => model.visible({ modelID: item.id, providerID: item.provider.id })
   const inProvider = (item: ModelItem) => !input.provider() || item.provider.id === input.provider()
 
+  // With Go connected, OpenCode's pay-as-you-go copy of a Go model says that it bills the balance.
+  const balance = createMemo(() =>
+    balanceTwins(
+      model.list().map((item) => ({ providerID: item.provider.id, modelID: item.id, free: isFreeModel(item) })),
+    ),
+  )
+
+  const ref = (item: ModelItem) => ({ providerID: item.provider.id, modelID: item.id })
+
   const allModels = createMemo(() =>
     model
       .list()
@@ -511,8 +524,17 @@ function createModelSelectorController(input: {
       })
     },
     variant: (item: ModelItem) => model.variant.current({ providerID: item.provider.id, modelID: item.id }),
-    favorites: () => model.favorite.list().filter((item) => visible(item) && inProvider(item)),
-    recent: () => model.recent().flatMap((item) => (item && visible(item) && inProvider(item) ? [item] : [])),
+    billsBalance: (item: ModelItem) => item.provider.id === "opencode" && balance().has(item.id),
+    favorites: () =>
+      goFirst(
+        model.favorite.list().filter((item) => visible(item) && inProvider(item)),
+        ref,
+      ),
+    recent: () =>
+      goFirst(
+        model.recent().flatMap((item) => (item && visible(item) && inProvider(item) ? [item] : [])),
+        ref,
+      ),
     toggleFavorite: (item: ModelItem) => model.favorite.toggle({ providerID: item.provider.id, modelID: item.id }),
   }
 }
@@ -1138,6 +1160,9 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
           <Show when={isFreeModel(item()) && row.model.list !== "free"}>
             <Badge class="shrink-0">{language.t("model.tag.free")}</Badge>
           </Show>
+          <Show when={controller.billsBalance(item())}>
+            <Badge class="shrink-0">{language.t("model.tag.balance")}</Badge>
+          </Show>
           <Show when={item().latest}>
             <Badge class="shrink-0">{language.t("model.tag.latest")}</Badge>
           </Show>
@@ -1283,6 +1308,15 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
               onMouseEnter={() => dispatch({ type: "flyout.entered" })}
             >
               <MenuScroll>
+                <Show when={controller.billsBalance(item())}>
+                  <div
+                    data-slot="model-dialog-flyout-balance"
+                    class="cursor-default px-3 py-1.5 text-[12px] leading-5 text-v2-text-text-muted select-none"
+                  >
+                    {language.t("model.balance.description")}
+                  </div>
+                  <div data-slot="menu-v2-separator" role="separator" />
+                </Show>
                 <Show when={usage(item())}>
                   {(value) => (
                     <>

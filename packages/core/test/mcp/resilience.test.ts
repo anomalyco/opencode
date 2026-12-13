@@ -100,10 +100,10 @@ describe("MCP reconnect", () => {
     }),
   )
 
-  it.effect("does not retry a first start the server answered and refused", () =>
+  it.effect("treats a 404 as gone on a first start, but not while a connected server restarts", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "legacy" })
-      server.intercept(() => new Response(null, { status: 404 }))
+      const refuse = server.intercept(() => new Response(null, { status: 404 }))
       const place = yield* (yield* world).open({
         servers: { fixture: remote(server.url, { oauth: undefined }) },
       })
@@ -114,6 +114,28 @@ describe("MCP reconnect", () => {
       yield* place.mcpTool.flush
       yield* drain
       expect(server.seen.initializations).toBe(initializations)
+      refuse()
+
+      // A deploy: the new instance doesn't know the old session, and answers 404 until it's up.
+      const running = yield* serve({ era: "legacy" })
+      const deployed = yield* (yield* world).open({
+        servers: { fixture: remote(running.url, { oauth: undefined }) },
+      })
+      yield* deployed.settled("fixture")
+      yield* until("the prompts listing", deployed.mcp.prompts(), (prompts) => prompts.length > 0)
+      const tools = yield* deployed.mcp.tools()
+      expect(tools.length).toBeGreaterThan(0)
+      yield* running.restart()
+      const starting = running.intercept(() => new Response(null, { status: 404 }))
+      yield* echo(deployed).pipe(Effect.flip)
+      expect((yield* deployed.status("fixture"))?.status).toBe("failed")
+      expect(yield* deployed.mcp.tools()).toEqual(tools)
+
+      starting()
+      yield* TestClock.adjust("1 second")
+      expect((yield* echo(deployed)).isError).toBe(false)
+      expect(yield* deployed.status("fixture")).toEqual({ status: "connected" })
+      expect((yield* deployed.mcp.tools()).map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name))
     }),
   )
 

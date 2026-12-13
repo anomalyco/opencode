@@ -362,7 +362,7 @@ fn down_moves_through_a_multiline_prompt_when_history_is_unbound() {
     assert_eq!(textarea.cursor_offset(), "one\ntwo\n".len() as u32);
     assert!(setup.app.app().focused().is_some_and(|widget| widget.id() == textarea.id()));
     setup.app.press("down");
-    setup.wait("the subagent picker", || setup.app.text().contains("No active subagents"));
+    setup.wait("the subagent picker", || setup.app.text().contains("No subagents in this family yet"));
 }
 
 #[test]
@@ -849,5 +849,33 @@ fn interrupting_after_answer_with_draft_with_pending_or_already_stopping_only_in
         h.app.wait_until(Duration::from_millis(100), || false);
         assert_eq!(interrupt_calls(&log).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), vec![interrupt]);
         assert_eq!(h.app.text().matches("Reword this prompt").count(), 1);
+    }
+}
+
+#[test]
+fn an_unavailable_model_submits_only_when_its_provider_uses_an_identity() {
+    let provider =
+        |name, extra| support::merge(json!({ "id": "p", "name": name, "activation": "auto", "package": "p" }), extra);
+    for (name, extra, submits) in
+        [("LiteLLM", json!({ "experimental": { "identity": "acme" } }), true), ("Demo", json!({}), false)]
+    {
+        let setup = Setup::serving(
+            support::session_route("ses_a"),
+            vec![
+                ("/api/model", list("/project", json!([]))),
+                ("/api/provider", list("/project", json!([provider(name, extra)]))),
+            ],
+            90,
+        );
+        setup.wait_for_all(&["m (unavailable)", name]);
+        setup.app.type_text("hello");
+        setup.app.press("return");
+        if submits {
+            setup.wait_request("POST", "/api/session/ses_a/prompt", 1);
+            assert!(!setup.app.text().contains("Model unavailable"));
+        } else {
+            setup.wait_for("Model unavailable");
+            assert!(setup.requests("POST", "/api/session/ses_a/prompt").is_empty());
+        }
     }
 }

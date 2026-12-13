@@ -149,12 +149,14 @@ impl Mount {
     }
 
     pub fn draw(&self, host: &dyn Host, changed: &abi::Changed) {
-        let input = self.input.borrow().clone();
-        let node = match (self.render)(host, &input, changed) {
+        let render = (self.render)(host, &self.input.borrow(), changed);
+        let theme = host.theme();
+        let node = match render {
             // A render that keeps what it showed still takes a new theme: its colors are tokens.
-            abi::Render::Keep => match self.shown.borrow().clone() {
-                Some(shown) if !self.tree.borrow().styled_in(&host.theme()) => shown,
-                _ => return,
+            abi::Render::Keep if self.tree.borrow().styled_in(&theme) => return,
+            abi::Render::Keep => match &*self.shown.borrow() {
+                Some(shown) => shown.clone(),
+                None => return,
             },
             abi::Render::Hide => None,
             abi::Render::Show(node) if fits(&node) => Some(node),
@@ -163,7 +165,6 @@ impl Mount {
                 return;
             }
         };
-        let theme = host.theme();
         let hidden = matches!(&*self.shown.borrow(), Some(None)) && node.is_none();
         if hidden || (self.shown.borrow().as_ref() == Some(&node) && self.tree.borrow().styled_in(&theme)) {
             return;
@@ -174,8 +175,8 @@ impl Mount {
             Some(node) => {
                 // TS's `<Slot>` is a fragment, so the node's own layout places it in the slot's parent: the root takes
                 // it, and the node fills the root, which stretches it across.
-                let mut inner = node.clone();
-                if let abi::Node::Box { layout, .. } | abi::Node::Text { layout, .. } = &mut inner {
+                let mut inner = v2::Node::from(node.clone());
+                if let v2::Node::Box { layout, .. } | v2::Node::Text { layout, .. } = &mut inner {
                     let taken = take_layout(layout);
                     if self.layout.get() != Some(taken) {
                         root_layout(&self.root, &taken);
@@ -227,7 +228,7 @@ impl Mount {
                 };
                 // A render's tree has no ids and no keeps, so nothing in it can be refused.
                 let mut applied = Ok(());
-                (self.charge.1)(&mut || applied = tree.apply(&env, &self.root, &[v2::Node::from(inner.clone())]));
+                (self.charge.1)(&mut || applied = tree.apply(&env, &self.root, std::slice::from_ref(&inner)));
                 if let Err(refused) = applied {
                     log::error!("a claim in slot {}: {refused}", self.path);
                 }

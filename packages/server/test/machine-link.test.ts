@@ -894,7 +894,7 @@ it.effect(
         type: "hello-refused",
         reason: "protocol-mismatch",
         minProtocol: 3,
-        maxProtocol: 3,
+        maxProtocol: 4,
         recommendedVersion: "0.2.0",
       })
       expect(yield* socket.closed).toEqual(CLOSED)
@@ -1069,25 +1069,21 @@ it.effect("on a real socket, returns from a send when the peer has taken it and 
     client.on("message", (data: Buffer) => {
       received.bytes += data.length
     })
-    // 64 MiB, more than the connection holds between the two: while the client reads nothing, not all of it is taken.
+    // Frames go out one after another, each once the last returned, until `enough` says so or the socket is no longer
+    // open. How much the connection holds between the two before bytes wait depends on the host's TCP buffers, which
+    // can take far more than a fixed amount without the client reading any of it, so the test sends until they do.
     const frame = new Uint8Array(65_535)
-    const frames = Array.from({ length: 1024 }, () => frame)
     const sent = { bytes: 0 }
-    const send = Effect.forkChild(
-      Effect.forEach(
-        frames,
-        (message) =>
-          link.send(message).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                sent.bytes += message.length
-              }),
-            ),
-          ),
-        { discard: true },
-      ),
-      { startImmediately: true },
-    )
+    const send = (enough: () => boolean) =>
+      Effect.forkChild(
+        Effect.gen(function* () {
+          while (!enough() && transport.readyState === transport.OPEN) {
+            yield* link.send(frame)
+            sent.bytes += frame.length
+          }
+        }),
+        { startImmediately: true },
+      )
     // Waits for `condition`, but fails as soon as it can no longer come true: the sending fiber has finished or either
     // end of the socket is no longer open, saying which one it was and what the socket looked like.
     const waitFor = Effect.fnUntraced(function* (
@@ -1111,19 +1107,22 @@ it.effect("on a real socket, returns from a send when the peer has taken it and 
     })
 
     client.pause()
-    const held = yield* send
+    const filled = { bytes: false }
+    const held = yield* send(() => filled.bytes)
     yield* waitFor("bytes wait behind a paused client", () => transport.bufferedAmount > 0, held)
+    // The send on its way is the last.
+    filled.bytes = true
     expect(held.pollUnsafe()).toBeUndefined()
     client.resume()
     yield* Fiber.join(held)
     expect(transport.bufferedAmount).toBe(0)
-    yield* waitFor("the client receives every frame", () => received.bytes === frames.length * frame.length)
+    yield* waitFor("the client receives every frame", () => received.bytes === sent.bytes)
 
     // A minute passes only once bytes wait in the socket behind a client that reads nothing: a send still on its way
     // there is not one the peer is failing to take. A minute in which the connection took some more is not the last.
     client.pause()
     sent.bytes = 0
-    const stalled = yield* send
+    const stalled = yield* send(() => false)
     const minutes: Array<number> = []
     while (transport.readyState === transport.OPEN) {
       yield* waitFor(`bytes wait before minute ${minutes.length + 1}`, () => transport.bufferedAmount > 0, stalled)

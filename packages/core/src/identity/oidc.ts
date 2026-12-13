@@ -139,7 +139,8 @@ export const authorize = (input: {
 
     return {
       url: url.toString(),
-      instructions: `Sign in to ${name} in your browser. This window will close automatically.`,
+      // Some identity providers (Okta) show their own error page for a refused user and never redirect back.
+      instructions: `Sign in to ${name} in your browser. This window will close automatically. If the browser shows an error instead, cancel here and contact your administrator.`,
       mode: "auto" as const,
       callback,
       submit: OauthRedirect.submit({

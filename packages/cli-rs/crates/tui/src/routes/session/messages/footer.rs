@@ -68,6 +68,21 @@ impl Footer {
         }
         let spaced = message.retry.is_some() || (message.error.is_some() && !interrupted);
         self.line_box.margin_edge(Edge::Top, if spaced { 1 } else { 0 });
+        // The turn is not over while background subagents it launched still work and will report
+        // back, so the last reply's footer waits for them.
+        // The last reply is the last visible message but the idle markers after it.
+        let last = cx
+            .lookup
+            .visible
+            .iter()
+            .rev()
+            .find(|visible| !matches!(visible, SessionMessageInfo::Idle(_)))
+            .is_some_and(|visible| visible.id() == message.id.as_str());
+        let waiting = last && {
+            let family = crate::subagents::Family::read(cx.state, cx.session);
+            family.active_children(cx.state, cx.session.as_str()) > 0
+        };
+        self.line_box.visible(!waiting);
     }
 }
 
@@ -395,28 +410,57 @@ pub fn turn_duration(
     (completed - start).max(0.0)
 }
 
+/// The fastest rate a step's first-token window is trusted to show. Providers can deliver tokens
+/// they generated before their first output event, such as a buffered tool call, in one burst.
+const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
+
 /// `SessionTurn.tokensPerSecond`: output and reasoning tokens per second while the provider streamed
 /// them, across the turn's steps up to `message`, or none until every step has streamed. Each step
-/// counts from its first streamed token; steps recorded without one count from request dispatch.
+/// counts from its first streamed token. It counts from request dispatch instead when it was
+/// recorded without one, reasoned out of view, or has more tokens than that window could decode.
 pub fn tokens_per_second(messages: &[SessionMessageInfo], index: Option<usize>, legacy: bool) -> Option<f64> {
     let steps = turn_steps(messages, index, legacy);
     let durations: Vec<f64> = steps
         .iter()
         .filter_map(|step| {
-            let start = step.time.first_token.unwrap_or(step.time.created);
-            step.time.streamed.map(|streamed| (streamed - start).max(0.0))
+            let streamed = step.time.streamed?;
+            let request = (streamed - step.time.created).max(0.0);
+            let Some(first) = step.time.first_token.filter(|_| !hidden_reasoning(step)) else { return Some(request) };
+            let decode = (streamed - first).max(0.0);
+            Some(if step_tokens(step) > decode / 1000.0 * MAX_DECODE_TOKENS_PER_SECOND { request } else { decode })
         })
         .collect();
     if steps.is_empty() || durations.len() != steps.len() {
         return None;
     }
-    let output: f64 =
-        steps.iter().map(|step| step.tokens.as_ref().map_or(0.0, |tokens| tokens.output + tokens.reasoning)).sum();
+    let output: f64 = steps.iter().map(|step| step_tokens(step)).sum();
     let total: f64 = durations.iter().sum();
     if output <= 0.0 || total <= 0.0 {
         return None;
     }
     Some(output / (total / 1000.0))
+}
+
+/// Whether the step streamed less reasoning text than one UTF-16 unit per reported reasoning token,
+/// so the provider reasoned out of view (hidden or summarized thinking).
+fn hidden_reasoning(step: &SessionMessageAssistant) -> bool {
+    let reasoning = step.tokens.as_ref().map_or(0.0, |tokens| tokens.reasoning);
+    if reasoning <= 0.0 {
+        return false;
+    }
+    let streamed: usize = step
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            SessionMessageAssistantContentItem::Reasoning(part) => Some(part.text.encode_utf16().count()),
+            _ => None,
+        })
+        .sum();
+    (streamed as f64) < reasoning
+}
+
+fn step_tokens(step: &SessionMessageAssistant) -> f64 {
+    step.tokens.as_ref().map_or(0.0, |tokens| tokens.output + tokens.reasoning)
 }
 
 fn turn_steps(messages: &[SessionMessageInfo], index: Option<usize>, legacy: bool) -> Vec<&SessionMessageAssistant> {

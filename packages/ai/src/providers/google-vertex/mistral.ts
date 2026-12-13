@@ -1,3 +1,4 @@
+// Hand-written: typed with the OAuth settings Vertex takes.
 import type { MistralChat } from "../../protocols/mistral-chat.js"
 import type { ProviderPackage } from "../../provider-package.js"
 import { Provider } from "../../provider.js"

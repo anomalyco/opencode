@@ -95,6 +95,25 @@ test("refreshes flags on config.updated and reconnect", async () => {
   }
 })
 
+test("resyncs every live location's flags on a global experimental.models-dev.killed", async () => {
+  const state = { killed: false }
+  const app = setup((directory) =>
+    Response.json({ location: { directory }, data: { desktop_go_onboarding_kill: state.killed } }),
+  )
+  const location = { directory: "/project" }
+  try {
+    await app.data.location.flags.sync(location)
+    expect(app.data.location.flag("desktop_go_onboarding_kill", location)).toBe(false)
+
+    state.killed = true
+    app.emit({ id: "evt_killed", created: 1, type: "experimental.models-dev.killed", data: { killed: ["desktop-go-onboarding"] } })
+    await until(() => app.data.location.flag("desktop_go_onboarding_kill", location))
+    expect(app.count()).toBe(2)
+  } finally {
+    app.dispose()
+  }
+})
+
 test("location.shutdown invalidates flags without fetching, so an evicted location isn't booted again", async () => {
   const state = { enabled: true }
   const app = setup((directory) => Response.json({ location: { directory }, data: { full_codemode: state.enabled } }))

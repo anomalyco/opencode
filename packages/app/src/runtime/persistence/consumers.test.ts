@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { WorkspaceOnboardingSchema } from "@/new-session/view"
 import { ProviderTipSchema } from "@/providers/connect/tip"
+import { GoFirstRunSchema } from "@/onboarding/first-run"
 import { ModelSelectionSchema } from "@/providers/models/selection"
 import { Persistence } from "@/runtime/persistence/schema"
 import { FileViewsSchema } from "@/workspaces/files/view-cache"
@@ -42,6 +43,11 @@ describe("persisted consumer schemas", () => {
       [{ dismissedAt: "yesterday" }, { dismissedAt: 0 }],
       [{ dismissedAt: Infinity }, { dismissedAt: 0 }],
       [{ dismissedAt: 123 }, { dismissedAt: 123 }],
+    ]),
+    stored("Go first-run choice", GoFirstRunSchema, { dismissed: false }, [
+      [{}, { dismissed: false }],
+      [{ dismissed: "true" }, { dismissed: false }],
+      [{ dismissed: true }, { dismissed: true }],
     ]),
     stored("home server collapse", HomeServersSchema, { collapsed: {} }, collapsed),
     stored("model provider collapse", ModelProvidersSchema, { collapsed: {} }, collapsed),

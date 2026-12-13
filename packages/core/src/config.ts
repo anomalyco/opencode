@@ -26,6 +26,7 @@ import { Connection } from "@opencode/schema/connection"
 import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
+import { ConfigHost } from "#config-host"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
@@ -300,6 +301,27 @@ export const layer = (options?: Options) =>
         return info ? [new Document({ type: "document", path: plist, info })] : []
       })
 
+      const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
+        const value = yield* Effect.tryPromise({ try: () => ConfigHost.registryConfig(), catch: String }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("failed to read managed registry config", {
+              source: ConfigDiscovery.registryKey,
+              error,
+            }).pipe(Effect.as(undefined)),
+          ),
+        )
+        if (value === undefined) return []
+        const text = yield* ConfigVariable.substitute({
+          type: "virtual",
+          source: ConfigDiscovery.registryKey,
+          dir: ConfigDiscovery.systemDirectory(),
+          text: value,
+          references,
+        })
+        const info = yield* parseInfo(text, ConfigDiscovery.registryKey)
+        return info ? [new Document({ type: "document", info })] : []
+      })
+
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
         return [
           ...(yield* Effect.forEach(ConfigDiscovery.names, (file) =>
@@ -338,12 +360,13 @@ export const layer = (options?: Options) =>
             : []
 
         // Managed settings load last so they override everything, and MDM
-        // preferences outrank the system directory as in V1. Policies evaluate
-        // in reverse load order, so managed policies split off and load first
-        // to keep final file-based authority.
+        // preferences and Group Policy outrank the system directory as in V1.
+        // Policies evaluate in reverse load order, so managed policies split
+        // off and load first to keep final file-based authority.
         const managed = [
           ...(sources.system?.present ? yield* loadDirectory(sources.system.path, references).pipe(Effect.orDie) : []),
           ...(sources.preferences ? yield* loadPreferences(sources.preferences, references).pipe(Effect.orDie) : []),
+          ...(sources.registry ? yield* loadRegistry(references).pipe(Effect.orDie) : []),
         ]
         const managedPolicies = managed
           .flatMap((entry) =>

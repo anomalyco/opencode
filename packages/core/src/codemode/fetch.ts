@@ -108,7 +108,7 @@ const fetchOpencode = (url: string, init: Init) =>
   Effect.gen(function* () {
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
-    const path = yield* CodeModeApi.path(url, execution.sessionID)
+    const path = yield* CodeModeApi.path(url)
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
     const method = (init.method ?? "GET").toUpperCase()
     // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it

@@ -6,9 +6,9 @@ import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schema, Stream } 
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
 import type { ServerResponse } from "node:http"
 import { App } from "../../app.js"
+import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -20,7 +20,8 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { foldSettings } from "./configured.js"
+import { configuredAPIKey, foldProvider } from "./configured.js"
+import { fingerprint, gatewayURL } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("litellm")
@@ -33,6 +34,8 @@ const baseURLEnv = ["LITELLM_BASE_URL", "LITELLM_PROXY_URL"]
 // LiteLLM omits `mode` for deployments it has no metadata for, which are usually custom chat models, and serves
 // chat completions for "responses" models through its Responses API bridge.
 const chatModes = new Set(["chat", "responses"])
+// LiteLLM serves its OpenAI routes with and without `/v1`, so both spellings of the URL name the same proxy.
+const versionPath = "/v1"
 
 const Count = Schema.optional(Schema.NullOr(Schema.Number))
 const Supports = Schema.optional(Schema.NullOr(Schema.Boolean))
@@ -161,28 +164,15 @@ const baseURLField = Form.StringField.make({
 export const LiteLLMPlugin = define({
   id: "opencode.provider.litellm",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("litellm"))) return
     const config = yield* Effect.serviceOption(Config.Service)
+    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
-    const flags = yield* Flag.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
     const http = HttpClient.filterStatusOk(client)
     const readConfigured = Effect.fnUntraced(function* () {
-      const entries = Option.isSome(config) ? yield* config.value.entries() : []
-      const items = entries.flatMap((entry) =>
-        entry.type === "document" && entry.info.providers?.[providerID] ? [entry.info.providers[providerID]] : [],
-      )
-      return {
-        settings: foldSettings(entries, providerID, undefined),
-        headers: items.reduce<Record<string, string> | undefined>(
-          (headers, item) => Provider.mergeHeaders(headers, item.headers),
-          undefined,
-        ),
-        env: items.flatMap((item) => item.env ?? []),
-        identity: items.findLast((item) => item.identity)?.identity,
-      }
+      return foldProvider(Option.isSome(config) ? yield* config.value.entries() : [], providerID)
     })
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
@@ -190,8 +180,7 @@ export const LiteLLMPlugin = define({
     const requestAuth = Effect.fnUntraced(function* () {
       const provider = yield* providers.get(providerID)
       return {
-        identity:
-          provider?.experimental?.identity ?? ((yield* flags.enabled("identities")) ? configured.identity : undefined),
+        identity: provider?.experimental?.identity ?? configured.identity,
         headers: provider?.headers ?? configured.headers ?? {},
         apiKey:
           configured.env.map((name) => process.env[name]).find(Boolean) ??
@@ -203,8 +192,8 @@ export const LiteLLMPlugin = define({
     // Registered before the first discovery, so it already sees a key from LiteLLM's env variables.
     yield* ctx.integration.transform((editor) => {
       const preset =
-        resolveRoot(configured.settings?.baseURL) ??
-        resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean))
+        gatewayURL(configured.settings?.baseURL, versionPath) ??
+        gatewayURL(baseURLEnv.map((name) => process.env[name]).find(Boolean), versionPath)
       editor.update(integrationID, (integration) => {
         integration.name = "LiteLLM"
       })
@@ -220,9 +209,9 @@ export const LiteLLMPlugin = define({
           signIn(
             client,
             ctx.app,
-            resolveRoot(configured.settings?.baseURL) ??
-              resolveRoot(answer.baseURL) ??
-              resolveRoot(baseURLEnv.map((name) => process.env[name]).find(Boolean)),
+            gatewayURL(configured.settings?.baseURL, versionPath) ??
+              gatewayURL(answer.baseURL, versionPath) ??
+              gatewayURL(baseURLEnv.map((name) => process.env[name]).find(Boolean), versionPath),
           ),
         refresh: (value) => renew(client, ctx.app, value),
         revoke: (value) => revoke(client, ctx.app, value),
@@ -278,16 +267,24 @@ export const LiteLLMPlugin = define({
             connection,
             status: refused ? { status: "needs_auth", message: refused.message } : undefined,
           })
+        // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
+        if (
+          Result.isFailure(resolved) &&
+          (resolved.failure instanceof Identity.SignInRequiredError ||
+            resolved.failure instanceof Identity.NotFoundError)
+        )
+          return { connection, value: undefined, poll: true }
         // Its requests will fail too, so the list stays as it was rather than showing an empty provider.
         // Chat also fills `{identity:<id>}` in header values with that identity's token.
         const headers = yield* identities.headers(request.headers).pipe(Effect.result)
         if (Result.isFailure(resolved) || Result.isFailure(headers)) return { connection, value: current, poll: true }
         const credential = resolved.success
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
-        const root = resolveRoot(
+        const root = gatewayURL(
           configured.settings?.baseURL ??
             credential?.metadata?.baseURL ??
             baseURLEnv.map((name) => process.env[name]).find(Boolean),
+          versionPath,
         )
         if (!root) return { connection, value: undefined, poll: false }
         const apiKey =
@@ -312,7 +309,7 @@ export const LiteLLMPlugin = define({
       const request = yield* requestAuth()
       const connection = yield* ctx.integration.connection.active(integrationID)
       return [
-        resolveRoot(configured.settings?.baseURL),
+        gatewayURL(configured.settings?.baseURL, versionPath),
         request.identity,
         IntegrationConnection.key(connection),
         fingerprint(request.apiKey),
@@ -333,6 +330,19 @@ export const LiteLLMPlugin = define({
           yield* discovered.refresh
         }),
       ),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no LiteLLM credential.
+    yield* bus.subscribe(Credential.Event.Switched).pipe(
+      Stream.filterEffect((event) =>
+        requestAuth().pipe(
+          Effect.map(
+            (request) =>
+              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
+          ),
+        ),
+      ),
+      Stream.runForEach(() => discovered.refresh),
       Effect.forkScoped({ startImmediately: true }),
     )
 
@@ -603,7 +613,7 @@ function discoverSignIn(http: HttpClient.HttpClient, app: App.Info, root: string
       Effect.flatMap((contract) => {
         if (!contract.code_challenge_methods_supported.includes("S256"))
           return Effect.fail(new Error("This LiteLLM proxy doesn't support PKCE S256 sign-in"))
-        if (resolveRoot(contract.issuer) !== root)
+        if (gatewayURL(contract.issuer, versionPath) !== root)
           return Effect.fail(
             new Error(`This LiteLLM proxy signs in at ${contract.issuer}. Set that as its URL, then sign in again.`),
           )
@@ -736,20 +746,4 @@ function least(values: readonly (number | null | undefined)[]) {
 // LiteLLM prices per token; OpenCode per million. Rounding drops the float noise of the conversion.
 function price(perToken: number) {
   return Money.USDPerMillionTokens.make(Math.round(perToken * 1e12) / 1e6)
-}
-
-// LiteLLM serves its OpenAI routes with and without `/v1`, so both spellings of the URL name the same proxy.
-function resolveRoot(input: unknown) {
-  if (typeof input !== "string") return undefined
-  const url = URL.parse(input.trim())
-  if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
-  return `${url.origin}${url.pathname}`.replace(/\/+$/, "").replace(/\/v1$/, "")
-}
-
-function configuredAPIKey(settings: Provider.Settings | undefined) {
-  return typeof settings?.apiKey === "string" && settings.apiKey !== "" ? settings.apiKey : undefined
-}
-
-function fingerprint(secret: string | undefined) {
-  return secret ? SharedCache.fingerprint(secret) : ""
 }

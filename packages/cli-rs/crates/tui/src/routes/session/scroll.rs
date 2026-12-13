@@ -102,14 +102,11 @@ impl Controls {
         let Some(session) = inner.transcript.session() else { return };
         // A window short of the tail is away from the bottom without a move of the reader's.
         let detached = tui.data.read(|state| state.has_newer_messages(&session));
-        if inner.restored.replace(true) || inner.is_away() && !detached {
-            return;
-        }
-        let Some(anchor) =
-            tui.tabs.scroll_anchor(tui, &session.0).filter(|anchor| inner.transcript.mount_around(tui, anchor))
-        else {
-            return;
-        };
+        let anchor = (!inner.is_away() || detached)
+            .then(|| tui.tabs.scroll_anchor(tui, &session.0))
+            .flatten()
+            .filter(|anchor| inner.transcript.mount_around(tui, anchor));
+        let Some(anchor) = anchor else { return inner.restored.set(true) };
         inner.transcript.scroll().sticky(false);
         inner.restore_step(tui, anchor);
     }
@@ -162,15 +159,31 @@ impl Inner {
             inner.latest_hover.set(hovered);
             inner.paint();
         }));
-        // The wheel and the content's growth move the view; the label follows after they settle.
+        // The wheel and the content's growth move the view; the label follows after they settle. The wheel ends message
+        // navigation and drops its slack, as the keys do.
         let weak = self.this.clone();
         self.transcript.scroll().on_mouse(move |cx, event| {
             if !matches!(event.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
                 return;
             }
             let Some(inner) = weak.upgrade() else { return };
-            if inner.first_jump.get() {
-                inner.clear_navigation();
+            // Clearing the slack follows the bottom it laid out, which a step up then leaves: following waits for the
+            // layout without the slack, and returns with the tail if the view is at the bottom then.
+            let from_slack = event.kind == MouseEventKind::ScrollUp && inner.slack_height.get() > 0.0;
+            inner.clear_navigation();
+            if from_slack {
+                inner.transcript.scroll().sticky(false);
+                after_layout(
+                    cx.app(),
+                    bind!(weak, |inner| {
+                        if let Some(tui) = inner.tui.upgrade()
+                            && !inner.is_away()
+                        {
+                            inner.transcript.follow(&tui, true);
+                        }
+                        inner.update_away();
+                    }),
+                );
             }
             cx.set_timeout(Duration::ZERO, bind!(weak, |inner, _| inner.update_away()));
         });
@@ -197,9 +210,9 @@ impl Inner {
     }
 
     /// A plugin's verb on the published transcript (`Viewport::Transcript`), along the wheel's path in the direction
-    /// it asks for, also at an edge: `session.first`'s jump ends, the window reveals rows or follows, the hint and the
-    /// tab's anchor follow, and the plugins told about the transcript hear of the move. `Edge::Bottom` is the tail, as
-    /// "Jump to latest" goes.
+    /// it asks for, also at an edge: `session.first`'s jump and message navigation end, the window reveals rows or
+    /// follows, the hint and the tab's anchor follow, and the plugins told about the transcript hear of the move.
+    /// `Edge::Bottom` is the tail, as "Jump to latest" goes.
     fn plugin_scroll(&self, verb: &opencode_plugin::abi::v2::Scroll) {
         use opencode_plugin::abi::v2::{Edge, Scroll};
         let Some(tui) = self.tui.upgrade() else { return };
@@ -226,9 +239,7 @@ impl Inner {
             }
             _ => return,
         };
-        if self.first_jump.get() {
-            self.clear_navigation();
-        }
+        self.clear_navigation();
         if !(up && self.transcript.reveal_older(&tui) || !up && self.transcript.reveal_newer(&tui)) {
             self.transcript.follow(&tui, !up);
         }
@@ -330,16 +341,6 @@ impl Inner {
                 inner.to_message(tui, false, true)
             }),
         ];
-        let unfocused = {
-            let app = tui.app.clone();
-            let textarea = tui.textarea.clone();
-            Condition::when(move || {
-                textarea
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|textarea| app.focused().is_none_or(|widget| widget.id() != textarea.id()))
-            })
-        };
         let layers = [
             KeymapLayer::global(commands),
             // Not while the media viewer covers the transcript.
@@ -353,11 +354,6 @@ impl Inner {
                     "session.half.page.up",
                     "session.half.page.down",
                 ]),
-            // In composer mode (a subagent session's open composer has no prompt), so Home and End still jump.
-            KeymapLayer::default()
-                .mode(crate::composer::MODE)
-                .enabled(unfocused)
-                .bindings(["session.first", "session.last"]),
             KeymapLayer::default().bindings([
                 "session.first",
                 "session.last",
@@ -558,27 +554,37 @@ impl Inner {
     }
 
     /// One step of `restoreScrollPosition` after a layout: puts the anchor's row back at its distance
-    /// from the top, mounting newer rows or adding slack below them while the target is past the end.
+    /// from the top, mounting newer rows or adding back the anchor's slack while the target is past the end. Rows
+    /// that shrank or a view that grew since can leave the target past the end still: the view then returns to the
+    /// bottom rather than show blank rows below the last one.
     fn restore_step(&self, tui: &Tui, anchor: ScrollAnchor) {
         after_layout(
             &tui.app,
             bind!(self.this, |inner| {
                 let Some(tui) = inner.tui.upgrade() else { return };
                 let Some(y) = inner.transcript.row_y(&tui, &anchor) else {
-                    inner.to_bottom(&tui);
-                    return;
+                    inner.restored.set(true);
+                    return inner.to_bottom(&tui);
                 };
                 let target = y - anchor.screen_y;
                 let content = f64::from(inner.transcript.scroll().content_view().rect().height);
                 let viewport = inner.height();
-                if target > (content - viewport).max(0.0) {
-                    if !inner.transcript.mount_newer(&tui) {
-                        inner.set_slack(super::navigation::slack(target, viewport, inner.rows_height()));
+                let max = (content - viewport).max(0.0);
+                if target > max {
+                    if inner.transcript.mount_newer(&tui) {
+                        return inner.restore_step(&tui, anchor);
                     }
-                    inner.restore_step(&tui, anchor);
-                    return;
+                    let slack = super::navigation::slack(target, viewport, inner.rows_height());
+                    if slack <= anchor.slack && slack > inner.slack_height.get() {
+                        inner.set_slack(slack);
+                        return inner.restore_step(&tui, anchor);
+                    }
                 }
-                inner.transcript.scroll().scroll_to(0.0, target);
+                inner.restored.set(true);
+                if target > max && inner.transcript.at_end() {
+                    return inner.to_bottom(&tui);
+                }
+                inner.transcript.scroll().scroll_to(0.0, target.min(max));
                 inner.update_away();
             }),
         );
@@ -590,7 +596,7 @@ impl Inner {
             return;
         }
         let Some(session) = self.transcript.session() else { return };
-        let anchor = away.then(|| self.transcript.anchor(tui)).flatten();
+        let anchor = away.then(|| self.transcript.anchor(tui, self.slack_height.get())).flatten();
         tui.tabs.set_scroll_anchor(tui, &session.0, anchor);
     }
 

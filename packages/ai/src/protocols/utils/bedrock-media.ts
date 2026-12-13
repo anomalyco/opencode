@@ -23,25 +23,25 @@ export type DocumentBlock = {
   }
 }
 
-const IMAGE_FORMATS = {
-  "image/png": "png",
-  "image/jpeg": "jpeg",
-  "image/jpg": "jpeg",
-  "image/gif": "gif",
-  "image/webp": "webp",
-} as const satisfies Record<string, ImageFormat>
+const IMAGE_FORMATS = new Map<string, ImageFormat>([
+  ["image/png", "png"],
+  ["image/jpeg", "jpeg"],
+  ["image/jpg", "jpeg"],
+  ["image/gif", "gif"],
+  ["image/webp", "webp"],
+])
 
-const DOCUMENT_FORMATS = {
-  "application/pdf": "pdf",
-  "text/csv": "csv",
-  "application/msword": "doc",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
-  "application/vnd.ms-excel": "xls",
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
-  "text/html": "html",
-  "text/plain": "txt",
-  "text/markdown": "md",
-} as const satisfies Record<string, DocumentFormat>
+const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
+  ["application/pdf", "pdf"],
+  ["text/csv", "csv"],
+  ["application/msword", "doc"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"],
+  ["application/vnd.ms-excel", "xls"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx"],
+  ["text/html", "html"],
+  ["text/plain", "txt"],
+  ["text/markdown", "md"],
+])
 
 const documentBlock = (name: string, format: DocumentFormat, bytes: string): DocumentBlock => ({
   document: {
@@ -87,7 +87,7 @@ const mediaBase64 = Effect.fnUntraced(function* (part: MediaPart) {
 // not a kind-detection issue.
 export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames: Set<string>) {
   const mime = part.media.mediaType.toLowerCase()
-  const imageFormat = IMAGE_FORMATS[mime as keyof typeof IMAGE_FORMATS]
+  const imageFormat = IMAGE_FORMATS.get(mime)
   if (imageFormat) {
     return [{ image: { format: imageFormat, source: { bytes: yield* mediaBase64(part) } } } satisfies ImageBlock]
   }
@@ -95,7 +95,7 @@ export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames
     return yield* ProviderShared.invalidRequest(
       `Bedrock Converse does not support image media type ${part.media.mediaType}`,
     )
-  const documentFormat = DOCUMENT_FORMATS[mime as keyof typeof DOCUMENT_FORMATS]
+  const documentFormat = DOCUMENT_FORMATS.get(mime)
   if (documentFormat) {
     const name = documentName(part.filename, documentNames)
     const block = documentBlock(name, documentFormat, yield* mediaBase64(part))

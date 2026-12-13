@@ -1158,6 +1158,7 @@ export function createData(config: CreateDataInput) {
           if (existing?.type === "assistant") {
             existing.agent = event.data.agent
             existing.model = event.data.model
+            existing.credentialID = event.data.credentialID
             existing.retry = undefined
             existing.error = undefined
             existing.finish = undefined
@@ -1180,6 +1181,7 @@ export function createData(config: CreateDataInput) {
             type: "assistant",
             agent: event.data.agent,
             model: event.data.model,
+            credentialID: event.data.credentialID,
             metadata: event.metadata,
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
@@ -1469,6 +1471,7 @@ export function createData(config: CreateDataInput) {
               status: "completed",
               reason: event.data.reason,
               model: event.data.model,
+              credentialID: event.data.credentialID,
               native: event.data.native,
               summary: event.data.text,
               cost: event.data.cost,
@@ -1482,6 +1485,7 @@ export function createData(config: CreateDataInput) {
             status: "completed",
             reason: event.data.reason,
             model: event.data.model,
+            credentialID: event.data.credentialID,
             native: event.data.native,
             summary: event.data.text,
             cost: event.data.cost,
@@ -1571,6 +1575,15 @@ export function createData(config: CreateDataInput) {
         Object.keys(store.location).forEach((key) => {
           const ref = JSON.parse(key) as [string, string | null]
           refreshCatalog(type, { directory: ref[0], workspaceID: ref[1] ?? undefined })
+        })
+      // The catalog's kill switch is global too: it changes the flags every Location reports, so each resyncs them.
+      if (type === "experimental.models-dev.killed")
+        Object.entries(store.location).forEach(([key, data]) => {
+          if (data.flags === undefined || dormantFlags.has(key)) return
+          const ref = JSON.parse(key) as [string, string | null]
+          const location = { directory: ref[0], workspaceID: ref[1] ?? undefined }
+          flags.invalidate(location)
+          refresh(() => flags.sync(location))
         })
       return
     }

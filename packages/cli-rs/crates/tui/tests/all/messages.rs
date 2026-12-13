@@ -170,7 +170,7 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
         }),
     ];
     let h = open(50, session(json!({})), messages, Vec::new(), Info::default());
-    let screen = h.wait_for("Explore finished");
+    let screen = h.wait_for("Explore: Review");
     // A long completion summary is cut to the row.
     let finished = screen.lines().find(|line| line.contains("Shell finished")).unwrap_or_default();
     assert!(finished.trim_end().ends_with('…') && !screen.contains("slowly"), "{screen}");
@@ -184,14 +184,14 @@ fn shell_skill_notice_and_switch_messages_render_as_one_line_each() {
     assert!(screen.contains("   Switched model to openai/gpt-5"), "{screen}");
     assert!(screen.contains("   ↳ Moved to /elsewhere"), "{screen}");
     assert!(screen.contains("   ◈ Instructions updated"), "{screen}");
-    assert!(screen.contains("   ↳ Explore finished · Review   the"), "{screen}");
+    assert!(screen.contains("   ✓ Explore: Review   the"), "{screen}");
 
     h.app.click(10, h.row("$ seq 15"));
     let open = h.wait_for("out 1\n");
     assert!(open.contains("out 6"), "{open}");
     assert!(!open.contains("earlier lines"), "{open}");
 
-    h.app.click(8, h.row("Explore finished"));
+    h.app.click(8, h.row("Explore: Review"));
     assert!(h.app.wait_until(WAIT, || matches!(
         &*h.tui.route(),
         Route::Session { id } if id.0 == "ses_child"
@@ -247,6 +247,121 @@ fn errors_notices_and_retries_follow_the_footer_rules() {
     assert!(words.contains("Paid models are paused. Switch to a free model"), "{screen}");
     assert!(screen.contains("   ⚠ Retry due · attempt 2 · overloaded"), "{screen}");
     in_order(&screen, &["bad request", "runner crashed", "free messages", "Usage limit", "Retry due"]);
+}
+
+#[test]
+fn a_go_limit_notice_names_its_window_and_every_step_console_offers() {
+    let failed = |id: &str, created: u64, error: Value| {
+        let mut message = assistant(id, created, json!([]));
+        message["error"] = error;
+        message["time"]["completed"] = json!(created + 100);
+        message
+    };
+    let messages = vec![
+        user("msg_1", 1000, "Go"),
+        failed(
+            "msg_2",
+            2000,
+            json!({
+                "type": "provider.go-limit", "message": "weekly limit reached", "status": 429,
+                "response": { "body": r#"{"metadata":{"workspace":"wrk_1","limitName":"weekly","product":"go","resetsAt":"2026-01-15T12:00:00Z","action":{"kind":"extra_usage","url":"https://opencode.ai/console/wrk_1/go"},"secondary":{"kind":"upgrade","url":"https://opencode.ai/upgrade"}}}"# },
+            }),
+        ),
+    ];
+    let h = open(40, session(json!({})), messages, Vec::new(), Info::default());
+    let screen = h.wait_for("OpenCode Go weekly limit reached");
+    // The notice's left border sits between wrapped lines, so take it out before matching across them.
+    let words = screen.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(screen.contains("  ┃ OpenCode Go weekly limit reached"), "{screen}");
+    assert!(words.contains("Resets "), "{screen}");
+    assert!(words.contains("Switch to a free model with"), "{screen}");
+    assert!(!screen.contains("An owner or admin"), "{screen}");
+    assert!(screen.contains("Turn on Use balance:"), "{screen}");
+    assert!(screen.contains("https://opencode.ai/console/wrk_1/go"), "{screen}");
+    assert!(screen.contains("Upgrade to Go Plus:"), "{screen}");
+    assert!(screen.contains("https://opencode.ai/upgrade"), "{screen}");
+}
+
+#[test]
+fn go_access_notices_follow_the_reason_and_stay_plain_without_a_step() {
+    let failed = |id: &str, created: u64, error: Value| {
+        let mut message = assistant(id, created, json!([]));
+        message["error"] = error;
+        message["time"]["completed"] = json!(created + 100);
+        message
+    };
+    let messages = vec![
+        user("msg_1", 1000, "Go"),
+        failed(
+            "msg_2",
+            2000,
+            json!({
+                "type": "provider.go-access", "message": "refused", "status": 403,
+                "response": { "body": r#"{"metadata":{"reason":"ended","product":"go","workspace":"wrk_1","action":{"kind":"renew","url":"https://opencode.ai/console/wrk_1/go"}}}"# },
+            }),
+        ),
+        failed(
+            "msg_3",
+            3000,
+            json!({
+                "type": "provider.go-access", "message": "refused", "status": 403,
+                "response": { "body": r#"{"metadata":{"reason":"lapsed","product":"go-teams","action":{"kind":"pay","url":"https://opencode.ai/console/wrk_1/go"},"secondary":{"kind":"update_payment","url":"https://opencode.ai/console/wrk_1/billing"}}}"# },
+            }),
+        ),
+        failed(
+            "msg_4",
+            4000,
+            json!({
+                "type": "provider.go-access", "message": "refused", "status": 403,
+                "response": { "body": r#"{"metadata":{"reason":"paused","product":"go","workspace":"wrk_1","resumesAt":"2026-01-15T12:00:00Z","action":{"kind":"resume","url":"https://opencode.ai/console/wrk_1/go"}}}"# },
+            }),
+        ),
+        failed(
+            "msg_5",
+            5000,
+            json!({
+                "type": "provider.go-access", "message": "Access ended without a step", "status": 403,
+                "response": { "body": r#"{"metadata":{"reason":"ended","product":"go"}}"# },
+            }),
+        ),
+    ];
+    let h = open(80, session(json!({})), messages, Vec::new(), Info::default());
+    let screen = h.wait_for("Access ended without a step");
+    let words = screen.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    // Ended: what is unchanged, and the step that brings Go back.
+    assert!(screen.contains("  ┃ OpenCode Go has ended"), "{screen}");
+    assert!(words.contains("Your sessions and settings are unchanged. Switch to a free model with"), "{screen}");
+    assert!(screen.contains("Renew Go:"), "{screen}");
+    // Lapsed: Go Teams' next month, and the primary step that says how it comes back.
+    assert!(screen.contains("  ┃ OpenCode Go Teams is waiting for its renewal"), "{screen}");
+    assert!(
+        words.contains("Go Teams comes back as soon as next month is paid. Switch to a free model with"),
+        "{screen}"
+    );
+    assert!(screen.contains("Pay for next month:"), "{screen}");
+    assert!(screen.contains("Update payment method:"), "{screen}");
+    assert!(screen.contains("https://opencode.ai/console/wrk_1/billing"), "{screen}");
+    // Paused: when it resumes on its own.
+    assert!(screen.contains("  ┃ OpenCode Go is paused until "), "{screen}");
+    assert!(words.contains("It resumes on its own then. Switch to a free model with"), "{screen}");
+    assert!(screen.contains("Resume Go:"), "{screen}");
+    // No step offered: the plain error line, since Console says only what a member could do.
+    assert!(screen.contains("   Error: Access ended without a step"), "{screen}");
+}
+
+#[test]
+fn a_402_from_another_provider_stays_a_plain_error() {
+    let mut message = assistant("msg_2", 2000, json!([]));
+    message["error"] = json!({
+        "type": "provider", "message": "payment required", "status": 402,
+        "response": { "body": r#"{"metadata":{"source":"balance","workspace":"wrk_1","action":{"kind":"add_balance","url":"https://opencode.ai/console/wrk_1/usage"}}}"# },
+    });
+    message["time"]["completed"] = json!(2100);
+    let h = open(40, session(json!({})), vec![user("msg_1", 1000, "Go"), message], Vec::new(), Info::default());
+    let screen = h.wait_for("Error: payment required");
+    assert!(screen.contains("   Error: payment required"), "{screen}");
+    assert!(!screen.contains("Your balance is empty"), "{screen}");
+    assert!(!screen.contains("Add balance"), "{screen}");
 }
 
 #[test]
@@ -400,23 +515,35 @@ fn a_long_running_shell_call_shows_the_background_hint() {
             "msg_2",
             2000,
             json!([{
+                "type": "tool", "id": "call_0", "name": "execute",
+                "state": { "status": "running", "input": { "code": "return 1" }, "metadata": {} },
+                "time": { "created": 2000, "ran": 2000 },
+            }, {
                 "type": "tool", "id": "call_1", "name": "bash",
                 "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+                "time": { "created": 2000, "ran": 2000 },
+            }, {
+                "type": "tool", "id": "call_2", "name": "execute",
+                "state": { "status": "running", "input": { "code": "return 2" }, "metadata": { "background": true } },
                 "time": { "created": 2000, "ran": 2000 },
             }]),
         ),
     ];
-    let h = open(20, session(json!({})), messages, Vec::new(), Info::default());
+    let h = open(30, session(json!({})), messages, Vec::new(), Info::default());
     let screen = h.wait_for("to move running work to the background");
     assert!(screen.contains("   Press ctrl+b to move running work to the background"), "{screen}");
-    h.apply(
-        "session.tool.success",
-        1,
-        json!({
-            "sessionID": ID, "assistantMessageID": "msg_2", "id": "call_1",
-            "executed": true, "content": [{ "type": "text", "text": "done" }],
-        }),
-    );
+    // A script running as a job can move too; one that isn't a job can't.
+    for id in ["call_1", "call_2"] {
+        assert!(h.app.text().contains("to move running work to the background"));
+        h.apply(
+            "session.tool.success",
+            1,
+            json!({
+                "sessionID": ID, "assistantMessageID": "msg_2", "id": id,
+                "executed": true, "content": [{ "type": "text", "text": "done" }],
+            }),
+        );
+    }
     assert!(h.app.wait_until(WAIT, || { !h.app.text().contains("background") }));
 }
 

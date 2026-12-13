@@ -82,7 +82,8 @@ export function ProjectSessionRow(props: {
   const status = useSessionTabAvatarState(
     () => props.server,
     () => props.session.id,
-    () => true,
+    // A subagent row spins only for its own work; only a root also counts its busy descendants.
+    () => !props.session.parentID,
     () => props.session,
   )
 

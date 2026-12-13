@@ -316,14 +316,11 @@ function variants(remote: UsableModel, messages: boolean): Model.Info["variants"
   }
   const max = remote.capabilities.supports.max_thinking_budget
   if (max === undefined) return []
+  // Only Messages takes a thinking budget. Chat and Responses models keep the variants so a saved selection still
+  // resolves, but they send nothing.
+  const budget = (tokens: number) => (messages ? { thinking: { type: "enabled", budgetTokens: tokens } } : {})
   return [
-    {
-      id: Model.VariantID.make("max"),
-      settings: { thinking: { type: "enabled", budgetTokens: max - 1 } },
-    },
-    {
-      id: Model.VariantID.make("high"),
-      settings: { thinking: { type: "enabled", budgetTokens: Math.floor(max / 2) } },
-    },
+    { id: Model.VariantID.make("max"), settings: budget(max - 1) },
+    { id: Model.VariantID.make("high"), settings: budget(Math.floor(max / 2)) },
   ]
 }

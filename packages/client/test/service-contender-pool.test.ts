@@ -57,7 +57,8 @@ test("reports a startup failure while a descendant keeps stderr open", async () 
       failed.child.stderr?.on("data", read)
     }),
   ])
-  expect(contenderFinished(failed)).toBe(false)
+  // On Windows the descendant doesn't keep the inherited stderr handle open, so the attempt finishes at exit.
+  if (process.platform !== "win32") expect(contenderFinished(failed)).toBe(false)
   jest.runOnlyPendingTimers()
   expect(contenderFinished(failed)).toBe(true)
   const descendant = Number(failed.stderr().match(/descendant (\d+)/)?.[1])

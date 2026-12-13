@@ -679,6 +679,35 @@ test("a standalone dialog has no way back to the provider list", () => {
   expect(replay([goBack(entering.state)], entering.state).state).toBe(entering.state)
 })
 
+test("a provider picked from a group goes back to the group, and the root crumb to every provider", () => {
+  const group = replay([{ type: "group.selected", provider: "anthropic" }])
+  expect(selectProviderDialogView(group.state).crumbs).toEqual([{ kind: "root", target: "picker" }, { kind: "group" }])
+
+  const picked = replay([selected("claude-agent", true)], group.state)
+  expect(selectProviderDialogView(picked.state).crumbs).toEqual([
+    { kind: "root", target: "picker" },
+    { kind: "group", target: "group" },
+    { kind: "provider", target: undefined },
+  ])
+
+  const back = replay([goBack(picked.state)], picked.state)
+  expect(selectProviderDialogView(back.state)).toMatchObject({ frame: "picker", group: "anthropic" })
+
+  // The group's own sign-in is named once, and that crumb leads back to the group.
+  const own = replay([selected("anthropic", true)], back.state)
+  expect(selectProviderDialogView(own.state).crumbs).toEqual([
+    { kind: "root", target: "picker" },
+    { kind: "provider", target: "group" },
+  ])
+  expect(selectProviderDialogView(replay([goBack(own.state)], own.state).state)).toMatchObject({
+    frame: "picker",
+    group: "anthropic",
+  })
+
+  const root = replay([{ type: "navigate", target: "picker" }], back.state)
+  expect(selectProviderDialogView(root.state).group).toBeUndefined()
+})
+
 test("the Console sign-in link copy result belongs to its attempt", () => {
   const opened = replay([selected("opencode", false)])
   const choosing = replay([loaded(opened.state, [oauth, key])], opened.state)

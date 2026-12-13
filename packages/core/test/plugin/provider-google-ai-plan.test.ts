@@ -85,6 +85,18 @@ it.effect("registers Sign in with Google (AI Ultra)", () =>
   }),
 )
 
+it.live("shows Google's Unpaid Services Terms while signing in", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const attempt = yield* test.integrations.oauth.connect({ integrationID, methodID, label: "Google" })
+    expect(attempt.instructions).toBe("Complete Google sign-in in your browser.")
+    expect(attempt.notice).toContain("Google's Unpaid Services Terms")
+    expect(attempt.notice).toContain("human review")
+    expect(attempt.notice).toContain("https://ai.google.dev/gemini-api/terms#unpaid-services")
+    yield* test.integrations.oauth.cancel({ integrationID, attemptID: attempt.attemptID })
+  }),
+)
+
 it.live("signs in with a DPoP-bound code exchange and an immediate refresh that retries once with Google's nonce", () =>
   Effect.gen(function* () {
     const test = yield* fixture
