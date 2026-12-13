@@ -315,7 +315,7 @@ impl App {
                         crate::queue::transfer::enqueue_card(self, local, &file, tx);
                         tx.unclipped_flights();
                     } else {
-                        tx.launch(from.as_str(), format!("queued-{local}"));
+                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
                     }
                 } else {
                     tx.instant();
