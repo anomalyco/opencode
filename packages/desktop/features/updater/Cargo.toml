@@ -21,6 +21,7 @@ serde_json.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rune-update = { workspace = true, features = ["in-app", "tar-zst", "delta", "native-dialog"] }
 ureq = { workspace = true, features = ["rustls"] }
+url.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 authenticode = { path = "../../crates/authenticode" }

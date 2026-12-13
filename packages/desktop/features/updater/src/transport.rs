@@ -160,9 +160,9 @@ fn is_redirect_status(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
 }
 
-/// Resolves an HTTP `Location` redirect target (absolute `https://`, origin-relative `/...`, or
-/// dot-segment relative `../...`) against `current_url` per RFC 3986, strictly enforcing
-/// `https://` and rejecting control bytes, protocol-relative URLs, and scheme downgrades.
+/// Resolves an HTTP `Location` redirect target against `current_url` via RFC 3986
+/// (`url::Url::join`), strictly enforcing `https://`, rejecting embedded credentials, control
+/// bytes, protocol-relative URLs, and non-HTTPS schemes.
 fn resolve_https_redirect(current_url: &str, location: &str) -> Result<String, TransportError> {
     let trimmed = location.trim();
     if trimmed.is_empty()
@@ -173,72 +173,21 @@ fn resolve_https_redirect(current_url: &str, location: &str) -> Result<String, T
             "refusing malformed redirect Location: {trimmed}"
         )));
     }
-    let resolved = if trimmed.contains("://") {
-        if !trimmed.starts_with("https://") {
-            return Err(TransportError::RedirectRefused(format!(
-                "refusing redirect from HTTPS to non-HTTPS target: {trimmed}"
-            )));
-        }
-        trimmed.to_owned()
-    } else {
-        let Some(scheme_end) = current_url.find("://") else {
-            return Err(TransportError::RedirectRefused(
-                "current URL missing scheme".to_owned(),
-            ));
-        };
-        let after_scheme = &current_url[scheme_end + 3..];
-        let auth_end = after_scheme
-            .find(['/', '?', '#'])
-            .unwrap_or(after_scheme.len());
-        let origin = &current_url[..scheme_end + 3 + auth_end];
-        let base_path = after_scheme[auth_end..]
-            .split(['?', '#'])
-            .next()
-            .unwrap_or("/");
-        let (rel_path, suffix) = match trimmed.find(['?', '#']) {
-            Some(i) => (&trimmed[..i], &trimmed[i..]),
-            None => (trimmed, ""),
-        };
-        let combined = if rel_path.is_empty() {
-            base_path.to_owned()
-        } else if rel_path.starts_with('/') {
-            rel_path.to_owned()
-        } else {
-            let dir = match base_path.rfind('/') {
-                Some(i) => &base_path[..=i],
-                None => "/",
-            };
-            format!("{dir}{rel_path}")
-        };
-        let normalized = normalize_rfc3986_path(&combined);
-        format!("{origin}{normalized}{suffix}")
-    };
-    if !resolved.starts_with("https://") || !allowed_update_url(&resolved) {
+    let base = url::Url::parse(current_url)
+        .map_err(|e| TransportError::RedirectRefused(format!("invalid current URL: {e}")))?;
+    let resolved = base
+        .join(trimmed)
+        .map_err(|e| TransportError::RedirectRefused(format!("invalid redirect Location: {e}")))?;
+    if resolved.scheme() != "https"
+        || !resolved.username().is_empty()
+        || resolved.password().is_some()
+        || !allowed_update_url(resolved.as_str())
+    {
         return Err(TransportError::RedirectRefused(format!(
-            "refusing redirect from HTTPS to non-HTTPS target: {resolved}"
+            "refusing redirect from HTTPS to disallowed target: {resolved}"
         )));
     }
-    Ok(resolved)
-}
-
-fn normalize_rfc3986_path(path: &str) -> String {
-    let trailing_slash = path.ends_with('/') || path.ends_with("/.") || path.ends_with("/..");
-    let mut stack: Vec<&str> = Vec::new();
-    for seg in path.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                stack.pop();
-            }
-            other => stack.push(other),
-        }
-    }
-    let mut out = String::from("/");
-    out.push_str(&stack.join("/"));
-    if trailing_slash && !out.ends_with('/') {
-        out.push('/');
-    }
-    out
+    Ok(resolved.into())
 }
 
 impl Transport for NetTrustTransport {

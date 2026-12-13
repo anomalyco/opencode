@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rune::Tx;
@@ -26,11 +26,12 @@ pub struct Updater {
 /// Tracks whether `AppHandle::request_quit_then(QuitReason::Update, ...)` approved a handoff
 /// whose restart has not yet reached `tx.quit()`/`tx.relaunch()`, so a failed or superseded
 /// restart calls `tx.cancel_quit()` instead of leaving stale `QuitReason::Update` armed.
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum HandoffConsent {
     #[default]
-    Idle,
-    Approved,
+    Idle = 0,
+    Approved = 1,
 }
 
 thread_local! {
@@ -41,20 +42,22 @@ thread_local! {
 static INSTALL_ON_QUIT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static HANDOFF_QUIT: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
-static HANDOFF_CONSENT: Mutex<HandoffConsent> = Mutex::new(HandoffConsent::Idle);
+static HANDOFF_CONSENT: AtomicU8 = AtomicU8::new(HandoffConsent::Idle as u8);
 
 fn set_handoff_consent(next: HandoffConsent) {
-    *HANDOFF_CONSENT.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    HANDOFF_CONSENT.store(next as u8, Ordering::Release);
 }
 
 fn take_stale_approved_consent(in_installing: bool) -> bool {
-    let mut guard = HANDOFF_CONSENT.lock().unwrap_or_else(|e| e.into_inner());
-    if *guard == HandoffConsent::Approved && !in_installing {
-        *guard = HandoffConsent::Idle;
-        true
-    } else {
-        false
-    }
+    !in_installing
+        && HANDOFF_CONSENT
+            .compare_exchange(
+                HandoffConsent::Approved as u8,
+                HandoffConsent::Idle as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
 }
 
 pub(crate) fn with_shared<R>(f: impl FnOnce(&Rc<RefCell<UpdaterService>>) -> R) -> Option<R> {
@@ -349,17 +352,13 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
         let progressed =
             progress_seen.replace(service.progress_revision()) != service.progress_revision();
         if service.revision() == seen && !service.handoff_quit() {
-            if take_stale_approved_consent(in_installing) {
-                tx.cancel_quit();
-            }
             if progressed {
                 tx.animated();
                 return Polled::Progress;
             }
             return Polled::Unchanged;
         }
-        // Windows helper always handles relaunch itself (WIN-01); never spawn the old exe via `tx.relaunch()`.
-        let relaunch = !cfg!(windows) && service.relaunches();
+        let relaunch = service.relaunches();
         (
             service.take_handoff_quit(),
             relaunch,
@@ -375,10 +374,7 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     }
     answer_waiting(&service);
     if let Some(err) = service.borrow_mut().take_apply_error() {
-        s.toast_fail(
-            opencode_i18n::t!("common.requestFailed").into(),
-            config::format_apply_error(&err),
-        );
+        s.toast_fail(opencode_i18n::t!("common.requestFailed").into(), err);
     }
     if quit {
         set_handoff_consent(HandoffConsent::Idle);

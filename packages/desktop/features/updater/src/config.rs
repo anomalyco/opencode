@@ -288,21 +288,27 @@ pub(crate) fn build_feed(service: &str, feed_channel: &str) -> Arc<dyn Feed> {
     Arc::new(AnomalyFeed::new(service, "opencode", artifact, feed_channel).with_protocol(protocol))
 }
 
-/// Formats a raw apply-failure message through OpenCode's localized `rune.updater.applyFailed`
-/// template when it carries a version and reason (`"Could not install <ver>: <why>"`), or cleans
-/// it via `plain_error` otherwise.
-pub(crate) fn format_apply_error(err: &str) -> String {
-    if let Some(rest) = err.strip_prefix("Could not install ")
-        && let Some((version, why)) = rest.split_once(": ")
-    {
-        return opencode_i18n::t!(
+/// Parses a raw `rune-update` apply-failure string (`"Could not install <ver>: <why>"` on
+/// macOS/Linux or `"Failed to install update <ver>: <why>"` on Windows) and formats it once
+/// through OpenCode's localized `rune.updater.applyFailed` template.
+pub(crate) fn format_raw_apply_error(err: &str) -> Option<String> {
+    let rest = err
+        .strip_prefix("Could not install ")
+        .or_else(|| err.strip_prefix("Failed to install update "))?;
+    let (version, why) = rest.split_once(": ")?;
+    Some(
+        opencode_i18n::t!(
             "rune.updater.applyFailed",
             version = version,
             why = crate::plain_error(why)
         )
-        .to_string();
-    }
-    crate::plain_error(err)
+        .to_string(),
+    )
+}
+
+/// Formats an apply-failure or updater error string once, preserving already-localized text.
+pub(crate) fn format_apply_error(err: &str) -> String {
+    format_raw_apply_error(err).unwrap_or_else(|| crate::plain_error(err))
 }
 
 /// Host hooks wiring profile lease, URL policy, `harness_log`, and user-facing error formatting.

@@ -47,12 +47,7 @@ pub(crate) fn answer_waiting(service: &Rc<RefCell<UpdaterService>>) {
                     }
                     (Waiting::Install(_, done), Answer::Installed(result)) => {
                         let err = match result {
-                            Err(why)
-                                if why == "Update cancelled"
-                                    && matches!(svc.snapshot().state, View::Ready(_)) =>
-                            {
-                                None
-                            }
+                            Err(why) if why == "Update cancelled" => None,
                             Err(why) => Some(why),
                             Ok(()) => None,
                         };

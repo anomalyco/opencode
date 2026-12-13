@@ -28,12 +28,12 @@ pub(crate) struct WindowsBuildArgs<'a> {
 pub(crate) fn build_platform(
     args: WindowsBuildArgs<'_>,
 ) -> Option<std::sync::Arc<dyn rune_update::platform::Platform>> {
-    // TODO(D-RW): wire `external_installer_url` / `ready_timeout` once `PR D-RW` merges.
     let opts = rune_update::windows::WindowsOptions {
         policy_key: Some(POLICY_KEY.to_owned()),
         product: args.product.map(|p| p.to_spec()),
         preferred_targets: Vec::new(),
         relaunch_args: None,
+        external_installer_url: None,
         force_owned: args.force_owned,
     };
     rune_update::windows::WindowsPlatform::build(
@@ -62,5 +62,6 @@ pub(crate) fn supervisor_config(
         registry_base: None,
         store: None,
         exit_wait_ms: None,
+        ready_timeout: None,
     }
 }

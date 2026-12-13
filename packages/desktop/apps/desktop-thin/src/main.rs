@@ -18,11 +18,13 @@
 //! `opencode-desktop.exe` in an install, and the same for a copy under another name (the
 //! uninstaller's in the temp folder, which the app copies with its library).
 //!
-//! An update's helper is a hard link to the staged version's exe in the updates folder, started
-//! with `--apply-update ... --staged <folder>`. Before loading the companion library, the thin
-//! exe verifies `<staged>\opencode-desktop.dll`, skips copying when `library` already shares
-//! the same Win32 file identity, and otherwise atomically stages + replaces `library` via
-//! `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` — failing closed rather than loading a stale DLL.
+//! An update's helper (`opencode-update-helper-*.exe` / `rune-update-helper-*.exe`) is a hard
+//! link to the staged version's exe in the updates folder, started with
+//! `--apply-update ... --staged <folder>`. Before loading the companion library, the helper
+//! verifies `<staged>\opencode-desktop.dll`, skips work when `library` already shares the same
+//! non-zero Win32 file identity, and otherwise stages into an exclusively created temp sibling
+//! before atomically replacing `library` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING)` — failing
+//! closed rather than loading a stale DLL or ever touching an installed `opencode-desktop.dll`.
 
 #[cfg(windows)]
 #[path = "../../desktop/src/workspace/servers/sidecar/trampoline.rs"]
@@ -40,7 +42,8 @@ fn main() {
 #[allow(unsafe_code)]
 mod thin {
     use std::ffi::c_void;
-    use std::fs::File;
+    use std::fs::{File, OpenOptions};
+    use std::io::ErrorKind;
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::io::AsRawHandle as _;
     use std::path::{Path, PathBuf};
@@ -49,6 +52,7 @@ mod thin {
     const LIBRARY: &str = "opencode-desktop.dll";
     /// The library's one export (`apps/desktop-library/src/lib.rs`).
     const ENTRY: &[u8] = b"opencode_desktop_run\0";
+    const HELPER_PREFIXES: &[&str] = &["opencode-update-helper-", "rune-update-helper-"];
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
     const MB_ICONERROR: u32 = 0x10;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
@@ -95,12 +99,23 @@ mod thin {
         (!module.is_null()).then_some(module)
     }
 
+    fn is_update_helper_exe(exe: &Path) -> bool {
+        let Some(stem) = exe.file_stem().and_then(|s| s.to_str()) else {
+            return false;
+        };
+        HELPER_PREFIXES.iter().any(|prefix| {
+            stem.len() > prefix.len()
+                && stem.is_char_boundary(prefix.len())
+                && stem[..prefix.len()].eq_ignore_ascii_case(prefix)
+        })
+    }
+
     fn file_identity(path: &Path) -> Option<(u32, u32, u32)> {
         let file = File::open(path).ok()?;
         let mut info = ByHandleFileInformation::default();
         // SAFETY: `file` is an open OS handle and `info` is a valid writable struct.
         let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle().cast(), &raw mut info) };
-        (ok != 0).then_some((
+        (ok != 0 && (info.file_index_high != 0 || info.file_index_low != 0)).then_some((
             info.volume_serial_number,
             info.file_index_high,
             info.file_index_low,
@@ -108,13 +123,7 @@ mod thin {
     }
 
     fn same_file(a: &Path, b: &Path) -> bool {
-        if let (Some(id_a), Some(id_b)) = (file_identity(a), file_identity(b)) {
-            return id_a == id_b;
-        }
-        let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
-            return false;
-        };
-        ma.len() == mb.len() && ma.modified().ok() == mb.modified().ok() && ma.modified().is_ok()
+        matches!((file_identity(a), file_identity(b)), (Some(id_a), Some(id_b)) if id_a == id_b)
     }
 
     fn move_replace(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -129,6 +138,35 @@ mod thin {
         }
     }
 
+    fn copy_exclusive(src: &Path, dst: &Path) -> std::io::Result<()> {
+        let mut input = File::open(src)?;
+        let mut output = OpenOptions::new().write(true).create_new(true).open(dst)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_data()?;
+        Ok(())
+    }
+
+    fn stage_unique_temp(staged: &Path, parent: &Path, name: &str) -> Result<PathBuf, String> {
+        let pid = std::process::id();
+        for attempt in 0u32..64 {
+            let temp = parent.join(format!("{name}.tmp-{pid}-{attempt}"));
+            match std::fs::hard_link(staged, &temp) {
+                Ok(()) => return Ok(temp),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(_) => {}
+            }
+            match copy_exclusive(staged, &temp) {
+                Ok(()) => return Ok(temp),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    std::fs::remove_file(&temp).ok();
+                    return Err(format!("staging {} failed: {err}", staged.display()));
+                }
+            }
+        }
+        Err("could not allocate unique temp sibling for helper library".to_owned())
+    }
+
     pub fn run() -> i32 {
         let Ok(exe) = std::env::current_exe() else {
             return fail("Windows did not say where this program is.");
@@ -137,7 +175,10 @@ mod thin {
         let is_apply = std::env::args_os()
             .nth(1)
             .is_some_and(|a| a == "--apply-update");
-        if is_apply && let Err(why) = refresh_staged_library(&library) {
+        if is_apply
+            && is_update_helper_exe(&exe)
+            && let Err(why) = refresh_staged_library(&library)
+        {
             return fail(&format!(
                 "could not prepare update helper library {}: {why}",
                 library.display()
@@ -163,9 +204,9 @@ mod thin {
         entry()
     }
 
-    /// Validates `--staged <dir>\opencode-desktop.dll`, skips work if `library` already refers
-    /// to that exact file, and otherwise hard-links or copies into a sibling temp file before
-    /// atomically replacing `library` via `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`.
+    /// Validates `--staged <dir>\opencode-desktop.dll`, skips work if `library` already shares
+    /// its exact non-zero Win32 file identity, and otherwise stages into an exclusively created
+    /// temp sibling before atomically replacing `library` via `MoveFileExW`.
     fn refresh_staged_library(library: &Path) -> Result<(), String> {
         let mut args = std::env::args_os().skip(1);
         if args.next().as_deref() != Some(std::ffi::OsStr::new("--apply-update")) {
@@ -192,14 +233,7 @@ mod thin {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(LIBRARY);
-        let temp = parent.join(format!("{name}.tmp-{}", std::process::id()));
-        std::fs::remove_file(&temp).ok();
-        let staged_res =
-            std::fs::hard_link(&staged, &temp).or_else(|_| std::fs::copy(&staged, &temp).map(drop));
-        if let Err(err) = staged_res {
-            std::fs::remove_file(&temp).ok();
-            return Err(format!("staging {} failed: {err}", staged.display()));
-        }
+        let temp = stage_unique_temp(&staged, parent, name)?;
         if let Err(err) = move_replace(&temp, library) {
             std::fs::remove_file(&temp).ok();
             return Err(format!("replacing {} failed: {err}", library.display()));

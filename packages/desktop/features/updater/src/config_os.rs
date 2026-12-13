@@ -24,7 +24,8 @@ use crate::config::{
     EXCLUDED_SIBLING_BINARIES, GUI_EXE_NAMES, LEGACY_ENV_PREFIX, debug_skip_gatekeeper,
 };
 use crate::config::{
-    OpenCodeUpdateHooks, active_service_url, build_feed, build_updater_config, format_apply_error,
+    OpenCodeUpdateHooks, active_service_url, build_feed, build_updater_config,
+    format_raw_apply_error,
 };
 use crate::store::OpenCodeUpdateStore;
 use crate::transport::NetTrustTransport;
@@ -94,7 +95,11 @@ impl Platform for LocalizedPlatform {
     }
 
     fn take_last_error(&self) -> Option<String> {
-        self.0.take_last_error().map(|raw| format_apply_error(&raw))
+        // macOS and Windows already route through `OpenCodeUpdateHooks::format_error`; only format
+        // unformatted raw strings (e.g. Linux `take_apply_failure`) so messages never double-format.
+        self.0
+            .take_last_error()
+            .map(|raw| format_raw_apply_error(&raw).unwrap_or(raw))
     }
 }
 
@@ -186,10 +191,12 @@ pub(crate) fn build_linux_config(
         .with_user_data_sentinel("opencode.sqlite")
         .with_user_data_sentinel("opencode.db")
         .with_forbidden_data_dirs(vec![
+            ".opencode".to_owned(),
             "opencode".to_owned(),
             "rune-opencode".to_owned(),
-            "rune-opencode-stable".to_owned(),
-            "rune-opencode-beta".to_owned(),
+            "rune-opencode.stable".to_owned(),
+            "rune-opencode.beta".to_owned(),
+            "rune-opencode.debug".to_owned(),
         ])
         .with_allow_local_channel(debug_feed().is_some())
         .with_prewarm_data_files(PREWARM_DATA_FILES.iter().map(|s| (*s).to_owned()).collect());

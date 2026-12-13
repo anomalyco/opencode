@@ -5,7 +5,7 @@ use std::{
     fs, io,
     os::windows::fs::MetadataExt as _,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ru::scheme::same_path;
@@ -370,188 +370,15 @@ pub(super) fn finish(
     Ok(())
 }
 
-// TODO(D-RW): delegate `running_for_install` / `close_for_install` directly to
-// `rune_update::win_install::process::{running_for_install, close_for_install}` once `PR D-RW`
-// makes them `pub`.
-#[allow(unsafe_code)]
 pub(super) fn running_for_install(root: &Path, old_exe: Option<&Path>) -> Vec<u32> {
-    if old_exe.is_none() {
-        return ru::running_under(root);
-    }
-    running_images(&image_filter(root, old_exe))
+    ru::process::running_for_install(root, old_exe)
 }
 
-#[allow(unsafe_code)]
 pub(super) fn close_for_install(
     root: &Path,
     old_exe: Option<&Path>,
     grace: Duration,
     send_wm_close: bool,
 ) -> bool {
-    if old_exe.is_none() && send_wm_close {
-        return ru::close_running(root, grace);
-    }
-    use windows::Win32::Foundation::{CloseHandle, LPARAM, WPARAM};
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
-
-    let matches = image_filter(root, old_exe);
-    let running = || running_images(&matches);
-    let pids = running();
-    if pids.is_empty() {
-        return true;
-    }
-    if send_wm_close {
-        for hwnd in windows_of(&pids) {
-            // SAFETY: best-effort `WM_CLOSE` to an enumerated top-level window.
-            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
-        }
-    }
-    if wait_for_exit(&running, grace) {
-        return true;
-    }
-    for pid in running() {
-        // SAFETY: query/terminate handle rechecks the image name before terminating and closes once.
-        unsafe {
-            if let Ok(process) = OpenProcess(
-                PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
-                false,
-                pid,
-            ) {
-                if image_name(process).as_deref().is_some_and(&matches) {
-                    let _ = TerminateProcess(process, 1);
-                }
-                let _ = CloseHandle(process);
-            }
-        }
-    }
-    wait_for_exit(&running, Duration::from_millis(500))
-}
-
-fn image_filter<'a>(root: &Path, old_exe: Option<&'a Path>) -> impl Fn(&str) -> bool + use<'a> {
-    let prefix = format!(
-        "{}\\",
-        root.to_string_lossy().trim_end_matches('\\').to_lowercase()
-    );
-    move |path| {
-        let under = if path.is_ascii() {
-            path.as_bytes()
-                .get(..prefix.len())
-                .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
-        } else {
-            path.to_lowercase().starts_with(&prefix)
-        };
-        under || old_exe.is_some_and(|exe| same_path(Path::new(path), exe))
-    }
-}
-
-#[allow(unsafe_code)]
-fn running_images(matches: &dyn Fn(&str) -> bool) -> Vec<u32> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-        TH32CS_SNAPPROCESS,
-    };
-    use windows::Win32::System::Threading::{
-        GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    // SAFETY: `GetCurrentProcessId` has no preconditions; snapshot and process handles are closed locally.
-    unsafe {
-        let me = GetCurrentProcessId();
-        let mut found = Vec::new();
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return found;
-        };
-        let mut entry = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        let mut more = Process32FirstW(snap, &mut entry).is_ok();
-        while more {
-            let pid = entry.th32ProcessID;
-            if pid != me
-                && let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-            {
-                let hit = image_name(proc_h).as_deref().is_some_and(matches);
-                let _ = CloseHandle(proc_h);
-                if hit {
-                    found.push(pid);
-                }
-            }
-            more = Process32NextW(snap, &mut entry).is_ok();
-        }
-        let _ = CloseHandle(snap);
-        found
-    }
-}
-
-#[allow(unsafe_code)]
-fn image_name(process: windows::Win32::Foundation::HANDLE) -> Option<String> {
-    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
-    use windows::core::PWSTR;
-
-    let mut buf = [0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: caller owns `process` and `buf` outlives the query.
-    unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut len,
-        )
-    }
-    .ok()?;
-    Some(String::from_utf16_lossy(&buf[..len as usize]))
-}
-
-fn wait_for_exit(running: &dyn Fn() -> Vec<u32>, grace: Duration) -> bool {
-    let deadline = Instant::now() + grace;
-    loop {
-        if running().is_empty() {
-            return true;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return false;
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(50)));
-    }
-}
-
-#[allow(unsafe_code)]
-fn windows_of(pids: &[u32]) -> Vec<windows::Win32::Foundation::HWND> {
-    use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
-    };
-    use windows::core::BOOL;
-
-    struct Walk<'a> {
-        pids: &'a [u32],
-        found: Vec<HWND>,
-    }
-    unsafe extern "system" fn each(hwnd: HWND, walk: LPARAM) -> BOOL {
-        // SAFETY: `walk` points at the live `Walk` passed by `windows_of`.
-        unsafe {
-            let w = &mut *(walk.0 as *mut Walk<'_>);
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid());
-            if w.pids.contains(&pid) && IsWindowVisible(hwnd).as_bool() && !owned {
-                w.found.push(hwnd);
-            }
-            BOOL(1)
-        }
-    }
-    let mut walk = Walk {
-        pids,
-        found: Vec::new(),
-    };
-    // SAFETY: `walk` lives through the synchronous `EnumWindows` call.
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut walk as isize)) };
-    walk.found
+    ru::process::close_for_install(root, old_exe, grace, send_wm_close)
 }
