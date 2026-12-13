@@ -18,7 +18,7 @@ export const registry = {
   model_speeds:
     "Offer a model's faster and slower service tiers (fast, flex…) as speeds of that model: one entry in the model picker with a speed selector, instead of a separate entry per tier such as gpt-5.5-fast.",
   full_codemode: "Enable the full Code Mode work in progress.",
-  codemode_wait: "Offer the wait tool for background jobs. Enabled by default whenever full_codemode is enabled.",
+  codemode_wait: "Offer the wait tool for background jobs. Requires full Code Mode and explicit opt-in on every channel.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_shell_timeout:
@@ -73,6 +73,7 @@ export type UiKey = (typeof ui)[number]
  */
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
+  "codemode_wait",
   "env_secrets",
   "model_speeds",
   "desktop_go_onboarding_kill",
