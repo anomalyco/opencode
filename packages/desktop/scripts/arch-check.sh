@@ -16,6 +16,6 @@
 #  11. Feature crate naming (opencode-feature-*), workspace manifest completeness, single anomalyco/rune rev pin, and Psychoscript JS built-in plugins
 # Usage: scripts/arch-check.sh
 set -euo pipefail
-ROOT="$(git rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 exec bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/guardrails/arch-check.mjs" "$@"

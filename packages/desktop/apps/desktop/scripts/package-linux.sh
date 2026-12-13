@@ -169,6 +169,8 @@ chmod 0644 "$root/usr/$desktop"
 # Electron's launcher was `opencode-desktop.desktop`: pins that name it keep working. Hidden, and
 # without the scheme, so the menu shows one OpenCode and the one visible file claims the links.
 compat_desktop=share/applications/opencode-desktop.desktop
+compat_relaunch_link=opt/OpenCode/ai.opencode
+compat_rpm_install=""
 compat_rpm_files=""
 if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
   cat > "$root/usr/$compat_desktop" <<EOF
@@ -183,7 +185,15 @@ Terminal=false
 NoDisplay=true
 EOF
   chmod 0644 "$root/usr/$compat_desktop"
-  compat_rpm_files=/usr/$compat_desktop
+  # Electron 2.5.1's DebUpdater/RpmUpdater calls electron.app.relaunch() after dpkg/rpm upgrades
+  # package `opencode`, which execv's Electron's old binary path `/opt/OpenCode/ai.opencode`.
+  # Ship a relative compat symlink to `/usr/bin/opencode` so relaunch succeeds instead of ENOENT;
+  # `/proc/self/exe` canonicalizes through the symlink to `/usr/bin/opencode`, preserving Rune's
+  # Deb/Rpm install detection in `features/updater/src/linux.rs`.
+  install -d -m 0755 "$root/opt" "$root/opt/OpenCode"
+  ln -s "../../usr/bin/$slug" "$root/$compat_relaunch_link"
+  compat_rpm_install="cp -a \"$root/opt\" \"%{buildroot}/\""
+  compat_rpm_files=$'/usr/'$compat_desktop$'\n%dir /opt/OpenCode\n/'$compat_relaunch_link
 fi
 # Normalize directory modes under $root/usr so a restrictive umask (e.g. 0077) cannot leak 0700 dirs.
 find "$root/usr" -type d -exec chmod 0755 {} +
@@ -353,6 +363,7 @@ $app_name native desktop client.
 %install
 mkdir -p "%{buildroot}"
 cp -a "$root/usr" "%{buildroot}/"
+$compat_rpm_install
 
 %files
 /usr/bin/$slug
@@ -426,7 +437,11 @@ rpm -qp --list "$stem.rpm" | grep -Fx "/usr/bin/$slug"
 for size in 16 22 24 32 48 64 128 256 512; do
   rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$icon_dir/${size}x${size}/apps/$slug.png"
 done
-[[ -z $compat_rpm_files ]] || rpm -qp --list "$stem.rpm" | grep -Fx "$compat_rpm_files"
+if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
+  rpm -qp --list "$stem.rpm" | grep -Fx "/usr/$compat_desktop"
+  rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
+  rpm -qplv "$stem.rpm" | grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug"
+fi
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
 Package: $slug
@@ -524,4 +539,7 @@ if [[ $OPENCODE_RUNE_BUILD_CHANNEL == stable ]]; then
   grep -Fxq "NoDisplay=true" "$work/installed/usr/$compat_desktop"
   if grep -q "^MimeType=" "$work/installed/usr/$compat_desktop"; then echo "The hidden desktop file must not claim the scheme" >&2; exit 1; fi
   grep -Fxq "Exec=/usr/bin/$slug %u" "$work/installed/usr/$compat_desktop"
+  [[ -L "$work/installed/$compat_relaunch_link" ]]
+  [[ $(readlink "$work/installed/$compat_relaunch_link") == "../../usr/bin/$slug" ]]
+  [[ $("$work/installed/$compat_relaunch_link" --version) == "$expected" ]]
 fi

@@ -5,6 +5,6 @@
 # Existing violations are listed in scripts/folder-shape-exceptions.txt; ceilings only go down.
 # Usage: scripts/folder-shape.sh [--warn-only] [--update-exceptions [--allow-raise]]
 set -euo pipefail
-ROOT="$(git rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 exec bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/guardrails/folder-shape.mjs" "$@"

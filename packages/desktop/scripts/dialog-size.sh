@@ -4,6 +4,6 @@
 # instead of sizing themselves. A line that really needs a literal ends in `// dialog-size: ok`.
 # Usage: scripts/dialog-size.sh
 set -euo pipefail
-ROOT="$(git rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 exec bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/guardrails/dialog-size.mjs" "$@"

@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { countLines, gitLsFiles } from "./rust-scan.mjs";
+import { countLines, gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const SOFT = 800;
@@ -51,8 +51,9 @@ for (const p of files) {
 
 const exc = loadExceptions();
 const gh = process.env.GITHUB_ACTIONS === "true";
+const ghPrefix = gh ? gitPrefix(root) : "";
 const ann = (level, file, msg) => {
-  if (gh) console.log(`::${level} file=${file}::${msg}`);
+  if (gh) console.log(`::${level} file=${ghPrefix}${file}::${msg}`);
 };
 
 let errors = 0;

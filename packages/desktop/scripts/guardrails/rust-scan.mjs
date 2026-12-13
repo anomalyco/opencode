@@ -10,6 +10,18 @@ export function gitLsFiles(root, ...patterns) {
   return out.split("\0").filter(Boolean);
 }
 
+// Repo-root prefix for `root` (empty at repo root; e.g. `packages/desktop/` when nested in a
+// monorepo) so GitHub Actions `::error`/`::warning` file annotations resolve to the right PR path.
+export function gitPrefix(root) {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-prefix"], { cwd: root })
+      .toString("utf8")
+      .trim();
+  } catch {
+    return "";
+  }
+}
+
 export function countLines(text) {
   if (text.length === 0) return 0;
   const parts = text.split(/\r?\n/);

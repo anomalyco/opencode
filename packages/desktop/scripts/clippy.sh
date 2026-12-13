@@ -12,7 +12,8 @@
 # scopes both the default run and the matching feature-set checks to those packages.
 # Usage: scripts/clippy.sh [cargo args...] [-- rustc/clippy args...]
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
 
 cargo_args=()
 extra_args=()
@@ -31,7 +32,7 @@ while [ "$#" -gt 0 ]; do
   fi
   case "$1" in
     -h|--help)
-      sed -n '2,13s/^# \{0,1\}//p' "$0"
+      sed -n '2,13s/^# \{0,1\}//p' "$ROOT/scripts/clippy.sh"
       exit 0
       ;;
     --)

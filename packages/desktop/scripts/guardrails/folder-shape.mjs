@@ -4,7 +4,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitLsFiles } from "./rust-scan.mjs";
+import { gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const WARN = 40;
@@ -53,23 +53,24 @@ for (const f of files) {
   }
 }
 
-const found = new Map(); // key -> { count, hint }
+const found = new Map(); // key -> { count, hint, file }
 for (const [folder, paths] of byFolder) {
   if (paths.length > WARN) {
-    found.set(`${folder}/`, { count: paths.length, hint: "group into capability subfolders" });
+    const sample = [...paths].sort()[0];
+    found.set(`${folder}/`, { count: paths.length, hint: "group into capability subfolders", file: sample });
   }
   const stems = [];
   for (const p of paths) {
     const name = basename(p);
     if (name.endsWith(".rs")) {
       if (PROGRAMS.test(folder)) continue;
-      stems.push({ lang: "rs", stem: name.slice(0, -3), seps: "_" });
+      stems.push({ lang: "rs", stem: name.slice(0, -3), seps: "_", path: p });
     } else if (/\.tsx?$/.test(name)) {
-      stems.push({ lang: "ts", stem: name.replace(/\.tsx?$/, ""), seps: "_-" });
+      stems.push({ lang: "ts", stem: name.replace(/\.tsx?$/, ""), seps: "_-", path: p });
     }
   }
-  const members = new Map(); // `${lang}|${prefix}` -> count
-  for (const { lang, stem, seps } of stems) {
+  const members = new Map(); // `${lang}|${prefix}` -> { count, file }
+  for (const { lang, stem, seps, path: p } of stems) {
     let at = -1;
     for (let i = 0; i < stem.length; i++) {
       if (seps.includes(stem[i])) {
@@ -80,16 +81,22 @@ for (const [folder, paths] of byFolder) {
     if (at > 0 && at < stem.length - 1) {
       const prefix = stem.slice(0, at);
       const mk = `${lang}|${prefix}`;
-      members.set(mk, (members.get(mk) ?? 0) + 1);
+      const cur = members.get(mk);
+      if (!cur) {
+        members.set(mk, { count: 1, file: p });
+      } else {
+        cur.count++;
+        if (p < cur.file) cur.file = p;
+      }
     }
   }
-  for (const [mk, n] of members) {
+  for (const [mk, { count: n, file }] of members) {
     const [lang, prefix] = mk.split("|");
     const base = folder === "." ? prefix : `${folder}/${prefix}`;
     const anchored = dirs.has(base) || stems.some((s) => s.lang === lang && s.stem === prefix);
     if (n >= (anchored ? 2 : 3)) {
       const sep = lang === "rs" ? "_" : "-";
-      found.set(`${base}${sep}*`, { count: n, hint: `move into ${prefix}/` });
+      found.set(`${base}${sep}*`, { count: n, hint: `move into ${prefix}/`, file });
     }
   }
 }
@@ -135,10 +142,11 @@ if (update) {
 let errors = 0;
 let warns = 0;
 const gh = process.env.GITHUB_ACTIONS === "true";
+const ghPrefix = gh ? gitPrefix(root) : "";
 const rows = [];
 const sorted = [...found.entries()].sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]));
 
-for (const [k, { count: n, hint }] of sorted) {
+for (const [k, { count: n, hint, file }] of sorted) {
   const fam = k.endsWith("*");
   if (fam || n > HARD) {
     const limit = exc.get(k);
@@ -149,7 +157,13 @@ for (const [k, { count: n, hint }] of sorted) {
       errors++;
       const limStr = limit !== undefined && limit < 1e9 ? `; limit ${limit}` : "";
       rows.push(`${String(n).padStart(6)}  ERROR  ${k} (${hint}${limStr})`);
-      if (gh) console.log(`::error file=${k}::${n} files: ${hint}`);
+      if (gh) {
+        if (ghPrefix) {
+          console.log(`::error file=${ghPrefix}${file}::${k}: ${n} files: ${hint}`);
+        } else {
+          console.log(`::error file=${k}::${n} files: ${hint}`);
+        }
+      }
     }
   } else {
     warns++;

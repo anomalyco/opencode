@@ -35,6 +35,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitPrefix } from "./rust-scan.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const RECORD = "scripts/guardrails/engine-inputs.txt";
@@ -90,8 +91,11 @@ function inputs() {
   const sorted = [...folders].sort();
   const extra = [...files].filter((f) => !inFolder(f)).sort();
   const listed = [...new Set(tracked([...sorted, ...extra]).filter((f) => existsSync(join(root, f))))].sort();
+  // `git hash-object --stdin-paths` resolves paths from the git worktree top-level, not `cwd`.
+  // Prefix only the stdin paths when nested in a monorepo; keep the recorded keys desktop-relative.
+  const prefix = gitPrefix(root);
   const blobs = listed.length
-    ? execFileSync("git", ["hash-object", "--stdin-paths"], { cwd: root, input: listed.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 26 }).trim().split(/\r?\n/)
+    ? execFileSync("git", ["hash-object", "--stdin-paths"], { cwd: root, input: listed.map((f) => `${prefix}${f}`).join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 26 }).trim().split(/\r?\n/)
     : [];
   return { sources: [...sorted, ...extra], files: new Map(listed.map((f, i) => [f, blobs[i]])) };
 }

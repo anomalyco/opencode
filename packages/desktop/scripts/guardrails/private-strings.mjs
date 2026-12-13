@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitPrefix } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const SELF = "scripts/guardrails/private-strings.mjs";
@@ -127,6 +128,7 @@ const targetFiles = allFiles
   .sort();
 
 const gh = process.env.GITHUB_ACTIONS === "true";
+const ghPrefix = gh ? gitPrefix(root) : "";
 let scanned = 0;
 let errors = 0;
 
@@ -134,7 +136,7 @@ function report(file, lineNo, kind, matched, detail, rawLine) {
   const compact = rawLine.trim().replace(/\s+/g, " ").slice(0, 160);
   const msg = `[${kind}] ${detail} (${matched}): ${compact}`;
   console.error(`  ERROR  ${file}:${lineNo}  ${msg}`);
-  if (gh) console.log(`::error file=${file},line=${lineNo}::${msg}`);
+  if (gh) console.log(`::error file=${ghPrefix}${file},line=${lineNo}::${msg}`);
   errors++;
 }
 
