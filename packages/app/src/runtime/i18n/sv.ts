@@ -367,8 +367,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}}-modeller är inte längre tillgängliga.",
   "model.tag.free": "Gratis",
   "model.tag.latest": "Senaste",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Betala per användning, dras från ditt saldo",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

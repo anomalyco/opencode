@@ -189,8 +189,6 @@ export const dict = {
 
   "model.tag.free": "Gratis",
   "model.tag.latest": "Terbaru",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Bayar sesuai pemakaian, ditagih dari saldo Anda",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

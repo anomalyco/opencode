@@ -174,8 +174,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "\u2068{{provider}}\u2069 ماڈل ہن دستیاب نئیں ہن۔",
   "model.tag.free": "مفت",
   "model.tag.latest": "تازہ ترین",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "جِنّا ورتو اونا بھرو، تہاڈے بیلنس توں کٹیا جاندا اے",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

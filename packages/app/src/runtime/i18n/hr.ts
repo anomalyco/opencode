@@ -170,8 +170,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} modeli više nisu dostupni.",
   "model.tag.free": "Besplatno",
   "model.tag.latest": "Najnoviji",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Plaćanje po korištenju, naplaćuje se s vašeg stanja",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

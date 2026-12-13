@@ -172,8 +172,6 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "Gagal memutuskan sambungan {{provider}}.",
   "model.tag.free": "Percuma",
   "model.tag.latest": "Terkini",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Bayar ikut penggunaan, ditolak daripada baki anda",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

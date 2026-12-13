@@ -171,8 +171,6 @@ export const dict = {
   "provider.disconnect.toast.failed.description": "ຕັດການເຊື່ອມຕໍ່ {{provider}} ບໍ່ສຳເລັດ.",
   "model.tag.free": "ຟຣີ",
   "model.tag.latest": "ຫຼ້າສຸດ",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "ຈ່າຍຕາມການໃຊ້ງານ, ຫັກຈາກຍອດເງິນຂອງທ່ານ",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

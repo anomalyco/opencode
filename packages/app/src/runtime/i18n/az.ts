@@ -169,8 +169,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}} modelləri artıq mövcud deyil.",
   "model.tag.free": "Pulsuz",
   "model.tag.latest": "Ən son",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "İstifadəyə görə ödəniş, balansınızdan çıxılır",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",

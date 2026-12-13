@@ -301,8 +301,6 @@ export const dict = {
   "provider.disconnect.toast.disconnected.description": "{{provider}}-mallit eivät ole enää saatavilla.",
   "model.tag.free": "Ilmainen",
   "model.tag.latest": "Uusin",
-  "model.tag.balance": "Balance",
-  "model.balance.description": "Maksa käytön mukaan, veloitetaan saldostasi",
   "model.provider.anthropic": "Anthropic",
   "model.provider.openai": "OpenAI",
   "model.provider.google": "Google",
