@@ -49,6 +49,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
