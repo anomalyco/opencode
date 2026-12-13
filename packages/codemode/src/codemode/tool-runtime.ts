@@ -1050,6 +1050,12 @@ const toJson = (value: unknown): Json | undefined => {
       "A Uint8Array cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(bytes)` or `bytes.toBase64()`.",
     )
   }
+  if (value instanceof ArrayBuffer) {
+    throw new HostFailure(
+      "InvalidDataValue",
+      "An ArrayBuffer cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(buffer)`.",
+    )
+  }
   if (ArrayBuffer.isView(value)) {
     const kind = value.constructor.name || "TypedArray"
     const article = /^[AEIO]/.test(kind) ? "An" : "A"

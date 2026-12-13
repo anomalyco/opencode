@@ -22,7 +22,9 @@ const fetch = (input: string | URL, given: Init = {}) =>
   Effect.gen(function* () {
     // A BunFile reaches here as a plain copy, which `globalThis.fetch` would send as "[object Object]", as it would any
     // other object, such as a response or its stream.
-    const init: Init = { ...given, body: yield* CodeModeBun.body(given.body) }
+    const body = yield* CodeModeBun.body(given.body)
+    // An ArrayBuffer from a program is sent as its bytes, as `globalThis.fetch` would.
+    const init: Init = { ...given, body: body instanceof ArrayBuffer ? new Uint8Array(body) : body }
     if (
       typeof init.body === "object" &&
       init.body !== null &&
