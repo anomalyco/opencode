@@ -1,4 +1,5 @@
 const ui = require("@opencode/ui");
+const pickers = require("./model");
 
 const PANEL = Object.freeze({ w: "full", h: "full", fill: "bg-base" });
 const SCROLL = Object.freeze({ w: "full", grow: 1, minH: 0, scrollY: true });
@@ -88,7 +89,7 @@ function permission(env, request, tab, update) {
     ]);
 }
 
-function composer(env, view, tab, running, update) {
+function composer(env, view, tab, running, update, model, compact) {
     const editor = tab.editor;
     const send = () => {
         const text = editor.Text().trim();
@@ -103,9 +104,12 @@ function composer(env, view, tab, running, update) {
                 label: env.I18n.T("thread.followUp"), size: "large", multiline: true,
                 placeholder: env.I18n.T("thread.followUp"), readOnly: busy, onSubmit: send }),
         ]),
-        ui.row({ h: 44, pl: 16, pr: 8, gap: 8, align: "center" }, [
-            ui.text(env.I18n.T("thread.label"), { size: 13, lineHeight: 20, color: "text-faint",
-                minW: 0, grow: 1, truncate: true }),
+        ui.row({ h: 44, pl: 16, pr: 8, gap: 4, align: "center" }, [
+            ui.text(env.I18n.T(compact ? "tab.title" : "thread.label"), {
+                size: 13, lineHeight: 20, color: "text-faint", noWrap: true,
+            }),
+            ...pickers(env, tab, model, compact, update),
+            ui.box({ grow: 1 }),
             ui.row({
                 key: "btw-submit", role: "button", label, help: label, disabled,
                 w: 28, h: 28, radius: 6, center: true, fill: "surface-inverse",
@@ -116,7 +120,7 @@ function composer(env, view, tab, running, update) {
     ]);
 }
 
-function thread(env, view, tab, tip, read, update, encode) {
+function thread(env, view, tab, tip, read, update, encode, width) {
     const base = `/api/session/${tab.id}`;
     const info = read(base);
     const pending = read(`${base}/inbox`);
@@ -179,7 +183,8 @@ function thread(env, view, tab, tip, read, update, encode) {
                     onPress: () => { tip.Set(false); env.refresh(); } }),
             ]));
         }
-        dock.push(composer(env, view, tab, running, update));
+        const model = info.json?.data?.model ?? messages.find((item) => item.type === "assistant")?.model;
+        dock.push(composer(env, view, tab, running, update, model, width < 520));
     }
     return ui.col(PANEL, { key: tab.id }, [
         ui.col(SCROLL, { stickBottom: true, align: "center" }, [

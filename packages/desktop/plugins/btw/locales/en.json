@@ -32,5 +32,9 @@
   "thread.allow": "Allow once",
   "thread.interrupted": "Stopped",
   "thread.sent": "Sent to the main agent",
-  "thread.older": "Show earlier messages"
+  "thread.older": "Show earlier messages",
+  "thread.model": "Select side thread model",
+  "thread.search": "Search models or providers…",
+  "thread.variant": "Select variant",
+  "thread.default": "Default"
 }

@@ -262,6 +262,9 @@ pub struct ModelInfo {
     pub provider_name: Option<String>,
     /// The model's name. `null | undefined` when the catalog does not list it.
     pub model_name: Option<String>,
+    /// Selectable variant ids for this model, excluding the default. Absent when the catalog does not list the model.
+    #[serde(default, deserialize_with = "crate::lenient::opt_seq")]
+    pub variants: Option<Vec<String>>,
     /// Its context window in tokens.
     pub context_limit: Option<i64>,
     /// Its output limit in tokens.
@@ -269,7 +272,7 @@ pub struct ModelInfo {
     /// Any of its token prices is above zero.
     pub paid: Option<bool>,
 }
-impl_record!(ModelInfo, ["providerName", "modelName", "contextLimit", "outputLimit", "paid"], [], []);
+impl_record!(ModelInfo, ["providerName", "modelName", "variants", "contextLimit", "outputLimit", "paid"], [], []);
 
 /// An entry in the host's model catalog (`Models.List`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

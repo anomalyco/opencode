@@ -95,7 +95,7 @@ module.exports.create = function (ctx, env, unread) {
 
     function subscribe() {
         return ["session.execution.", "session.step.ended", "session.inbox.delivered",
-            "session.tool.called", "session.deleted", "permission."].map((prefix) =>
+            "session.tool.called", "session.model.selected", "session.deleted", "permission."].map((prefix) =>
             Server.OnEvent(prefix, { server: "*" }).Connect(changed)
         );
     }
@@ -153,7 +153,7 @@ module.exports.create = function (ctx, env, unread) {
                 update({ type: "changed" });
             }, update);
         }
-        return panel.thread(env, view, tab, tip, read, update, (s) => Server.EncodeUri(s));
+        return panel.thread(env, view, tab, tip, read, update, (s) => Server.EncodeUri(s), props.width);
     }
 
     return { ask, title, focus, close, render };
