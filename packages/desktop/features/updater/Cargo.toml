@@ -34,6 +34,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSEnumerator", "NSError", "NSObject", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 rustix = { version = "0.38", features = ["fs", "process"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

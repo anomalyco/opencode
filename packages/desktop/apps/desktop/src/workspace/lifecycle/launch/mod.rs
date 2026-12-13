@@ -20,7 +20,7 @@ pub mod saved;
 #[cfg(not(target_arch = "wasm32"))]
 mod shifts;
 pub mod trace;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod update_ready;
 
 #[cfg(target_arch = "wasm32")]

@@ -501,7 +501,7 @@ pub(crate) fn display_version(s: &App) -> String {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply {
     pub fn run_if_asked() {
         #[cfg(windows)]
@@ -513,7 +513,7 @@ pub mod apply {
             }
             opencode_feature_updater::apply::run_if_asked(crate::launch::product);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             opencode_feature_updater::apply::run_if_asked(crate::dirs::data);
         }

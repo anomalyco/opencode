@@ -1,10 +1,14 @@
 //! `opencode-desktop --apply-update …`: the app's own executable as the out-of-process update
-//! helper on Windows and macOS.
+//! helper on Windows, macOS, and Linux.
 //!
 //! - **macOS** (`mac::handoff`): waits for the exiting PID via `kqueue` (`EVFILT_PROC` /
 //!   `NOTE_EXIT`), swaps the staged `.app` in atomically via `renamex_np(RENAME_SWAP)`, drains
 //!   residual Launch Services registrations in-process, calls `LSRegisterURL`, relaunches via
 //!   `NSWorkspace` without `-n` (preserving pinned Dock tiles), and cleans up leftovers afterward.
+//! - **Linux** (`linux::handoff`): prewarms the staged AppImage and profile DB via `fadvise`,
+//!   swaps atomically via `renameat2(RENAME_EXCHANGE)` while the old window stays live, pre-boots
+//!   the new build to `'M'` (rolling back in ~20 µs with zero blackout on failure), waits on the
+//!   old PID via `pidfd_open`, wakes the parked child with `'G'`, and verifies Frame 1 (`'R'`).
 //! - **Windows** (below): waits for the exiting PID via `WaitForSingleObject`, renames the install
 //!   folder aside and the staged folder into its place, refreshes Apps & features, and relaunches.
 
@@ -12,6 +16,9 @@
 
 #[cfg(target_os = "macos")]
 pub use crate::mac::handoff::{drain_prev_pid_asn, run_if_asked};
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::handoff::run_if_asked;
 
 #[cfg(windows)]
 pub use self::windows_apply::run_if_asked;

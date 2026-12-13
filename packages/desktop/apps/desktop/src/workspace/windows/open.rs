@@ -351,7 +351,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             crate::launch::update_ready::signal_first_frame_ready();
             crate::appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {

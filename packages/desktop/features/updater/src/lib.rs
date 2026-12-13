@@ -34,13 +34,13 @@
 #[cfg(target_arch = "wasm32")]
 extern crate ureq_web as ureq;
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply;
 pub mod dialog;
 pub mod engine;
 mod feed;
 #[cfg(target_os = "linux")]
-mod linux;
+pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod mac;
 pub mod machine;

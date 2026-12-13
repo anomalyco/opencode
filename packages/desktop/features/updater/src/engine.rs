@@ -364,10 +364,47 @@ impl Engine {
     }
 
     /// Downloads `target` to `archive`, checking its size and SHA-256 against the manifest's;
-    /// `progress` hears the bytes so far and the total. Used for legacy `.zip` fallback and Linux
-    /// AppImages.
+    /// `progress` hears the bytes so far and the total. Used for legacy `.zip` fallback.
     pub fn download_target(&self, target: &Target, archive: &Path, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
         self.fetch_blob(&target.url, target.size, &target.sha256, "archive", archive, progress)
+    }
+
+    /// Streams `target` through [`VerifiedBodyReader`] directly into an already-opened file handle,
+    /// invoking `on_chunk(file, chunk_offset, chunk_len)` after each write (e.g. Linux
+    /// `sync_file_range` writeback) and finalizing with exact size + SHA-256 + `sync_data`,
+    /// avoiding temp copies and path-based TOCTOU races.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn download_target_streaming(
+        &self,
+        target: &Target,
+        dest: &mut std::fs::File,
+        progress: &dyn Fn(u64, u64),
+        on_chunk: &mut dyn FnMut(&std::fs::File, u64, u64),
+    ) -> Result<(), String> {
+        let mut resp = self.open_stream(&target.url, "archive")?;
+        let mut verified = VerifiedBodyReader::new(
+            resp.body_mut().as_reader(),
+            target.size,
+            &target.sha256,
+            "archive",
+            progress,
+        );
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut offset: u64 = 0;
+        loop {
+            let n = match verified.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("archive download interrupted: {e}")),
+            };
+            dest.write_all(&buf[..n]).map_err(|e| format!("disk write failed: {e}"))?;
+            on_chunk(dest, offset, n as u64);
+            offset = offset.saturating_add(n as u64);
+        }
+        verified.finish()?;
+        dest.sync_data().map_err(|e| format!("sync failed: {e}"))?;
+        Ok(())
     }
 
     /// Downloads the last check's primary archive to `archive`, checking its size and SHA-256

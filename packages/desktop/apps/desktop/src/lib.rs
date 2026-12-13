@@ -493,7 +493,7 @@ pub fn run_native() {
     #[cfg(windows)]
     servers::sidecar::trampoline::run_if_asked();
     // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     updater::apply::run_if_asked();
     #[cfg(target_os = "linux")]
     launch::exit_after_appimage_install_if_asked();
@@ -539,7 +539,7 @@ pub fn run_native() {
     launch::print_version_if_asked();
     #[cfg(target_os = "macos")]
     launch::stage_warm_if_asked();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     launch::update_ready::signal_main_entered();
     #[cfg(target_os = "macos")]
     rune::promote_launch_qos();
@@ -622,7 +622,7 @@ pub fn run_native() {
     // Drive's run has no window: none of a window launch's platform hooks (the Mac app's launch,
     // the notification identity, the GPU/font warm-ups, the app icon) apply.
     if drive {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         launch::update_ready::signal_first_frame_ready();
         return launch::drive::run();
     }
@@ -657,7 +657,7 @@ pub fn run_native() {
     }
     // Non-realtime headless runs intentionally skip live window presentation; signal ready now
     // so an update relaunch carrying headless CLI flags never triggers a false rollback.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !realtime() {
         launch::update_ready::signal_first_frame_ready();
     }
@@ -706,7 +706,7 @@ pub fn run_native() {
             files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             launch::update_ready::signal_first_frame_ready();
             appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {

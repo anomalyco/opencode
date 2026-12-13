@@ -284,14 +284,8 @@ pub fn ask() {
         Some("all") => Mode::All,
         Some("listed") => Mode::Listed,
         _ => {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             if super::update_ready::update_warmed() {
-                Mode::WarmedCaptureOnly
-            } else {
-                Mode::Auto
-            }
-            #[cfg(target_os = "linux")]
-            if std::env::var_os("OPENCODE_UPDATE_WARMED").is_some_and(|v| v == "1") {
                 Mode::WarmedCaptureOnly
             } else {
                 Mode::Auto
