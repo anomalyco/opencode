@@ -3,6 +3,7 @@ export * as CodeModeBun from "./bun.js"
 import { Extension, Host } from "@opencode/codemode"
 import { Glob } from "@opencode/util/glob"
 import { isUtf8 } from "buffer"
+import { type BinaryToTextEncoding, createHash, createHmac, type Encoding } from "crypto"
 import { Context, Effect, Option } from "effect"
 import { constants } from "os"
 import path from "path"
@@ -113,7 +114,7 @@ const file = (handle: Handle, type: string, size: number, lastModified: number) 
       ),
     ),
     bytes,
-    // The runtime has no ArrayBuffer: one crosses to a program as a Uint8Array.
+    // A host ArrayBuffer crosses to a program as a Uint8Array, so handing one back here would change nothing.
     arrayBuffer: later(() => read(handle)),
     exists: later(() => exists(handle)),
     stat: later(() => stat(handle)),
@@ -349,6 +350,32 @@ const writer = (handle: Handle, options?: { readonly highWaterMark?: number }) =
     flush,
     end: flush,
   }
+}
+
+// Bun's CryptoHasher over Node's hashes, with an HMAC when given a key. `update` returns the hasher so calls chain, and
+// `digest` gives a Buffer, or text in an encoding. A program's bytes are a copy, so `digest` can't write into them.
+const hasher = (args: ReadonlyArray<unknown>) => {
+  const algorithm = args[0]
+  if (typeof algorithm !== "string")
+    throw new TypeError('Bun.CryptoHasher expects an algorithm name, such as "sha256".')
+  const key = args[1]
+  if (key !== undefined && typeof key !== "string" && !(key instanceof Uint8Array))
+    throw new TypeError("Bun.CryptoHasher expects an HMAC key as a string or a Uint8Array.")
+  const hash = key === undefined ? createHash(algorithm) : createHmac(algorithm, key)
+  const self = {
+    algorithm,
+    update: (data: string | Uint8Array, encoding?: Encoding) => {
+      if (typeof data === "string") hash.update(data, encoding ?? "utf8")
+      else hash.update(data)
+      return self
+    },
+    digest: (encoding?: BinaryToTextEncoding) => {
+      if (encoding !== undefined && typeof encoding !== "string")
+        throw new TypeError("CryptoHasher.digest takes an encoding in Code Mode, not bytes to write into.")
+      return encoding === undefined ? hash.digest() : hash.digest(encoding)
+    },
+  }
+  return self
 }
 
 type ScanOptions = {
@@ -607,15 +634,20 @@ export const extension = Extension.make({
         },
         { constructible: true },
       ),
+      CryptoHasher: Host.fn(hasher, { constructible: true }),
     },
   },
 })
 
-/** What to show for a Bun call: the file tool it stands in for, or else the function and its path or pattern. */
+/**
+ * What to show for a Bun call: the file tool it stands in for, or else the function and its path or pattern. Hashing
+ * touches no file, and its key is a secret, so it shows nothing.
+ */
 export const display = (
   name: string,
   args: ReadonlyArray<unknown>,
-): { tool: string; input: Record<string, string> } => {
+): { tool: string; input: Record<string, string> } | undefined => {
+  if (name === "Bun.CryptoHasher") return undefined
   const path = handleOf(args[0])?.name ?? String(args[0])
   const from = handleOf(args[1])?.name
   if (name === "Bun.file") return { tool: "read", input: { path } }
