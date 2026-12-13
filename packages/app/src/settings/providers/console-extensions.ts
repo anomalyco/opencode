@@ -2,7 +2,8 @@ import type { ConfigEntry, SkillInfo } from "@opencode/client/promise"
 import type { ServerConfig } from "@opencode/schema/mcp"
 import { Option, Result, Schema } from "effect"
 import { Base64Url } from "effect/encoding"
-import { CONSOLE_URL } from "@/providers/console-url"
+
+const CONSOLE_URL = "https://opencode.ai/console"
 
 const decodeGatewayClaims = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ w: Schema.String })))
 
