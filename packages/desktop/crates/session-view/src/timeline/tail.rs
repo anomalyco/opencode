@@ -363,6 +363,11 @@ fn status_row<S: TimelineHost>(
     if let Some((message, info)) = retry {
         status_pair = status_pair.child(retry_note(p, message, info).ml(8.0));
     }
+    let launch = fades.filter(|_| landing && !quiet);
+    let wipe = launch.filter(|_| s.smooth_timeline() && opencode_i18n::direction() != opencode_i18n::Direction::Rtl);
+    if let Some(f) = wipe {
+        status_pair = crate::working::reveal(s, f, words, status_pair);
+    }
     if !working { status_pair = status_pair.inert().a11y_hidden(); }
     // Only a line still on flies: one leaving (a stopped run's, fading for 90 ms) when the steer
     // the stop resumed opens its turn would otherwise fly down across that steer's bubble.
@@ -391,6 +396,10 @@ fn status_row<S: TimelineHost>(
         _ => status_pair.opacity(if working { 1.0 } else { 0.0 }).opacity_motion(INSTANT),
     };
     let hint = if retry.is_none() && hint_lane { s.turn_tail_extra(p, session, hint_lane) } else { None };
+    let hint = match (wipe, hint) {
+        (Some(f), Some(hint)) => Some(row().key("hint-gate").center_y().live_opacity(f.binding_pending()).child(hint)),
+        (_, hint) => hint,
+    };
     let gap = if drawn && hint.is_some() { 8.0 } else { 0.0 };
     let status = row().key("status").w_full().h(H).center_y().gap(gap);
     let mut status = if quiet {
@@ -411,7 +420,7 @@ fn status_row<S: TimelineHost>(
     .pin(Some(0.0), None, Some(0.0), Some(LANE - ROW_TOP - H));
     status = status.ride_bottom(ROW_TOP);
     // The turn a launched prompt opens shows its lane once that prompt's bubble lands.
-    if let Some(f) = fades.filter(|_| landing && !quiet) {
+    if let Some(f) = launch.filter(|_| wipe.is_none()) {
         status = status.live_opacity(f.binding_pending());
     }
     status

@@ -29,6 +29,7 @@ pub use heading::{
     LiveThoughts, STAGGER as HEADING_STAGGER, heading_row, heading_row_edge, heading_row_with,
     live_thoughts, reasoning_heading,
 };
+pub(crate) use sweep::reveal;
 pub use sweep::{Band, Run, band, colors, shimmer, width};
 use sweep::{band_of, finish_pass, finishing, pass_phase, sheen, sheen_slide};
 
@@ -39,7 +40,6 @@ use crate::run_state::{LiveActivity, SessionRunState};
 use crate::knobs::WORKING_INTENSITY;
 use crate::palette::Pal;
 use crate::style::{UI, UI_MED};
-
 
 #[derive(Default)]
 pub struct Working {
@@ -93,7 +93,6 @@ struct CachedTiming {
     knobs_key: (u64, u64),
     timing: Timing,
 }
-
 
 /// The sweep across a change of the label's words (Kit's design: Desktop's `TextShimmer` starts
 /// a new text's sweep afresh, `text-shimmer/machine.ts` has no such phase).
@@ -438,7 +437,8 @@ fn eval_sync<S: TimelineHost>(
     if unchanged { return None; }
     // New words on the same run: the pass under way carries on from where it was rather than
     // the sweep starting afresh (`Relabel::Finishing`), so its light never jumps.
-    let relabel = if quiet {
+    // No visible pass to finish if the launch gate is still holding these words back.
+    let relabel = if w.fades.pending_gate.get() == 0.0 { Some(Relabel::Steady) } else if quiet {
         clear_relabel.then_some(Relabel::Steady)
     } else {
         match (&w.shown, words) {
