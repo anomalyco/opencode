@@ -1503,6 +1503,7 @@ declare module "opencode:plugin" {
           model: string
           variant?: string
         }
+        duration?: number
       }
       part_rows?: boolean
       image_generate?: boolean | {
