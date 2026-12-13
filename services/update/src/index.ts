@@ -243,7 +243,8 @@ async function selectArtifacts(
             : undefined
         const floor = minimum && releaseVersion(minimum.version)
         if (current !== undefined && minimum && (!floor || !caller || semver.lt(caller, floor))) return minimum
-        // Standalone engine artifacts are always served immediately so clients never 404 during channel time ramps.
+        // Standalone engine artifacts bypass channel time ramps so clients are not delayed or 404ed by duration_hours
+        // (new publications still propagate across isolate artifact caches within the 60s readTtl).
         if (engineArtifacts.has(active.name) || active.time_created <= cutoff) return active
         const start = now >= active.time_created ? active.time_created : Math.floor(now / readTtl) * readTtl
         const windowFloor = Math.min(active.time_created - 1, Math.floor(start - duration))
@@ -303,8 +304,8 @@ export async function configureRollout(request: Request, env: Env) {
   const duration = typeof input === "string" && input.trim() ? Number(input) : NaN
   const stagingInput = form.get("staging_percentage")
   const staging =
-    stagingInput === null || (typeof stagingInput === "string" && !stagingInput.trim())
-      ? 100
+    stagingInput === null
+      ? undefined
       : typeof stagingInput === "string" && /^\d+$/.test(stagingInput.trim())
         ? Number(stagingInput.trim())
         : NaN
@@ -314,9 +315,7 @@ export async function configureRollout(request: Request, env: Env) {
     !Number.isFinite(duration) ||
     duration < 0 ||
     !Number.isFinite(duration * 3_600_000) ||
-    !Number.isInteger(staging) ||
-    staging < 0 ||
-    staging > 100
+    (staging !== undefined && (!Number.isInteger(staging) || staging < 0 || staging > 100))
   ) {
     return json(
       {
@@ -326,15 +325,25 @@ export async function configureRollout(request: Request, env: Env) {
       400,
     )
   }
-  await env.DB.prepare(
-    `INSERT INTO channel_rollout (channel, duration_hours, staging_percentage)
-     VALUES (?, ?, ?)
-     ON CONFLICT (channel) DO UPDATE SET
-       duration_hours = excluded.duration_hours,
-       staging_percentage = excluded.staging_percentage`,
-  )
-    .bind(channel, duration, staging)
-    .run()
+  if (staging === undefined) {
+    await env.DB.prepare(
+      `INSERT INTO channel_rollout (channel, duration_hours)
+       VALUES (?, ?)
+       ON CONFLICT (channel) DO UPDATE SET duration_hours = excluded.duration_hours`,
+    )
+      .bind(channel, duration)
+      .run()
+  } else {
+    await env.DB.prepare(
+      `INSERT INTO channel_rollout (channel, duration_hours, staging_percentage)
+       VALUES (?, ?, ?)
+       ON CONFLICT (channel) DO UPDATE SET
+         duration_hours = excluded.duration_hours,
+         staging_percentage = excluded.staging_percentage`,
+    )
+      .bind(channel, duration, staging)
+      .run()
+  }
   reads.delete(`rollout:${channel}`)
   return Response.redirect(new URL(`${prefix}/admin`, request.url), 303)
 }

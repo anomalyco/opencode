@@ -505,7 +505,7 @@ test("desktop direct file redirects still follow channel duration_hours when non
   expect(fileRes.headers.get("Location")).toBe("https://opencode.ai/files/bin/2.5.1/opencode-desktop-win-x64.exe")
 })
 
-test("configureRollout validates staging_percentage, defaults omitted value to 100, and invalidates local isolate cache", async () => {
+test("configureRollout validates staging_percentage, preserves existing value when omitted, and invalidates local isolate cache", async () => {
   const db = database()
   setSystemTime(new Date("2026-10-13T04:00:00Z"))
   db.insert({
@@ -520,6 +520,19 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
   // Prime the rollout cache with default (100% -> omitted).
   const initial = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
   expect("stagingPercentage" in initial).toBe(false)
+
+  // Duration-only POST on a brand-new channel row inserts with DB default staging_percentage = 100.
+  const createDurationOnly = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0" }),
+    }),
+    db.env,
+  )
+  expect(createDurationOnly.status).toBe(303)
+  expect(
+    db.sqlite.query("SELECT duration_hours, staging_percentage FROM channel_rollout WHERE channel = 'stage-cache'").get(),
+  ).toEqual({ duration_hours: 0, staging_percentage: 100 })
 
   // Updating staging_percentage to 5 invalidates this isolate's rollout cache immediately (other isolates refresh within 60s).
   const save5 = await configureRollout(
@@ -541,20 +554,46 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
   expect(html).toContain('value="5"')
   expect(html).toContain("60 seconds")
 
-  // Omitting staging_percentage defaults back to 100 and invalidates cache again.
-  const saveDefault = await configureRollout(
+  // Omitting staging_percentage (e.g. from a stale pre-deploy form) updates duration_hours only and preserves 5%.
+  const omitAt5 = await configureRollout(
     new Request("https://opencode.ai/update/admin/rollout", {
       method: "POST",
-      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0" }),
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "2" }),
     }),
     db.env,
   )
-  expect(saveDefault.status).toBe(303)
-  const full = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
-  expect("stagingPercentage" in full).toBe(false)
+  expect(omitAt5.status).toBe(303)
+  expect(
+    db.sqlite.query("SELECT duration_hours, staging_percentage FROM channel_rollout WHERE channel = 'stage-cache'").get(),
+  ).toEqual({ duration_hours: 2, staging_percentage: 5 })
+  const stillStaged = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect(stillStaged.stagingPercentage).toBe(5)
 
-  // Invalid values are rejected with 400.
-  for (const invalid of ["-1", "101", "12.5", "abc"]) {
+  // Omitting staging_percentage on a halted 0% channel also preserves the 0% halt.
+  const save0 = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0", staging_percentage: "0" }),
+    }),
+    db.env,
+  )
+  expect(save0.status).toBe(303)
+  const omitAt0 = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "1" }),
+    }),
+    db.env,
+  )
+  expect(omitAt0.status).toBe(303)
+  expect(
+    db.sqlite.query("SELECT duration_hours, staging_percentage FROM channel_rollout WHERE channel = 'stage-cache'").get(),
+  ).toEqual({ duration_hours: 1, staging_percentage: 0 })
+  const stillHalted = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect(stillHalted.stagingPercentage).toBe(0)
+
+  // Explicitly blank or invalid staging_percentage values are rejected with 400 and leave 0% intact.
+  for (const invalid of ["", "   ", "-1", "101", "12.5", "abc"]) {
     const res = await configureRollout(
       new Request("https://opencode.ai/update/admin/rollout", {
         method: "POST",
@@ -564,6 +603,20 @@ test("configureRollout validates staging_percentage, defaults omitted value to 1
     )
     expect(res.status).toBe(400)
   }
+  const afterInvalid = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect(afterInvalid.stagingPercentage).toBe(0)
+
+  // Explicit 100 reopens the halted channel and invalidates the local isolate cache.
+  const reopen = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0", staging_percentage: "100" }),
+    }),
+    db.env,
+  )
+  expect(reopen.status).toBe(303)
+  const full = parse(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect("stagingPercentage" in full).toBe(false)
 })
 
 test("parses opencode/<channel>/<version>/desktop User-Agent without pinning to minimum", async () => {
