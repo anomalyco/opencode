@@ -411,6 +411,40 @@ pub(crate) fn servers_semantic_digest() -> u64 {
     digest
 }
 
+/// Header connection-status classification for the active server's `Link` state.
+/// Shared by [`active_server_semantic_stamp`], `session_state::status`, and the session header so
+/// adding a new `Link` variant cannot drift across call sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LinkStatusKind {
+    SignedOut,
+    Incompatible,
+    Intercepted,
+    Offline,
+    Slow,
+    Reconnecting,
+}
+
+/// Classifies the active server's `Link` state without subscribing to monotonic `s.checkout.state`,
+/// returning `None` when no header connection status should show.
+pub(crate) fn active_link_status_kind(s: &App) -> Option<LinkStatusKind> {
+    use opencode_kit::servers::link::Link;
+    let key = s.checkout.active_untracked();
+    match crate::reconnect::link_of(s, key.as_str()) {
+        Link::SignedOut => Some(LinkStatusKind::SignedOut),
+        Link::Incompatible => Some(LinkStatusKind::Incompatible),
+        Link::Intercepted { .. } => Some(LinkStatusKind::Intercepted),
+        Link::Offline { .. } => Some(LinkStatusKind::Offline),
+        Link::Slow { .. } => Some(LinkStatusKind::Slow),
+        Link::Reopening { shown: true, .. } | Link::Suspect { shown: true, .. } => {
+            Some(LinkStatusKind::Reconnecting)
+        }
+        Link::Connecting
+        | Link::Online
+        | Link::Reopening { shown: false, .. }
+        | Link::Suspect { shown: false, .. } => None,
+    }
+}
+
 /// Semantic stamp of the window's active server properties (`ServerKey`, live/write/local flags,
 /// endpoint base, connection link status, signed-out state, listed name, and health) without
 /// subscribing to monotonic `s.checkout.state` so multi-server tab switches keep per-session
@@ -424,15 +458,7 @@ pub(crate) fn active_server_semantic_stamp(s: &App) -> u64 {
         }
         Source::Fixture => (false, false, false, ""),
     };
-    let link_kind = match crate::reconnect::link_of(s, key.as_str()) {
-        opencode_kit::servers::link::Link::SignedOut => 1u8,
-        opencode_kit::servers::link::Link::Incompatible => 2,
-        opencode_kit::servers::link::Link::Intercepted { .. } => 3,
-        opencode_kit::servers::link::Link::Offline { .. } => 4,
-        opencode_kit::servers::link::Link::Slow { .. } => 5,
-        link if link.reconnecting() => 6,
-        _ => 0,
-    };
+    let link_kind = active_link_status_kind(s);
     let local_disabled = key.is_sidecar() && super::local_server_disabled();
     (
         key.as_str(),

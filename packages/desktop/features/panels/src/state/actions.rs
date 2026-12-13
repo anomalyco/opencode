@@ -284,7 +284,7 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
     tx.focus_when_shown("side-panel", tx.focus_visible());
 
     // Wake launchers and drop composer focus immediately on an empty side panel open.
-    sync_empty_side(host);
+    sync_empty_side(host, false);
     if let Some((provider, tab_id)) = pane_enter_target(host, &sid, SessionPane::Side) {
         let view = view_session(host, &sid);
         provider.enter(host, &view, &tab_id);
@@ -305,11 +305,11 @@ pub fn routed_unlisted(host: &dyn PanelsHost) -> bool {
     host.is_live() && host.active_session_id().is_some_and(|id| host.session_directory(id).is_none_or(str::is_empty))
 }
 
-pub fn sync_empty_side(host: &mut dyn PanelsHost) -> bool {
+pub fn sync_empty_side(host: &mut dyn PanelsHost, defer_route_settle: bool) -> bool {
     let Some(id) = host.panel_session_id() else { return false };
     let stored_empty = host.side().sessions.get(id).is_none_or(|st| st.tab_state.tabs.all.is_empty());
     let candidate = side_stored_open(host) && stored_empty;
-    if candidate && (host.side().empty_span.within(id) || crate::keys::is_deferring_route_settle()) {
+    if candidate && (host.side().empty_span.within(id) || defer_route_settle) {
         return false;
     }
     // Pinned tabs fill the strip without being stored.
