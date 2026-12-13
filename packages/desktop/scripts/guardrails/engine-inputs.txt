@@ -92,7 +92,7 @@ fe6475c2518897204c7b1af8883a72e7160f1783 apps/browser-engine/src/lib.rs
 86080b512eaa717b63abc2b20da58ab07d992db9 apps/browser-engine/src/mach_tx.rs
 fe6d276a9baad3d6e67bcf0f6676df8ee265f100 apps/browser-engine/src/main.rs
 3e63e234ec83ee4afe1500fe078005acc179a621 apps/browser-engine/src/media_gate.rs
-37838c37d98fd024a6226c908d2515a78eb1844a apps/browser-engine/src/menu.rs
+676d2d4f1a7652225fe1bfef0f1f65af4b2c25f1 apps/browser-engine/src/menu.rs
 4f8622b1880aaac57c2707cc6e2debc613d4c7b9 apps/browser-engine/src/menu_extras.rs
 9ce8a7b4ec3d06ea530b6df8ec3e3faed62c717b apps/browser-engine/src/modal_pump.rs
 1cfea7a5d8841af025cae5bcdbffdecc1f8a1343 apps/browser-engine/src/notification_gate.rs
