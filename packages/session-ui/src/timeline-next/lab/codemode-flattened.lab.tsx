@@ -36,7 +36,7 @@ const segment = { flex: "none" }
 
 type CallSpec = { tool: string; status: "running" | "completed" | "error"; input?: Record<string, JsonValue> }
 
-type ExecMetadata = { toolCalls: CallSpec[]; error?: true; files?: JsonValue[] }
+type ExecMetadata = { toolCalls: CallSpec[]; toolCallsOmitted?: number; error?: true; files?: JsonValue[] }
 
 function execPart(
   id: string,
@@ -44,12 +44,15 @@ function execPart(
   toolCalls: CallSpec[],
   options: {
     output?: string
+    toolCallsOmitted?: number
     error?: boolean
     files?: JsonValue[]
     status?: "running" | "completed" | "error"
   } = {},
 ) {
   const metadata: ExecMetadata = { toolCalls }
+
+  if (options.toolCallsOmitted) metadata.toolCallsOmitted = options.toolCallsOmitted
 
   if (options.error) metadata.error = true
 
@@ -290,6 +293,19 @@ return { total: results.length }`,
   { type: "text", text: "Completed the 18-component fan-out audit and wrote audit-report.md." },
 ])
 
+const cappedDoc = makeDoc("Poll a fixture repeatedly.", [
+  execPart(
+    "exec_capped",
+    "for (...) await tools.shell({ command: 'echo healthy' })",
+    Array.from({ length: 128 }, () => ({
+      tool: "shell",
+      status: "completed",
+      input: { command: "echo healthy" },
+    })),
+    { toolCallsOmitted: 132 },
+  ),
+])
+
 export const flattenedScenarios = [
   {
     name: "builtins",
@@ -305,6 +321,11 @@ export const flattenedScenarios = [
     name: "polling-loop",
     description: "Consecutive identical calls (100x shell, 5x figma) collapsing to ×N badges.",
     doc: pollingDoc,
+  },
+  {
+    name: "capped-trace",
+    description: "Repeating calls with a bounded trace and an exact overall count.",
+    doc: cappedDoc,
   },
   {
     name: "fanout-and-pure-js",
