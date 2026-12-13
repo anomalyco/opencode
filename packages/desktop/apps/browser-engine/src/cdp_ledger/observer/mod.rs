@@ -44,6 +44,7 @@ wrap_dev_tools_message_observer! {
         clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
         allowed_ext_ids: Arc<Mutex<Vec<String>>>,
         context_ready: Arc<std::sync::atomic::AtomicBool>,
+        deferred_initial: Arc<std::sync::atomic::AtomicBool>,
         prompt_shared: crate::prompts::PromptShared,
         input_guard: Arc<Mutex<crate::input_guard::InputGuard>>,
         emulation_scale: Arc<std::sync::atomic::AtomicU32>,
@@ -76,16 +77,27 @@ wrap_dev_tools_message_observer! {
             if message_id >= crate::passkeys::PASSKEY_ID_BASE {
                 if message_id >= crate::clipboard_gate::CLIPBOARD_GATE_ID_BASE {
                     let body = result.and_then(|b| serde_json::from_slice::<Value>(b).ok());
-                    if let Some(rm) = self.clipboard_gate.on_reply(message_id, ok, body.as_ref()) {
+                    let (rm, root_add_failed) = self.clipboard_gate.on_reply(message_id, ok, body.as_ref());
+                    if let Some(rm) = rm {
                         self.send_all(browser.as_deref(), vec![rm]);
                     }
-                    if let Some(url) = self.clipboard_gate.take_first_load()
-                        && let Some(frame) = browser.as_deref().and_then(cef::ImplBrowser::main_frame)
-                    {
-                        self.prompts.set_pending_top_url(Some(url.clone()));
-                        let _ = crate::cef_runtime::post_ui_task(move || {
-                            cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
-                        });
+                    if self.clipboard_gate.has_ready_first_load() {
+                        if let Some(frame) = browser.as_deref().and_then(cef::ImplBrowser::main_frame) {
+                            if let Some(url) = self.clipboard_gate.take_first_load() {
+                                self.prompts.set_pending_top_url(Some(url.clone()));
+                                let deferred = self.deferred_initial.clone();
+                                if !crate::cef_runtime::post_ui_task(move || {
+                                    deferred.store(false, Ordering::Release);
+                                    cef::ImplFrame::load_url(&frame, Some(&cef::CefString::from(url.as_str())));
+                                }) {
+                                    self.release_deferred_initial_loading();
+                                }
+                            }
+                        } else if self.clipboard_gate.release_first_load().is_some() {
+                            self.release_deferred_initial_loading();
+                        }
+                    } else if root_add_failed && self.clipboard_gate.release_first_load().is_some() {
+                        self.release_deferred_initial_loading();
                     }
                     return;
                 }
@@ -197,7 +209,8 @@ wrap_dev_tools_message_observer! {
                     return 1;
                 }
                 if msg_id >= crate::clipboard_gate::CLIPBOARD_GATE_ID_BASE {
-                    if let Some(rm) = self.clipboard_gate.on_reply(msg_id, ok, Some(&payload)) {
+                    let (rm, _) = self.clipboard_gate.on_reply(msg_id, ok, Some(&payload));
+                    if let Some(rm) = rm {
                         self.send_all(browser.as_deref(), vec![rm]);
                     }
                     return 1;
@@ -544,6 +557,29 @@ impl TabCdpObserver {
             let id = self.next_cdp_id.fetch_add(1, Ordering::Relaxed);
             let msg = json!({ "id": id, "method": "Tracing.end", "params": {} }).to_string();
             self.send_all(browser, vec![msg]);
+        }
+    }
+
+    fn release_deferred_initial_loading(&self) {
+        self.deferred_initial.store(false, Ordering::Release);
+        let update = {
+            let mut s = self.snap.lock().unwrap();
+            if s.loading {
+                s.loading = false;
+                Some(s.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(tab) = update {
+            let _ = self.out_tx.send(EngineMsg::TabUpdate { tab });
+            let _ = self.events.send(crate::Event::TabMeta {
+                tab_id: self.tab_id,
+                url: None,
+                title: None,
+                loading: Some(false),
+                audible: None,
+            });
         }
     }
 

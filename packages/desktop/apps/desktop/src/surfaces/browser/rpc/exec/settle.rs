@@ -148,9 +148,13 @@ pub(crate) fn settle(w: &Waiting, tab: Option<TabNow>, frames: Option<FramesNow>
     if tab.loading {
         return Settle::Wait;
     }
+    let is_blank = tab.url.is_empty() || tab.url.eq_ignore_ascii_case("about:blank");
+    let uncommitted_new_tab = !is_blank
+        && tab.document == 0
+        && frames.is_none_or(|f| f.frame_navigations == 0 && !(f.contexts_cleared > 0 && f.main_context));
     let ended = match w.history {
         Some(from) => tab.url != from.url && frames.is_some_and(|f| committed(from, &f, extensions_active) || same_document(from, &f)),
-        None => w.saw_loading,
+        None => w.saw_loading && !uncommitted_new_tab,
     };
     if ended || w.elapsed >= grace { Settle::Done } else { Settle::Wait }
 }

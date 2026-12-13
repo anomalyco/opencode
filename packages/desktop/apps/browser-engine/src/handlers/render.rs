@@ -22,8 +22,33 @@ static MAC_ACCEPTED_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<u6
     std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
+static MAC_SENT_TABS: std::sync::OnceLock<Mutex<std::collections::HashSet<u64>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
 fn mac_accepted_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
     MAC_ACCEPTED_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sent_tabs() -> &'static Mutex<std::collections::HashSet<u64>> {
+    MAC_SENT_TABS.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// macOS: records that `TabRenderHandler::on_accelerated_paint` sent an accelerated `IOSurface`
+/// frame for `tab_id` over a non-null Mach port.
+#[cfg(target_os = "macos")]
+fn note_macos_tab_sent_frame(tab_id: u64) {
+    if let Ok(mut set) = mac_sent_tabs().lock() {
+        set.insert(tab_id);
+    }
+}
+
+/// macOS: true once the engine has sent an accelerated `IOSurface` frame for `tab_id` since its
+/// creation or the most recent host reconnect.
+#[cfg(target_os = "macos")]
+pub(crate) fn seen_macos_tab_sent_frame(tab_id: u64) -> bool {
+    mac_sent_tabs().lock().is_ok_and(|set| set.contains(&tab_id))
 }
 
 /// macOS: records host-confirmed receipt/import (`HostMsg::FrameRead`) of an accelerated
@@ -42,18 +67,24 @@ pub(crate) fn seen_macos_tab_accepted_frame(tab_id: u64) -> bool {
     mac_accepted_tabs().lock().is_ok_and(|set| set.contains(&tab_id))
 }
 
-/// macOS: clears accepted-frame state for one closed or reopened tab.
+/// macOS: clears sent- and accepted-frame state for one closed or reopened tab.
 #[cfg(target_os = "macos")]
 pub(crate) fn clear_macos_tab_accepted_frame(tab_id: u64) {
     if let Ok(mut set) = mac_accepted_tabs().lock() {
         set.remove(&tab_id);
     }
+    if let Ok(mut set) = mac_sent_tabs().lock() {
+        set.remove(&tab_id);
+    }
 }
 
-/// macOS: clears all per-tab accepted-frame state on host reconnect (`Hello`).
+/// macOS: clears all per-tab sent- and accepted-frame state on host reconnect (`Hello`).
 #[cfg(target_os = "macos")]
 pub(crate) fn reset_macos_accepted_frames() {
     if let Ok(mut set) = mac_accepted_tabs().lock() {
+        set.clear();
+    }
+    if let Ok(mut set) = mac_sent_tabs().lock() {
         set.clear();
     }
 }
@@ -417,11 +448,15 @@ wrap_render_handler! {
                 };
                 if present {
                     let port = self.mach_port.load(Ordering::Relaxed);
-                    let _ = unsafe {
-                        mach_tx::send_surface(
-                            port, self.tab_id, id, tex_w, tex_h, info.shared_texture_io_surface,
-                        )
-                    };
+                    if port != 0
+                        && unsafe {
+                            mach_tx::send_surface(
+                                port, self.tab_id, id, tex_w, tex_h, info.shared_texture_io_surface,
+                            )
+                        }
+                    {
+                        note_macos_tab_sent_frame(self.tab_id);
+                    }
                 }
             }
             #[cfg(windows)]

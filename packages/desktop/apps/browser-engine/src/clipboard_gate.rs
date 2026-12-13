@@ -453,8 +453,18 @@ impl TabClipboardGate {
         true
     }
 
+    pub fn has_ready_first_load(&self) -> bool {
+        self.root_armed.load(Ordering::Acquire) && self.first_load.lock().unwrap().is_some()
+    }
+
     pub fn take_first_load(&self) -> Option<String> {
         self.root_armed.load(Ordering::Acquire).then(|| self.first_load.lock().unwrap().take()).flatten()
+    }
+
+    /// Fail-safe drain of any held `first_load` regardless of `root_armed`, used when root script
+    /// registration fails or `browser.main_frame()` is absent so the tab never wedges.
+    pub fn release_first_load(&self) -> Option<String> {
+        self.first_load.lock().unwrap().take()
     }
 
     pub fn set_focused(&self, focused: bool) { self.focused.store(focused, Ordering::Release); }
@@ -552,26 +562,32 @@ impl TabClipboardGate {
         matching.into_iter().map(|(sid, ctx_id)| self.sync_msg(blocked, ext_allowed, ctx_id, Some(&sid))).collect()
     }
 
-    pub fn on_reply(&self, msg_id: i32, ok: bool, body: Option<&Value>) -> Option<String> {
-        let (sid, epoch) = self.state.lock().unwrap().pending_adds.remove(&msg_id)?;
+    pub fn on_reply(&self, msg_id: i32, ok: bool, body: Option<&Value>) -> (Option<String>, bool) {
+        let pending = self.state.lock().unwrap().pending_adds.remove(&msg_id);
+        let Some((sid, epoch)) = pending else {
+            return (None, false);
+        };
+        let is_root = sid.is_empty();
         if !ok {
-            return None;
+            return (None, is_root);
         }
-        let ident = body.and_then(|v| v.get("identifier")).and_then(Value::as_str)?.to_owned();
+        let Some(ident) = body.and_then(|v| v.get("identifier")).and_then(Value::as_str).map(str::to_owned) else {
+            return (None, is_root);
+        };
         if epoch < self.generation.load(Ordering::Acquire) {
-            return Some(self.cdp.remove_doc_script(&ident, Some(&sid)));
+            return (Some(self.cdp.remove_doc_script(&ident, Some(&sid))), false);
         }
         let replaced = {
             let mut st = self.state.lock().unwrap();
             if !st.sessions.contains(&sid) {
-                return None;
+                return (None, is_root);
             }
             st.script_ids.insert(sid.clone(), ident)
         };
-        if sid.is_empty() {
+        if is_root {
             self.root_armed.store(true, Ordering::Release);
         }
-        replaced.map(|old| self.cdp.remove_doc_script(&old, Some(&sid)))
+        (replaced.map(|old| self.cdp.remove_doc_script(&old, Some(&sid))), false)
     }
 
     pub fn observe_event(

@@ -285,11 +285,14 @@ impl EngineManager {
             && tab.generation == generation
             && self.contexts.is_tab_ready(tab_id)
         {
-            tab.deferred_initial.store(false, Ordering::Release);
-            if !url.trim().eq_ignore_ascii_case("about:blank")
-                && !tab
+            let is_blank = url.trim().eq_ignore_ascii_case("about:blank");
+            let held = !is_blank
+                && tab
                     .clipboard_gate
-                    .hold_until_root_armed(tab.prompts.agent_driven.load(Ordering::Relaxed), &url)
+                    .hold_until_root_armed(tab.prompts.agent_driven.load(Ordering::Relaxed), &url);
+            tab.deferred_initial.store(held, Ordering::Release);
+            if !is_blank
+                && !held
                 && let Some(frame) = tab.browser.main_frame()
             {
                 tab.prompts.set_pending_top_url(Some(url.clone()));

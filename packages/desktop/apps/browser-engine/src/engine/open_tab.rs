@@ -169,6 +169,9 @@ impl EngineManager {
                 target_url,
                 &mut first_load_url,
             );
+            if first_load_url.is_some() {
+                deferred_initial.store(true, Ordering::Release);
+            }
             (init, display, isolated, allow_ext, is_popup_valid)
         };
         let is_preview = preview_grant.is_some();
@@ -456,6 +459,7 @@ impl EngineManager {
             t.clipboard_gate.clone(),
             t.allowed_ext_ids.clone(),
             t.context_ready.clone(),
+            t.deferred_initial.clone(),
             self.prompt_shared.clone(),
             t.input_guard.clone(),
             t.emulation_scale.clone(),
