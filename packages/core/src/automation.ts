@@ -46,6 +46,7 @@ import {
   Update,
   UpdateInput,
 } from "@opencode/schema/automation"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { Agent } from "./agent.js"
@@ -770,6 +771,7 @@ const layer = Layer.effect(
               text,
               description: AutomationEvent.description(record.name, trigger, event?.event.data),
               delivery: "steer",
+              // The legacy key stays for one release, so clients that do not read origins still see an automation.
               metadata: {
                 source: "automation",
                 automation: {
@@ -782,6 +784,7 @@ const layer = Layer.effect(
                     ? { trigger: "event", server: trigger.server, event: trigger.event }
                     : { trigger: run.claim._tag === "Manual" ? "manual" : "schedule" }),
                 },
+                origin: { type: "automation", automationID: record.id, run: number } satisfies MessageOrigin.Automation,
               },
             })
             .pipe(
