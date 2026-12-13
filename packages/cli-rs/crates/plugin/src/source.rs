@@ -25,6 +25,8 @@ pub enum Carrier {
 }
 
 /// Picks the carrier for a directory holding `plugin.toml`:
+/// - A 1.x `contract` is the desktop app's `./gui-experimental` manifest, which no carrier runs: `None`, so the
+///   directory loads as a TypeScript plugin, from its TUI module if it has one.
 /// - An explicit `entry = "..."` ending in `.luau` selects [`Carrier::Luau`]; anything else selects [`Carrier::Script`].
 /// - Without `entry`, `init.js` or `init.ts` wins over `init.luau`; [`Manifest::parse`] then refuses a `.ts` one.
 pub fn carrier(dir: &Path) -> Option<Carrier> {
@@ -32,9 +34,11 @@ pub fn carrier(dir: &Path) -> Option<Carrier> {
     if !manifest.is_file() {
         return None;
     }
-    if let Ok(text) = std::fs::read_to_string(&manifest)
-        && let Some(entry) = manifest_entry(&text)
-    {
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if manifest_value(&text, "contract").is_some_and(|contract| contract.split('.').next() == Some("1")) {
+        return None;
+    }
+    if let Some(entry) = manifest_value(&text, "entry") {
         return Some(if entry.ends_with(".luau") { Carrier::Luau } else { Carrier::Script });
     }
     if dir.join("init.ts").is_file() || dir.join("init.js").is_file() {
@@ -46,17 +50,19 @@ pub fn carrier(dir: &Path) -> Option<Carrier> {
     Some(Carrier::Script)
 }
 
-fn manifest_entry(text: &str) -> Option<&str> {
+/// The top-level string `key` of a manifest: the lines before its first table.
+fn manifest_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.starts_with('[') {
+            return None;
+        }
+        let Some((name, value)) = line.split_once('=') else { continue };
+        if name.trim() != key {
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        if key.trim() != "entry" {
-            continue;
-        }
-        return value.trim().strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+        let value = value.trim();
+        return ['"', '\''].iter().find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote));
     }
     None
 }

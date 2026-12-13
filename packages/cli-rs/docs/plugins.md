@@ -170,7 +170,8 @@ and it speaks the contract directly.
 
 - **The entry** is `init.js`; `entry = "lib/main.js"` in `plugin.toml` names another file of the plugin.
 - **`plugin.toml`** is flat `key = "string"` lines: `id`, which it must have, and `name`, `version`, `description`,
-  `contract` (a 2.x) and `entry`.
+  `contract` (a 2.x) and `entry`. A `plugin.toml` with a 1.x `contract` is the desktop app's `./gui-experimental`
+  manifest: its directory is not a script plugin, and loads as a TypeScript plugin from its TUI module, if any.
 - **What loads** is `plugin.toml` and every `.js` file of the directory, at most 1 MiB in all and 8 directories
   deep. Declaration files (`.d.ts`) and hidden entries are skipped, and a link out of the directory is refused. The
   files are read once for each build; nothing is read from the disk after that.
