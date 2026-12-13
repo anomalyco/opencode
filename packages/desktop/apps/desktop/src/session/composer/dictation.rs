@@ -130,7 +130,14 @@ impl DictationHost for App {
         self.kernel.slots.get_mut(&DICTATION)
     }
 
-    fn dictation_target(&self, tx: &Tx) -> Option<DictationTarget<'_>> {
+    fn focus_dictation_prompt(&mut self, tx: &mut Tx) -> bool {
+        if !dock_visible(self) || crate::keys::covers_input(self) || self.dock_shown() || !self.composer_mounted() {
+            return false;
+        }
+        (self.composer.focused && tx.focused() == Some("prompt")) || self.focus_composer(tx)
+    }
+
+    fn dictation_target(&self) -> Option<DictationTarget<'_>> {
         use opencode_kit::model::Pending;
         use session_view::dock::DockHost as _;
 
@@ -141,15 +148,13 @@ impl DictationHost for App {
         // A child session may have a question even though it has no prompt.
         if let Some(request) = self.dock_request() {
             let Pending::Form { id, fields, secret: None, .. } = request else { return None };
-            if self.dock_busy(id) || (tx.text_focused() && tx.focused() != Some("q-input")) {
+            if self.dock_busy(id) {
                 return None;
             }
             let field = self.dock().focused_field(id, fields)?;
             return Some(DictationTarget::Question { route, form: id.as_str().into(), field: field.into() });
         }
-        if !self.composer_mounted() || !self.takes_stray_keys()
-            || (tx.text_focused() && tx.focused() != Some("prompt"))
-        {
+        if !self.composer_mounted() || !self.takes_stray_keys() {
             return None;
         }
         Some(DictationTarget::Prompt {
@@ -178,10 +183,10 @@ impl DictationHost for App {
         }
     }
 
-    fn dictation_can_deliver(&self, target: &DictationTarget<'_>, tx: &Tx) -> bool {
+    fn dictation_can_deliver(&self, target: &DictationTarget<'_>) -> bool {
         use session_view::dock::DockHost as _;
         match target {
-            DictationTarget::Prompt { .. } => self.dictation_target(tx).as_ref() == Some(target),
+            DictationTarget::Prompt { .. } => self.dictation_target().as_ref() == Some(target),
             // A question can receive its own answer after focus or the selected tab moved.
             DictationTarget::Question { form, .. } => dock_visible(self)
                 && self.dock_face_str() == Some(form.as_ref()) && !self.dock_busy(form),

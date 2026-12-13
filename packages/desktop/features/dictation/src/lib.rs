@@ -165,12 +165,14 @@ impl DictationTarget<'_> {
 pub trait DictationHost: opencode_kernel::AppEnv {
     fn dictation(&self) -> &Dictation;
     fn dictation_mut(&mut self) -> &mut Dictation;
-    /// Editor that can start a take or handle its keys right now.
-    fn dictation_target(&self, tx: &Tx) -> Option<DictationTarget<'_>>;
+    /// A toolbar click explicitly targets the composer, even from another editor.
+    fn focus_dictation_prompt(&mut self, tx: &mut Tx) -> bool;
+    /// Use model focus: a poll runs before Rune commits a requested focus change.
+    fn dictation_target(&self) -> Option<DictationTarget<'_>>;
     /// Whether the original editor still exists, independent of focus and covers.
     fn dictation_target_valid(&self, target: &DictationTarget<'_>) -> bool;
     /// Delivery can outlive focus, but never the owner.
-    fn dictation_can_deliver(&self, target: &DictationTarget<'_>, tx: &Tx) -> bool;
+    fn dictation_can_deliver(&self, target: &DictationTarget<'_>) -> bool;
     fn dictation_editor(&mut self, target: &DictationTarget<'_>) -> Option<&mut TextEdit>;
     /// If `ev` matches the host's configured Dictate shortcut (default ⇧⌘M), returns the exact
     /// primary key of the chord that matched so push-to-talk tracks only that key on release.
@@ -355,8 +357,19 @@ fn cancel_stale(host: &mut dyn DictationHost) -> bool {
     true
 }
 
+/// Only keyboard input belongs to the editor focused in the last committed tree.
+fn key_target<'a>(host: &'a dyn DictationHost, tx: &Tx) -> Option<DictationTarget<'a>> {
+    host.dictation_target().filter(|target| {
+        let key = match target {
+            DictationTarget::Prompt { .. } => "prompt",
+            DictationTarget::Question { .. } => "q-input",
+        };
+        !tx.text_focused() || tx.focused() == Some(key)
+    })
+}
+
 fn owner_covered(host: &dyn DictationHost, tx: &Tx) -> bool {
-    host.dictation().target().is_some_and(|owner| host.dictation_target(tx).as_ref() != Some(owner))
+    host.dictation().target().is_some_and(|owner| key_target(host, tx).as_ref() != Some(owner))
 }
 
 fn press(host: &mut dyn DictationHost, tx: &Tx, hold: Option<HoldKey>) -> bool {
@@ -364,7 +377,8 @@ fn press(host: &mut dyn DictationHost, tx: &Tx, hold: Option<HoldKey>) -> bool {
     if host.dictation().active() {
         return run(host, Event::Stop { now });
     }
-    let Some(target) = host.dictation_target(tx).map(DictationTarget::into_owned) else { return false };
+    let target = if hold.is_some() { key_target(host, tx) } else { host.dictation_target() };
+    let Some(target) = target.map(DictationTarget::into_owned) else { return false };
     run(host, Event::Start { now, hold, target: Box::new(target) })
 }
 
@@ -391,6 +405,7 @@ pub fn cancel(host: &mut dyn DictationHost) {
 /// Toggles dictation from a toolbar press (non-generic handler for the mic/stop button).
 pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
     cancel_stale(host);
+    if !host.dictation().active() && !host.focus_dictation_prompt(tx) { return; }
     tx.follow_edge();
     let now = tx.clock();
     press(host, tx, None);

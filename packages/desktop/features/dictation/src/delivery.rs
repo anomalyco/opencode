@@ -7,7 +7,7 @@ use crate::{DictationHost, DictationTarget, Problem, view};
 /// Consume exactly once, before calling back into the host's send path.
 pub(super) fn deliver(host: &mut dyn DictationHost, tx: &mut Tx) -> bool {
     let Phase::Ready { target, .. } = &host.dictation().phase else { return false };
-    if !host.dictation_can_deliver(target, tx) {
+    if !host.dictation_can_deliver(target) {
         return false;
     }
     let Phase::Ready { target, words, delivery } = std::mem::replace(&mut host.dictation_mut().phase, Phase::Idle)
