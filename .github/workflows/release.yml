@@ -415,7 +415,7 @@ jobs:
           path: dist/docker
 
   # Plans sidecar engines independently from the CLI release plan so engine feed outages never block CLI releases.
-  # Runs only on dev (schedule or unversioned dispatch, serialized under one concurrency group) and pr dry-runs.
+  # Live triggers are scheduled and unversioned dev dispatches (serialized under one concurrency group); the pr branch is dormant while release.yml has no pull_request trigger.
   plan-engines:
     needs: [plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.channel == 'dev' || needs.plan.outputs.channel == 'pr') }}
@@ -622,6 +622,7 @@ jobs:
     permissions: { contents: read, id-token: write }
     env: &engine-env
       OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      AZURE_SIGN_FILTER: exe,dll
       BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
       BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
       CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
@@ -670,17 +671,7 @@ jobs:
     timeout-minutes: 90
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions: { contents: read, id-token: write }
-    env:
-      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
-      AZURE_SIGN_FILTER: exe,dll
-      BROWSER_ENGINE: ${{ needs.plan-engines.outputs.browser_engine }}
-      BROWSER_CEF: ${{ needs.plan-engines.outputs.browser_cef }}
-      CEF_VERSION: ${{ needs.plan-engines.outputs.cef_version }}
-      BROWSER_VERSION: ${{ needs.plan-engines.outputs.browser_version }}
-      BROWSER_RELEASE_VERSION: ${{ needs.plan-engines.outputs.browser_release_version }}
-      OFFICE_ENGINE: ${{ needs.plan-engines.outputs.office_engine }}
-      OFFICE_VERSION: ${{ needs.plan-engines.outputs.office_version }}
-      OFFICE_RELEASE_VERSION: ${{ needs.plan-engines.outputs.office_release_version }}
+    env: *engine-env
     outputs:
       digest: ${{ steps.upload.outputs.digest }}
     steps:

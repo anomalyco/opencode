@@ -21,15 +21,16 @@ readonly JQ_VER_LIB='
     if type != "string" or (test("^\\+?[0-9]+$") | not) then null
     else sub("^\\+"; "") | sub("^0+"; "") | (if . == "" then "0" else . end)
       | if length > 10 then null else tonumber | if . <= 4294967295 then . else null end end end;
+  def trim_ws: gsub("^\\p{White_Space}+|\\p{White_Space}+$"; "");
   def parse_ver:
     if type != "string" then null
-    else gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "") | split("[.-]"; "")
+    else trim_ws | split("[.-]"; "")
       | if length != 4 then null else map(parse_u32) | if any(. == null) then null else . end end end;
   def norm_ver: parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])-\(.[3])" end;
   def ver_prefix: parse_ver | if . == null then null else "\(.[0]).\(.[1]).\(.[2])" end;
   def norm_cef:
     if type != "string" then null
-    else gsub("^[ \\t\\r\\n]+|[ \\t\\r\\n]+$"; "") | split(".")
+    else trim_ws | split(".")
       | if length != 3 then null else map(parse_u32) | if any(. == null) then null else "\(.[0]).\(.[1]).\(.[2])" end end end;
   def slot_ok($obj; $k): ($obj | has($k) | not) or (($obj[$k] | type == "array") and ($obj[$k] | all(type == "string")));
   def valid_rev_slots:
@@ -107,18 +108,14 @@ cmd_plan() {
   repo=$(cd "$release_dir/../.." && pwd)
   case "$kind" in
     browser)
-      cef_version=$(tr -d '\r' < "$repo/packages/desktop/apps/browser-engine/Cargo.lock" |
-        awk '/^name = "cef-dll-sys"$/{f=1;next} f && /^version = /{sub(/^version = "[^+]*\+/, ""); sub(/"$/, ""); print; exit}')
-      rev=$(tr -d '\r' < "$repo/packages/desktop/crates/browser-pane/src/installer.rs" |
-        sed -n 's/^pub const ENGINE_REVISION: u32 = \([0-9][0-9]*\);$/\1/p')
+      cef_version=$(awk '{sub(/\r$/,"")} /^name = "cef-dll-sys"$/{f=1;next} f && /^version = /{sub(/^version = "[^+]*\+/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/browser-engine/Cargo.lock")
+      rev=$(awk '{sub(/\r$/,"")} /^pub const ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/crates/browser-pane/src/installer.rs")
       [[ "$cef_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$rev" =~ ^[0-9]+$ ]] || die "Could not parse browser engine version"
       version="$cef_version.$rev" release_version="$cef_version-$rev" url=$BROWSER_INDEX_URL
       ;;
     office)
-      bo_version=$(tr -d '\r' < "$repo/packages/desktop/apps/office-engine/Cargo.lock" |
-        awk '/^name = "betteroffice-opc"$/{f=1;next} f && /^version = /{sub(/^version = "/, ""); sub(/"$/, ""); print; exit}')
-      rev=$(tr -d '\r' < "$repo/packages/desktop/features/office/src/engine/installer.rs" |
-        sed -n 's/^pub const OFFICE_ENGINE_REVISION: u32 = \([0-9][0-9]*\);$/\1/p')
+      bo_version=$(awk '{sub(/\r$/,"")} /^name = "betteroffice-opc"$/{f=1;next} f && /^version = /{sub(/^version = "/, ""); sub(/"$/, ""); print; exit}' "$repo/packages/desktop/apps/office-engine/Cargo.lock")
+      rev=$(awk '{sub(/\r$/,"")} /^pub const OFFICE_ENGINE_REVISION: u32 = [0-9]+;$/{sub(/^pub const OFFICE_ENGINE_REVISION: u32 = /, ""); sub(/;$/, ""); print; exit}' "$repo/packages/desktop/features/office/src/engine/installer.rs")
       [[ "$bo_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$rev" =~ ^[0-9]+$ ]] || die "Could not parse office engine version"
       version="$bo_version.$rev" release_version="$bo_version-$rev" url=$OFFICE_INDEX_URL
       ;;

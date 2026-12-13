@@ -205,9 +205,9 @@ fi
 do_sign() {
   local path=$1 ent=${2:-}
   if [ -n "$ent" ]; then
-    codesign --force "$timestamp" --options runtime "${keychain_args[@]}" --entitlements "$ent" --sign "$identity" "$path"
+    codesign --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --entitlements "$ent" --sign "$identity" "$path"
   else
-    codesign --force "$timestamp" --options runtime "${keychain_args[@]}" --sign "$identity" "$path"
+    codesign --force "$timestamp" --options runtime ${keychain_args[@]+"${keychain_args[@]}"} --sign "$identity" "$path"
   fi
 }
 
