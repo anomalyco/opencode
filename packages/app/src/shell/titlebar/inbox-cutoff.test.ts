@@ -2,6 +2,20 @@ import { describe, expect, test } from "bun:test"
 import { inboxArchivedPassesCutoff, inboxPassesCutoff, reconcileInboxServerCutoffs } from "./inbox-cutoff"
 
 describe("reconcileInboxServerCutoffs", () => {
+  test("restores the earliest cutoff when a health probe identifies a re-added server", () => {
+    const current = { old: 0, alias: 500, next: 1000 }
+
+    const replacements = new Map([
+      ["old", "next"],
+      ["alias", "next"],
+    ])
+
+    const next = reconcileInboxServerCutoffs(current, ["next"], 2000, replacements)
+
+    expect(next?.next).toBe(0)
+    expect(reconcileInboxServerCutoffs(next, ["next"], 3000, replacements)).toBeUndefined()
+  })
+
   test("does nothing before any servers are known", () => {
     expect(reconcileInboxServerCutoffs(undefined, [], 1_000)).toBeUndefined()
   })

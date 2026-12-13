@@ -31,6 +31,7 @@ import {
   pinKey,
   PinsStateSchema,
   prunePins,
+  reconnectPins,
   removeFromGroup,
   toggleGroup,
   ungroup,
@@ -93,6 +94,13 @@ export const { use: usePins, provider: PinsProvider } = createSimpleContext({
 
     // The server context each pin's one load ran against, so a replaced context loads it again.
     const loads = new Map<string, ServerCtx>()
+
+    createEffect(() => {
+      if (!ready() || !servers.hydrated()) return
+      const replacements = global.servers.replacements()
+
+      if (replacements.size) apply((current) => reconnectPins(current, replacements))
+    })
 
     // Pins outside the loaded sessions load one at a time; a pin whose session is gone is dropped.
     createEffect(() => {

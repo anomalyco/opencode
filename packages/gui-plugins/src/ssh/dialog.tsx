@@ -22,7 +22,6 @@ export { default as css } from "./ssh.css?inline"
 
 export function DialogSsh(props: {
   ssh: SshController
-  previousID?: (target: string) => Promise<string | undefined>
   config?: SshConfig
   connect?: boolean
   promptOnly?: boolean
@@ -43,19 +42,15 @@ export function DialogSsh(props: {
     createSshDialogState({ id, config: props.config, promptOnly: props.promptOnly }),
   )
 
-  const serverID = createMemo(() => dialogState().id)
-
-  const snapshot = createMemo((): SshDialogSnapshot => {
-    const id = serverID()
-
-    return {
+  const snapshot = createMemo(
+    (): SshDialogSnapshot => ({
       item: ssh.item(id),
       submitting: ssh.submitting(id),
       error: ssh.error(id),
       answeredPrompt: ssh.answeredPrompt(id),
       activeAttempt: ssh.activeAttempt(id),
-    }
-  })
+    }),
+  )
 
   const view = createMemo(() => viewSshDialog(dialogState(), snapshot()))
   // One key per prompt, so typing a response never remounts and refocuses its field.
@@ -72,8 +67,6 @@ export function DialogSsh(props: {
   const run = (effect: SshDialogEffect) => {
     if (effect.type === "connect") return ssh.connect(effect.config, { dialog: true, replace: effect.replace })
 
-    const id = untrack(dialogState).id
-
     if (effect.type === "respond") return ssh.respond(id, effect.prompt, effect.value)
 
     if (effect.type === "cancel") return ssh.cancel(id)
@@ -84,17 +77,7 @@ export function DialogSsh(props: {
     if (props.onConnected) queueMicrotask(props.onConnected)
   }
 
-  const submit = async () => {
-    const state = untrack(dialogState)
-    const previous = props.previousID ? await props.previousID(state.target) : undefined
-
-    if (plugin.signal.aborted || untrack(dialogState) !== state) return
-    const current = untrack(snapshot)
-    const retry = current.item?.config.target === state.target.trim()
-
-    dispatch({ type: "submitted", snapshot: current, id: retry ? state.id : (previous ?? id) })
-  }
-
+  const submit = () => dispatch({ type: "submitted", snapshot: untrack(snapshot) })
   const respond = () => dispatch({ type: "responded", snapshot: untrack(snapshot) })
 
   // Follows the attempt in this window and main's state for the server.

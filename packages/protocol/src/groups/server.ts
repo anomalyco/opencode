@@ -8,6 +8,8 @@ export const ServerInfo = Schema.Struct({
   pid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   // The machine's name, absent where the runtime has none (e.g. workerd).
   hostname: Schema.optional(Schema.String),
+  // Experimental: identifies the session database across transports and process restarts.
+  experimental: Schema.optional(Schema.Struct({ databaseID: Schema.optional(Schema.String) })),
   urls: Schema.Array(Schema.String),
   paths: Schema.Struct({
     tmp: Schema.String,

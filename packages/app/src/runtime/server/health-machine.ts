@@ -6,7 +6,7 @@ export const SERVER_HEALTH_POLL_MS = 10_000
 
 /** The answer of one `/api/info` probe. */
 export type ServerProbeResult =
-  | { readonly type: "healthy"; readonly version?: string; readonly hostname?: string }
+  | { readonly type: "healthy"; readonly version?: string; readonly hostname?: string; readonly databaseID?: string }
   | { readonly type: "unauthorized" }
   | { readonly type: "unreachable" }
 
@@ -169,8 +169,31 @@ export function selectServerVersion(health: ServerHealth | undefined) {
   return health?.type === "healthy" ? health.version : undefined
 }
 
-export function selectServerHostname(health: ServerHealth | undefined) {
-  return health?.type === "healthy" ? health.hostname : undefined
+/** Only a live probe can identify a replacement. Never redirect a still-listed connection. */
+export function serverReplacements(
+  known: Readonly<Record<string, string>>,
+  listed: readonly ServerConnection.Key[],
+  health: Readonly<Record<ServerConnection.Key, ServerHealth | undefined>>,
+) {
+  const active = new Map<string, ServerConnection.Key>()
+  const replacements = new Map<string, ServerConnection.Key>()
+
+  for (const key of listed) {
+    const status = health[key]
+
+    if (status?.type === "healthy" && status.databaseID && !active.has(status.databaseID))
+      active.set(status.databaseID, key)
+  }
+
+  const present = new Set<string>(listed)
+
+  for (const [key, id] of Object.entries(known)) {
+    const target = active.get(id)
+
+    if (target && !present.has(key)) replacements.set(key, target)
+  }
+
+  return replacements
 }
 
 /** Sort rank: healthy first, then servers still settling, then failed ones. */

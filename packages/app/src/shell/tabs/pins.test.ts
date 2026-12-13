@@ -8,6 +8,7 @@ import {
   moveToGroup,
   pin,
   pinnedRefs,
+  reconnectPins,
   removeFromGroup,
   toggleGroup,
   ungroup,
@@ -23,6 +24,18 @@ const ref = (sessionId: string): PinRef => ({ server, sessionId })
 const group = (id: string) => ({ id, name: id, color: "blue" as const })
 
 describe("pins", () => {
+  test("a replacement preserves grouped pins and order without duplicating an existing pin", () => {
+    const old = ServerConnection.Key.make("ssh:old")
+    const grouped = createGroup(EMPTY_PINS, { server: old, sessionId: "a" }, group("g"))
+    const state = pin(pin(grouped, { server: old, sessionId: "b" }), ref("a"))
+    const replacements = new Map([[old, server]])
+    const next = reconnectPins(state, replacements)
+
+    expect(pinnedRefs(next)).toEqual([ref("a"), ref("b")])
+    expect(groupOf(next, ref("a"))?.id).toBe("g")
+    expect(reconnectPins(next, replacements)).toBe(next)
+  })
+
   test("groups only hold pinned sessions: grouping pins, and unpinning leaves the group", () => {
     const grouped = createGroup(EMPTY_PINS, ref("a"), group("g"))
     expect(isPinned(grouped, ref("a"))).toBe(true)

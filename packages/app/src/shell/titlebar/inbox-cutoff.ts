@@ -14,6 +14,7 @@ export function reconcileInboxServerCutoffs(
   current: InboxServerCutoffs | undefined,
   scopes: readonly string[],
   now: number,
+  replacements?: ReadonlyMap<string, string>,
 ): Record<string, number> | undefined {
   if (scopes.length === 0) return
 
@@ -27,6 +28,15 @@ export function reconcileInboxServerCutoffs(
     if (current[scope] !== undefined) continue
     next ??= { ...current }
     next[scope] = now
+  }
+
+  // A new connection can be listed before its first health probe identifies the database.
+  for (const [previous, scope] of replacements ?? []) {
+    const cutoff = current[previous]
+
+    if (cutoff === undefined || cutoff >= ((next ?? current)[scope] ?? now)) continue
+    next ??= { ...current }
+    next[scope] = cutoff
   }
 
   return next

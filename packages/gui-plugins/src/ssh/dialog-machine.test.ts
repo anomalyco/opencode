@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { SshItem, SshState } from "./contract"
-import { previousSshID, sshTargetKey } from "./identity"
 import {
   createSshDialogState,
   transitionSshDialog,
@@ -61,19 +60,6 @@ function replay(state: SshDialogState, events: readonly SshDialogEvent[]) {
 const adding = () => replay(createSshDialogState({ id: config.id }), [{ type: "target.changed", value: config.target }])
 
 describe("ssh dialog", () => {
-  test("re-adding a removed SSH target follows the original sidebar identity", async () => {
-    const identities = { [await sshTargetKey(config.target)]: "original" }
-    const id = await previousSshID(" ssh box ", identities, () => false)
-    const result = transitionSshDialog(adding().state, { type: "submitted", snapshot: snapshot({}), id })
-
-    expect(result.state.id).toBe("original")
-    expect(result.effects).toEqual([
-      { type: "connect", config: { id: "original", target: "ssh box", name: "" }, replace: false },
-    ])
-    expect(await previousSshID("ssh other@box", identities, () => false)).toBeUndefined()
-    expect(await previousSshID("ssh box", identities, (key) => key === "original")).toBeUndefined()
-  })
-
   test("a prompt main cleared without an answer goes at once", () => {
     const asked = snapshot({ item: server({ stage: "authentication", prompt: password }), activeAttempt: true })
 

@@ -249,6 +249,7 @@ function makeRoutes(
         Layer.succeedContext(
           Context.pick(
             Database.Service,
+            KV.Service,
             Credential.Service,
             PermissionSaved.Service,
             PluginUpdate.Service,

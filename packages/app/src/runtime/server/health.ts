@@ -126,7 +126,12 @@ export async function checkServerHealth(
     })
       .server.info({ signal })
       .then((status) => ({
-        data: { type: "healthy" as const, version: status.version, hostname: status.hostname },
+        data: {
+          type: "healthy" as const,
+          version: status.version,
+          hostname: status.hostname,
+          databaseID: status.experimental?.databaseID,
+        },
       }))
       .catch((error) => ({ error }))
 

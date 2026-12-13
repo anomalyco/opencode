@@ -6,6 +6,7 @@ import {
   selectServerHealthRank,
   selectServerHealthRecord,
   selectServerIndicator,
+  serverReplacements,
   SERVER_HEALTH_POLL_MS,
   transitionServerHealth,
   type ServerHealth,
@@ -18,6 +19,19 @@ import {
 import { ServerKey } from "./persistence"
 
 const key = (name: string) => ServerKey.make(`http://${name}`)
+
+test("a removed connection follows its database, not the hostname or transport", () => {
+  const old = ServerKey.make("ssh:old")
+  const next = ServerKey.make("https://example.test")
+  const other = key("other")
+  const known = { [old]: "a", [other]: "b" }
+  const healthy = { type: "healthy", hostname: "box", databaseID: "a" } as const
+
+  expect(serverReplacements(known, [next], { [next]: healthy })).toEqual(new Map([[old, next]]))
+  expect(serverReplacements(known, [old, next], { [next]: healthy }).size).toBe(0)
+  expect(serverReplacements(known, [next], { [next]: { type: "healthy", hostname: "box" } }).size).toBe(0)
+  expect(serverReplacements(known, [next], { [next]: { type: "unauthorized" } }).size).toBe(0)
+})
 
 const endpoint = (name: string, password?: string, managed = false): ServerHealthInput => ({
   type: "endpoint",
