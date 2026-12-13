@@ -47,7 +47,36 @@ module.exports = plugin.defineApp((ctx) => {
         return out;
     }
 
-    const state = machine.create(readSaved());
+    // Forgotten servers keep their id/targetKey so re-adding the same SSH host reuses its
+    // server key (`ssh:<id>`), preserving pinned projects and Recent/Archived sessions.
+    const forgotten = Store.Value("forgotten", []);
+    function readForgotten() {
+        let value = forgotten.Get();
+        if (typeof value === "string") {
+            value = decode(value);
+        }
+        const out = [];
+        if (Array.isArray(value)) {
+            for (const f of value) {
+                if (
+                    f !== null &&
+                    typeof f === "object" &&
+                    typeof f.id === "string" &&
+                    f.id.length > 0 &&
+                    f.id.length <= 80 &&
+                    /^[A-Za-z0-9-]+$/.test(f.id) &&
+                    typeof f.target === "string" &&
+                    f.target.trim().length > 0
+                ) {
+                    const target = f.target.trim();
+                    out.push({ id: f.id, target, targetKey: command.targetKey(target) });
+                }
+            }
+        }
+        return out.length > machine.FORGOTTEN_LIMIT ? out.slice(-machine.FORGOTTEN_LIMIT) : out;
+    }
+
+    const state = machine.create(readSaved(), readForgotten());
     const conns = {};
     const retries = {};
     const resolving = {};
@@ -101,6 +130,7 @@ module.exports = plugin.defineApp((ctx) => {
         revision += 1;
         provided = Contracts.Provide("ssh", {
             servers,
+            forgotten: state.forgotten.map((f) => ({ id: f.id, target: f.target, targetKey: f.targetKey })),
             revision,
             results,
             request: (kind, payload) => request(kind, payload),
@@ -607,6 +637,8 @@ module.exports = plugin.defineApp((ctx) => {
         const t = effect.type;
         if (t === "save") {
             saved.Set(effect.configs);
+        } else if (t === "save.forgotten") {
+            forgotten.Set(effect.forgotten);
         } else if (t === "attempt.stop") {
             const r = retries[effect.attempt];
             if (r !== undefined) {

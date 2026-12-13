@@ -242,6 +242,83 @@ command.parseTarget = function parseTarget(input) {
     return { host: dest.host, args };
 };
 
+// SSH options that consume a following argument token, used to pair option tokens
+// cleanly when canonicalizing independent option ordering for `targetKey`.
+const VALUE_FLAGS = Object.freeze({
+    "-b": true,
+    "-c": true,
+    "-D": true,
+    "-E": true,
+    "-e": true,
+    "-F": true,
+    "-I": true,
+    "-i": true,
+    "-J": true,
+    "-L": true,
+    "-l": true,
+    "-m": true,
+    "-O": true,
+    "-o": true,
+    "-p": true,
+    "-Q": true,
+    "-R": true,
+    "-S": true,
+    "-W": true,
+    "-w": true,
+});
+
+function canonicalizeArgs(args) {
+    const groups = new Map();
+    let i = 0;
+    while (i < args.length) {
+        const token = args[i];
+        let flag = token;
+        let group;
+        if (hasOwn(VALUE_FLAGS, token) && i + 1 < args.length) {
+            group = [token, args[i + 1]];
+            i += 2;
+        } else if (token.length > 2 && hasOwn(VALUE_FLAGS, token.slice(0, 2))) {
+            flag = token.slice(0, 2);
+            group = [flag, token.slice(2)];
+            i += 1;
+        } else {
+            group = [token];
+            i += 1;
+        }
+        let entries = groups.get(flag);
+        if (!entries) {
+            entries = [];
+            groups.set(flag, entries);
+        }
+        entries.push(group);
+    }
+    const flags = Array.from(groups.keys()).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const out = [];
+    for (const flag of flags) {
+        for (const group of groups.get(flag)) {
+            for (const item of group) {
+                out.push(item);
+            }
+        }
+    }
+    return out;
+}
+
+// Canonical identity for an SSH target so equivalent forms (`ssh example`, `example`,
+// `user@host:2222`, `ssh -p 2222 user@host`, `ssh -C -p 2222 example` vs
+// `ssh -p 2222 -C example`) resolve to the same key without parsed/raw collisions.
+command.targetKey = function targetKey(input) {
+    const trimmed = typeof input === "string" ? input.trim() : "";
+    if (trimmed.length === 0) {
+        return "";
+    }
+    const parsed = command.parseTarget(trimmed);
+    if (!parsed) {
+        return "raw:" + trimmed;
+    }
+    return "parsed:" + JSON.stringify([parsed.host, canonicalizeArgs(parsed.args)]);
+};
+
 command.hasOption = function hasOption(args, name) {
     const wanted = name.toLowerCase();
     for (let i = 0; i < args.length; i += 1) {
