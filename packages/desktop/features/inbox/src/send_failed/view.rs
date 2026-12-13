@@ -38,7 +38,7 @@ fn footer_spec(host: &dyn SendFailedHost, id: &str) -> Option<FooterSpec> {
             // (`packages/app/src/new-session/machine.ts`).
             Phase::Sending { then: None, .. } if sent.creates() => return None,
             Phase::Sending { then: None, .. } => opencode_i18n::t!("rune.sendFailed.sending").into(),
-            Phase::Waiting { why } if why == "waiting for connection" => opencode_i18n::t!("rune.sendFailed.waitingForConnection").into(),
+            Phase::Waiting { why } if why == super::reason::WAITING_FOR_CONNECTION => opencode_i18n::t!("rune.sendFailed.waitingForConnection").into(),
             Phase::Waiting { why } if !why.is_empty() => opencode_i18n::t!("rune.sendFailed.retrying", why = super::reason::localize(why)),
             // `last_settled_message` skips `State::Waiting`, so only hide empty-reason
             // `Waiting` while this window's `Starts` still owns the status lane.
