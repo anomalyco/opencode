@@ -68,19 +68,35 @@ targets=$(jq -n --arg ver "$OFFICE_VERSION" --argjson f "$office_files" '{
 }')
 
 history='[]'
-revoked='null'
+revoked='[]'
 if [ "$has_live" = true ]; then
   history=$(jq --arg cur "$OFFICE_RELEASE_VERSION" '
-    ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select((.version | type == "string") and .version != $cur and (.targets | type == "object")))
-    | reduce .[] as $item ([]; if any(.[]; .version == $item.version) then . else . + [$item] end)
+    def norm_ver:
+      if type != "string" then ""
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+            ($s | split("[.-]"; "") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+          else $s
+          end
+      end;
+    ($cur | norm_ver) as $ncur
+    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+    | map(select((.version | type == "string") and ((.version | norm_ver) != $ncur) and (.targets | type == "object")))
+    | reduce .[] as $item ([]; if any(.[]; (.version | norm_ver) == ($item.version | norm_ver)) then . else . + [$item] end)
     | .[0:16]
   ' "$live")
   revoked=$(jq -e '
     def norm_ver:
       if type != "string" then ""
-      elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
-      else .
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+            ($s | split("[.-]"; "") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+          else $s
+          end
       end;
     def valid_rev_slot($obj; $key):
       if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
@@ -93,7 +109,6 @@ if [ "$has_live" = true ]; then
        + (.revoked_versions // [])
        + (.revokedVersions // []))
       | map(norm_ver) | unique
-      | if length > 0 then . else null end
     else error("malformed revocation list") end
   ' "$live") || die "Live index has malformed revocation metadata"
 fi
@@ -104,7 +119,7 @@ metadata=$(jq -n \
   --argjson history "$history" \
   --argjson revoked "$revoked" \
   '{notes_url: $notes_url, targets: $targets, history: $history}
-   + (if $revoked != null then {revoked_versions: $revoked} else {} end)')
+   + (if ($revoked | length) > 0 then {revoked_versions: $revoked} else {} end)')
 
 OPENCODE_CHANNEL=latest
 OPENCODE_VERSION=$OFFICE_RELEASE_VERSION

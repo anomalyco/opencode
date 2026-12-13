@@ -1,5 +1,5 @@
 name: release
-run-name: "${{ inputs.mode == 'engines-only' && 'release engines' || inputs.mode == 'desktop-recovery' && format('desktop recovery {0}', inputs.version) || format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
+run-name: "${{ inputs.mode == 'engines-only' && 'release engines' || inputs.mode == 'desktop-recovery' && format('desktop recovery {0}', inputs.version) || inputs.mode == 'set-staging' && format('set-staging {0} {1}%', inputs.version, inputs.staging_percentage) || format('release {0}{1}', inputs.bump != 'none' && inputs.bump || '', inputs.version) }}"
 
 # Builds are separated from signing and publishing.
 # - build-* and verify-* jobs run repository code with no environment, secrets or id-token.
@@ -30,24 +30,24 @@ on:
         options: [none, patch, minor, major]
         default: none
       version:
-        description: "Override version (optional; required for desktop-recovery)"
+        description: "Override version (optional; required for desktop-recovery and set-staging)"
         required: false
         type: string
       release_notes:
-        description: "Reviewed V2 release notes (required for latest releases and engines-only promotions)"
+        description: "Reviewed V2 release notes (required for latest releases, engines-only, and desktop-recovery)"
         required: false
         type: string
       staging_percentage:
-        description: "Initial Electron latest*.yml stagingPercentage for a new latest release (default = 100%)"
+        description: "Electron latest*.yml stagingPercentage for a new latest release or mode=set-staging (default = 100%)"
         required: false
         type: choice
         options: [default, "0", "5", "25", "50", "100"]
         default: default
       mode:
-        description: "release (default), engines-only (promote sidecars to latest, releasers + notes), or desktop-recovery (rebuild desktop for existing tag v<version>)"
+        description: "release (default), engines-only (promote sidecars to latest), desktop-recovery (rebuild or attach desktop for existing tag v<version>), or set-staging (5s live stagingPercentage dial)"
         required: false
         type: choice
-        options: [release, engines-only, desktop-recovery]
+        options: [release, engines-only, desktop-recovery, set-staging]
         default: release
 
 concurrency:
@@ -84,6 +84,8 @@ jobs:
       node: ${{ steps.plan.outputs.node }}
       release: ${{ steps.plan.outputs.release }}
       desktop_recovery: ${{ steps.plan.outputs.desktop_recovery }}
+      desktop_attach_only: ${{ steps.plan.outputs.desktop_attach_only }}
+      set_staging: ${{ steps.plan.outputs.set_staging }}
       tag_ref: ${{ steps.plan.outputs.tag_ref }}
       tag_sha: ${{ steps.plan.outputs.tag_sha }}
       need_verify: ${{ steps.plan.outputs.need_verify }}
@@ -139,12 +141,14 @@ jobs:
     uses: ./.github/workflows/check-test.yml
     with:
       release_gate: true
+      ref: ${{ needs.plan.outputs.desktop_recovery == 'true' && needs.plan.outputs.tag_sha || '' }}
 
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
   # tagged v<version>. Desktop recovery resolves the existing v<version> tag without re-tagging.
+  # Live staging-dial and attach-only recovery skip tag entirely.
   tag:
     needs: [plan, verify]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.need_verify == 'true' && needs.verify.result == 'success' || needs.plan.outputs.need_verify != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan.outputs.desktop_attach_only != 'true' && (needs.plan.outputs.need_verify == 'true' && needs.verify.result == 'success' || needs.plan.outputs.need_verify != 'true' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.desktop_recovery != 'true' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -207,6 +211,8 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 10
     env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     steps:
       - &checkout
         name: Check out
@@ -218,12 +224,12 @@ jobs:
         uses: ./.github/actions/setup-bun
       - name: Fetch
         run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
-      - name: Upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload
+        name: Upload
+        uses: ./.github/release/upload
         with:
           name: models-catalog
-          path: .cache/models-catalog/api.json
-          if-no-files-found: error
+          path: .cache/models-catalog
 
   # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
   # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
@@ -301,7 +307,7 @@ jobs:
 
   build-cli:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.cli == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.cli == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env: *env
@@ -315,10 +321,12 @@ jobs:
           bun-version: 1.4.4
       - &download-models-catalog
         name: Download models catalog
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: ./.github/release/download
         with:
-          name: models-catalog
-          path: .cache/models-catalog
+          pattern: models-catalog
+          digests: models-catalog=${{ needs.models-catalog.outputs.digest }}
+          require-digests: "true"
+          folder: models
       - name: Download signed Windows helpers and Rune Web bundle
         uses: ./.github/release/download
         with:
@@ -330,7 +338,7 @@ jobs:
         run: bun run build && rm -rf dist/.bun
         env:
           BUN_COMPILE_RELEASE: bun-v1.4.4
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/models/models-catalog/api.json
           OPENCODE_SIGNED_HELPERS_DIR: ${{ runner.temp }}/in/sign-windows-helpers
           OPENCODE_WEB_DIR: ${{ runner.temp }}/in/build-web
           OPENCODE_RELEASE_NOTES: ${{ needs.plan.outputs.channel == 'latest' && inputs.release_notes || '' }}
@@ -338,7 +346,7 @@ jobs:
       - name: Verify bundled models catalog
         run: bun packages/cli/script/catalog-smoke.ts packages/cli/dist/cli-linux-x64/bin/opencode
         env:
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/models/models-catalog/api.json
       - id: upload
         name: Upload
         uses: ./.github/release/upload
@@ -348,7 +356,7 @@ jobs:
 
   build-node:
     needs: [plan, tag, models-catalog, sign-windows-helpers, build-web]
-    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.node == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.tag.result == 'success' && needs.models-catalog.result == 'success' && needs.sign-windows-helpers.result == 'success' && needs.build-web.result == 'success' && needs.plan.outputs.node == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -394,7 +402,7 @@ jobs:
         run: bun run build:node
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/models/models-catalog/api.json
           OPENCODE_SIGNED_HELPERS_DIR: ${{ startsWith(matrix.target, 'windows') && format('{0}/in/sign-windows-helpers', runner.temp) || '' }}
           OPENCODE_WEB_DIR: ${{ runner.temp }}/in/build-web
       - name: Test
@@ -407,7 +415,7 @@ jobs:
         env:
           OPENCODE_TARGET: ${{ matrix.target }}
           EXE: ${{ startsWith(matrix.target, 'windows') && '.exe' || '' }}
-          OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/.cache/models-catalog/api.json
+          OPENCODE_MODELS_SNAPSHOT: ${{ runner.temp }}/models/models-catalog/api.json
       - id: upload
         name: Upload
         uses: ./.github/release/upload
@@ -1289,22 +1297,11 @@ jobs:
             cef_archive="$RUNNER_TEMP/cef/build-cef-linux-${{ matrix.arch }}/OpenCode-Browser-CEF-$CEF_VERSION-linux-${{ matrix.arch }}.tar.zst"
           else
             cef_archive="$combo/cef.tar.zst"
-            idx="$combo/live.json"
-            curl -fsS --retry 3 "https://opencode.ai/update/api/latest/browser-engine/opencode" -o "$idx"
-            cef_entry=$(jq -ec --arg cef "$CEF_VERSION" --arg t "linux-${{ matrix.arch }}-cef" '
-              ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
-              | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-              | map(select(
-                  (.version | type == "string") and (.version | startswith($cef + "-"))
-                  and ((.version as $v | any($revoked[]; . == $v)) | not)
-                  and (.targets[$t].url | type == "string") and (.targets[$t].sha256 | type == "string")
-                )) | .[0].targets[$t]
-            ' "$idx") || { echo "::error::Live index and history lack linux-${{ matrix.arch }}-cef for CEF $CEF_VERSION." >&2; exit 1; }
-            cef_url=$(jq -er '.url' <<< "$cef_entry")
-            cef_sha=$(jq -er '.sha256' <<< "$cef_entry")
-            [ "$cef_sha" = "$LIVE_CEF_SHA256" ] || { echo "::error::Existing linux-${{ matrix.arch }}-cef sha256 '$cef_sha' != planned '$LIVE_CEF_SHA256'." >&2; exit 1; }
-            curl -fsSL --retry 3 -o "$cef_archive" "$cef_url"
-            [ "$(sha256sum "$cef_archive" | cut -d' ' -f1)" = "$cef_sha" ] || { echo "::error::Downloaded Linux CEF archive sha256 mismatch." >&2; exit 1; }
+            bash "$GITHUB_WORKSPACE/.github/release/check-browser-engine.sh" \
+              --resolve-cef-target "linux-${{ matrix.arch }}-cef" \
+              --cef-version "$CEF_VERSION" \
+              --expected-sha256 "$LIVE_CEF_SHA256" \
+              --download-to "$cef_archive"
           fi
           mkdir -p "$combo/stage"
           tar --zstd -xf "$cef_archive" -C "$combo/stage"
@@ -1399,20 +1396,18 @@ jobs:
           digests: sign-cef-windows=${{ needs.sign-cef-windows.outputs.digest }}
           require-digests: "true"
           folder: cef
+      - name: Fetch verified existing signed Windows CEF runtimes (before Azure login)
+        if: needs.plan.outputs.build_cef != 'true'
+        run: |
+          for arch in $ARCHES; do
+            bash .github/release/check-browser-engine.sh \
+              --resolve-cef-target "windows-$arch-cef" \
+              --cef-version "$CEF_VERSION" \
+              --download-to "$RUNNER_TEMP/cef-signed-$arch.tar.zst"
+          done
       - name: Unpack and verify Windows wrapper 3-PE allowlist and CEF runtime (before Azure login)
         shell: pwsh
         run: |
-          $cefPool = @()
-          if ($env:BUILD_CEF -ne 'true') {
-            $liveIndex = Invoke-RestMethod 'https://opencode.ai/update/api/latest/browser-engine/opencode'
-            $revoked = @()
-            if ($liveIndex.metadata.revoked_versions) { $revoked += @($liveIndex.metadata.revoked_versions) }
-            if ($liveIndex.metadata.revokedVersions) { $revoked += @($liveIndex.metadata.revokedVersions) }
-            $candidates = @([pscustomobject]@{ version = $liveIndex.version; targets = $liveIndex.metadata.targets })
-            if ($liveIndex.metadata.history) { $candidates += @($liveIndex.metadata.history) }
-            $cefPool = @($candidates | Where-Object { $_.version -and $_.version.StartsWith("$env:CEF_VERSION-") -and ($revoked -notcontains $_.version) })
-            if ($cefPool.Count -eq 0) { throw "Live index and history lack non-revoked CEF $env:CEF_VERSION entries." }
-          }
           foreach ($arch in $env:ARCHES -split ' ') {
             .github/release/package-browser-engine-windows.ps1 `
               -Mode Unpack `
@@ -1424,22 +1419,7 @@ jobs:
             if ($env:BUILD_CEF -eq 'true') {
               $cefArchive = "$env:RUNNER_TEMP/cef/sign-cef-windows/OpenCode-Browser-CEF-$env:CEF_VERSION-windows-$arch.tar.zst"
             } else {
-              $cefEntry = ($cefPool | ForEach-Object { $_.targets."windows-$arch-cef" } | Where-Object { $_ } | Select-Object -First 1)
-              if (-not $cefEntry) { throw "Live index and history lack windows-$arch-cef for CEF $env:CEF_VERSION." }
-              $expectedName = "OpenCode-Browser-CEF-$env:CEF_VERSION-windows-$arch.tar.zst"
-              $cefUrl = [string]$cefEntry.url
-              $expectedSha = ([string]$cefEntry.sha256).ToLower()
-              if ($expectedSha -notmatch '^[0-9a-f]{64}$') { throw "Invalid live windows-$arch-cef sha256 '$expectedSha'." }
-              $allowedUrls = @(
-                "https://opencode.ai/files/bin/browser-cef-$env:CEF_VERSION/$expectedSha/$expectedName",
-                "https://opencode.ai/files/bin/browser-cef-$env:CEF_VERSION/$expectedName"
-              )
-              if ($allowedUrls -notcontains $cefUrl) { throw "Unexpected live windows-$arch-cef URL '$cefUrl'." }
               $cefArchive = Join-Path $env:RUNNER_TEMP "cef-signed-$arch.tar.zst"
-              & curl.exe -fsSL --retry 3 -o $cefArchive $cefUrl
-              if ($LASTEXITCODE -ne 0) { throw "Could not download signed windows-$arch-cef from $cefUrl." }
-              $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $cefArchive).Hash.ToLower()
-              if ($actualSha -ne $expectedSha) { throw "Downloaded windows-$arch-cef sha256 $actualSha != $expectedSha." }
             }
             .github/release/package-browser-engine-windows.ps1 `
               -Mode Unpack `
@@ -1532,26 +1512,10 @@ jobs:
             cef_zip="$RUNNER_TEMP/cef/sign-cef-macos-${{ matrix.arch }}/OpenCode-Browser-CEF-$CEF_VERSION-macos-${{ matrix.arch }}.zip"
           else
             cef_zip="$combo/cef.zip"
-            idx="$combo/live.json"
-            curl -fsS --retry 3 "https://opencode.ai/update/api/latest/browser-engine/opencode" -o "$idx"
-            cef_entry=$(jq -ec --arg cef "$CEF_VERSION" --arg t "macos-${{ matrix.arch }}-cef" '
-              ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
-              | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-              | map(select(
-                  (.version | type == "string") and (.version | startswith($cef + "-"))
-                  and ((.version as $v | any($revoked[]; . == $v)) | not)
-                  and (.targets[$t].url | type == "string") and (.targets[$t].sha256 | type == "string")
-                )) | .[0].targets[$t]
-            ' "$idx") || { echo "::error::Live index and history lack macos-${{ matrix.arch }}-cef for CEF $CEF_VERSION." >&2; exit 1; }
-            cef_url=$(jq -er '.url' <<< "$cef_entry")
-            cef_sha=$(jq -er '.sha256' <<< "$cef_entry")
-            [[ "$cef_sha" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid live macos-${{ matrix.arch }}-cef sha256 '$cef_sha'." >&2; exit 1; }
-            expected_name="OpenCode-Browser-CEF-$CEF_VERSION-macos-${{ matrix.arch }}.zip"
-            expected_ca="https://opencode.ai/files/bin/browser-cef-$CEF_VERSION/$cef_sha/$expected_name"
-            expected_legacy="https://opencode.ai/files/bin/browser-cef-$CEF_VERSION/$expected_name"
-            [ "$cef_url" = "$expected_ca" ] || [ "$cef_url" = "$expected_legacy" ] || { echo "::error::Unexpected live macos-${{ matrix.arch }}-cef URL '$cef_url'." >&2; exit 1; }
-            curl -fsSL --retry 3 -o "$cef_zip" "$cef_url"
-            [ "$(shasum -a 256 "$cef_zip" | awk '{print $1}')" = "$cef_sha" ] || { echo "::error::Downloaded macos-${{ matrix.arch }}-cef sha256 mismatch." >&2; exit 1; }
+            bash .github/release/check-browser-engine.sh \
+              --resolve-cef-target "macos-${{ matrix.arch }}-cef" \
+              --cef-version "$CEF_VERSION" \
+              --download-to "$cef_zip"
           fi
           python3 - "$cef_zip" <<'PY'
           import sys, zipfile
@@ -1653,6 +1617,13 @@ jobs:
           digests: sign-cef-windows=${{ needs.sign-cef-windows.outputs.digest }}
           require-digests: "true"
           folder: cef
+      - name: Fetch verified existing signed Windows x64 CEF runtime
+        if: needs.plan.outputs.build_cef != 'true'
+        run: |
+          bash .github/release/check-browser-engine.sh \
+            --resolve-cef-target windows-x64-cef \
+            --cef-version "$CEF_VERSION" \
+            --download-to "$RUNNER_TEMP/cef-x64.tar.zst"
       - name: Verify signed Windows wrapper + combined archives and pair x64 with signed CEF
         shell: pwsh
         run: |
@@ -1699,20 +1670,7 @@ jobs:
           if ($env:BUILD_CEF -eq 'true') {
             $cefArchive = "$env:RUNNER_TEMP/cef/sign-cef-windows/OpenCode-Browser-CEF-$env:CEF_VERSION-windows-x64.tar.zst"
           } else {
-            $liveIndex = Invoke-RestMethod 'https://opencode.ai/update/api/latest/browser-engine/opencode'
-            $revoked = @()
-            if ($liveIndex.metadata.revoked_versions) { $revoked += @($liveIndex.metadata.revoked_versions) }
-            if ($liveIndex.metadata.revokedVersions) { $revoked += @($liveIndex.metadata.revokedVersions) }
-            $candidates = @([pscustomobject]@{ version = $liveIndex.version; targets = $liveIndex.metadata.targets })
-            if ($liveIndex.metadata.history) { $candidates += @($liveIndex.metadata.history) }
-            $cefEntry = ($candidates | Where-Object { $_.version -and $_.version.StartsWith("$env:CEF_VERSION-") -and ($revoked -notcontains $_.version) } | ForEach-Object { $_.targets.'windows-x64-cef' } | Where-Object { $_ } | Select-Object -First 1)
-            if (-not $cefEntry) { throw "Live index and history lack windows-x64-cef for CEF $env:CEF_VERSION." }
-            $cefUrl = [string]$cefEntry.url
             $cefArchive = Join-Path $env:RUNNER_TEMP 'cef-x64.tar.zst'
-            & curl.exe -fsSL --retry 3 -o $cefArchive $cefUrl
-            if ($LASTEXITCODE -ne 0) { throw "Could not download live Windows x64 CEF runtime from $cefUrl." }
-            $actualSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $cefArchive).Hash.ToLower()
-            if ($actualSha -ne $cefEntry.sha256.ToLower()) { throw "Downloaded windows-x64-cef sha256 $actualSha != $($cefEntry.sha256)." }
           }
           & "$env:SystemRoot\System32\tar.exe" -xf $cefArchive -C (Join-Path $unpacked 'x64')
           if ($LASTEXITCODE -ne 0) { throw 'Could not unpack Windows x64 CEF runtime for sandbox verification.' }
@@ -1785,21 +1743,10 @@ jobs:
               cef_zip="$RUNNER_TEMP/cef/sign-cef-macos-arm64/OpenCode-Browser-CEF-$CEF_VERSION-macos-arm64.zip"
             else
               cef_zip="$check/cef-arm64.zip"
-              idx="$check/live.json"
-              curl -fsS --retry 3 "https://opencode.ai/update/api/latest/browser-engine/opencode" -o "$idx"
-              cef_entry=$(jq -ec --arg cef "$CEF_VERSION" '
-                ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // [])) as $revoked
-                | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-                | map(select(
-                    (.version | type == "string") and (.version | startswith($cef + "-"))
-                    and ((.version as $v | any($revoked[]; . == $v)) | not)
-                    and (.targets["macos-arm64-cef"].url | type == "string")
-                  )) | .[0].targets["macos-arm64-cef"]
-              ' "$idx") || { echo "::error::Live index and history lack macos-arm64-cef for CEF $CEF_VERSION." >&2; exit 1; }
-              cef_url=$(jq -er '.url' <<< "$cef_entry")
-              cef_sha=$(jq -er '.sha256' <<< "$cef_entry")
-              curl -fsSL --retry 3 -o "$cef_zip" "$cef_url"
-              [ "$(shasum -a 256 "$cef_zip" | awk '{print $1}')" = "$cef_sha" ] || { echo "::error::Downloaded macos-arm64-cef sha256 mismatch." >&2; exit 1; }
+              bash .github/release/check-browser-engine.sh \
+                --resolve-cef-target macos-arm64-cef \
+                --cef-version "$CEF_VERSION" \
+                --download-to "$cef_zip"
             fi
             /usr/bin/ditto -x -k "$cef_zip" "$check/cef"
             fw_src="$check/cef/Chromium Embedded Framework.framework"
@@ -2918,18 +2865,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - *checkout-release
+      - name: Check out target source.rs
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
-          sparse-checkout: |
-            /.github/release/
-            /packages/desktop/crates/browser-pane/src/source.rs
+          path: tag-src
+          sparse-checkout: /packages/desktop/crates/browser-pane/src/source.rs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify live browser engine index and Linux pins
         env:
           CEF_VERSION: ${{ needs.plan.outputs.cef_version }}
-          DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
+          BUILD_BROWSER_ENGINE: ${{ needs.plan.outputs.build_browser_engine }}
           ENGINE_RELEASE_VERSION: ${{ needs.plan.outputs.engine_release_version }}
           EXPECTED_LINUX_X64_SHA256: ${{ needs.plan.outputs.build_browser_engine == 'true' && needs.build-engine-linux.outputs.sha256-x64 || needs.plan.outputs.browser_linux_x64_sha256 }}
           PINNED_LINUX_X64_SHA256: ${{ needs.plan.outputs.desktop == 'true' && needs.build-desktop-linux.outputs.linux-x64-engine-sha256 || (needs.plan.outputs.build_browser_engine == 'true' && needs.build-engine-linux.outputs.sha256-x64 || needs.plan.outputs.browser_linux_x64_sha256) }}
@@ -2955,7 +2903,7 @@ jobs:
             cef_args+=(--cef-linux-x64-sha256 "$PINNED_CEF_LINUX_X64_SHA256" --cef-linux-arm64-sha256 "$PINNED_CEF_LINUX_ARM64_SHA256")
           fi
           hist_args=()
-          if [ "${DESKTOP_RECOVERY:-false}" = true ]; then hist_args=(--allow-history); fi
+          if [ "${BUILD_BROWSER_ENGINE:-false}" != true ]; then hist_args=(--allow-history); fi
           bash .github/release/check-browser-engine.sh \
             --assert-published \
             "${hist_args[@]}" \
@@ -2964,7 +2912,7 @@ jobs:
             --linux-x64-sha256 "$PINNED_LINUX_X64_SHA256" \
             --linux-arm64-sha256 "$PINNED_LINUX_ARM64_SHA256" \
             "${cef_args[@]}" \
-            --source-rs packages/desktop/crates/browser-pane/src/source.rs
+            --source-rs tag-src/packages/desktop/crates/browser-pane/src/source.rs
 
   verify-office-published:
     needs: [plan, tag, build-office-linux, publish-office-engine, build-desktop-linux]
@@ -2977,17 +2925,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - *checkout-release
+      - name: Check out target source.rs
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ needs.tag.outputs.sha }}
-          sparse-checkout: |
-            /.github/release/
-            /packages/desktop/features/office/src/engine/source.rs
+          path: tag-src
+          sparse-checkout: /packages/desktop/features/office/src/engine/source.rs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Verify live office engine index and Linux pins
         env:
-          DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
+          BUILD_OFFICE_ENGINE: ${{ needs.plan.outputs.build_office_engine }}
           OFFICE_RELEASE_VERSION: ${{ needs.plan.outputs.office_release_version }}
           EXPECTED_LINUX_X64_SHA256: ${{ needs.plan.outputs.build_office_engine == 'true' && needs.build-office-linux.outputs.sha256-x64 || needs.plan.outputs.office_linux_x64_sha256 }}
           PINNED_LINUX_X64_SHA256: ${{ needs.plan.outputs.desktop == 'true' && needs.build-desktop-linux.outputs.linux-x64-office-sha256 || (needs.plan.outputs.build_office_engine == 'true' && needs.build-office-linux.outputs.sha256-x64 || needs.plan.outputs.office_linux_x64_sha256) }}
@@ -3003,14 +2952,14 @@ jobs:
           check_pin OFFICE_LINUX_X64_SHA256 "$EXPECTED_LINUX_X64_SHA256" "$PINNED_LINUX_X64_SHA256"
           check_pin OFFICE_LINUX_ARM64_SHA256 "$EXPECTED_LINUX_ARM64_SHA256" "$PINNED_LINUX_ARM64_SHA256"
           hist_args=()
-          if [ "${DESKTOP_RECOVERY:-false}" = true ]; then hist_args=(--allow-history); fi
+          if [ "${BUILD_OFFICE_ENGINE:-false}" != true ]; then hist_args=(--allow-history); fi
           bash .github/release/check-office-engine.sh \
             --assert-published \
             "${hist_args[@]}" \
             --version "$OFFICE_RELEASE_VERSION" \
             --linux-x64-sha256 "$PINNED_LINUX_X64_SHA256" \
             --linux-arm64-sha256 "$PINNED_LINUX_ARM64_SHA256" \
-            --source-rs packages/desktop/features/office/src/engine/source.rs
+            --source-rs tag-src/packages/desktop/features/office/src/engine/source.rs
 
   # ---- Binary Delta Generators (unprivileged, best-effort, continue-on-error) ----------------------------------
 
@@ -3158,11 +3107,12 @@ jobs:
   # ---- Publish Desktop (R2 + unified dual-format opencode.ai/update manifest) ----------------------------------
 
   publish-desktop:
-    needs: [plan, tag, verify, build-desktop-linux, sign-desktop-macos, verify-desktop-macos, sign-desktop-windows-setup, verify-desktop-windows, verify-engine-published, verify-office-published, generate-deltas-macos, generate-deltas-windows, generate-deltas-linux]
+    needs: [plan, tag, verify, publish-cli, build-desktop-linux, sign-desktop-macos, verify-desktop-macos, sign-desktop-windows-setup, verify-desktop-windows, verify-engine-published, verify-office-published, generate-deltas-macos, generate-deltas-windows, generate-deltas-linux]
     if: >-
       ${{ !cancelled()
       && needs.plan.outputs.desktop == 'true'
-      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+      && (needs.plan.outputs.cli != 'true' || needs.publish-cli.result == 'success')
+      && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
       && needs.build-desktop-linux.result == 'success'
       && needs.sign-desktop-macos.result == 'success'
       && needs.sign-desktop-windows-setup.result == 'success'
@@ -3330,31 +3280,55 @@ jobs:
             "$RUNNER_TEMP/linux/build-desktop-linux-arm64" \
             "$patches_dir"
 
+  # ---- Live Desktop Staging Dial (~5s, no rebuild, no services/update edit) -----------------------------------
+
+  # Authenticates directly to POST /api/publish via GitHub OIDC (id-token: write in environment: release);
+  # no AWS or R2 credentials are assumed.
+  set-staging:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.outputs.set_staging == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      OPENCODE_VERSION: ${{ needs.plan.outputs.version }}
+      OPENCODE_CHANNEL: ${{ needs.plan.outputs.channel }}
+      OPENCODE_DRY_RUN: ${{ needs.plan.outputs.dry_run }}
+      OPENCODE_STAGING_PERCENTAGE: ${{ needs.plan.outputs.staging_percentage }}
+    steps:
+      - *checkout-release
+      - name: Update desktop stagingPercentage on opencode.ai/update
+        run: bash .github/release/set-staging.sh
+
   # ---- Release Tail Jobs (stable latest releases) --------------------------------------------------------------
 
   publish-winget:
-    needs: [plan, sign-windows, sign-desktop-windows-setup, verify]
+    needs: [plan, sign-windows, sign-desktop-windows-setup, publish-cli, publish-desktop, verify]
     if: >-
       ${{ !cancelled()
-      && needs.plan.outputs.release == 'true'
-      && needs.plan.outputs.desktop == 'true'
-      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
-      && needs.sign-windows.result == 'success'
-      && needs.sign-desktop-windows-setup.result == 'success' }}
+      && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
+      && ((needs.plan.outputs.release == 'true' && needs.plan.outputs.desktop == 'true' && needs.publish-cli.result == 'success' && needs.publish-desktop.result == 'success')
+          || (needs.plan.outputs.desktop_recovery == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success')
+          || needs.plan.outputs.desktop_attach_only == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     env: *env
     steps:
       - *checkout-release
-      - name: Download signed Windows CLI
+      - name: Download signed Windows CLI (dry-run only)
+        if: needs.plan.outputs.dry_run == 'true'
         uses: ./.github/release/download
         with:
           pattern: sign-windows
           digests: sign-windows=${{ needs.sign-windows.outputs.digest }}
           require-digests: "true"
           folder: cli
-      - name: Download signed Windows desktop
+      - name: Download signed Windows desktop (dry-run only)
+        if: needs.plan.outputs.dry_run == 'true'
         uses: ./.github/release/download
         with:
           pattern: sign-desktop-windows
@@ -3362,7 +3336,12 @@ jobs:
           require-digests: "true"
           folder: desktop
       - name: Render WinGet manifests
-        run: bash .github/release/render-winget.sh "$RUNNER_TEMP/cli/sign-windows" "$RUNNER_TEMP/desktop/sign-desktop-windows" "$RUNNER_TEMP/winget"
+        run: |
+          if [ "$OPENCODE_DRY_RUN" = true ]; then
+            bash .github/release/render-winget.sh "$RUNNER_TEMP/cli/sign-windows" "$RUNNER_TEMP/desktop/sign-desktop-windows" "$RUNNER_TEMP/winget"
+          else
+            bash .github/release/render-winget.sh --from-published "$RUNNER_TEMP/winget"
+          fi
       - name: Upload WinGet manifests
         uses: ./.github/release/upload
         with:
@@ -3375,7 +3354,8 @@ jobs:
       ${{ !cancelled()
       && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
       && ((needs.plan.outputs.release == 'true' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && needs.publish-cli.result == 'success')
-          || (needs.plan.outputs.desktop_recovery == 'true' && needs.publish-desktop.result == 'success')) }}
+          || (needs.plan.outputs.desktop_recovery == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success')
+          || needs.plan.outputs.desktop_attach_only == 'true') }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -3398,8 +3378,7 @@ jobs:
           folder: cli
       - id: dl-desktop-macos
         name: Download signed macOS desktop
-        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
-        continue-on-error: true
+        if: needs.plan.outputs.desktop == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: sign-desktop-macos-*
@@ -3410,8 +3389,7 @@ jobs:
           folder: macos
       - id: dl-desktop-windows
         name: Download signed Windows desktop
-        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
-        continue-on-error: true
+        if: needs.plan.outputs.desktop == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: sign-desktop-windows
@@ -3420,8 +3398,7 @@ jobs:
           folder: windows
       - id: dl-desktop-linux
         name: Download Linux desktop
-        if: needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success'
-        continue-on-error: true
+        if: needs.plan.outputs.desktop == 'true' && needs.plan.outputs.desktop_attach_only != 'true' && needs.publish-desktop.result == 'success'
         uses: ./.github/release/download
         with:
           pattern: build-desktop-linux-*
@@ -3436,25 +3413,37 @@ jobs:
           dirs=()
           leave_draft=false
           recovery_attach=false
+          fetch_published_desktop=false
+          expect_desktop=false
           desktop_ready=false
           if [ "$DESKTOP_PUBLISHED" = true ] && [ "$OK_MACOS" = success ] && [ "$OK_WINDOWS" = success ] && [ "$OK_LINUX" = success ]; then
             desktop_ready=true
           fi
-          if [ "$DESKTOP_RECOVERY" = true ]; then
+          if [ "$DESKTOP_ATTACH_ONLY" = true ]; then
+            recovery_attach=true
+            fetch_published_desktop=true
+            expect_desktop=true
+          elif [ "$DESKTOP_RECOVERY" = true ]; then
             [ "$desktop_ready" = true ] || { echo "::error::Desktop recovery requires all desktop artifacts to download and verify." >&2; exit 1; }
             dirs=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
             recovery_attach=true
+            expect_desktop=true
           else
             dirs=("$RUNNER_TEMP"/cli/*)
             if [ "$desktop_ready" = true ]; then
               dirs+=("$RUNNER_TEMP"/macos/* "$RUNNER_TEMP"/windows/* "$RUNNER_TEMP"/linux/*)
+              expect_desktop=true
             elif [ "$DESKTOP_PLANNED" = true ]; then
               leave_draft=true
               echo "::warning::Desktop assets were not complete (published=$DESKTOP_PUBLISHED macos=$OK_MACOS windows=$OK_WINDOWS linux=$OK_LINUX); uploading CLI assets to draft GitHub release v$OPENCODE_VERSION without finalizing immutable release." >&2
               echo "Warning: GitHub release v$OPENCODE_VERSION was left as a draft with CLI assets uploaded so mode=desktop-recovery can attach desktop assets and finalize it." >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
-          OPENCODE_LEAVE_DRAFT="$leave_draft" OPENCODE_RECOVERY_ATTACH="$recovery_attach" bash .github/release/publish-github-release.sh "${dirs[@]}"
+          OPENCODE_LEAVE_DRAFT="$leave_draft" \
+            OPENCODE_RECOVERY_ATTACH="$recovery_attach" \
+            OPENCODE_FETCH_PUBLISHED_DESKTOP="$fetch_published_desktop" \
+            OPENCODE_EXPECT_DESKTOP="$expect_desktop" \
+            bash .github/release/publish-github-release.sh "${dirs[@]}"
           if [ "$leave_draft" = true ]; then
             echo "finalized=false" >> "$GITHUB_OUTPUT"
           else
@@ -3465,6 +3454,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           OPENCODE_RELEASE_NOTES: ${{ inputs.release_notes }}
           DESKTOP_RECOVERY: ${{ needs.plan.outputs.desktop_recovery }}
+          DESKTOP_ATTACH_ONLY: ${{ needs.plan.outputs.desktop_attach_only }}
           DESKTOP_PLANNED: ${{ needs.plan.outputs.desktop }}
           DESKTOP_PUBLISHED: ${{ needs.plan.outputs.desktop == 'true' && needs.publish-desktop.result == 'success' }}
           OK_MACOS: ${{ steps.dl-desktop-macos.outcome }}
@@ -3498,7 +3488,8 @@ jobs:
       ${{ !cancelled()
       && needs.plan.outputs.channel == 'latest'
       && needs.plan.outputs.desktop_recovery != 'true'
-      && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+      && needs.plan.outputs.set_staging != 'true'
+      && (needs.verify.result == 'success' || (needs.plan.outputs.need_verify != 'true' && needs.verify.result == 'skipped'))
       && needs.tag.result == 'success'
       && needs.publish-npm.result == 'success'
       && needs.publish-cli.result == 'success'

@@ -93,8 +93,13 @@ trap 'rm -rf "$work"' EXIT
 readonly JQ_REVOCATION_LIB='
   def norm_ver:
     if type != "string" then ""
-    elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
-    else .
+    else
+      (gsub("^\\s+|\\s+$"; "")) as $s
+      | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+          ($s | split("[.-]"; "") | map(tonumber))
+          | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+        else $s
+        end
     end;
   def valid_rev_slot($obj; $key):
     if ($obj | has($key)) then
@@ -174,7 +179,9 @@ version_exists_anywhere() {
   local file=$1 want_ver=$2
   [ -n "$file" ] || return 1
   jq -e --arg v "$want_ver" "$JQ_REVOCATION_LIB"'
-    (.version | norm_ver) == ($v | norm_ver)
+    revoked_set as $rset
+    | is_revoked($rset; $v)
+    or ((.version | norm_ver) == ($v | norm_ver))
     or any((.metadata.history // [])[]; ((.version // "") | norm_ver) == ($v | norm_ver))
   ' "$file" > /dev/null
 }

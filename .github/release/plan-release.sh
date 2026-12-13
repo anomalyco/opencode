@@ -11,7 +11,13 @@
 #     -> dev      0.0.0-dev-<run>    builds, verifies, and publishes new sidecar engine revision to latest; verify required
 #   releaser dispatch on dev with mode=desktop-recovery + version=x.y.z + notes
 #     -> latest   x.y.z              rebuilds & publishes desktop from existing tag v<x.y.z> (no npm/tag mutation,
-#                                    no sidecar promotion, verifies tag's own engine pins, requires verify gate)
+#                                    no sidecar promotion, verifies tag's own engine pins, requires verify gate);
+#                                    if latest desktop ALREADY equals x.y.z AND a draft v<x.y.z> GitHub release exists,
+#                                    enters attach-only recovery (desktop_attach_only=true) to verify & attach published
+#                                    desktop files from metadata.files and finalize without rebuilding or re-POSTing.
+#   releaser dispatch on dev with mode=set-staging + version=x.y.z + staging_percentage=0|5|25|50|100
+#     -> latest   x.y.z              updates ONLY stagingPercentage across all 4 desktop*.yml manifests on live
+#                                    latest/desktop/opencode (releasers only, ~5s, no build, no services/update edit)
 #   push or dispatch on beta
 #     -> beta     0.0.0-beta-<run>   no-op
 #   pull_request
@@ -46,8 +52,8 @@ version_input=${INPUT_VERSION:-}
 mode_input=${INPUT_MODE:-release}
 [ -n "$mode_input" ] || mode_input=release
 case "$mode_input" in
-  release | engines-only | desktop-recovery) ;;
-  *) die "Invalid mode input '$mode_input' (expected release, engines-only, or desktop-recovery)" ;;
+  release | engines-only | desktop-recovery | set-staging) ;;
+  *) die "Invalid mode input '$mode_input' (expected release, engines-only, desktop-recovery, or set-staging)" ;;
 esac
 
 staging_input=${INPUT_STAGING_PERCENTAGE:-}
@@ -67,7 +73,7 @@ if [ -n "$staging_input" ] && { [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] ||
   die "staging_percentage can only be dispatched on refs/heads/dev"
 fi
 if [ "$mode_input" = release ] && [ -n "$staging_input" ] && [ "$versioned" = false ]; then
-  die "staging_percentage requires bump or version (standalone live staging dial is deferred until services/update supports conditional metadata-only updates)"
+  die "staging_percentage with mode=release requires bump or version (use mode=set-staging with version and staging_percentage to adjust a live release)"
 fi
 
 # Defaults for all outputs
@@ -81,6 +87,8 @@ desktop=false
 node=false
 release=false
 desktop_recovery=false
+desktop_attach_only=false
+set_staging=false
 tag_ref=""
 tag_sha=""
 need_verify=false
@@ -114,6 +122,8 @@ emit_outputs() {
     echo "node=$node"
     echo "release=$release"
     echo "desktop_recovery=$desktop_recovery"
+    echo "desktop_attach_only=$desktop_attach_only"
+    echo "set_staging=$set_staging"
     echo "tag_ref=$tag_ref"
     echo "tag_sha=$tag_sha"
     echo "need_verify=$need_verify"
@@ -186,13 +196,48 @@ elif [ "$mode_input" = desktop-recovery ]; then
     live_desktop_ver=$(jq -r '.version // ""' "$desktop_live" 2>/dev/null || true)
     has_targets=$(jq -r 'if (.metadata.targets | type) == "object" then "true" else "false" end' "$desktop_live" 2>/dev/null || echo "false")
     if [ "$live_desktop_ver" = "$version_input" ] && [ "$has_targets" = true ]; then
-      die "Desktop $version_input is already live on $UPDATE_BASE_URL with Rune targets; ship a new version instead of overwriting an existing desktop release."
+      # If desktop is already live for this version AND GitHub release v<version> is still a draft,
+      # enter attach-only recovery (verify & attach published files from metadata.files without rebuilding).
+      gh_is_draft=""
+      if [ -n "${OPENCODE_RECOVERY_GH_DRAFT:-}" ]; then
+        gh_is_draft=$OPENCODE_RECOVERY_GH_DRAFT
+      else
+        gh_err="$work/gh-err.txt"
+        if gh_is_draft=$(gh release view "v$version_input" --repo "${GITHUB_REPOSITORY:?Missing GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>"$gh_err"); then
+          :
+        elif grep -qi 'release not found' "$gh_err"; then
+          gh_is_draft=missing
+        else
+          die "Could not inspect GitHub release v$version_input: $(cat "$gh_err")"
+        fi
+      fi
+      if [ "$gh_is_draft" = true ]; then
+        [ -z "$staging_input" ] || die "Desktop $version_input is already live on $UPDATE_BASE_URL; run attach-only desktop-recovery without staging_percentage, then use mode=set-staging to adjust rollout."
+        jq -e '
+          (.metadata.files | type == "object")
+          and (.metadata.files as $f
+               | ["opencode-desktop-mac-arm64.zip","opencode-desktop-mac-arm64.tar.zst","opencode-desktop-mac-arm64.dmg",
+                  "opencode-desktop-mac-x64.zip","opencode-desktop-mac-x64.tar.zst","opencode-desktop-mac-x64.dmg",
+                  "opencode-desktop-win-x64.zip","opencode-desktop-win-x64.tar.zst","opencode-desktop-win-x64.exe",
+                  "opencode-desktop-win-arm64.zip","opencode-desktop-win-arm64.tar.zst","opencode-desktop-win-arm64.exe",
+                  "opencode-desktop-linux-x86_64.tar.zst","opencode-desktop-linux-x86_64.AppImage","opencode-desktop-linux-amd64.deb","opencode-desktop-linux-x86_64.rpm",
+                  "opencode-desktop-linux-arm64.tar.zst","opencode-desktop-linux-arm64.AppImage","opencode-desktop-linux-arm64.deb","opencode-desktop-linux-aarch64.rpm"]
+               | all(. as $k | ($f[$k] | type == "object")
+                     and ($f[$k].url | type == "string") and ($f[$k].url | length > 0)
+                     and ($f[$k].sha256 | type == "string") and ($f[$k].sha256 | test("^[0-9a-f]{64}$"))
+                     and ($f[$k].size | type == "number") and ($f[$k].size > 0)))
+        ' "$desktop_live" > /dev/null ||
+          die "Live desktop $version_input metadata.files is incomplete; cannot enter attach-only recovery."
+        desktop_attach_only=true
+      else
+        die "Desktop $version_input is already live on $UPDATE_BASE_URL with Rune targets and GitHub release v$version_input is not a draft (isDraft='$gh_is_draft'); ship a new version instead of overwriting an existing desktop release."
+      fi
     fi
   elif [ "$desktop_status" != 404 ]; then
     die "Could not check current latest desktop release on $UPDATE_BASE_URL (HTTP $desktop_status)."
   fi
 
-  # 2. Resolve tag v<version> to one immutable commit SHA and read its 4 sidecar version files as data.
+  # 2. Resolve tag v<version> to one immutable commit SHA (and for full rebuild, read its 4 sidecar version files).
   tag_ref="refs/tags/v$version_input"
   if [ -n "${OPENCODE_RECOVERY_TAG_DIR:-}" ]; then
     tag_sha="${GITHUB_SHA:-0000000000000000000000000000000000000000}"
@@ -211,33 +256,57 @@ elif [ "$mode_input" = desktop-recovery ]; then
       tag_sha=$obj_sha
     fi
     [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || die "Could not resolve tag v$version_input to a commit SHA (got '$tag_sha')."
-    mkdir -p "$work/tag"
-    fetch_tag_file() {
-      local rel=$1 dst=$2
-      gh api "repos/$GITHUB_REPOSITORY/contents/$rel?ref=$tag_sha" --jq '.content' | tr -d '\n\r' | base64 -d > "$dst" ||
-        die "Could not fetch $rel at tag v$version_input ($tag_sha)."
-    }
-    browser_lock="$work/tag/browser-Cargo.lock"
-    browser_installer="$work/tag/browser-installer.rs"
-    office_lock="$work/tag/office-Cargo.lock"
-    office_installer="$work/tag/office-installer.rs"
-    fetch_tag_file "packages/desktop/apps/browser-engine/Cargo.lock" "$browser_lock"
-    fetch_tag_file "packages/desktop/crates/browser-pane/src/installer.rs" "$browser_installer"
-    fetch_tag_file "packages/desktop/apps/office-engine/Cargo.lock" "$office_lock"
-    fetch_tag_file "packages/desktop/features/office/src/engine/installer.rs" "$office_installer"
+    if [ "$desktop_attach_only" != true ]; then
+      mkdir -p "$work/tag"
+      fetch_tag_file() {
+        local rel=$1 dst=$2
+        gh api "repos/$GITHUB_REPOSITORY/contents/$rel?ref=$tag_sha" --jq '.content' | tr -d '\n\r' | base64 -d > "$dst" ||
+          die "Could not fetch $rel at tag v$version_input ($tag_sha)."
+      }
+      browser_lock="$work/tag/browser-Cargo.lock"
+      browser_installer="$work/tag/browser-installer.rs"
+      office_lock="$work/tag/office-Cargo.lock"
+      office_installer="$work/tag/office-installer.rs"
+      fetch_tag_file "packages/desktop/apps/browser-engine/Cargo.lock" "$browser_lock"
+      fetch_tag_file "packages/desktop/crates/browser-pane/src/installer.rs" "$browser_installer"
+      fetch_tag_file "packages/desktop/apps/office-engine/Cargo.lock" "$office_lock"
+      fetch_tag_file "packages/desktop/features/office/src/engine/installer.rs" "$office_installer"
+    fi
   fi
 
   channel=latest
   version=$version_input
   desktop_recovery=true
-  desktop=true
-  need_verify=true
-  desktop_channel=stable
-  desktop_profile=release
-  desktop_symbols=1
-  staging_percentage=${staging_input:-100}
+  if [ "$desktop_attach_only" = true ]; then
+    desktop=false
+    need_verify=false
+  else
+    desktop=true
+    need_verify=true
+    desktop_channel=stable
+    desktop_profile=release
+    desktop_symbols=1
+    staging_percentage=${staging_input:-100}
+  fi
 
-# Mode 3: standard release flow
+# Mode 3: live staging_percentage dial on an already-published latest desktop version (~5s, no rebuild).
+elif [ "$mode_input" = set-staging ]; then
+  [ -z "$bump_input" ] || die "mode=set-staging requires explicit version, not bump"
+  [ -n "$version_input" ] || die "mode=set-staging requires version (e.g. 2.6.0)"
+  if ! [[ "$version_input" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || [[ "$version_input" == 0.0.0-* ]]; then
+    die "Invalid version for set-staging: $version_input"
+  fi
+  case "$staging_input" in
+    0 | 5 | 25 | 50 | 100) ;;
+    *) die "mode=set-staging requires staging_percentage in 0, 5, 25, 50, or 100 (got '${INPUT_STAGING_PERCENTAGE:-}')" ;;
+  esac
+  require_releaser "Live staging percentage changes"
+  channel=latest
+  version=$version_input
+  staging_percentage=$staging_input
+  set_staging=true
+
+# Mode 4: standard release flow
 else
   case "$GITHUB_EVENT_NAME:$GITHUB_REF:$versioned" in
     schedule:refs/heads/dev:false | workflow_dispatch:refs/heads/dev:false) channel="dev" ;;

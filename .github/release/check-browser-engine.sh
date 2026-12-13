@@ -26,6 +26,9 @@ done
 mode=""
 version=""
 cef_version=""
+resolve_target=""
+expected_sha256=""
+download_to=""
 linux_x64_sha256=""
 linux_x64_sha256_set=false
 linux_arm64_sha256=""
@@ -44,6 +47,24 @@ while [ $# -gt 0 ]; do
       [ -z "$mode" ] || die "Specify only one mode."
       mode=$1
       shift
+      ;;
+    --resolve-cef-target)
+      [ -z "$mode" ] || die "Specify only one mode."
+      [ $# -ge 2 ] || die "--resolve-cef-target requires a target (e.g. linux-x64-cef)."
+      mode=--resolve-cef-target
+      resolve_target=$2
+      shift 2
+      ;;
+    --expected-sha256)
+      [ $# -ge 2 ] || die "--expected-sha256 requires a value."
+      [[ "$2" =~ ^[0-9a-f]{64}$ ]] || die "Invalid --expected-sha256 '$2' (expected 64 lowercase hex characters)."
+      expected_sha256=$2
+      shift 2
+      ;;
+    --download-to)
+      [ $# -ge 2 ] || die "--download-to requires a file path."
+      download_to=$2
+      shift 2
       ;;
     --allow-history)
       allow_history=true
@@ -106,12 +127,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$mode" ] || die "Usage: check-browser-engine.sh --plan-state|--assert-not-complete|--assert-published --version <cef-rev> ..."
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "Invalid engine release version '$version' (expected X.Y.Z-R)."
-if [ -z "$cef_version" ]; then
-  cef_version="${version%-*}"
+[ -n "$mode" ] || die "Usage: check-browser-engine.sh --plan-state|--assert-not-complete|--assert-published|--resolve-cef-target <target> ..."
+if [ "$mode" = --resolve-cef-target ]; then
+  case "$resolve_target" in
+    windows-x64-cef | windows-arm64-cef | macos-arm64-cef | macos-x64-cef | linux-x64-cef | linux-arm64-cef) ;;
+    *) die "Unsupported --resolve-cef-target '$resolve_target'." ;;
+  esac
+  [[ "$cef_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "--resolve-cef-target requires --cef-version X.Y.Z (got '$cef_version')."
+else
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+$ ]] || die "Invalid engine release version '$version' (expected X.Y.Z-R)."
+  if [ -z "$cef_version" ]; then
+    cef_version="${version%-*}"
+  fi
+  [[ "$cef_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid CEF version '$cef_version' (expected X.Y.Z)."
 fi
-[[ "$cef_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Invalid CEF version '$cef_version' (expected X.Y.Z)."
 if [ "$mode" = --assert-published ]; then
   [ "$linux_x64_sha256_set" = true ] || die "--assert-published requires --linux-x64-sha256 <64-hex>."
   [ "$linux_arm64_sha256_set" = true ] || die "--assert-published requires --linux-arm64-sha256 <64-hex>."
@@ -124,12 +153,28 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# Shared jq library for version normalization (X.Y.Z.R == X.Y.Z-R) and fail-closed revocation parsing.
+# Shared jq library for Rust-exact 4-part numeric version normalization (Version::parse parity)
+# and fail-closed revocation parsing across both snake_case and camelCase slots.
 readonly JQ_REVOCATION_LIB='
   def norm_ver:
     if type != "string" then ""
-    elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
-    else .
+    else
+      (gsub("^\\s+|\\s+$"; "")) as $s
+      | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+          ($s | split("[.-]"; "") | map(tonumber))
+          | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+        else $s
+        end
+    end;
+  def norm_cef:
+    if type != "string" then ""
+    else
+      (gsub("^\\s+|\\s+$"; "")) as $s
+      | if ($s | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then
+          ($s | split(".") | map(tonumber))
+          | "\(.[0]).\(.[1]).\(.[2])"
+        else $s
+        end
     end;
   def valid_rev_slot($obj; $key):
     if ($obj | has($key)) then
@@ -226,10 +271,11 @@ find_cef_entry_for() {
   [ -n "$file" ] || return 1
   jq -c --arg cef "$want_cef" "$JQ_REVOCATION_LIB"'
     revoked_set as $rset
+    | ($cef | norm_cef) as $ncef
     | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
     | map(select(
         (.version | type == "string")
-        and ((.version | norm_ver) | startswith($cef + "-"))
+        and ((.version | norm_ver) | startswith($ncef + "-"))
         and (is_revoked($rset; .version) | not)
         and (.targets | type == "object")
         and has_all_cef(.targets; $cef)
@@ -242,9 +288,34 @@ version_exists_anywhere() {
   local file=$1 want_ver=$2
   [ -n "$file" ] || return 1
   jq -e --arg v "$want_ver" "$JQ_REVOCATION_LIB"'
-    (.version | norm_ver) == ($v | norm_ver)
+    revoked_set as $rset
+    | is_revoked($rset; $v)
+    or ((.version | norm_ver) == ($v | norm_ver))
     or any((.metadata.history // [])[]; ((.version // "") | norm_ver) == ($v | norm_ver))
   ' "$file" > /dev/null
+}
+
+check_cef_url_allowlist() {
+  local target=$1 cef_ver=$2 url=$3 hash=$4 plat ext expected_name allowed_ca allowed_legacy origin
+  plat=${target%-cef}
+  case "$plat" in
+    macos-*) ext=zip ;;
+    *) ext=tar.zst ;;
+  esac
+  expected_name="OpenCode-Browser-CEF-$cef_ver-$plat.$ext"
+  allowed_ca="https://opencode.ai/files/bin/browser-cef-$cef_ver/$hash/$expected_name"
+  allowed_legacy="https://opencode.ai/files/bin/browser-cef-$cef_ver/$expected_name"
+  if [ "$url" = "$allowed_ca" ] || [ "$url" = "$allowed_legacy" ]; then
+    return 0
+  fi
+  if [[ "$index_url" == http://127.0.0.1:*/* ]]; then
+    origin=$(printf '%s' "$index_url" | sed -E 's|^(http://127\.0\.0\.1:[0-9]+).*|\1|')
+    if [ "$url" = "$origin/files/bin/browser-cef-$cef_ver/$hash/$expected_name" ] ||
+       [ "$url" = "$origin/files/bin/browser-cef-$cef_ver/$expected_name" ]; then
+      return 0
+    fi
+  fi
+  die "Unexpected $target URL '$url' (must match allowlisted opencode.ai/files/bin/browser-cef-$cef_ver prefix)."
 }
 
 fetch_index_for_publish() {
@@ -461,9 +532,42 @@ case "$mode" in
   --assert-not-complete)
     index_file=$(fetch_index true)
     if version_exists_anywhere "$index_file" "$version"; then
-      die "Browser engine $version already exists in $index_url (live or history); bump ENGINE_REVISION to publish a new engine."
+      die "Browser engine $version already exists in $index_url (live, history, or revoked); bump ENGINE_REVISION to publish a new engine."
     fi
     echo "ok - $index_url does not yet have browser engine $version"
+    ;;
+
+  --resolve-cef-target)
+    index_file=$(fetch_index false)
+    cef_entry=$(find_cef_entry_for "$index_file" "$cef_version" || true)
+    [ -n "$cef_entry" ] || die "Live index and history lack non-revoked complete *-cef targets for CEF $cef_version."
+    cef_ver_found=$(jq -er '.version' <<< "$cef_entry")
+    cef_url=$(jq -er --arg t "$resolve_target" '.targets[$t].url' <<< "$cef_entry")
+    cef_sha=$(jq -er --arg t "$resolve_target" '.targets[$t].sha256' <<< "$cef_entry")
+    cef_size=$(jq -er --arg t "$resolve_target" '.targets[$t].size' <<< "$cef_entry")
+    [[ "$cef_sha" =~ ^[0-9a-f]{64}$ ]] || die "Invalid $resolve_target sha256 '$cef_sha'."
+    if [ -n "$expected_sha256" ] && [ "$cef_sha" != "$expected_sha256" ]; then
+      die "Existing $resolve_target sha256 '$cef_sha' != planned '$expected_sha256'."
+    fi
+    check_cef_url_allowlist "$resolve_target" "$cef_version" "$cef_url" "$cef_sha"
+    if [ -n "$download_to" ]; then
+      dest=$(posix "$download_to")
+      mkdir -p "$(dirname "$dest")"
+      tmp_dl="$work/cef-download"
+      curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 -o "$tmp_dl" "$cef_url" ||
+        die "Could not download $resolve_target from $cef_url."
+      actual_size=$(size "$tmp_dl")
+      [ "$actual_size" = "$cef_size" ] ||
+        die "Downloaded $resolve_target size $actual_size != expected $cef_size."
+      actual_sha=$(sha256 "$tmp_dl" | cut -c1-64)
+      [ "$actual_sha" = "$cef_sha" ] ||
+        die "Downloaded $resolve_target sha256 '$actual_sha' != expected '$cef_sha'."
+      mv -f "$tmp_dl" "$dest"
+    fi
+    echo "version=$cef_ver_found"
+    echo "url=$cef_url"
+    echo "sha256=$cef_sha"
+    echo "size=$cef_size"
     ;;
 
   --assert-published)

@@ -95,33 +95,58 @@ if [ "$BUILD_CEF" = true ]; then
 else
   [ "$has_live" = true ] || die "BUILD_CEF=false requires an existing browser-engine index with *-cef targets."
   cef_entry=$(jq -c --arg cef "$CEF_VERSION" '
+    def norm_ver:
+      if type != "string" then ""
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+            ($s | split("[.-]"; "") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+          else $s
+          end
+      end;
+    def norm_cef:
+      if type != "string" then ""
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) then
+            ($s | split(".") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])"
+          else $s
+          end
+      end;
+    def valid_rev_slot($obj; $key):
+      if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
     def valid_cef($targets; $t; $cef):
       ($targets[$t]) as $e
       | ($e | type == "object")
       and ($e.url | type == "string") and ($e.url | contains("OpenCode-Browser-CEF-" + $cef + "-"))
       and ($e.size | type == "number") and ($e.size > 0) and ($e.size == ($e.size | floor))
       and ($e.sha256 | type == "string") and ($e.sha256 | test("^[0-9a-f]{64}$"));
-    def norm_ver:
-      if type != "string" then ""
-      elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
-      else .
-      end;
-    ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // []) + (.revoked_versions // []) + (.revokedVersions // []) | map(norm_ver)) as $revoked
-    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select(
-        (.version | type == "string")
-        and ((.version | norm_ver) | startswith($cef + "-"))
-        and (((.version | norm_ver) as $v | any($revoked[]; . == $v)) | not)
-        and (.targets | type == "object")
-        and valid_cef(.targets; "windows-x64-cef"; $cef)
-        and valid_cef(.targets; "windows-arm64-cef"; $cef)
-        and valid_cef(.targets; "macos-arm64-cef"; $cef)
-        and valid_cef(.targets; "macos-x64-cef"; $cef)
-        and valid_cef(.targets; "linux-x64-cef"; $cef)
-        and valid_cef(.targets; "linux-arm64-cef"; $cef)
-      ))
-    | .[0] // empty
-  ' "$live")
+    if (valid_rev_slot(.metadata; "revoked_versions")
+        and valid_rev_slot(.metadata; "revokedVersions")
+        and valid_rev_slot(.; "revoked_versions")
+        and valid_rev_slot(.; "revokedVersions")) | not then
+      error("malformed revocation list")
+    else
+      ((.metadata.revoked_versions // []) + (.metadata.revokedVersions // []) + (.revoked_versions // []) + (.revokedVersions // []) | map(norm_ver)) as $revoked
+      | ($cef | norm_cef) as $ncef
+      | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+      | map(select(
+          (.version | type == "string")
+          and ((.version | norm_ver) | startswith($ncef + "-"))
+          and (((.version | norm_ver) as $v | any($revoked[]; . == $v)) | not)
+          and (.targets | type == "object")
+          and valid_cef(.targets; "windows-x64-cef"; $cef)
+          and valid_cef(.targets; "windows-arm64-cef"; $cef)
+          and valid_cef(.targets; "macos-arm64-cef"; $cef)
+          and valid_cef(.targets; "macos-x64-cef"; $cef)
+          and valid_cef(.targets; "linux-x64-cef"; $cef)
+          and valid_cef(.targets; "linux-arm64-cef"; $cef)
+        ))
+      | .[0] // empty
+    end
+  ' "$live") || die "Live index has malformed revocation metadata."
   [ -n "$cef_entry" ] || die "Neither active release nor metadata.history carries valid *-cef targets for CEF $CEF_VERSION."
   live_cef_x64=$(jq -er '.targets["linux-x64-cef"].sha256' <<< "$cef_entry")
   live_cef_arm64=$(jq -er '.targets["linux-arm64-cef"].sha256' <<< "$cef_entry")
@@ -159,19 +184,35 @@ targets=$(jq -n --arg ver "$ENGINE_VERSION" --argjson cef "$cef_targets" --argjs
 ')
 
 history='[]'
-revoked='null'
+revoked='[]'
 if [ "$has_live" = true ]; then
   history=$(jq --arg cur "$ENGINE_RELEASE_VERSION" '
-    ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
-    | map(select((.version | type == "string") and .version != $cur and (.targets | type == "object")))
-    | reduce .[] as $item ([]; if any(.[]; .version == $item.version) then . else . + [$item] end)
+    def norm_ver:
+      if type != "string" then ""
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+            ($s | split("[.-]"; "") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+          else $s
+          end
+      end;
+    ($cur | norm_ver) as $ncur
+    | ([{version: .version, targets: .metadata.targets}] + (.metadata.history // []))
+    | map(select((.version | type == "string") and ((.version | norm_ver) != $ncur) and (.targets | type == "object")))
+    | reduce .[] as $item ([]; if any(.[]; (.version | norm_ver) == ($item.version | norm_ver)) then . else . + [$item] end)
     | .[0:16]
   ' "$live")
   revoked=$(jq -e '
     def norm_ver:
       if type != "string" then ""
-      elif test("^[0-9]+\\.[0-9]+\\.[0-9]+[.-][0-9]+$") then sub("^(?<c>[0-9]+\\.[0-9]+\\.[0-9]+)[.-](?<r>[0-9]+)$"; "\(.c)-\(.r)")
-      else .
+      else
+        (gsub("^\\s+|\\s+$"; "")) as $s
+        | if ($s | test("^[0-9]+[.-][0-9]+[.-][0-9]+[.-][0-9]+$")) then
+            ($s | split("[.-]"; "") | map(tonumber))
+            | "\(.[0]).\(.[1]).\(.[2])-\(.[3])"
+          else $s
+          end
       end;
     def valid_rev_slot($obj; $key):
       if ($obj | has($key)) then ($obj[$key] | type == "array") and ($obj[$key] | all(type == "string")) else true end;
@@ -184,7 +225,6 @@ if [ "$has_live" = true ]; then
        + (.revoked_versions // [])
        + (.revokedVersions // []))
       | map(norm_ver) | unique
-      | if length > 0 then . else null end
     else error("malformed revocation list") end
   ' "$live") || die "Live index has malformed revocation metadata"
 fi
@@ -195,7 +235,7 @@ metadata=$(jq -n \
   --argjson history "$history" \
   --argjson revoked "$revoked" \
   '{notes_url: $notes_url, targets: $targets, history: $history}
-   + (if $revoked != null then {revoked_versions: $revoked} else {} end)')
+   + (if ($revoked | length) > 0 then {revoked_versions: $revoked} else {} end)')
 
 OPENCODE_CHANNEL=latest
 OPENCODE_VERSION=$ENGINE_RELEASE_VERSION

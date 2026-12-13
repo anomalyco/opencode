@@ -205,18 +205,33 @@ r2_credentials() {
 
 # Registers one artifact with the update server: publish_update <name> <distribution> <metadata json>.
 publish_update() {
-  local body status token attempt
+  local body status token attempt base_url resp_file
+  base_url=${OPENCODE_UPDATE_BASE_URL:-https://opencode.ai/update}
+  base_url=${base_url%/}
+  case "$base_url" in
+    https://opencode.ai/update | http://127.0.0.1:*) ;;
+    *) die "Unsupported OPENCODE_UPDATE_BASE_URL: $base_url" ;;
+  esac
   body=$(jq -n --arg channel "$OPENCODE_CHANNEL" --arg version "$OPENCODE_VERSION" --arg name "$1" --arg distribution "$2" \
     --argjson metadata "$3" '{channel: $channel, name: $name, distribution: $distribution, version: $version, metadata: $metadata}')
   echo "$body" | jq .
   if dry_run; then return; fi
-  token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-    "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
+  if [[ "$base_url" == http://127.0.0.1:* ]] && [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+    token=${OPENCODE_TEST_OIDC_TOKEN:-local-test-token}
+  else
+    token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+      "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://update.opencode.ai" | jq -er .value)
+  fi
+  resp_file="${RUNNER_TEMP:-/tmp}/update-response.$$"
   for attempt in 1 2 3; do
-    status=$(curl -sS -o "$RUNNER_TEMP/update-response" -w '%{http_code}' -X POST https://opencode.ai/update/api/publish \
+    status=$(curl -sS -o "$resp_file" -w '%{http_code}' -X POST "$base_url/api/publish" \
       -H "Authorization: Bearer $token" -H "Content-Type: application/json" --data "$body")
-    if [ "$status" -lt 300 ]; then return; fi
-    cat "$RUNNER_TEMP/update-response"
+    if [ "$status" -lt 300 ]; then
+      rm -f "$resp_file"
+      return
+    fi
+    cat "$resp_file" >&2
+    rm -f "$resp_file"
     # D1 can commit the upsert and still time out. Replaying the same artifact is safe.
     if [ "$status" -lt 500 ] || [ "$attempt" = 3 ]; then die "Update server returned $status"; fi
     sleep "$attempt"

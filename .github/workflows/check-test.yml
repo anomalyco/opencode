@@ -23,6 +23,10 @@ on:
         description: Run the unit tests on Linux only
         type: boolean
         default: false
+      ref:
+        description: Optional git ref or commit SHA to check out (defaults to the caller workflow ref)
+        type: string
+        default: ""
 
 concurrency:
   # A new push to a pull request cancels its stale run. Every push and manual run keeps its own group, so each
@@ -63,6 +67,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ inputs.ref }}
           # Pull requests diff against the merge's first parent; pushes diff against the previous dev head.
           fetch-depth: ${{ (github.event_name == 'pull_request' || inputs.packages) && 2 || 0 }}
 
@@ -174,6 +179,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ inputs.ref }}
       - name: Install Rust toolchain
         run: |
           rustup toolchain install
@@ -182,7 +188,7 @@ jobs:
         with:
           workspaces: packages/desktop -> target
           key: web-wasm32
-          save-if: ${{ github.ref == 'refs/heads/dev' }}
+          save-if: ${{ github.ref == 'refs/heads/dev' && !inputs.ref }}
       - name: Read wasm-bindgen version
         id: bindgen
         run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
@@ -231,6 +237,7 @@ jobs:
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
 
       - name: Setup Bun

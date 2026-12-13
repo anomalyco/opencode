@@ -449,11 +449,11 @@ if [ "$MODE" = "assemble-only" ]; then
   if [ "$COMPONENT" = "cef" ]; then
     FW="$WORK/Chromium Embedded Framework.framework"
     assemble_cef "$FW"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$FW" "$UNSIGNED_ZIP"
+    /usr/bin/ditto -c -k --norsrc --keepParent "$FW" "$UNSIGNED_ZIP"
   else
     APP="$WORK/OpenCode Browser Engine.app"
     assemble_app "$APP" "$([ "$COMPONENT" = "combined" ] && echo true || echo false)"
-    /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$UNSIGNED_ZIP"
+    /usr/bin/ditto -c -k --norsrc --keepParent "$APP" "$UNSIGNED_ZIP"
   fi
   ls -lh "$UNSIGNED_ZIP"
   exit 0
