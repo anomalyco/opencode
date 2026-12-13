@@ -2,6 +2,7 @@ import { OpenCode, type SessionInfo } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
 import { Effect, Option, Stream } from "effect"
 import { EOL } from "node:os"
+import path from "node:path"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
@@ -63,9 +64,13 @@ const handler = Effect.fn("cli.session.list")(function* (
     const processService = yield* AppProcess.Service
     const pager = yield* processService
       .spawn(
+        // On Windows a bare `cmd` resolves through PATH and PATHEXT, so a `cmd.cmd` shim (for example
+        // from a Node version manager) could run instead; spawn System32's more.com directly.
         ChildProcess.make(
-          process.platform === "win32" ? "cmd" : "less",
-          process.platform === "win32" ? ["/c", "more"] : ["-R", "-S"],
+          process.platform === "win32"
+            ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "more.com")
+            : "less",
+          process.platform === "win32" ? [] : ["-R", "-S"],
           {
             stdin: Stream.make(new TextEncoder().encode(output)),
             stdout: "inherit",
