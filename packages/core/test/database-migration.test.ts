@@ -34,6 +34,7 @@ import inboxWakeOnRestartMigration from "@opencode/core/database/migration/20261
 import sessionDoorbellMigration from "@opencode/core/database/migration/20261218030000_session_doorbell"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import sessionOriginMigration from "@opencode/core/database/migration/20261213121058_session_origin"
 import clearEnvSecretMigration from "@opencode/core/database/migration/20261220221803_clear_env_secret"
 import { Global } from "@opencode/util/global"
 
@@ -285,6 +286,56 @@ describe("DatabaseMigration", () => {
           idle_outcome: null,
         })
         expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 1 })
+      }),
+    )
+  })
+
+  test("backfills session origins from the first prompt's metadata", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(
+          sql`CREATE TABLE session_v2 (id text PRIMARY KEY, parent_id text, fork_session_id text, time_updated integer)`,
+        )
+        yield* db.run(
+          sql`CREATE TABLE session_message (id text PRIMARY KEY, session_id text NOT NULL, type text NOT NULL, seq integer NOT NULL, data text NOT NULL)`,
+        )
+        const session = (id: string, extra: { parent?: string; fork?: string } = {}) =>
+          db.run(sql`INSERT INTO session_v2 VALUES (${id}, ${extra.parent ?? null}, ${extra.fork ?? null}, 1)`)
+        const message = (session: string, seq: number, type: string, metadata?: object) =>
+          db.run(
+            sql`INSERT INTO session_message VALUES (${`msg_${session}_${seq}`}, ${session}, ${type}, ${seq}, ${JSON.stringify({ text: "hi", ...(metadata ? { metadata } : {}) })})`,
+          )
+        yield* session("ses_hq")
+        yield* session("ses_origin")
+        yield* message("ses_origin", 1, "agent-switched")
+        yield* message("ses_origin", 2, "user", { origin: { type: "session", sessionID: "ses_hq" } })
+        yield* session("ses_legacy")
+        yield* message("ses_legacy", 1, "user", { sessionOrigin: { sessionID: "ses_hq" } })
+        yield* session("ses_prompted")
+        yield* message("ses_prompted", 1, "user")
+        yield* message("ses_prompted", 2, "user", { origin: { type: "session", sessionID: "ses_hq" } })
+        yield* session("ses_automation")
+        yield* message("ses_automation", 1, "user", { origin: { type: "automation", automationID: "aut_1" } })
+        yield* session("ses_self")
+        yield* message("ses_self", 1, "user", { origin: { type: "session", sessionID: "ses_self" } })
+        yield* session("ses_child", { parent: "ses_hq" })
+        yield* message("ses_child", 1, "user", { origin: { type: "session", sessionID: "ses_hq" } })
+        yield* session("ses_fork", { fork: "ses_origin" })
+        yield* message("ses_fork", 1, "user", { origin: { type: "session", sessionID: "ses_hq" } })
+
+        yield* DatabaseMigration.applyOnly(db, [sessionOriginMigration])
+
+        expect(yield* db.all(sql`SELECT id, origin_session_id FROM session_v2 ORDER BY id`)).toEqual([
+          { id: "ses_automation", origin_session_id: null },
+          { id: "ses_child", origin_session_id: null },
+          { id: "ses_fork", origin_session_id: null },
+          { id: "ses_hq", origin_session_id: null },
+          { id: "ses_legacy", origin_session_id: "ses_hq" },
+          { id: "ses_origin", origin_session_id: "ses_hq" },
+          { id: "ses_prompted", origin_session_id: null },
+          { id: "ses_self", origin_session_id: null },
+        ])
       }),
     )
   })
