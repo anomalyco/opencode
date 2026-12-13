@@ -1,7 +1,7 @@
 import { Message } from "@opencode/ai/effect"
 import type { IntegrationOAuthMethodRegistration } from "@opencode/plugin/effect/integration"
 import { define } from "@opencode/plugin/effect/plugin"
-import type { SessionRequest } from "@opencode/plugin/effect/session"
+import type { SessionContext, SessionRequest } from "@opencode/plugin/effect/session"
 import { Context, Deferred, Effect, Exit, Option, Schema, Semaphore } from "effect"
 import type { Server } from "node:http"
 import { App } from "../../app.js"
@@ -270,6 +270,35 @@ function persistentInstructions(event: SessionRequest) {
   if (active) event.messages.unshift(Message.system(persistent))
 }
 
+const timing = Schema.decodeUnknownOption(Schema.Struct({ at: Schema.Number, deadline: Schema.Number }))
+const day = 24 * 60 * 60 * 1000
+
+const persistentContext = Effect.fnUntraced(function* (event: SessionContext) {
+  persistentInstructions(event)
+  const step = event.experimentalStep
+  if (!step || event.model.id !== "gpt-6.3-astra" || event.model.variant !== "persistent") return
+  const key = "openai.persistent"
+  const previous = yield* Effect.promise(() => step.previous(key))
+  const last = Option.getOrUndefined(timing(previous?.item.metadata))
+  const at = step.at
+  const renew = !last || at >= last.deadline - day / 2
+  const tick = !last || at - last.at >= 1000
+  const restore = renew || !previous?.visible
+  if (!tick && !restore) return
+  const deadline = renew ? at + day : last.deadline
+  const lines = []
+  if (tick) lines.push(`Current UTC time: ${new Date(at).toISOString()}`)
+  if (restore)
+    lines.push(
+      `Advisory deadline: ${new Date(deadline).toISOString()}. Finish earlier when the task is complete. Respect the user's time limits.`,
+    )
+  step.system.push({
+    key,
+    text: lines.join("\n"),
+    metadata: { at: tick ? at : last.at, deadline },
+  })
+})
+
 export const OpenAIPlugin = define({
   id: "opencode.provider.openai",
   effect: Effect.fn(function* (ctx) {
@@ -379,7 +408,7 @@ export const OpenAIPlugin = define({
         }),
       { providerID: Provider.ID.openai },
     )
-    yield* ctx.session.hook("context", (event) => Effect.sync(() => persistentInstructions(event)), {
+    yield* ctx.session.hook("context", persistentContext, {
       providerID: Provider.ID.openai,
     })
     // The ChatGPT backend rejects a requested output limit, and OpenAI counts one against rate limits.

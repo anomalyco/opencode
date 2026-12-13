@@ -1,8 +1,9 @@
 export * as SessionRunnerLLM from "./llm.js"
 
+import type { SessionStepSystem } from "@opencode/plugin/effect/session"
 import { Message } from "@opencode/ai/effect"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
-import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
+import { Cause, Clock, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -289,6 +290,7 @@ const layer = Layer.effect(
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
+      let at: number | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded =
@@ -312,7 +314,12 @@ const layer = Layer.effect(
           CodeModeAgents.sessionMarker(loaded.session.id, loaded.session.metadata)?.structured === true
             ? CodeModeAgents.OUTPUT_TOOL
             : undefined
+        const replayStepSystem = !loaded.session.parentID && (yield* flags.enabled("step_system"))
+        at ??= yield* Clock.currentTimeMillis
+        const system: SessionStepSystem[] = []
+        const run = Effect.runPromiseWith(yield* Effect.context())
         const transcript = SessionModelRequest.baseTranscript({
+          replayStepSystem,
           agent: loaded.agent.info,
           model: loaded.model,
           tools: loaded.tools,
@@ -322,6 +329,15 @@ const layer = Layer.effect(
         })
         const prepared = yield* context.request
           .primary({
+            experimentalStep:
+              replayStepSystem && retryAttempt === undefined
+                ? {
+                    at,
+                    system,
+                    previous: (key) =>
+                      run(SessionHistory.previousSystem(db, sessionID, loaded.messages, loaded.model.ref, key)),
+                  }
+                : undefined,
             session: loaded.session,
             agent: loaded.agent.id,
             model: loaded.model,
@@ -364,6 +380,7 @@ const layer = Layer.effect(
             assistantMessageID,
             agent: loaded.agent.id,
             model: loaded.model,
+            metadata: system.length ? { stepSystem: system } : undefined,
             prepared: {
               ...prepared,
               // A tool call can arrive during a reload; its permission check reads the session's agent.

@@ -48,6 +48,7 @@ import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
 import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
+import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 
 const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
@@ -88,6 +89,7 @@ export interface Prepared<Event = SessionRequest> {
 }
 
 export interface Input {
+  readonly experimentalStep?: SessionContext["experimentalStep"]
   readonly session: SessionSchema.Info
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
@@ -113,6 +115,7 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
 }
 
 export const baseTranscript = (input: {
+  readonly replayStepSystem?: boolean
   readonly agent: Agent.Info
   readonly model: SessionRunnerModel.Resolved
   readonly tools: Tool.Snapshot
@@ -135,12 +138,15 @@ export const baseTranscript = (input: {
       },
     ].filter((part) => part.text.length > 0),
     // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+    messages: input.messages.flatMap<SessionHookMessage.RequestMessage>((message) => [
+      ...(input.replayStepSystem
+        ? SessionHistory.stepSystem(message, input.model.ref).map((item) => Message.system(item.text))
+        : []),
+      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
         (item): SessionHookMessage.RequestMessage =>
           message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
       ),
-    ),
+    ]),
   }
 }
 
@@ -494,6 +500,7 @@ export const layer = Layer.effect(
         },
         Object.fromEntries(Array.from(given, ([d, t]) => [t.name, d])),
       )
+      for (const item of input.experimentalStep?.system ?? []) shaped.messages.push(Message.system(item.text))
       // Match by identity first, then by key. Entries matching neither were invented by a
       // hook and are dropped. `t.name` stays the real name so execution can map renames back.
       const byName = new Map(tools.definitions.map((t) => [t.name, t]))
@@ -664,13 +671,13 @@ export const layer = Layer.effect(
     })
 
     const agentHook =
-      (name: "context" | "compaction" | "generate", agent: Agent.ID) => (draft: SessionRequest, tools: Definitions) =>
-        hooks.trigger("session", name, { ...draft, agent, tools })
+      (name: "context" | "compaction" | "generate", input: Input) => (draft: SessionRequest, tools: Definitions) =>
+        hooks.trigger("session", name, { ...draft, agent: input.agent, tools, experimentalStep: input.experimentalStep })
 
     return Service.of({
-      primary: (input) => prepare("primary", input, agentHook("context", input.agent)),
-      compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
-      generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
+      primary: (input) => prepare("primary", input, agentHook("context", input)),
+      compaction: (input) => prepare("compaction", input, agentHook("compaction", input)),
+      generate: (input) => prepare("generate", input, agentHook("generate", input)),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
     })
   }),

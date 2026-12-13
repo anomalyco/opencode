@@ -1796,6 +1796,7 @@ export type SessionStepStarted = {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    metadata?: { [x: string]: any }
     snapshot?: SnapshotID
     started: number
   }
@@ -3098,6 +3099,7 @@ export type ConfigEntry =
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
           all_flags?: boolean
+          step_system?: boolean
           todo?: boolean
           media_blob?: boolean
           artifacts?: boolean

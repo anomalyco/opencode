@@ -26,6 +26,7 @@ type Input = {
   readonly agent: Agent.ID
   readonly model: Model.Ref
   readonly credentialID?: Credential.ID
+  readonly metadata?: Record<string, unknown>
   readonly metadataKey: string
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
@@ -148,6 +149,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       snapshot,
       started: input.started,
+      ...(input.metadata ? { metadata: input.metadata } : {}),
     })
     return assistantMessageID
   })

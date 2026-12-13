@@ -90,6 +90,56 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
     sameCredential(message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
+const decodeSystem = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      key: Schema.String,
+      text: Schema.String,
+      metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
+)
+
+export function stepSystem(message: SessionMessage.Info, model: Model.Ref) {
+  if (message.type !== "assistant" || message.model.providerID !== model.providerID || message.model.id !== model.id)
+    return []
+  const system = message.metadata?.stepSystem
+  return system ? (Option.getOrUndefined(decodeSystem(system)) ?? []) : []
+}
+
+export const previousSystem = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  messages: readonly SessionMessage.Info[],
+  model: Model.Ref,
+  key: string,
+) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const item = stepSystem(messages[i], model).findLast((entry) => entry.key === key)
+    if (item) return { item, visible: true }
+  }
+  if (messages[0]?.type !== "compaction") return
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "assistant"),
+        sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${model.providerID}`,
+        sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${model.id}`,
+        sql`exists (select 1 from json_each(${SessionMessageTable.data}, '$.metadata.stepSystem') where value ->> '$.key' = ${key})`,
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return
+  const item = stepSystem(decodeMessageRowSync(row), model).findLast((entry) => entry.key === key)
+  if (item) return { item, visible: false }
+})
+
 const latestCompaction = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,

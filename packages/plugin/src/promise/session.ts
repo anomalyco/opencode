@@ -38,7 +38,21 @@ export interface SessionRequest {
   options: SessionRequestOptions
 }
 
+export interface SessionStepSystem {
+  readonly key: string
+  readonly text: string
+  readonly metadata?: Record<string, unknown>
+}
+
 export interface SessionContext extends SessionRequest {
+  /** Root primary steps only. Append after input once; replay before the assistant on retries and subsequent steps. */
+  readonly experimentalStep?: {
+    /** Unix milliseconds at the first request preparation, stable across transport retries. */
+    readonly at: number
+    readonly system: SessionStepSystem[]
+    /** Last entry for this key, including when hidden behind a compaction. */
+    readonly previous: (key: string) => Promise<{ item: SessionStepSystem; visible: boolean } | undefined>
+  }
   readonly agent: Agent.ID
   tools: Record<string, { description: string; input: JsonSchema.JsonSchema }>
 }

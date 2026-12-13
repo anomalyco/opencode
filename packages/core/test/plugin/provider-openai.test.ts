@@ -1,3 +1,4 @@
+import type { SessionStepSystem } from "@opencode/plugin/effect/session"
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
@@ -453,6 +454,51 @@ describe("OpenAIPlugin", () => {
       expect(prepared.options.http).toBeUndefined()
       expect(defaulted.options.webSocket).toBeUndefined()
       expect(disabled.options.webSocket).toBeUndefined()
+    }),
+  )
+
+  it.effect("ticks at one second and renews a running Persistent deadline at twelve hours", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const tick = Effect.fnUntraced(function* (
+        at: number,
+        item?: SessionStepSystem,
+        visible = true,
+        variant = "persistent",
+        id = "gpt-6.3-astra",
+      ) {
+        const system: SessionStepSystem[] = []
+        yield* hooks.trigger("session", "context", {
+          sessionID: Session.ID.make("ses_clock"),
+          model: Model.Ref.make({
+            providerID: Provider.ID.openai,
+            id: Model.ID.make(id),
+            variant: Model.VariantID.make(variant),
+          }),
+          agent: Agent.ID.make("build"),
+          messages: [],
+          system: [],
+          tools: {},
+          options: {},
+          experimentalStep: { at, system, previous: async () => item && { item, visible } },
+        })
+        return system[0]
+      })
+      expect(yield* tick(0, undefined, true, "high")).toBeUndefined()
+      expect(yield* tick(0, undefined, true, "persistent", "gpt-6.2-astra")).toBeUndefined()
+      const first = required(yield* tick(0))
+      expect(first.text).toContain("1970-01-02T00:00:00.000Z")
+      expect(yield* tick(999, first)).toBeUndefined()
+      const second = required(yield* tick(1000, first))
+      expect(second.text).toBe("Current UTC time: 1970-01-01T00:00:01.000Z")
+      const half = 12 * 60 * 60 * 1000
+      const restored = required(yield* tick(half - 1, second, false))
+      expect(restored.text).toContain("1970-01-02T00:00:00.000Z")
+      const renewed = required(yield* tick(half, restored))
+      expect(renewed.text).toContain("1970-01-02T12:00:00.000Z")
+      expect(renewed.text).not.toContain("Current UTC")
+      expect((yield* tick(half + 999, renewed))?.text).toStartWith("Current UTC")
     }),
   )
 
