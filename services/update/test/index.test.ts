@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite"
 import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
-import worker, { allowedChannels, markArtifact, validGitHubClaims } from "../src/index"
+import { parse as parseYaml } from "yaml"
+import worker, { allowedChannels, configureRollout, markArtifact, validGitHubClaims } from "../src/index"
 
 type Env = Parameters<typeof worker.fetch>[1]
 
@@ -28,16 +29,40 @@ function database() {
           queries.push(sql)
           return { results: sqlite.query(sql).all(...(values as never[])) }
         },
+        run: async () => {
+          queries.push(sql)
+          sqlite.query(sql).run(...(values as never[]))
+          return { success: true }
+        },
       }),
     }),
   }
   const env = { DB, EVENTS: { send: () => Promise.resolve() } } as unknown as Env
-  const insert = (input: { channel: string; version: string; time: number; active?: boolean; minimum?: boolean }) =>
+  const insert = (input: {
+    channel: string
+    name?: string
+    distribution?: string
+    version: string
+    metadata?: unknown
+    time: number
+    active?: boolean
+    minimum?: boolean
+  }) =>
     sqlite
       .query(
-        "INSERT INTO artifact (channel, name, distribution, version, metadata, active, minimum, time_created, time_updated) VALUES (?, 'cli', 'opencode', ?, '{}', ?, ?, ?, ?)",
+        "INSERT INTO artifact (channel, name, distribution, version, metadata, active, minimum, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(input.channel, input.version, input.active ? 1 : 0, input.minimum ? 1 : 0, input.time, input.time)
+      .run(
+        input.channel,
+        input.name ?? "cli",
+        input.distribution ?? "opencode",
+        input.version,
+        JSON.stringify(input.metadata ?? {}),
+        input.active ? 1 : 0,
+        input.minimum ? 1 : 0,
+        input.time,
+        input.time,
+      )
   return { sqlite, env, queries, insert }
 }
 
@@ -331,4 +356,214 @@ test.each([
   ["production", false],
 ])("accepts publish tokens from environment %p: %p", (environment, valid) => {
   expect(validGitHubClaims(publishClaims("refs/heads/dev", "push", environment))).toBe(valid)
+})
+
+test("emits desktop stagingPercentage below 100, omits it at 100, and leaves JSON and 302 redirects unaffected", async () => {
+  const db = database()
+  const metadata = {
+    files: {
+      "opencode-desktop-win-x64.exe": { url: "https://opencode.ai/files/bin/2.6.0/opencode-desktop-win-x64.exe" },
+    },
+    manifests: {
+      "desktop.yml": { path: "opencode-desktop-win-x64.exe", stagingPercentage: 42 },
+      "desktop-mac.yml": { path: "opencode-desktop-darwin-arm64.zip", stagingPercentage: 42 },
+      "desktop-linux.yml": { path: "opencode-desktop-linux-x64.AppImage" },
+      "desktop-linux-arm64.yml": { path: "opencode-desktop-linux-arm64.AppImage" },
+    },
+  }
+  db.insert({ channel: "stage-default", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  db.insert({ channel: "stage-100", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  db.insert({ channel: "stage-0", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+  db.insert({ channel: "stage-5", name: "desktop", version: "2.6.0", metadata, time: 1, active: true })
+
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('stage-100', 0, 100)")
+    .run()
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('stage-0', 0, 0)")
+    .run()
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('stage-5', 0, 5)")
+    .run()
+
+  // Absent rollout row defaults to 100 and omits stagingPercentage (stripping any stale value in metadata).
+  const defaultYml = parseYaml(await (await lookup(db.env, "stage-default/desktop/opencode/latest.yml")).text())
+  expect(defaultYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0" })
+  expect("stagingPercentage" in defaultYml).toBe(false)
+
+  // Explicit 100% also omits stagingPercentage so electron-updater never excludes UUID 0xffffffff.
+  const fullYml = parseYaml(await (await lookup(db.env, "stage-100/desktop/opencode/latest-mac.yml")).text())
+  expect(fullYml).toEqual({ path: "opencode-desktop-darwin-arm64.zip", version: "2.6.0" })
+  expect("stagingPercentage" in fullYml).toBe(false)
+
+  // 0% emits stagingPercentage: 0 for instant halt across desktop feeds.
+  const haltYml = parseYaml(await (await lookup(db.env, "stage-0/desktop/opencode/latest.yml")).text())
+  expect(haltYml).toEqual({ path: "opencode-desktop-win-x64.exe", version: "2.6.0", stagingPercentage: 0 })
+
+  // 5% emits stagingPercentage: 5 across all desktop YAML manifest filenames.
+  for (const manifest of ["latest.yml", "latest-mac.yml", "latest-linux.yml", "latest-linux-arm64.yml"]) {
+    const parsed = parseYaml(await (await lookup(db.env, `stage-5/desktop/opencode/${manifest}`)).text())
+    expect(parsed.version).toBe("2.6.0")
+    expect(parsed.stagingPercentage).toBe(5)
+  }
+
+  // 3-segment JSON and 4-segment direct file 302 redirects stay unaffected so website downloads always get 100%.
+  for (const ch of ["stage-0", "stage-5"]) {
+    const jsonRes = await lookup(db.env, `${ch}/desktop/opencode`)
+    expect(jsonRes.status).toBe(200)
+    const body = (await jsonRes.json()) as { version: string; stagingPercentage?: number }
+    expect(body.version).toBe("2.6.0")
+    expect(body.stagingPercentage).toBeUndefined()
+
+    const fileRes = await lookup(db.env, `${ch}/desktop/opencode/opencode-desktop-win-x64.exe`)
+    expect(fileRes.status).toBe(302)
+    expect(fileRes.headers.get("Location")).toBe("https://opencode.ai/files/bin/2.6.0/opencode-desktop-win-x64.exe")
+  }
+})
+
+test("configureRollout validates staging_percentage, defaults omitted value to 100, and invalidates rollout cache", async () => {
+  const db = database()
+  setSystemTime(new Date("2026-10-13T04:00:00Z"))
+  db.insert({
+    channel: "stage-cache",
+    name: "desktop",
+    version: "2.6.0",
+    metadata: { manifests: { "desktop.yml": { path: "opencode-desktop-win-x64.exe" } } },
+    time: 1,
+    active: true,
+  })
+
+  // Prime the rollout cache with default (100% -> omitted).
+  const initial = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect("stagingPercentage" in initial).toBe(false)
+
+  // Updating staging_percentage to 5 must invalidate the rollout cache immediately.
+  const save5 = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0", staging_percentage: "5" }),
+    }),
+    db.env,
+  )
+  expect(save5.status).toBe(303)
+  const staged = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect(staged.stagingPercentage).toBe(5)
+
+  // Omitting staging_percentage defaults back to 100 and invalidates cache again.
+  const saveDefault = await configureRollout(
+    new Request("https://opencode.ai/update/admin/rollout", {
+      method: "POST",
+      body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0" }),
+    }),
+    db.env,
+  )
+  expect(saveDefault.status).toBe(303)
+  const full = parseYaml(await (await lookup(db.env, "stage-cache/desktop/opencode/latest.yml")).text())
+  expect("stagingPercentage" in full).toBe(false)
+
+  // Invalid values are rejected with 400.
+  for (const invalid of ["-1", "101", "12.5", "abc"]) {
+    const res = await configureRollout(
+      new Request("https://opencode.ai/update/admin/rollout", {
+        method: "POST",
+        body: new URLSearchParams({ channel: "stage-cache", duration_hours: "0", staging_percentage: invalid }),
+      }),
+      db.env,
+    )
+    expect(res.status).toBe(400)
+  }
+})
+
+test("parses opencode/<channel>/<version>/desktop User-Agent without pinning to minimum", async () => {
+  const db = database()
+  setSystemTime(new Date("2026-10-13T05:00:00Z"))
+  db.insert({ channel: "latest", name: "desktop", version: "2.5.1", time: 1, minimum: true })
+  db.insert({ channel: "latest", name: "desktop", version: "2.6.0", time: 2, active: true })
+
+  // Desktop at or above minimum receives active release.
+  expect(
+    await version(
+      await lookup(db.env, "latest/desktop/opencode", { "User-Agent": "opencode/latest/2.6.0/desktop" }),
+    ),
+  ).toBe("2.6.0")
+  expect(
+    await version(
+      await lookup(db.env, "latest/desktop/opencode", { "User-Agent": "opencode/latest/2.5.1/desktop" }),
+    ),
+  ).toBe("2.6.0")
+
+  // Desktop below minimum receives minimum.
+  expect(
+    await version(
+      await lookup(db.env, "latest/desktop/opencode", { "User-Agent": "opencode/latest/2.5.0/desktop" }),
+    ),
+  ).toBe("2.5.1")
+
+  // Desktop switching channels from beta to latest receives active release.
+  expect(
+    await version(
+      await lookup(db.env, "latest/desktop/opencode", { "User-Agent": "opencode/beta/0.0.0-beta-100/desktop" }),
+    ),
+  ).toBe("2.6.0")
+})
+
+test("exempts browser-engine and office-engine from channel_rollout time ramps", async () => {
+  const db = database()
+  const base = Date.parse("2026-10-13T06:00:00Z")
+  setSystemTime(new Date(base + 1_000))
+  db.sqlite
+    .query("INSERT INTO channel_rollout (channel, duration_hours, staging_percentage) VALUES ('engine-ramp', 24, 5)")
+    .run()
+
+  db.insert({
+    channel: "engine-ramp",
+    name: "browser-engine",
+    version: "1.0.0",
+    metadata: { files: { "browser-engine.tar.gz": { url: "https://opencode.ai/files/bin/1.0.0/browser-engine.tar.gz" } } },
+    time: base,
+    active: true,
+  })
+  db.insert({
+    channel: "engine-ramp",
+    name: "office-engine",
+    version: "1.0.0",
+    metadata: { files: { "office-engine.tar.gz": { url: "https://opencode.ai/files/bin/1.0.0/office-engine.tar.gz" } } },
+    time: base,
+    active: true,
+  })
+  db.insert({
+    channel: "engine-ramp",
+    name: "cli",
+    version: "2.6.0",
+    time: base,
+    active: true,
+  })
+
+  // Missing IP waits for full 24h ramp: CLI has no fallback and 404s, while engines serve immediately.
+  expect((await lookup(db.env, "engine-ramp/cli/opencode")).status).toBe(404)
+  expect(await version(await lookup(db.env, "engine-ramp/browser-engine/opencode"))).toBe("1.0.0")
+  expect(await version(await lookup(db.env, "engine-ramp/office-engine/opencode"))).toBe("1.0.0")
+
+  const fileRes = await lookup(db.env, "engine-ramp/browser-engine/opencode/browser-engine.tar.gz")
+  expect(fileRes.status).toBe(302)
+  expect(fileRes.headers.get("Location")).toBe("https://opencode.ai/files/bin/1.0.0/browser-engine.tar.gz")
+
+  const channelRes = await lookup(db.env, "engine-ramp")
+  expect(channelRes.status).toBe(200)
+  const channelBody = (await channelRes.json()) as { artifacts: { name: string; version: string }[] }
+  expect(channelBody.artifacts.map((a) => a.name)).toEqual(["browser-engine", "office-engine"])
+})
+
+test.each([
+  ["refs/heads/dev", "workflow_dispatch", "browser-engine", ["dev", "latest"]],
+  ["refs/heads/dev", "schedule", "browser-engine", ["dev", "latest"]],
+  ["refs/heads/dev", "workflow_dispatch", "office-engine", ["dev", "latest"]],
+  ["refs/heads/dev", "schedule", "office-engine", ["dev", "latest"]],
+  ["refs/heads/dev", "push", "browser-engine", ["dev"]],
+  ["refs/heads/dev", "push", "office-engine", ["dev"]],
+  ["refs/heads/dev", "schedule", "cli", ["dev"]],
+  ["refs/heads/dev", "schedule", "desktop", ["dev"]],
+  ["refs/heads/beta", "schedule", "browser-engine", ["beta"]],
+] as const)("allows %s on %s for %s to publish to %p", (ref, event, name, channels) => {
+  expect(allowedChannels({ ref, event_name: event }, name)).toEqual([...channels])
 })

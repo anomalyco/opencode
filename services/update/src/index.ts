@@ -31,6 +31,7 @@ type ArtifactInput = Pick<ArtifactRow, "channel" | "name" | "distribution" | "ve
 }
 
 const identifier = /^[a-zA-Z0-9._-]{1,64}$/
+const engineArtifacts = new Set(["browser-engine", "office-engine"])
 const version = /^[a-zA-Z0-9.+_-]{1,128}$/
 const select =
   "SELECT channel, name, distribution, version, metadata, active, minimum, time_created, time_updated FROM artifact"
@@ -103,16 +104,17 @@ export default {
 
 async function lookup(request: Request, env: Env, url: URL, path: string[]) {
   const resolved = resolveChannel(path[0])
-  const agent = request.headers.get("User-Agent")?.match(/^opencode\/(?:([^/]+)\/([^/]+)\/cli|(.*))$/)
+  const agent = request.headers.get("User-Agent")?.match(/^opencode\/(?:([^/]+)\/([^/]+)\/(?:cli|desktop)|(.*))$/)
   const current = url.searchParams.get("current") ?? agent?.[2] ?? agent?.[3]
   const source = agent?.[1] ?? current?.match(/^v?0\.0\.0-(.+)-\d+(?:\.\d+)?(?:\+.*)?$/)?.[1]
   const caller = source === undefined || resolveChannel(source) === resolved ? current : undefined
   const rollout = await cachedRead(`rollout:${resolved}`, () =>
-    env.DB.prepare("SELECT duration_hours FROM channel_rollout WHERE channel = ?")
+    env.DB.prepare("SELECT duration_hours, staging_percentage FROM channel_rollout WHERE channel = ?")
       .bind(resolved)
-      .first<{ duration_hours: number }>(),
+      .first<{ duration_hours: number; staging_percentage: number }>(),
   )
   const duration = (rollout?.duration_hours ?? 0) * 3_600_000
+  const staging = rollout?.staging_percentage ?? 100
   const ip = request.headers.get("CF-Connecting-IP")
   const hash =
     duration && ip
@@ -122,11 +124,11 @@ async function lookup(request: Request, env: Env, url: URL, path: string[]) {
   const now = Date.now()
   const cutoff = now - duration * (hash === undefined ? 1 : (hash + 1) / 2 ** 32)
   if (path.length === 4) {
-    return artifactDistribution(env.DB, resolved, path[1], path[2], caller, cutoff, duration, now, path[3])
+    return artifactDistribution(env.DB, resolved, path[1], path[2], caller, cutoff, duration, now, staging, path[3])
   }
   if (path.length === 1) return channel(env.DB, resolved, caller, cutoff, duration, now)
   if (path.length === 2) return artifactName(env.DB, resolved, path[1], caller, cutoff, duration, now)
-  return artifactDistribution(env.DB, resolved, path[1], path[2], caller, cutoff, duration, now)
+  return artifactDistribution(env.DB, resolved, path[1], path[2], caller, cutoff, duration, now, staging)
 }
 
 async function channel(
@@ -167,6 +169,7 @@ async function artifactDistribution(
   cutoff: number,
   duration: number,
   now: number,
+  staging: number,
   manifest?: string,
 ) {
   const rows = await candidates(db, "channel = ? AND name = ? AND distribution = ?", [channel, name, distribution])
@@ -180,7 +183,14 @@ async function artifactDistribution(
           ? metadata.manifests[manifest.replace(/^latest/, "desktop")]
           : undefined
       if (!isRecord(value)) return json({ error: "Manifest not found" }, 404)
-      return new Response(stringify({ ...value, version: artifact.version }), {
+      const { stagingPercentage: _, ...rest } = value
+      // electron-updater checks `uint32 / 0xffffffff < stagingPercentage / 100`, which fails `1 < 1`
+      // for UUID 0xffffffff at 100%, so omit stagingPercentage completely when staging === 100.
+      const body =
+        staging < 100
+          ? { ...rest, version: artifact.version, stagingPercentage: staging }
+          : { ...rest, version: artifact.version }
+      return new Response(stringify(body), {
         headers: { "Content-Type": "application/yaml; charset=utf-8", "Cache-Control": "no-store" },
       })
     }
@@ -230,7 +240,8 @@ async function selectArtifacts(
             : undefined
         const floor = minimum && releaseVersion(minimum.version)
         if (current !== undefined && minimum && (!floor || !caller || semver.lt(caller, floor))) return minimum
-        if (active.time_created <= cutoff) return active
+        // Standalone engine artifacts are always served immediately so clients never 404 during channel time ramps.
+        if (engineArtifacts.has(active.name) || active.time_created <= cutoff) return active
         const start = now >= active.time_created ? active.time_created : Math.floor(now / readTtl) * readTtl
         const windowFloor = Math.min(active.time_created - 1, Math.floor(start - duration))
         const previous =
@@ -280,27 +291,48 @@ function rolloutCandidates(db: D1Database, active: ArtifactRow, floor: number) {
   )
 }
 
-async function configureRollout(request: Request, env: Env) {
+export async function configureRollout(request: Request, env: Env) {
   const invalid = validMutation(request)
   if (invalid) return invalid
   const form = await request.formData()
   const channel = form.get("channel")
   const input = form.get("duration_hours")
   const duration = typeof input === "string" && input.trim() ? Number(input) : NaN
+  const stagingInput = form.get("staging_percentage")
+  const staging =
+    stagingInput === null || (typeof stagingInput === "string" && !stagingInput.trim())
+      ? 100
+      : typeof stagingInput === "string" && /^\d+$/.test(stagingInput.trim())
+        ? Number(stagingInput.trim())
+        : NaN
   if (
     !validIdentifier(channel) ||
     channel === "next" ||
     !Number.isFinite(duration) ||
     duration < 0 ||
-    !Number.isFinite(duration * 3_600_000)
+    !Number.isFinite(duration * 3_600_000) ||
+    !Number.isInteger(staging) ||
+    staging < 0 ||
+    staging > 100
   ) {
-    return json({ error: "Channel and a non-negative rollout duration in hours are required" }, 400)
+    return json(
+      {
+        error:
+          "Channel, a non-negative rollout duration in hours, and an integer staging percentage between 0 and 100 are required",
+      },
+      400,
+    )
   }
   await env.DB.prepare(
-    "INSERT INTO channel_rollout (channel, duration_hours) VALUES (?, ?) ON CONFLICT (channel) DO UPDATE SET duration_hours = excluded.duration_hours",
+    `INSERT INTO channel_rollout (channel, duration_hours, staging_percentage)
+     VALUES (?, ?, ?)
+     ON CONFLICT (channel) DO UPDATE SET
+       duration_hours = excluded.duration_hours,
+       staging_percentage = excluded.staging_percentage`,
   )
-    .bind(channel, duration)
+    .bind(channel, duration, staging)
     .run()
+  reads.delete(`rollout:${channel}`)
   return Response.redirect(new URL(`${prefix}/admin`, request.url), 303)
 }
 
@@ -318,11 +350,13 @@ function releaseVersion(input: string) {
 async function admin(request: Request, env: Env) {
   const url = new URL(request.url)
   const rollouts = await env.DB.prepare(
-    `SELECT channels.channel, COALESCE(channel_rollout.duration_hours, 0) AS duration_hours
+    `SELECT channels.channel,
+            COALESCE(channel_rollout.duration_hours, 0) AS duration_hours,
+            COALESCE(channel_rollout.staging_percentage, 100) AS staging_percentage
      FROM (SELECT channel FROM artifact UNION SELECT channel FROM channel_rollout) AS channels
      LEFT JOIN channel_rollout ON channel_rollout.channel = channels.channel
      WHERE channels.channel != 'next' ORDER BY channels.channel`,
-  ).all<{ channel: string; duration_hours: number }>()
+  ).all<{ channel: string; duration_hours: number; staging_percentage: number }>()
   const requestedPage = Number.parseInt(url.searchParams.get("page") ?? "1", 10)
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 1
   const pageSize = 100
@@ -404,7 +438,7 @@ async function admin(request: Request, env: Env) {
       <span class="badge" data-variant="outline">${escape(request.headers.get("Cf-Access-Authenticated-User-Email") ?? "Cloudflare Access pending")}</span>
     </header>
     <article class="card" style="margin-bottom: 2rem">
-      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability. Zero is immediate. Changes apply immediately to existing releases.</p></header>
+      <header><h2>Channel rollouts</h2><p>Hours from publication to full availability (zero is immediate) and desktop staging percentage (0–100, where 100 is full rollout). Changes apply immediately to existing releases.</p></header>
       <section>
         ${
           rollouts.results
@@ -412,6 +446,7 @@ async function admin(request: Request, env: Env) {
               (rollout) => `<form action="${prefix}/admin/rollout" method="post">
           <input type="hidden" name="channel" value="${escape(rollout.channel)}">
           <label>${escape(rollout.channel)} — hours <input class="input" type="number" name="duration_hours" min="0" step="any" required value="${rollout.duration_hours}"></label>
+          <label>staging % <input class="input" type="number" name="staging_percentage" min="0" max="100" step="1" required value="${rollout.staging_percentage}"></label>
           <button class="btn" type="submit">Save</button>
         </form>`,
             )
@@ -448,7 +483,7 @@ async function publishArtifact(request: Request, env: Env) {
   const input: unknown = await request.json().catch(() => undefined)
   const artifact = parseArtifact(isRecord(input) ? input : {})
   if (artifact instanceof Response) return artifact
-  if (!allowedChannels(claims).includes(artifact.channel)) return json({ error: "Channel is not allowed" }, 403)
+  if (!allowedChannels(claims, artifact.name).includes(artifact.channel)) return json({ error: "Channel is not allowed" }, 403)
   if (!isRecord(artifact.metadata)) return json({ error: "Metadata must be an object" }, 400)
   await activate(env.DB, [
     {
@@ -618,9 +653,14 @@ export function validGitHubClaims(claims: JWTPayload): claims is GitHubClaims {
   return [claims.sha, claims.run_id, claims.run_attempt, claims.actor].every((value) => typeof value === "string")
 }
 
-// Pushes to dev ship dev builds. Only a manual dispatch of a versioned release may ship to latest.
-export function allowedChannels(claims: Pick<GitHubClaims, "ref" | "event_name">) {
-  if (claims.ref === "refs/heads/dev") return claims.event_name === "workflow_dispatch" ? ["dev", "latest"] : ["dev"]
+// Pushes to dev ship dev builds. Only a manual dispatch of a versioned release may ship to latest,
+// except standalone engines (browser-engine, office-engine) which may also ship to latest on schedule.
+export function allowedChannels(claims: Pick<GitHubClaims, "ref" | "event_name">, name?: string) {
+  if (claims.ref === "refs/heads/dev") {
+    if (claims.event_name === "workflow_dispatch") return ["dev", "latest"]
+    if (claims.event_name === "schedule" && name !== undefined && engineArtifacts.has(name)) return ["dev", "latest"]
+    return ["dev"]
+  }
   if (claims.ref === "refs/heads/beta") return ["beta"]
   return []
 }

@@ -43,12 +43,20 @@ releases; releases newer than the active release cannot. If no eligible artifact
 exists, it is omitted from listings and individual artifact requests return 404.
 
 Minimum releases bypass rollout for clients that need them, and identified clients
-are not sent a fallback below their configured minimum. Rollout applies to all JSON
+are not sent a fallback below their configured minimum. Standalone engines
+(`browser-engine` and `office-engine`) are also exempt from time-ramp rollout and
+always serve the active release immediately. Rollout applies to all other JSON
 endpoints and desktop manifests. Responses, including unavailable artifacts, are not cached.
 
-Duration changes apply immediately to existing releases. Manual activation uses the
-original publication time too; set the duration to `0` to make it immediate.
-Apply the `0004_channel_rollout.sql` migration before deploying.
+Each channel also configures an integer desktop `staging_percentage` (`0`–`100`, default
+`100`). When below `100`, desktop YAML feeds (`latest*.yml`) emit `stagingPercentage`
+for `electron-updater`; at `100`, `stagingPercentage` is omitted so every machine UUID
+is eligible. The 3-segment JSON endpoints and 4-segment direct file 302 redirects are
+unaffected so direct website downloads always serve 100% of the active release.
+
+Duration and staging changes apply immediately to existing releases. Manual activation uses
+the original publication time too; set the duration to `0` to make it immediate.
+Apply the `0004_channel_rollout.sql` and `0006_staging_percentage.sql` migrations before deploying.
 
 ## Minimum releases
 
@@ -58,8 +66,8 @@ release preserves the minimum marker. Preview build numbers reset, so `dev` and 
 cannot set a minimum and lookups ignore any existing preview minimum; the admin page
 still lets you clear one.
 
-Clients send their running version as `?current=<version>` and use the CLI's default
-`User-Agent: opencode/<channel>/<version>/cli`. When `current` is absent, the service
+Clients send their running version as `?current=<version>` and use the default
+`User-Agent: opencode/<channel>/<version>/(cli|desktop)`. When `current` is absent, the service
 parses that User-Agent or the older `opencode/<version>` format.
 The caller's channel comes from the default User-Agent, or from a preview version
 such as `0.0.0-beta-18955` when that channel is absent. If an identified caller channel
@@ -128,8 +136,9 @@ using a short-lived OIDC token with audience `https://update.opencode.ai` (an id
 that hostname is not served). The Worker accepts only tokens signed by
 GitHub for repository ID `975734319`, owner ID `66570915`, `.github/workflows/release.yml`
 and environment `release`. Pushes to `dev` may publish only to `dev`; only a
-`workflow_dispatch` on `dev` (a versioned release) may publish to `latest`, and `beta`
-publishes only to `beta`.
+`workflow_dispatch` on `dev` (a versioned release) may publish to `latest`—except
+`browser-engine` and `office-engine`, which may also publish to `latest` on `schedule`
+from `dev`—and `beta` publishes only to `beta`.
 
 Apply migrations and deploy from this directory:
 
