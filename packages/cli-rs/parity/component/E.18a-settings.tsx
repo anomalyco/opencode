@@ -39,12 +39,14 @@ await renderComponent({
   act: (setup) => setup.mockInput.typeText("images"),
 })
 
-// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md): its registry drops the
-// entry, as packages/tui/AGENTS.md describes graduating. The dialog is recorded with the same registry.
-registry.splice(
-  registry.findIndex((experiment) => experiment.id === "new-designs"),
-  1,
-)
+// The Rust client graduated `new-designs` (parity/deviations/X02-new-designs-graduated.md) and `compaction_fold`
+// (X05-compaction-fold-graduated.md): its registry drops the entries, as packages/tui/AGENTS.md describes graduating.
+// The dialog is recorded with the same registry.
+for (const id of ["new-designs", "compaction_fold"])
+  registry.splice(
+    registry.findIndex((experiment) => experiment.id === id),
+    1,
+  )
 const experiments = {
   width: 80,
   height: 24,

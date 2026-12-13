@@ -125,9 +125,9 @@ fn compactions_show_their_status_summary_and_queue() {
         "payload": {}, "delivery": "queue",
     })];
     let h = open(40, session(json!({})), messages, inbox, Info::default());
+    // With no config, the completed summary is folded.
     let screen = h.wait_for_all(&[
-        "─ Compaction · 1.3K in · 300 out ─",
-        "   The user asked about parsing.",
+        "─ + Compaction · 1.3K in · 300 out ─",
         "─ ✗ Compaction ─",
         "   context too large",
         "─ Compaction · cancelled ─",
@@ -136,6 +136,7 @@ fn compactions_show_their_status_summary_and_queue() {
     ]);
     // The running compaction waits for the turn, after the rest; the queued one comes last.
     in_order(&screen, &["1.3K in", "Second question", "✗ Compaction", "cancelled", "⋯ Compaction", "◇"]);
+    assert!(!screen.contains("parsing"), "{screen}");
     assert!(support::lines(&h.log).contains(&format!("GET /api/session/{ID}/inbox")));
 }
 
@@ -146,8 +147,9 @@ fn compaction(id: &str, created: u64, summary: &str) -> Value {
     })
 }
 
+/// A shared `cli.json` may still turn off the TypeScript TUI's `compaction_fold` experiment; it changes nothing here.
 fn folding(verbosity: &str) -> Info {
-    let experimental = json!({ "compaction_fold": true, "session-find": true });
+    let experimental = json!({ "compaction_fold": false, "session-find": true });
     support::decode(&json!({ "experimental": experimental, "session": { "verbosity": verbosity } }).to_string())
 }
 
@@ -160,7 +162,7 @@ fn each_completed_compaction_folds_on_its_own() {
     });
     let messages =
         vec![compaction("msg_1", 1000, "First summary"), compaction("msg_2", 2000, "Second summary"), failed];
-    for (verbosity, start) in [("low", false), ("high", true)] {
+    for (verbosity, start) in [("low", false), ("medium", false), ("high", true)] {
         let h = open(30, session(json!({})), messages.clone(), Vec::new(), folding(verbosity));
         h.wait_for_all(&["─ ✗ Compaction ─", "   context too large"]);
         let shown = || ["First summary", "Second summary"].map(|summary| h.app.text().contains(summary));

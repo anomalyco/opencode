@@ -65,8 +65,6 @@ struct RowSettings {
     image_preview: bool,
     /// The `rich_media` flag.
     rich_media: bool,
-    /// The `compaction_fold` experiment.
-    compaction_fold: bool,
     hide_thinking: bool,
 }
 
@@ -84,7 +82,6 @@ impl RowSettings {
                 .filter(|tokens| *tokens != TurnTokens::Enabled(false)),
             image_preview: crate::media::transcript_media(&config.info, rich_media),
             rich_media,
-            compaction_fold: config.info.experiment("compaction_fold"),
             hide_thinking: session.thinking.unwrap_or(Visibility::Hide) == Visibility::Hide,
         }
     }
@@ -618,12 +615,11 @@ impl Transcript {
     /// shows without Find keeps following the settings.
     pub fn keep_found(&self, tui: &Tui) {
         let (Some(id), Some(session)) = (self.0.groups.found.take(), self.session()) else { return };
-        let folds = self.0.model.borrow().settings.compaction_fold && !self.0.groups.compaction_expanded(&id);
         let completed = |state: &State| {
             let message = state.message(&session, &id);
             matches!(message, Some(SessionMessageInfo::Compaction(SessionMessageCompaction::Completed(_))))
         };
-        if folds && tui.data.read(completed) {
+        if !self.0.groups.compaction_expanded(&id) && tui.data.read(completed) {
             self.0.groups.set_expanded(id, true);
             tui.tabs.set_expanded_groups(&session.0, self.0.groups.expanded.borrow().clone());
         }
@@ -1961,7 +1957,6 @@ impl Inner {
             directory: info.map(|info| info.location.directory.as_str()),
             image_preview: view.image_preview,
             rich_media: view.rich_media,
-            compaction_fold: view.compaction_fold,
             session: visible.session,
             agents: catalogs.and_then(|data| data.agent.as_deref()).unwrap_or_default(),
             models: catalogs.and_then(|data| data.model.as_deref()).unwrap_or_default(),
@@ -2542,8 +2537,6 @@ pub struct Context<'a> {
     pub image_preview: bool,
     /// The `rich_media` flag: images and videos show as media tiles.
     pub rich_media: bool,
-    /// The `compaction_fold` experiment.
-    pub compaction_fold: bool,
     pub directory: Option<&'a str>,
     pub mode: ThemeMode,
     pub width: u16,

@@ -1,5 +1,5 @@
-//! Transcript rows for running, queued, and completed compactions. Behind the `compaction_fold` experiment, a completed
-//! one's summary folds under its line like a group's body ([`grouping`]).
+//! Transcript rows for running, queued, and completed compactions. A completed one's summary folds under its line like a
+//! group's body ([`grouping`]).
 
 use opencode_api::generated::{SessionMessageCompaction, TokenUsageInfo};
 use opencode_store::MessageKey;
@@ -174,7 +174,7 @@ impl Compaction {
         };
         let content = text.trim();
         // A running one shows no summary, and a failure shows its error.
-        let foldable = cx.compaction_fold && status == Status::Completed && !content.is_empty();
+        let foldable = status == Status::Completed && !content.is_empty();
         *self.fold.borrow_mut() = foldable.then(|| (key, message_id.to_owned()));
         self.line.mouse_pointer(if foldable { MousePointer::POINTER } else { MousePointer::DEFAULT });
         let open = foldable.then(|| cx.groups.compaction_expanded(message_id));

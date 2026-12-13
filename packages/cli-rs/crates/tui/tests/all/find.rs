@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const SESSION: &str = "ses_find_test";
 
 fn mount_session(width: u16, height: u16, messages: Vec<Value>, enabled: bool) -> Harness {
-    let experimental = if enabled { json!({ "session-find": true, "compaction_fold": true }) } else { json!({}) };
+    let experimental = if enabled { json!({ "session-find": true }) } else { json!({}) };
     let mut info: Info = opencode_local::cli_config::decode_text(
         &json!({ "animations": false, "experimental": experimental }).to_string(),
     )

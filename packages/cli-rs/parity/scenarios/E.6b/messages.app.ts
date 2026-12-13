@@ -6,6 +6,8 @@ const model = { providerID: "provider", id: "model" }
 export default defineApp({
   height: 40,
   args: { sessionID: "ses_b" },
+  // Rust always folds compactions (X05-compaction-fold-graduated).
+  config: { experimental: { compaction_fold: true } },
   routes: [
     {
       path: "/api/session/ses_b",
