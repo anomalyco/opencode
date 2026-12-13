@@ -14,7 +14,7 @@ mod stories;
 
 pub use machine::{FAILED, Starts};
 pub(crate) use machine::Place;
-use machine::{Effect, Event, Held, Start, Why};
+use machine::{Effect, Event, HeaderEvent, Held, Start, Why};
 
 use crate::pickers::PickerHost as _;
 use opencode_kit::client::{Incoming, Prompt, Request, Write};
@@ -109,7 +109,9 @@ impl App {
         // The draft's tab becomes the session's, where it stands.
         let draft = self.promote_draft(id, directory);
         if let Some(tok) = draft.as_deref().or(draft_route.as_deref()) {
-            self.queue.starts.note_launch(id, tok);
+            let header_view_run = (!self.narrow() && session_view::TimelineHost::smooth_timeline(self))
+                .then(|| self.view_runs());
+            self.queue.starts.note_launch(id, tok, header_view_run);
         }
         draft
     }
@@ -175,9 +177,20 @@ impl App {
         for id in waiting { self.step_start(&id, Event::McpSettled { directory: directory.to_owned(), toggle, ok, now }, tx); }
     }
 
+    pub(crate) fn clear_header_launch(&mut self) {
+        if Tracked::untracked(&self.queue.starts).header_armed() {
+            self.queue.starts.step_header(HeaderEvent::Clear);
+        }
+    }
+
     /// Each frame: reconciles pending starts against outbox/transcript state and rolls back any
     /// phase whose timer ran out.
     pub(crate) fn start_timers(&mut self, tx: &mut Tx) {
+        // Fixture starts have no rollback. Keep every layout pass of the first view armed.
+        if Tracked::untracked(&self.queue.starts).header_armed() {
+            let view_run = self.view_runs();
+            self.queue.starts.step_header(HeaderEvent::Poll { view_run });
+        }
         if !Tracked::untracked(&self.queue.starts).has_any_rollback() { return; }
         self.reconcile_starts(tx);
         if Tracked::untracked(&self.queue.starts).is_empty() { return; }
@@ -259,7 +272,8 @@ impl App {
     /// lost and the session falls outside `Request::Sessions`.
     pub(crate) fn reconnected_starts(&mut self, tx: &mut Tx) {
         let ids: Vec<String> = self.queue.starts.starts.iter()
-            .filter_map(|(id, s)| matches!(s, Start::Creating { .. }).then(|| id.clone()))
+            .filter(|(_, s)| matches!(s, Start::Creating { .. }))
+            .map(|(id, _)| id.clone())
             .collect();
         for id in ids { self.step_start(&id, Event::Probe { force: true }, tx); }
     }

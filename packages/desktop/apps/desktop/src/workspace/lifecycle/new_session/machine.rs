@@ -150,12 +150,41 @@ pub(super) enum Effect {
     Rollback { directory: String, draft: Option<String>, held: Option<Held>, worktree: bool, why: Why },
 }
 
+/// The header needs one view of the new session, independent of server acknowledgement.
+/// Rune owns the entrance after mount; the composer's draft token lives longer.
+#[derive(Default)]
+enum HeaderLaunch {
+    #[default]
+    Settled,
+    Armed { session: Box<str>, armed_view_run: u64 },
+}
+
+pub(super) enum HeaderEvent<'a> {
+    Arm { session: &'a str, view_run: u64 },
+    Poll { view_run: u64 },
+    Forget(&'a str),
+    Clear,
+}
+
+impl HeaderLaunch {
+    fn step(&mut self, event: HeaderEvent<'_>) {
+        *self = match (&*self, event) {
+            (_, HeaderEvent::Arm { session, view_run }) => Self::Armed { session: session.into(), armed_view_run: view_run },
+            (Self::Armed { armed_view_run, .. }, HeaderEvent::Poll { view_run }) if view_run > *armed_view_run => Self::Settled,
+            (Self::Armed { session, .. }, HeaderEvent::Forget(id)) if session.as_ref() == id => Self::Settled,
+            (_, HeaderEvent::Clear) => Self::Settled,
+            _ => return,
+        };
+    }
+}
+
 #[derive(Default)]
 pub struct Starts {
     /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
     pub(super) starts: FxHashMap<String, Start>,
     awaiting_ack: VecDeque<(String, AwaitingAck)>,
     launches: VecDeque<(String, Box<str>)>,
+    header: HeaderLaunch,
     seq: Seq,
 }
 
@@ -199,7 +228,11 @@ impl Starts {
 
     /// Records that `session` launched directly from `Route::Draft(draft)`, scoping shared-element
     /// composer motion strictly to this draft-to-session transition.
-    pub(super) fn note_launch(&mut self, session: &str, draft: &str) {
+    pub(super) fn note_launch(&mut self, session: &str, draft: &str, header_view_run: Option<u64>) {
+        self.header.step(match header_view_run {
+            Some(view_run) => HeaderEvent::Arm { session, view_run },
+            None => HeaderEvent::Clear,
+        });
         self.launches.clear();
         self.launches.push_back((session.to_owned(), Box::from(draft)));
         if self.launches.capacity() > RING_CAP {
@@ -208,6 +241,7 @@ impl Starts {
     }
 
     pub(super) fn forget_launch(&mut self, session: &str) {
+        self.header.step(HeaderEvent::Forget(session));
         self.launches.retain(|(id, _)| id != session);
         if self.launches.is_empty() && self.launches.capacity() > RING_CAP {
             self.launches.shrink_to(RING_CAP);
@@ -219,10 +253,23 @@ impl Starts {
     }
 
     pub(crate) fn clear_launches(&mut self) {
+        self.header.step(HeaderEvent::Clear);
         self.launches.clear();
         if self.launches.capacity() > RING_CAP {
             self.launches.shrink_to(RING_CAP);
         }
+    }
+
+    pub(crate) fn header_launching(&self, id: &str) -> bool {
+        matches!(&self.header, HeaderLaunch::Armed { session, .. } if session.as_ref() == id)
+    }
+
+    pub(super) fn header_armed(&self) -> bool {
+        matches!(self.header, HeaderLaunch::Armed { .. })
+    }
+
+    pub(super) fn step_header(&mut self, event: HeaderEvent<'_>) {
+        self.header.step(event);
     }
 
     /// Originating `Route::Draft` token for `session`, if `session` was launched from a draft on

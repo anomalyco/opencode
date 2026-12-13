@@ -175,7 +175,7 @@ impl NarrowHost for App {
             .then(|| crate::view::location::worktree_name(self, project, &info.directory))
             .flatten();
         let collapse = if info.parent.is_some() { 2 } else { 0 };
-        Some(crate::view::location::trigger(self, p, project, &name, worktree.as_deref(), collapse))
+        Some(crate::view::location::trigger(self, p, project, &name, worktree.as_deref(), collapse, false))
     }
 
     fn render_narrow_panel(

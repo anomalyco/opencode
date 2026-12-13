@@ -5,7 +5,8 @@
 //! behind or above the flying composer.
 //!
 //! Variants:
-//! - `Default`: single-line prompt sent at 0.6 s.
+//! - `Default`: single-line prompt sent at 0.6 s. At 120 fps the header icon, project,
+//!   slash and title start three frames apart; watch the same sweep through the live acks.
 //! - `Live server ack`: simulates a real live `StartAs` launch where SSE `session.created`,
 //!   `session.inbox.enqueued`, and `session.execution.started` promote the pending start at +45 ms,
 //!   the worker's `Incoming::Created` + `Incoming::PromptAccepted` + `session.updated` arrive

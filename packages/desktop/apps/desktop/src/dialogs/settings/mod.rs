@@ -558,6 +558,7 @@ impl SettingsHost for App {
     }
 
     fn before_settings_open(&mut self) {
+        self.clear_header_launch();
         self.close_picker(false);
         self.close_switcher(false);
         self.composer.focused = false;

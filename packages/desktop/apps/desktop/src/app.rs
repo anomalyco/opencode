@@ -263,6 +263,7 @@ impl App {
 
     /// Back to Home, dropping a session that was still opening.
     pub(crate) fn go_home(&mut self, tx: &mut Tx) {
+        self.clear_header_launch();
         let arrived = self.route != Route::Home;
         if arrived {
             *self.gestures.home_return_tab = self.current_tab();
@@ -397,7 +398,7 @@ impl App {
         *self.settings = appearance::load_cached_settings();
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         let setting_changed = servers::sync_local_server_disabled(self.settings.disable_local_server, attended());
-        appearance::reconcile_settings_renderer(&mut *self.settings, attended());
+        appearance::reconcile_settings_renderer(&mut self.settings, attended());
         let local_disabled = servers::local_server_disabled();
         #[cfg(not(target_arch = "wasm32"))]
         if setting_changed {

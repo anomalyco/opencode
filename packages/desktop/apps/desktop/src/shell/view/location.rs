@@ -7,6 +7,7 @@ use opencode_ui::focus::FocusExt;
 use rune::{El, TextStyle, Tx, row, text};
 use rune_theme_opencode::icons as ic;
 
+use super::header::crumb;
 use crate::App;
 use crate::palette::Pal;
 
@@ -22,7 +23,7 @@ pub use super::location_card::Location;
 /// The trigger: the 16 pt project avatar, the project's name, and for a session in one of the
 /// project's worktrees a slash, the worktree glyph and its name, muted until hovered or open.
 /// `collapse` is the header's fit: 1 hides the worktree's name, 2 the project's too.
-pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>, name: &str, worktree: Option<&str>, collapse: u8) -> El {
+pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>, name: &str, worktree: Option<&str>, collapse: u8, launch: bool) -> El {
     let open = s.popup.open_at(TRIGGER);
     let ink = if open { p.text } else { p.muted };
     let label = match worktree {
@@ -45,17 +46,17 @@ pub fn trigger(s: &App, p: &Pal, project: Option<&opencode_kit::model::Project>,
         .hover_group()
         .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
         .menu_button(TRIGGER, |s: &mut App, tx: &mut Tx| super::location_card::open_card(s, tx))
-        .child(crate::icons::badge(s, p, project, name));
+        .child(crumb(crate::icons::badge(s, p, project, name).key("location-icon"), launch, 0));
     if collapse < 2 {
-        t = t.child(text(name.to_owned()).key("location-project").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto));
+        t = t.child(crumb(text(name.to_owned()).key("location-project").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 1));
     }
     if let Some(w) = worktree {
         // `SessionHeaderSeparator gap 0`: the trigger's own gap each side, less the glyph's bearing.
         t = t
-            .child(text("/").font(TextStyle::new(13.0, 440.0).lh(16.0)).color(p.icon_faint).mx(-0.5))
-            .child(rune::icon(&ic::OUTLINE_WORKTREE, 16.0).color(p.icon_muted));
+            .child(crumb(text("/").key("location-worktree-slash").font(TextStyle::new(13.0, 440.0).lh(16.0)).color(p.icon_faint).mx(-0.5), launch, 2))
+            .child(crumb(rune::icon(&ic::OUTLINE_WORKTREE, 16.0).key("location-worktree-icon").color(p.icon_muted), launch, 2));
         if collapse < 1 {
-            t = t.child(text(w.to_owned()).key("location-worktree").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto));
+            t = t.child(crumb(text(w.to_owned()).key("location-worktree").font(LABEL).color(ink).group_color(p.text).single_line().dir(rune::Direction::Auto), launch, 2));
         }
     }
     // `session-identity-header.tsx:229,234`: `data-[expanded]:bg-v2-overlay-simple-overlay-hover`,

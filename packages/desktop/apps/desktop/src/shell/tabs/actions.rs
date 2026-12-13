@@ -392,6 +392,7 @@ impl App {
     /// from the sidebar, reuses an already-active empty draft on the active server and prunes stale
     /// empty drafts so repeated "New session" clicks never accumulate hidden empty tabs.
     pub(crate) fn open_draft_tab(&mut self) -> String {
+        self.clear_header_launch();
         let dir = (*self.default_dir).clone();
         let here = crate::servers::runtime::active(self).clone();
         let reused = self.uses_drafts_section().then(|| {
