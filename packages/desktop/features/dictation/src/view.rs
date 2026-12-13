@@ -158,8 +158,11 @@ fn heard_line(line: El, p: &Pal, w: &Words, preview: &rune::Live<[f32; 4]>) -> E
     // The launch aligns line origins. Use the destination's type here too so
     // the first word keeps its size and baseline when the transcript arrives.
     let font = bubble_font(p.dark);
+    let surface = opencode_ui::style::composer_fill(p);
     let words = row()
         .key(HEARD_KEY)
+        // The transcript crosses the toolbar and the placeholder on its way up.
+        .launch_fill(if surface.a >= 1.0 { surface } else { opencode_ui::palette::flat(surface, p.bg_base) })
         .drawn_rect_into(preview)
         .shrink()
         .child(text(w.stable.clone()).font(font).color(p.muted).truncate_head())
