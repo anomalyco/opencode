@@ -390,7 +390,7 @@ dependencies = [
 name = "authenticode"
 version = "0.0.1"
 dependencies = [
- "windows-sys 0.61.2",
+ "rune-update",
 ]
 
 [[package]]
@@ -3706,31 +3706,20 @@ name = "opencode-feature-updater"
 version = "0.0.1"
 dependencies = [
  "authenticode",
- "block2 0.6.2",
  "browser-policy",
  "harness-log",
- "libc",
  "net-trust",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
  "opencode-i18n",
  "opencode-kernel",
  "opencode-platform",
  "opencode-storage",
  "rune",
- "rustix 0.38.44",
+ "rune-update",
  "serde",
  "serde_json",
- "sha2",
- "tar-zst",
- "update-delta",
  "ureq",
- "ureq-web",
  "url",
  "win-install",
- "windows-registry",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5629,6 +5618,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-update"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=9df3a862e74dde8a28dbb5eb638a07664e41a6db#9df3a862e74dde8a28dbb5eb638a07664e41a6db"
+dependencies = [
+ "bidiff",
+ "bipatch",
+ "block2 0.6.2",
+ "libc",
+ "miniz_oxide 0.9.1",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "rune-core",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+ "windows-registry",
+ "windows-sys 0.61.2",
+ "winresource",
+ "zstd",
+]
+
+[[package]]
 name = "rusqlite"
 version = "0.41.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6065,7 +6080,7 @@ version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
- "errno 0.3.14",
+ "errno 0.2.8",
  "libc",
 ]
 
@@ -6451,7 +6466,7 @@ dependencies = [
 name = "tar-zst"
 version = "0.0.1"
 dependencies = [
- "zstd",
+ "rune-update",
 ]
 
 [[package]]
@@ -6824,12 +6839,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 name = "update-delta"
 version = "0.0.1"
 dependencies = [
- "bidiff",
- "bipatch",
- "serde",
- "serde_json",
- "sha2",
- "zstd",
+ "rune-update",
 ]
 
 [[package]]
@@ -7431,10 +7441,9 @@ dependencies = [
 name = "win-install"
 version = "0.0.1"
 dependencies = [
- "serde_json",
+ "rune-update",
  "windows",
  "windows-registry",
- "winresource",
 ]
 
 [[package]]
