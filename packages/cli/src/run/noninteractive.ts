@@ -360,9 +360,18 @@ async function projectedMessages(client: OpenCodeClient, sessionID: string, mess
 function renderer(input: Input) {
   const starts = new Map<string, { id: string; timestamp: number }>()
   const tools = new Map<string, Tool>()
-  const steps = new Map<string, "started" | "ended">()
+  const steps = new Map<string, "started" | "ended" | "failed">()
   // The session can go idle before the last live events arrive; reconcile prints what they missed.
   const printed = new Map<string, string>()
+  // Text output of a step that has not ended yet. A failed step is retried as a new assistant message,
+  // so its partial text is dropped once the retry is scheduled instead of reaching stdout.
+  const held = new Map<string, Array<() => void>>()
+
+  const flush = (messageID: string) => {
+    const writes = held.get(messageID)
+    held.delete(messageID)
+    writes?.forEach((write) => write())
+  }
 
   const emit = (type: string, timestamp: number, data: Record<string, unknown>) => {
     if (input.format !== "json") return false
@@ -407,8 +416,12 @@ function renderer(input: Input) {
     const trimmed = value.trim()
     if (!trimmed) return
     const line = part.kind === "text" ? trimmed : `Thinking: ${trimmed}`
-    if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
-    block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
+    const write = () => {
+      if (!process.stdout.isTTY) return void process.stdout.write(line + EOL)
+      block(part.kind === "text" ? line : `${UI.Style.TEXT_DIM}\u001b[3m${line}\u001b[0m${UI.Style.TEXT_NORMAL}`)
+    }
+    if (steps.get(part.messageID) !== "started") return write()
+    held.set(part.messageID, [...(held.get(part.messageID) ?? []), write])
   }
 
   const tool = async (
@@ -443,6 +456,7 @@ function renderer(input: Input) {
       state,
     }
     if (emit("tool_use", timestamp, { part: part satisfies MiniToolPart })) return
+    flush(messageID)
     if (item.state.status === "completed") return input.renderTool(item)
     if (item.state.content && toolOutputText(item.name, item.state.content).trim())
       await input.renderTool({
@@ -466,6 +480,7 @@ function renderer(input: Input) {
 
   return {
     error: (error: RunError) => {
+      held.forEach((_, messageID) => flush(messageID))
       if (!emit("error", Date.now(), { error })) UI.error(error.message)
     },
 
@@ -481,7 +496,15 @@ function renderer(input: Input) {
 
     event: async (event: Event) => {
       const time = "created" in event ? event.created : Date.now()
+      // A failed step's text is shown unless the very next event retries it.
+      if (event.type !== "session.retry.scheduled")
+        steps.forEach((status, messageID) => status === "failed" && flush(messageID))
+      if (event.type === "session.step.failed") {
+        steps.set(event.data.assistantMessageID, "failed")
+        return
+      }
       if (event.type === "session.retry.scheduled") {
+        held.delete(event.data.assistantMessageID)
         const retry = {
           messageID: event.data.assistantMessageID,
           attempt: event.data.attempt,
@@ -506,6 +529,7 @@ function renderer(input: Input) {
         const data = event.data
         const rest = { reason: data.finish, snapshot: data.snapshot, cost: data.cost, tokens: data.tokens }
         step("step-finish", time, partID(event.id), data.assistantMessageID, rest)
+        flush(data.assistantMessageID)
         return
       }
       if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
@@ -598,6 +622,7 @@ function renderer(input: Input) {
     },
 
     reconcile: async (messages: SessionMessageInfo[]) => {
+      held.forEach((_, messageID) => flush(messageID))
       for (const message of messages) {
         if (message.type !== "assistant") continue
         const timestamp = message.time.completed ?? message.time.created
