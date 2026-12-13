@@ -524,7 +524,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error = v.error.as_ref().map(|e| text(error_words(e)).font(rune::TextStyle::new(11.0, 440.0).lh(16.0)).color(token("state-fg-danger", p.danger)).wrap().role("alert").key("dialog-server-error"));
     let field = |key: &str, edit: &TextEdit, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).invalid(invalid).disabled(v.disabled)
+        TextInput::new(edit).large().width(None).placeholder(placeholder.to_owned()).label(placeholder.to_owned()).selection_style(p.field_selection).invalid(invalid).disabled(v.disabled)
             .on_edit(move |s: &mut App| pick(s))
             .on_change(move |s: &mut App, tx: &mut Tx| {
                 let value = pick(s).text.clone();
@@ -557,6 +557,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     if state.method == Method::Password {
         let password_field = secret_field(
             k,
+            p.field_selection,
             &d.password,
             t!("dialog.server.add.passwordPlaceholder"),
             v.disabled,
@@ -615,6 +616,7 @@ pub fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn secret_field(
     k: &rune_kit::Kit,
+    selection: rune::SelectionStyle,
     secret: &SecretInput,
     placeholder: &str,
     disabled: bool,
@@ -633,6 +635,7 @@ pub(super) fn secret_field(
         .color(c.text_base)
         .placeholder(placeholder.to_owned(), c.text_faint)
         .caret(c.text_base, k.selection())
+        .selection_style(selection)
         .grow(1.0)
         .shrink()
         .min_w(0.0);

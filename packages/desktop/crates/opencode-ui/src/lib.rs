@@ -10,6 +10,7 @@
 
 pub mod dialog;
 pub mod drum;
+mod field_selection;
 pub mod find_bar;
 pub mod focus;
 pub mod go_meter;

@@ -213,6 +213,7 @@ pub fn view<H: PopupHost + 'static>(
         .height(26.0)
         .plain()
         .text_style(NAME_INPUT)
+        .selection_style(p.field_selection)
         .disabled(rotate || busy)
         .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.name))
         .on_change(move |s: &mut H, tx: &mut Tx| {
@@ -237,6 +238,7 @@ pub fn view<H: PopupHost + 'static>(
         .height(26.0)
         .plain()
         .text_style(VALUE_INPUT)
+        .selection_style(p.field_selection)
         .disabled(busy)
         .invalid(has_error)
         .on_edit_opt(move |s: &mut H| get_mut(s).map(|b| &mut b.value))
