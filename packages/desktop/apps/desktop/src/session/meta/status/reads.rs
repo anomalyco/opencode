@@ -171,6 +171,10 @@ impl RequestReads {
         self.sessions.values().any(|s| matches!(s, SessionRead::InFlight { .. }))
     }
 
+    pub(crate) fn reset_epoch(&self) -> u64 {
+        self.reset_epoch
+    }
+
     pub(super) fn is_settled(&self, id: &str) -> bool {
         matches!(self.sessions.get(&(id.to_owned(), None)), Some(SessionRead::Read | SessionRead::Retry { .. }))
     }

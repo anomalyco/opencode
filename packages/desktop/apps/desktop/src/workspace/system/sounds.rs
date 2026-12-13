@@ -68,19 +68,32 @@ fn claim_key(key: &str) -> bool {
 /// window with the session's tab decides, and the sound plays once for the event.
 /// Matches `packages/app/src/shell/notifications/notification.tsx` (`handleSessionIdle`,
 /// `handleSessionError`, `handleRequest`) and `coordinator.ts` (`coordinator.sound`).
+fn completion_turn_key(server: &opencode_kit::servers::ServerKey, ty: &str, sid: &str, idle_ms: i64) -> String {
+    format!("{}\0turn:{ty}:{sid}:{idle_ms}", server.as_str())
+}
+
 pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
     if !app.persists() {
         return;
     }
-    let Some((id, dedup_key)) = decide(app, e.ty.as_str(), &e.data, sid, e.done.running_child) else {
+    let ty = e.ty.as_str();
+    let Some((id, dedup_key)) = decide(app, ty, &e.data, sid, e.done.running_child) else {
         return;
     };
     if !crate::events::StreamEvent::take(&e.sound, true) {
         return;
     }
-    if let Some(key) = dedup_key
-        && !claim_key(&key)
-    {
+    let turn_key = matches!(ty, "session.execution.succeeded" | "session.execution.failed")
+        .then(|| {
+            let idle = e.data["eventCreated"]
+                .as_i64()
+                .or_else(|| app.session(sid).and_then(|s| s.idle.get()))?;
+            Some(completion_turn_key(crate::servers::runtime::active(app), ty, sid, idle))
+        })
+        .flatten();
+    let fresh_exec = dedup_key.as_deref().is_none_or(claim_key);
+    let fresh_turn = turn_key.as_deref().is_none_or(claim_key);
+    if !fresh_exec || !fresh_turn {
         return;
     }
     play(id);
@@ -103,7 +116,8 @@ pub enum ResyncSoundKind<'a> {
 }
 
 /// Decides whether `kind` should sound using the same rules as [`decide`] and claims its dedup
-/// key via [`claim_key`] so subsequent resync ticks or sibling windows never replay it.
+/// key via [`claim_key`] (sharing the live completion turn key so the same finished turn never
+/// triggers both a live sound and a reconciled sound).
 pub fn claim_and_decide_resync<'a>(
     app: &'a App,
     kind: ResyncSoundKind<'_>,
@@ -119,7 +133,7 @@ pub fn claim_and_decide_resync<'a>(
         ResyncSoundKind::Session { sid, failed, stamp } => {
             let ty = if failed { "session.execution.failed" } else { "session.execution.succeeded" };
             let (clip, _) = decide(app, ty, &serde_json::Value::Null, sid, false)?;
-            let key = format!("{}\0resync:{ty}:{sid}:{stamp}", server.as_str());
+            let key = completion_turn_key(server, ty, sid, stamp);
             if !claim_key(&key) {
                 return None;
             }
@@ -157,9 +171,12 @@ pub fn claim_and_decide_resync<'a>(
     }
 }
 
-/// Claims dedup keys for every settled candidate and plays at most one audio clip (highest
-/// priority wins: `Permission`/`Question` > `Error` > `Agent`) so audio players never cut off.
-pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool {
+/// Claims dedup keys for every settled candidate and returns the highest-priority clip
+/// (`Permission`/`Question` > `Error` > `Agent`) so callers can coalesce across servers per tick.
+pub fn pick_resync_alert<'a>(
+    app: &'a App,
+    candidates: &[ResyncSoundKind<'_>],
+) -> Option<(ResyncSoundPriority, &'a str)> {
     let mut best: Option<(ResyncSoundPriority, &str)> = None;
     for &cand in candidates {
         if let Some((prio, clip)) = claim_and_decide_resync(app, cand)
@@ -168,7 +185,13 @@ pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool 
             best = Some((prio, clip));
         }
     }
-    let Some((_, clip)) = best else { return false };
+    best
+}
+
+/// Claims dedup keys for every settled candidate and plays at most one audio clip.
+#[allow(dead_code)]
+pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool {
+    let Some((_, clip)) = pick_resync_alert(app, candidates) else { return false };
     play(clip);
     true
 }

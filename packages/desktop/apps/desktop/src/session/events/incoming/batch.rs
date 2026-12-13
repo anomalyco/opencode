@@ -212,6 +212,8 @@ pub(super) fn phase_stats(s: &App, key: &ServerKey) -> (bool, usize) {
 /// advances to a new frame (`now.to_bits()` changes), preserving the remaining `800 µs` slice
 /// across same-frame multi-polls (`pollCount = 2` on input frames).
 pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
+    let live = s.live();
+    let bounded = !crate::headless() || crate::harness_writes();
     let slot = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG);
     let mut state = slot.slice.get();
     let new_frame = !matches!(
@@ -226,8 +228,7 @@ pub(crate) fn begin_frame_slice(s: &mut App, now: f64) {
     );
     slot.slice.set(state);
     if new_frame {
-        let bounded = !crate::headless() || crate::harness_writes();
-        slot.catch_up.borrow_mut().note_frame_clock(s.live(), bounded, now, crate::wall_ms());
+        slot.catch_up.borrow_mut().note_frame_clock(live, bounded, now, crate::wall_ms());
     }
 }
 

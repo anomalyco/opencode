@@ -156,12 +156,21 @@ pub fn heard(
     }
     (out, more)
 }
-/// Queued stream counts `(server_pending, member_heard, oldest_heard_at)` for the active server
-/// without draining or mutating any queue.
-pub fn pending_stream_stats(s: &App) -> (usize, usize, Option<rune::time::Instant>) {
+/// Separate shared-stream vs window-local queue counts and oldest timestamps so one minimized
+/// window's aged `Member::heard` never forces a server-wide discard on visible sibling windows.
+#[derive(Clone, Copy, Default)]
+pub struct StreamPendingStats {
+    pub shared_len: usize,
+    pub shared_oldest: Option<rune::time::Instant>,
+    pub member_len: usize,
+    pub member_oldest: Option<rune::time::Instant>,
+}
+
+/// Queued stream stats for the active server without draining or mutating any queue.
+pub fn pending_stream_stats(s: &App) -> StreamPendingStats {
     let link = rune::Tracked::untracked(&s.store);
     let Some(peer) = &link.peer else {
-        return (0, 0, None);
+        return StreamPendingStats::default();
     };
     let (ev_len, ev_oldest) = peer.stream.events.pending_stats();
     let (pending_len, pending_oldest) = {
@@ -185,18 +194,14 @@ pub fn pending_stream_stats(s: &App) -> (usize, usize, Option<rune::time::Instan
                 (m.heard.len(), oldest)
             })
     };
-    let oldest = [member_oldest, pending_oldest, ev_oldest].into_iter().flatten().min();
-    (ev_len.saturating_add(pending_len), member_len, oldest)
+    StreamPendingStats {
+        shared_len: ev_len.saturating_add(pending_len),
+        shared_oldest: [pending_oldest, ev_oldest].into_iter().flatten().min(),
+        member_len,
+        member_oldest,
+    }
 }
 
-/// True when another window beside this one currently holds a member slot on this server's peer.
-pub fn has_other_members(s: &App) -> bool {
-    let link = rune::Tracked::untracked(&s.store);
-    let Some(peer) = &link.peer else {
-        return false;
-    };
-    peer.members.borrow().iter().any(|m| m.token != link.token)
-}
 
 /// Server-wide gap discard: clears `peer.stream.events`, `peer.stream.pending`, and every
 /// `Member::heard`, marks sibling members `View::Stale` + `resync_owed = true`, and invokes their

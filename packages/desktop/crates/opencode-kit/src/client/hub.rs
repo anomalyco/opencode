@@ -153,9 +153,13 @@ impl SubQueue {
     }
 
     fn shrink_if_oversized(&mut self) {
-        if self.items.is_empty() && self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
-            self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        if self.items.is_empty() {
+            if self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
+            if self.item_gens.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
         }
     }
 }

@@ -1,12 +1,12 @@
 //! Sleep, lock, wall-clock freeze, and offscreen/unfocused backlog discard + resync coordinator
 //! (`anomalyco/opencode#70614`): discards stale/overflowed stream queues without touching `s.inbox`,
 //! reloads changed inactive resident tabs, lands open timelines settled, and reconciles alerts to
-//! at most one notification per newly actionable unread session and one audio clip per settlement.
+//! at most one notification per newly actionable unread session and one audio clip per tick.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use opencode_kit::model::{OptTimestamp, Pending, Project};
+use opencode_kit::model::{OptTimestamp, Pending, Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 
@@ -30,21 +30,44 @@ pub(super) enum PollAction { Normal, SkipHeard }
 struct SessionSnap { idle: OptTimestamp, running: bool, failed: bool }
 
 #[derive(Default)]
-struct GapBaseline { sessions: HashMap<String, SessionSnap>, request_ids: HashSet<String> }
+struct GapBaseline {
+    sessions: HashMap<String, SessionSnap>,
+    request_ids: HashSet<String>,
+    /// Max `idle` timestamp (ms) across ALL known sessions at gap entry (falling back to `wall_ms`),
+    /// preventing ancient historical sessions omitted from the 256-entry map from alerting.
+    watermark_ms: u64,
+}
 
 impl GapBaseline {
+    fn insert_session(&mut self, i: &SessionInfo, running: &HashSet<String>) -> bool {
+        if self.sessions.len() >= MAX_BASELINE { return false; }
+        if !self.sessions.contains_key(i.id.as_str()) {
+            self.sessions.insert(i.id.to_string(), SessionSnap {
+                idle: i.idle, running: running.contains(i.id.as_str()), failed: i.outcome_str() == Some("failed"),
+            });
+        }
+        true
+    }
+
     fn capture(s: &App) -> Self {
         let mut out = Self::default();
-        let (running, transcripts, sessions, tabs) = (Tracked::untracked(&s.running), Tracked::untracked(&s.transcripts), Tracked::untracked(&s.sessions), Tracked::untracked(&s.tabs));
+        let (running, transcripts, sessions, tabs) = (
+            Tracked::untracked(&s.running), Tracked::untracked(&s.transcripts),
+            Tracked::untracked(&s.sessions), Tracked::untracked(&s.tabs),
+        );
         let srv = crate::servers::runtime::active(s);
-        let mut add = |i: &opencode_kit::model::SessionInfo| {
-            if out.sessions.len() >= MAX_BASELINE || out.sessions.contains_key(i.id.as_str()) { return; }
-            out.sessions.insert(i.id.to_string(), SessionSnap { idle: i.idle, running: running.contains(i.id.as_str()), failed: i.outcome_str() == Some("failed") });
-        };
+        out.watermark_ms = sessions.iter().filter_map(|i| i.idle.get())
+            .map(|ms| ms.max(0) as u64).max().unwrap_or_else(|| crate::wall_ms().max(0) as u64);
         for i in sessions.iter() {
-            if running.contains(i.id.as_str()) || transcripts.contains_key(i.id.as_str()) || tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == i.id) { add(i); }
+            if (running.contains(i.id.as_str())
+                || transcripts.contains_key(i.id.as_str())
+                || tabs.iter().any(|t| !t.is_draft() && t.server == *srv && t.id == i.id))
+                && !out.insert_session(i, running)
+            {
+                break;
+            }
         }
-        for i in sessions.iter() { if out.sessions.len() >= MAX_BASELINE { break; } add(i); }
+        for i in sessions.iter() { if !out.insert_session(i, running) { break; } }
         for id in Tracked::untracked(&s.pending).iter().map(Pending::id).chain(Tracked::untracked(&s.requests).iter().map(|(_, r)| r.as_str())) {
             if out.request_ids.len() >= MAX_BASELINE { break; }
             out.request_ids.insert(id.to_owned());
@@ -55,19 +78,33 @@ impl GapBaseline {
     fn clear_and_shrink(&mut self) {
         self.sessions.clear(); self.sessions.shrink_to(0);
         self.request_ids.clear(); self.request_ids.shrink_to(0);
+        self.watermark_ms = 0;
     }
 }
 
 enum ServerCatchUp {
     Suspended { baseline: GapBaseline },
-    Resyncing { baseline: GapBaseline, sessions_landed: bool, active_landed: bool, pending_landed: bool, await_pending: bool, started_at: rune::time::Instant },
+    Resyncing {
+        baseline: GapBaseline,
+        skip_sessions: u8,
+        skip_active: u8,
+        sessions_landed: bool,
+        active_landed: bool,
+        perm_landed: bool,
+        form_landed: bool,
+        await_pending: bool,
+        pending_min_epoch: u64,
+        started_at: rune::time::Instant,
+    },
 }
 
 pub(super) struct StreamCatchUp {
     visible: bool, focused: bool, hidden: bool, minimized: bool,
     suspended: bool, wall_jump_pending: bool,
     last_frame_clock: Option<f64>, last_frame_wall_ms: Option<i64>,
-    ever_synced: HashSet<ServerKey>, servers: HashMap<ServerKey, ServerCatchUp>,
+    ever_synced: HashSet<ServerKey>,
+    servers: HashMap<ServerKey, ServerCatchUp>,
+    pending_sound: Option<(crate::sounds::ResyncSoundPriority, String)>,
 }
 
 impl Default for StreamCatchUp {
@@ -75,7 +112,7 @@ impl Default for StreamCatchUp {
         Self {
             visible: true, focused: true, hidden: false, minimized: false, suspended: false,
             wall_jump_pending: false, last_frame_clock: None, last_frame_wall_ms: None,
-            ever_synced: HashSet::new(), servers: HashMap::new(),
+            ever_synced: HashSet::new(), servers: HashMap::new(), pending_sound: None,
         }
     }
 }
@@ -88,7 +125,9 @@ impl StreamCatchUp {
     }
 
     #[inline]
-    pub(super) fn needs_poll(&self) -> bool { self.wall_jump_pending || self.suspended || !self.servers.is_empty() }
+    pub(super) fn needs_poll(&self) -> bool {
+        self.wall_jump_pending || self.suspended || !self.servers.is_empty() || self.pending_sound.is_some()
+    }
 
     pub(super) fn note_frame_clock(&mut self, live: bool, bounded: bool, clock: f64, wall_ms: i64) {
         if live && bounded && !self.suspended
@@ -103,24 +142,33 @@ impl StreamCatchUp {
         self.last_frame_wall_ms = Some(wall_ms);
     }
 
-    fn take_baseline(&mut self, key: &ServerKey, s: &App) -> GapBaseline {
+    fn take_existing(&mut self, key: &ServerKey) -> (Option<GapBaseline>, u8, u8) {
         match self.servers.remove(key) {
-            Some(ServerCatchUp::Suspended { baseline } | ServerCatchUp::Resyncing { baseline, .. }) => baseline,
-            None => GapBaseline::capture(s),
+            Some(ServerCatchUp::Suspended { baseline }) => (Some(baseline), 0, 0),
+            Some(ServerCatchUp::Resyncing { baseline, skip_sessions, skip_active, sessions_landed, active_landed, .. }) => (
+                Some(baseline),
+                skip_sessions.saturating_add(u8::from(!sessions_landed)).min(4),
+                skip_active.saturating_add(u8::from(!active_landed)).min(4),
+            ),
+            None => (None, 0, 0),
         }
     }
 }
 
-fn boot_synced(s: &App, key: &ServerKey) -> bool {
+fn boot_synced(s: &mut App, key: &ServerKey) -> bool {
     if !s.live() { return false; }
+    let synced_now = Tracked::untracked(&s.stops).active_sync.synced();
     let mut cu = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut();
-    if Tracked::untracked(&s.stops).active_sync.synced() { cu.ever_synced.insert(key.clone()); return true; }
+    if synced_now { cu.ever_synced.insert(key.clone()); return true; }
     cu.ever_synced.contains(key)
 }
 
-fn drop_phase(s: &App, key: &ServerKey) {
-    drop(take_phase(s, key));
+fn take_or_capture_baseline(s: &mut App, key: &ServerKey) -> (GapBaseline, u8, u8) {
+    let (existing, skip_s, skip_a) = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().take_existing(key);
+    (existing.unwrap_or_else(|| GapBaseline::capture(s)), skip_s, skip_a)
 }
+
+fn drop_phase(s: &App, key: &ServerKey) { drop(take_phase(s, key)); }
 
 fn for_each_server(s: &mut App, mut f: impl FnMut(&mut App, &ServerKey)) {
     let active = crate::servers::runtime::active(s).clone();
@@ -147,19 +195,28 @@ fn wake_native_streams() {
 fn discard_and_resync_server(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) {
     if !boot_synced(s, key) { return; }
     drop_phase(s, key);
-    let baseline = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().take_baseline(key, s);
+    let (baseline, prev_skip_s, prev_skip_a) = take_or_capture_baseline(s, key);
+    let (skip_sessions, skip_active) = {
+        let sync = &Tracked::untracked(&s.stops).active_sync;
+        (prev_skip_s.max(u8::from(sync.sessions_in_flight())).min(4), prev_skip_a.max(u8::from(sync.active_in_flight())).min(4))
+    };
     windows::peer::discard_server_backlog(s);
     crate::reconnect::arm_stream_gaps(s);
     s.stream_lost();
     s.stream_back();
     s.resync_shared();
     s.resync_view();
-    let await_pending = Tracked::untracked(&s.request_reads).has_in_flight();
+    let (await_pending, pending_min_epoch) = {
+        let rr = Tracked::untracked(&s.request_reads);
+        (rr.has_in_flight(), rr.reset_epoch())
+    };
     s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().servers.insert(
         key.clone(),
         ServerCatchUp::Resyncing {
-            baseline, sessions_landed: false, active_landed: false,
-            pending_landed: false, await_pending, started_at: rune::time::Instant::now(),
+            baseline, skip_sessions, skip_active,
+            sessions_landed: false, active_landed: false,
+            perm_landed: false, form_landed: false,
+            await_pending, pending_min_epoch, started_at: rune::time::Instant::now(),
         },
     );
     settle_and_wake(s, key, tx);
@@ -178,17 +235,28 @@ fn discard_and_resync_member(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) 
 fn check_backlog_and_discard(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>, on_resume: bool) -> bool {
     if !boot_synced(s, key) { return false; }
     let (phase_busy, phase_len) = phase_stats(s, key);
-    let (raw_pending, member_heard, oldest) = windows::peer::pending_stream_stats(s);
-    let total = raw_pending.saturating_add(member_heard).saturating_add(phase_len);
-    let stale = oldest.is_some_and(|t| rune::time::Instant::now().saturating_duration_since(t) >= STALE_EVENT_AGE);
-    let trigger = if on_resume { phase_busy || total > MAX_HEARD || (total > 0 && stale) } else { total > MAX_HEARD || (total > 1 && stale) };
-    if !trigger { return false; }
-    if raw_pending > MAX_HEARD || (raw_pending > 0 && (stale || !windows::peer::has_other_members(s))) {
+    let stats = windows::peer::pending_stream_stats(s);
+    let now = rune::time::Instant::now();
+    let shared_stale = stats.shared_oldest.is_some_and(|t| now.saturating_duration_since(t) >= STALE_EVENT_AGE);
+    let member_stale = stats.member_oldest.is_some_and(|t| now.saturating_duration_since(t) >= STALE_EVENT_AGE);
+    // Only discard server-wide when the shared `peer.stream` queue itself is backed up or stale;
+    // a fresh shared queue with aged `Member::heard` discards only this window's local queue.
+    let shared_backed_up = stats.shared_len > MAX_HEARD || (stats.shared_len > 0 && shared_stale);
+    if shared_backed_up {
         discard_and_resync_server(s, key, tx);
-    } else {
-        discard_and_resync_member(s, key, tx);
+        return true;
     }
-    true
+    let local_len = stats.member_len.saturating_add(phase_len);
+    let local_backed_up = if on_resume {
+        phase_busy || local_len > MAX_HEARD || (stats.member_len > 0 && member_stale)
+    } else {
+        local_len > MAX_HEARD || (stats.member_len > 1 && member_stale)
+    };
+    if local_backed_up {
+        discard_and_resync_member(s, key, tx);
+        return true;
+    }
+    false
 }
 
 /// System power, screen lock, and console session transitions across active and parked servers.
@@ -203,22 +271,23 @@ pub(crate) fn on_power(s: &mut App, event: rune::PowerEvent, tx: &mut Tx) {
             for_each_server(s, |s, key| {
                 if !boot_synced(s, key) { return; }
                 drop_phase(s, key);
-                let mut cu = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut();
-                let baseline = cu.take_baseline(key, s);
-                cu.servers.insert(key.clone(), ServerCatchUp::Suspended { baseline });
+                let (baseline, ..) = take_or_capture_baseline(s, key);
+                s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut().servers.insert(key.clone(), ServerCatchUp::Suspended { baseline });
             });
         }
         rune::PowerEvent::DidWake { .. } | rune::PowerEvent::ScreenUnlocked | rune::PowerEvent::SessionActive => {
+            let (clock, wall_ms) = (*s.clock, crate::wall_ms());
             {
                 let mut cu = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut();
                 cu.suspended = false;
                 cu.wall_jump_pending = false;
-                cu.last_frame_clock = Some(*s.clock);
-                cu.last_frame_wall_ms = Some(crate::wall_ms());
+                cu.last_frame_clock = Some(clock);
+                cu.last_frame_wall_ms = Some(wall_ms);
             }
             wake_native_streams();
             for_each_server(s, |s, key| discard_and_resync_server(s, key, Some(&mut *tx)));
         }
+        _ => {}
     }
 }
 
@@ -280,34 +349,48 @@ pub(super) fn snapshot_resident_meta(s: &App) -> Vec<ResidentMeta> {
     }).collect()
 }
 
-fn mark_resync_reply(s: &mut App, kind: u8) {
-    let key = crate::servers::runtime::active(s).clone();
-    let ready = {
-        let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else { return };
-        let mut cu = slot.catch_up.borrow_mut();
-        if kind == 1 && Tracked::untracked(&s.stops).active_sync.synced() { cu.ever_synced.insert(key.clone()); }
-        match cu.servers.get_mut(&key) {
-            Some(ServerCatchUp::Resyncing { sessions_landed, active_landed, pending_landed, await_pending, .. }) => {
-                match kind { 0 => *sessions_landed = true, 1 => *active_landed = true, _ => *pending_landed = true }
-                *sessions_landed && *active_landed && (*pending_landed || !*await_pending || !Tracked::untracked(&s.request_reads).has_in_flight())
-            }
-            _ => false,
-        }
-    };
-    if ready { settle_resync(s, &key); }
-}
-
 pub(super) fn on_sessions_landed(s: &mut App, pre_list: &[ResidentMeta]) {
     let to_reload: Vec<String> = pre_list.iter().filter_map(|(sid, updated, idle, busy, revert)| {
         let i = s.session_untracked(sid)?;
         (i.updated != *updated || i.idle != *idle || i.busy != *busy || i.revert() != revert.as_deref()).then(|| sid.clone())
     }).collect();
     for sid in to_reload { s.reload_session(&sid); }
-    mark_resync_reply(s, 0);
+    mark_resync_reply(s, ReplyKind::Sessions);
 }
 
-pub(super) fn on_active_landed(s: &mut App) { mark_resync_reply(s, 1); }
-pub(super) fn on_pending_landed(s: &mut App) { mark_resync_reply(s, 2); }
+pub(super) fn on_active_landed(s: &mut App) { mark_resync_reply(s, ReplyKind::Active); }
+pub(super) fn on_pending_landed(s: &mut App, epoch: u64, perm_ok: bool, form_ok: bool) {
+    mark_resync_reply(s, ReplyKind::Pending { epoch, perm_ok, form_ok });
+}
+
+enum ReplyKind { Sessions, Active, Pending { epoch: u64, perm_ok: bool, form_ok: bool } }
+
+fn mark_resync_reply(s: &mut App, kind: ReplyKind) {
+    let key = crate::servers::runtime::active(s).clone();
+    let synced_now = Tracked::untracked(&s.stops).active_sync.synced();
+    let has_in_flight = Tracked::untracked(&s.request_reads).has_in_flight();
+    let ready = {
+        let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else { return };
+        let mut cu = slot.catch_up.borrow_mut();
+        if matches!(kind, ReplyKind::Active) && synced_now { cu.ever_synced.insert(key.clone()); }
+        match cu.servers.get_mut(&key) {
+            Some(ServerCatchUp::Resyncing { skip_sessions, skip_active, sessions_landed, active_landed, perm_landed, form_landed, await_pending, pending_min_epoch, .. }) => {
+                match kind {
+                    ReplyKind::Sessions => if *skip_sessions > 0 { *skip_sessions -= 1; return; } else { *sessions_landed = true; }
+                    ReplyKind::Active => if *skip_active > 0 { *skip_active -= 1; return; } else { *active_landed = true; }
+                    ReplyKind::Pending { epoch, perm_ok, form_ok } => {
+                        if epoch <= *pending_min_epoch { return; }
+                        *perm_landed |= perm_ok;
+                        *form_landed |= form_ok;
+                    }
+                }
+                *sessions_landed && *active_landed && (!*await_pending || (*perm_landed && *form_landed && !has_in_flight))
+            }
+            _ => false,
+        }
+    };
+    if ready { settle_resync(s, &key); }
+}
 
 fn settle_resync(s: &mut App, key: &ServerKey) {
     let mut baseline = {
@@ -331,20 +414,41 @@ fn settle_resync(s: &mut App, key: &ServerKey) {
             let unread = info.unread() || crate::session_menu::unread::manual(s, &srv, &info.id);
             let done = match baseline.sessions.get(info.id.as_str()) {
                 Some(b) => b.running || b.idle != info.idle || (!b.failed && failed),
-                None => info.idle.get().is_some(),
+                None => info.idle.get().is_some_and(|ms| (ms.max(0) as u64) > baseline.watermark_ms),
             };
-            if !done || (!unread && !failed) || crate::session_menu::preferences::silenced(s, &srv, &info.id) || s.session_alert_title(&info.id).is_none() { return None; }
+            if !done || !unread || crate::session_menu::preferences::silenced(s, &srv, &info.id) || s.session_alert_title(&info.id).is_none() { return None; }
             Some((info.id.to_string(), failed, info.idle.get().unwrap_or(info.updated)))
         }).collect()
     };
     let mut notified: HashSet<String> = HashSet::new();
-    for p in &new_reqs { if notified.insert(s.root_of(p.session()).to_owned()) { crate::notifications::notify_resync_request(s, p); } }
-    for (sid, failed, _) in &new_sessions { if notified.insert(sid.clone()) { crate::notifications::notify_resync_session(s, sid, *failed); } }
+    for p in &new_reqs {
+        let target = s.root_of(p.session()).to_owned();
+        if !notified.contains(&target) && crate::notifications::notify_resync_request(s, p) { notified.insert(target); }
+    }
+    for (sid, failed, _) in &new_sessions {
+        if !notified.contains(sid) && crate::notifications::notify_resync_session(s, sid, *failed) { notified.insert(sid.clone()); }
+    }
     let mut cands: Vec<crate::sounds::ResyncSoundKind<'_>> = Vec::with_capacity(new_reqs.len() + new_sessions.len());
     cands.extend(new_reqs.iter().map(crate::sounds::ResyncSoundKind::Pending));
     cands.extend(new_sessions.iter().map(|(sid, failed, stamp)| crate::sounds::ResyncSoundKind::Session { sid, failed: *failed, stamp: *stamp }));
-    crate::sounds::play_resync_alert(s, &cands);
+    let picked = crate::sounds::pick_resync_alert(s, &cands).map(|(p, c)| (p, c.to_owned()));
+    if let Some((prio, clip)) = picked {
+        let mut cu = s.kernel.slots.get_or_default_untracked(&STREAM_BACKLOG).catch_up.borrow_mut();
+        if cu.pending_sound.as_ref().is_none_or(|(cur, _)| prio > *cur) {
+            cu.pending_sound = Some((prio, clip));
+        }
+    }
     baseline.clear_and_shrink();
+}
+
+/// Plays at most one highest-priority reconciled sound clip accumulated across all servers that
+/// settled during the current poll tick.
+pub(crate) fn flush_resync_sound(s: &mut App) {
+    let clip = s.kernel.slots.try_untracked(&STREAM_BACKLOG)
+        .and_then(|slot| slot.catch_up.borrow_mut().pending_sound.take());
+    if let Some((_, clip)) = clip {
+        crate::sounds::play(&clip);
+    }
 }
 
 /// Applies one `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot at `epoch`.

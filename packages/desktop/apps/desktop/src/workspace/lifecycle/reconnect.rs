@@ -131,6 +131,14 @@ impl ActiveSync {
         self.active.synced()
     }
 
+    pub(crate) fn sessions_in_flight(&self) -> bool {
+        matches!(self.sessions, FetchSync::InFlight { .. })
+    }
+
+    pub(crate) fn active_in_flight(&self) -> bool {
+        matches!(self.active, FetchSync::InFlight { .. })
+    }
+
     pub fn mark_boot_synced(&mut self) {
         let _ = self.active.settle();
     }

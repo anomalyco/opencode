@@ -16,7 +16,7 @@ mod resync;
 #[cfg(feature = "perf-monitor")]
 pub(crate) use batch::backlog_bytes;
 pub(crate) use batch::{begin_frame_slice, has_backlog, poll, poll_background, stream_slice_exhausted};
-pub(crate) use resync::{on_focus, on_hidden, on_minimized, on_power, on_visibility};
+pub(crate) use resync::{flush_resync_sound, on_focus, on_hidden, on_minimized, on_power, on_visibility};
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
     Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
@@ -592,7 +592,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if let Ok(items) = forms {
                 changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, true, items);
             }
-            resync::on_pending_landed(s);
+            resync::on_pending_landed(s, epoch, !perm_failed, !form_failed);
             return changed;
         }
         // Only the stream sends this in the app (`windows::peer::heard`); a test's or the fuzz
