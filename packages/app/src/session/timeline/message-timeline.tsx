@@ -346,6 +346,7 @@ function MessageTimelineView(
 
   const rowInput = {
     foldUserMessages: settings.general.foldUserMessages,
+    showMessageTimestamps: settings.general.showMessageTimestamps,
     sessionID: () => sessionID()!,
     status: sessionStatus,
     projection,

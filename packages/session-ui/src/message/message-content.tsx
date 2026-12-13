@@ -177,6 +177,25 @@ function SentTimeTooltip(props: { timestamp: number }) {
   )
 }
 
+function MessageTimestamp(props: { timestamp: number }) {
+  const i18n = useI18n()
+  const now = useNow()
+  const today = createMemo(() => new Date(now()).toDateString())
+  const created = createMemo(() => new Date(props.timestamp))
+  const isToday = createMemo(() => created().toDateString() === today())
+  const time = createMemo(() => new Intl.DateTimeFormat(i18n.locale(), { timeStyle: "short" }).format(props.timestamp))
+
+  const date = createMemo(() =>
+    new Intl.DateTimeFormat(i18n.locale(), { dateStyle: "medium", timeStyle: "short" }).format(props.timestamp),
+  )
+
+  return (
+    <time data-slot="message-timestamp" dateTime={created().toISOString()} title={date()}>
+      <bdi>{isToday() ? time() : date()}</bdi>
+    </time>
+  )
+}
+
 function MessageActionButton(
   props: Pick<ComponentProps<"button">, "disabled" | "onMouseDown" | "onClick" | "aria-label"> & {
     copied: boolean
@@ -297,6 +316,7 @@ export function CurrentUserMessageDisplay(props: {
   onMenuOpenChange?: (open: boolean) => void
   /** Folds a long message to its first lines with a Read more toggle. Omitted, the message always shows in full. */
   fold?: boolean
+  showTimestamp?: boolean
   /** Whether a folded message is open. The timeline owns it so it survives row recycling. */
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
@@ -318,6 +338,7 @@ export function CurrentUserMessageDisplay(props: {
   const sending = createMemo(() => status() === "sending")
   const pending = createMemo(() => status() !== undefined && status() !== "queued" && !sending())
   const waiting = createMemo(() => status() === "steering" || status() === "stranded" || sending())
+  const showTimestamp = () => props.showTimestamp && !waiting()
   // SAFETY: opted-in reads leave stored files as `media:` refs, a PromptAttachment variant the generated message type does not list.
   const files = createMemo(() => (props.message.files ?? []) as PromptAttachment[])
   const attachments = createMemo(() => deduplicateAttached(files().filter(attached)))
@@ -376,7 +397,7 @@ export function CurrentUserMessageDisplay(props: {
   )
 
   const runPose = () => ({
-    meta: folded() ? 0 : 1,
+    meta: folded() && !showTimestamp() ? 0 : 1,
     top: meetsAbove() ? 1 : 0,
     bottom: folded() ? 1 : 0,
   })
@@ -658,6 +679,7 @@ export function CurrentUserMessageDisplay(props: {
       data-run-folded={folded() ? "" : undefined}
       data-run-above={meetsAbove() ? "" : undefined}
       data-run-hovered={props.runHovered ? "" : undefined}
+      data-show-timestamp={showTimestamp() ? "" : undefined}
       data-run-meta-hidden={restingPose.meta === 0 ? "" : undefined}
       style={{
         "--user-run-meta": `${restingPose.meta}`,
@@ -692,7 +714,7 @@ export function CurrentUserMessageDisplay(props: {
         </div>
       </Show>
       {/* Like the TUI, a pending steer of only attachments still offers its actions. */}
-      <Show when={bubble() || pending()}>
+      <Show when={bubble() || pending() || showTimestamp()}>
         <div data-slot="user-message-copy-wrapper">
           <span data-slot="user-message-meta-wrap">
             <span data-slot="user-message-meta">
@@ -700,6 +722,14 @@ export function CurrentUserMessageDisplay(props: {
                 <span data-slot="user-message-meta-label">
                   <MetaItems items={metaLabels()} slot="user-message" />
                 </span>
+              </Show>
+              <Show when={showTimestamp()}>
+                <Show when={metaLabels().length > 0}>
+                  <span data-slot="user-message-meta-separator" aria-hidden="true">
+                    {"\u00B7"}
+                  </span>
+                </Show>
+                <MessageTimestamp timestamp={props.message.time.created} />
               </Show>
               {/* Pending closes the line and stays in view; the agent and model before it show on hover. */}
               <UserMessageTransition active={waiting()}>
@@ -712,7 +742,7 @@ export function CurrentUserMessageDisplay(props: {
               </UserMessageTransition>
             </span>
           </span>
-          <Show when={!bubble()}>{renderMenu()}</Show>
+          <Show when={!bubble() && pending()}>{renderMenu()}</Show>
         </div>
       </Show>
     </div>
@@ -1144,6 +1174,7 @@ export function AssistantTextContent(props: {
   message: SessionMessageAssistant
   showCopy: boolean
   keepCopyVisible?: boolean
+  showTimestamp?: boolean
   turnDurationMs?: number | null
   turnTokensPerSecond?: number
   /** The finished turn's web searches and fetches, shown as a chip in its footer. */
@@ -1202,8 +1233,8 @@ export function AssistantTextContent(props: {
   })
 
   const meta = createMemo<MetaItem[]>(() => {
-    const dur = duration()
-    const at = sentAt()
+    const dur = props.showCopy || sources() ? duration() : ""
+    const at = dur ? sentAt() : undefined
 
     return [
       ...(mobile() ? [] : labels()),
@@ -1246,7 +1277,7 @@ export function AssistantTextContent(props: {
         <Show when={props.showCopy && props.media?.paths.length ? props.media : undefined}>
           {(media) => <TurnMediaGallery media={media()} />}
         </Show>
-        <Show when={sources()} fallback={<Show when={props.showCopy}>{copyFooter()}</Show>}>
+        <Show when={sources()} fallback={<Show when={props.showCopy || props.showTimestamp}>{copyFooter()}</Show>}>
           {(value) => (
             <div data-slot="text-part-footer">
               <SourcesChip
@@ -1265,25 +1296,39 @@ export function AssistantTextContent(props: {
 
   function copyFooter() {
     return (
-      <div data-slot="text-part-copy-wrapper" data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}>
-        <MessageActionButton
-          copied={copy.copied()}
-          size="small"
-          label={copy.copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => copy.copy(props.text)}
-          aria-label={copy.copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
-        />
-        <Show when={meta().length > 0}>
+      <div
+        data-slot="text-part-copy-wrapper"
+        data-keep-copy-visible={props.keepCopyVisible ? "" : undefined}
+        data-show-timestamp={props.showTimestamp ? "" : undefined}
+      >
+        <Show when={props.showCopy || sources()}>
+          <MessageActionButton
+            copied={copy.copied()}
+            size="small"
+            label={copy.copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => copy.copy(props.text)}
+            aria-label={copy.copied() ? i18n.t("ui.message.copied") : i18n.t("ui.message.copyResponse")}
+          />
+        </Show>
+        <Show when={meta().length > 0 || props.showTimestamp}>
           <span data-slot="text-part-meta">
             <MetaItems items={meta()} slot="text-part" />
-            <Show when={speed()}>
+            <Show when={meta().length > 0 && speed()}>
               {(label) => (
                 <span data-slot="text-part-meta-speed">
                   <span aria-hidden="true">{"\u00B7"}</span>
                   <span dir="auto">{label()}</span>
                 </span>
               )}
+            </Show>
+            <Show when={props.showTimestamp}>
+              <Show when={meta().length > 0}>
+                <span data-slot="text-part-meta-separator" aria-hidden="true">
+                  {"\u00B7"}
+                </span>
+              </Show>
+              <MessageTimestamp timestamp={props.message.time.created} />
             </Show>
           </span>
         </Show>

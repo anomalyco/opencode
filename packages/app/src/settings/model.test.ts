@@ -100,6 +100,7 @@ describe("settings schema", () => {
         timelineDetail: timelinePresets[2].value,
         showCustomAgents: true,
         showTurnDiffs: false,
+        showMessageTimestamps: false,
         backgroundActivity: "left",
         timelineWidth: "comfortable",
         foldUserMessages: false,

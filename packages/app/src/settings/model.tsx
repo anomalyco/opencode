@@ -146,6 +146,7 @@ const generalSchema = Persistence.struct({
   }),
   showCustomAgents: Schema.Boolean,
   showTurnDiffs: Schema.Boolean,
+  showMessageTimestamps: Schema.Boolean,
   backgroundActivity: Schema.Literals(["off", "left", "center", "right"]),
   timelineWidth: Schema.Literals(["focused", "comfortable", "wide"]),
   foldUserMessages: Schema.Boolean,
@@ -380,6 +381,7 @@ export const defaultSettings: Settings = {
     timelineDetail: { ...timelinePresets[2].value },
     showCustomAgents: true,
     showTurnDiffs: false,
+    showMessageTimestamps: false,
     backgroundActivity: "left",
     timelineWidth: "comfortable",
     foldUserMessages: false,
@@ -558,6 +560,13 @@ export const { use: useSettings, provider: SettingsProvider } = createSimpleCont
         showTurnDiffs: withFallback(() => store.general?.showTurnDiffs, defaultSettings.general.showTurnDiffs),
         setShowTurnDiffs(value: boolean) {
           setStore("general", "showTurnDiffs", value)
+        },
+        showMessageTimestamps: withFallback(
+          () => store.general?.showMessageTimestamps,
+          defaultSettings.general.showMessageTimestamps,
+        ),
+        setShowMessageTimestamps(value: boolean) {
+          setStore("general", "showMessageTimestamps", value)
         },
         backgroundActivity: withFallback(
           () => store.general?.backgroundActivity,

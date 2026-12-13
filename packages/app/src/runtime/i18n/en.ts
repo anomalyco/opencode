@@ -1549,6 +1549,8 @@ export const dict = {
   "settings.timeline.description.text-only": "Hide all activity.",
   "settings.timeline.description.custom": "Uses advanced settings.",
   "settings.timeline.custom": "Custom",
+  "settings.timeline.row.messageTimestamps.title": "Show message timestamps",
+  "settings.timeline.row.messageTimestamps.description": "Show the time of your messages and assistant replies.",
   "settings.timeline.row.foldUserMessages.title": "Collapse long messages",
   "settings.timeline.row.foldUserMessages.description": "Show the first few lines. Expand to read your full message.",
   "settings.timeline.row.turnDiffs.title": "Changed files",

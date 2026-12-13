@@ -436,6 +436,11 @@
     pointer-events: auto;
   }
 
+  &[data-show-timestamp] [data-slot="user-message-copy-wrapper"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   /* Its agent and model show on hover, like any other message's meta line. */
   @media (hover: hover) {
     &[data-pending] {
@@ -488,7 +493,7 @@
       position: relative;
     }
 
-    [data-slot="user-message-copy-wrapper"] {
+    &:not([data-show-timestamp]) [data-slot="user-message-copy-wrapper"] {
       overflow: clip;
       pointer-events: none;
     }
@@ -651,13 +656,21 @@
 
   @media (hover: hover) {
     &:not(:hover, :focus-within) {
-      [data-slot="text-part-copy-wrapper"]:not([data-keep-copy-visible]),
-      [data-slot="text-part-copy-wrapper"][data-keep-copy-visible] [data-slot="text-part-meta"] {
+      [data-slot="text-part-copy-wrapper"]:not([data-keep-copy-visible], [data-show-timestamp]),
+      [data-slot="text-part-copy-wrapper"][data-keep-copy-visible]:not([data-show-timestamp])
+        [data-slot="text-part-meta"],
+      [data-slot="text-part-copy-wrapper"][data-show-timestamp]:not([data-keep-copy-visible])
+        > [data-component="tooltip-v2-trigger"] {
         opacity: 0;
         pointer-events: none;
       }
     }
   }
+}
+
+[data-slot="message-timestamp"] {
+  flex: none;
+  font-variant-numeric: tabular-nums;
 }
 
 [data-slot="text-part-time-tooltip-muted"] {

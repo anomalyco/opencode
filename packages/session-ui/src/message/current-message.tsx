@@ -42,6 +42,7 @@ export function SessionUserMessage(props: {
   runHovered?: boolean
   onMenuOpenChange?: (open: boolean) => void
   fold?: boolean
+  showTimestamp?: boolean
   expanded?: boolean
   onExpandedChange?: (expanded: boolean) => void
 }) {
@@ -62,6 +63,7 @@ export function SessionUserMessage(props: {
       runHovered={props.runHovered}
       onMenuOpenChange={props.onMenuOpenChange}
       fold={props.fold}
+      showTimestamp={props.showTimestamp}
       expanded={props.expanded}
       onExpandedChange={props.onExpandedChange}
     />
@@ -74,6 +76,7 @@ export function SessionAssistantContent(props: {
   contentID: string
   showAssistantCopyPartID?: string | null
   keepCopyVisible?: boolean
+  showTimestamp?: boolean
   turnDurationMs?: number | null
   turnTokensPerSecond?: number
   sources?: TurnSources
@@ -95,6 +98,10 @@ export function SessionAssistantContent(props: {
             message={props.message}
             showCopy={props.showAssistantCopyPartID === props.contentID}
             keepCopyVisible={props.keepCopyVisible}
+            showTimestamp={
+              props.showTimestamp &&
+              props.message.content.findLast((part) => part.type === "text" && !!part.text) === content()
+            }
             turnDurationMs={props.turnDurationMs}
             turnTokensPerSecond={props.turnTokensPerSecond}
             sources={props.sources}
