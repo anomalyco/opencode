@@ -214,7 +214,8 @@ fn build_meta(app: &App, slot: &WindowPerf) -> ExportMeta {
         tab_count,
         running_plugin_count,
         server_count,
-        rune_commit: Some("b8b44809f0"),
+        app_commit: option_env!("OPENCODE_RUNE_COMMIT"),
+        rune_commit: option_env!("OPENCODE_RUNE_PIN_COMMIT"),
         window_focused: Some(app.window.focused),
         ..ExportMeta::default()
     }
