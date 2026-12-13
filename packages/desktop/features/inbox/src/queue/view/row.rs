@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, UI_MED};
+use opencode_ui::style::{UI, UI_MED, align_baseline, bubble_font};
 use rune::{El, Icon, KeyEvent, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -90,7 +90,13 @@ fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut container: El)
     let color = if dim { p.faint } else { p.text };
     container = container.gap(8.0).center_y();
     if !r.text.is_empty() {
-        return container.child(text(r.text.clone()).key("label").font(UI).color(color).truncate_fade());
+        return container.child(
+            text(r.text.clone())
+                .key("label")
+                .font(bubble_font(p.dark))
+                .color(color)
+                .truncate_fade(),
+        );
     }
     match &r.preview {
         Some(Preview::Quote { text: quoted, comment }) => {
@@ -287,7 +293,8 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         edit_btn.hover(p.hover).cursor(rune::Cursor::Text)
     };
 
-    let full_backing = if st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
+    let has_words = !r.text.is_empty() || r.preview.is_some();
+    let full_backing = if st.editing || st.lifted { p.bg_base.alpha(0.0) } else { p.bg_base };
     let full_inner = words_body(
         p,
         r,
@@ -297,12 +304,16 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
     );
     let full_inner = count(FlightOwner::Full, full_inner);
     let full_line = carry(FlightOwner::Full, full_line_el(p, r, &counts, full_inner, full_backing));
-    let full_launch = row()
+    let mut full_launch = row()
         .key(format!("full-words-{}", st.edit_gen))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
-        .child(full_line);
+        .center_y();
+    if has_words {
+        full_launch = full_launch.h_full();
+    }
+    let full_launch = full_launch.child(full_line);
     let full = row()
         .key(format!("full-{}", st.edit_gen))
         .transition(rune::Transition::none())
@@ -333,12 +344,16 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
         words_line_el(p, r, &counts, edit_btn, words_backing, &reveal)
     };
     let words_line = carry(FlightOwner::Words, words_line);
-    let words_launch = row()
+    let mut words_launch = row()
         .key(format!("words-{}", st.edit_gen))
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
-        .child(words_line);
+        .center_y();
+    if has_words {
+        words_launch = words_launch.h_full();
+    }
+    let words_launch = words_launch.child(words_line);
     let mut words_slot = row()
         .key("words-slot")
         .transition(rune::Transition::none())
@@ -438,8 +453,13 @@ pub(super) fn queue_row<H: QueueHost + 'static>(p: &Pal, session: &str, r: &Queu
     }
 }
 
+fn counts_ref_font(p: &Pal, r: &QueueRow) -> rune::TextStyle {
+    if r.text.is_empty() { UI } else { bubble_font(p.dark) }
+}
+
 fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: rune::Color) -> El {
-    let line = row()
+    let has_words = !r.text.is_empty() || r.preview.is_some();
+    let mut line = row()
         .key("line")
         .transition(rune::Transition::none())
         .shrink()
@@ -447,10 +467,17 @@ fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: rune::C
         .gap(8.0)
         .center_y()
         .radius(4.0)
-        .fill(backing)
-        .child(words);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(text(counts.to_owned()).font(UI).color(p.muted))
+        .fill(backing);
+    if has_words {
+        line = line.h_full();
+    }
+    let line = line.child(words);
+    if has_words && !counts.is_empty() {
+        line.child(align_baseline(
+            text(counts.to_owned()).font(UI).color(p.muted),
+            counts_ref_font(p, r),
+            UI,
+        ))
     } else {
         line
     }
@@ -464,6 +491,7 @@ fn words_line_el(
     backing: rune::Color,
     reveal: &super::reveal::RowBindings,
 ) -> El {
+    let has_words = !r.text.is_empty() || r.preview.is_some();
     let bg = el()
         .key("backing")
         .transition(rune::Transition::none())
@@ -473,7 +501,7 @@ fn words_line_el(
         .a11y_hidden()
         .fill(backing)
         .live_opacity(reveal.words());
-    let line = row()
+    let mut line = row()
         .key("line")
         .transition(rune::Transition::none())
         .shrink()
@@ -482,11 +510,13 @@ fn words_line_el(
         .center_y()
         .radius(4.0)
         // The pinned backing takes over the card fill without another color spring.
-        .motion(rune::Spring::NONE)
-        .child(bg)
-        .child(edit_btn);
-    if (!r.text.is_empty() || r.preview.is_some()) && !counts.is_empty() {
-        line.child(
+        .motion(rune::Spring::NONE);
+    if has_words {
+        line = line.h_full();
+    }
+    let line = line.child(bg).child(edit_btn);
+    if has_words && !counts.is_empty() {
+        line.child(align_baseline(
             row()
                 .key("counts")
                 .transition(rune::Transition::none())
@@ -494,7 +524,9 @@ fn words_line_el(
                 .a11y_hidden()
                 .live_opacity(reveal.words())
                 .child(text(counts.to_owned()).font(UI).color(p.muted)),
-        )
+            counts_ref_font(p, r),
+            UI,
+        ))
     } else {
         line
     }
