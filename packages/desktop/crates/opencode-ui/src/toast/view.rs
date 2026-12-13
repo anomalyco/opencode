@@ -12,6 +12,7 @@ use super::{CONTENT_FADE, ComposerClearance, Entry, FADE, MOVE, STACK, Shown, To
 const INSTANT: Anim = Anim::INSTANT;
 const TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 const DESC: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
+const PROGRESS_DESC: TextStyle = DESC.features("\"tnum\"");
 
 // `packages/ui/src/feedback/toast/toast.css` keeps removal and stack movement animated.
 // Enter and leave from the lower edge; Rune reduces travel to a fade under Reduce Motion.
@@ -216,6 +217,7 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
     }
 
     // Unlike toast.css's single-line title, a warning must keep its complete explanation.
+    let desc_font = if entry.progress.is_some() { PROGRESS_DESC } else { DESC };
     let mut content = col()
         .key("toast-content")
         .grow(1.0)
@@ -223,7 +225,7 @@ fn card<S: ToastHost>(s: &S, p: &Pal, entry: &Entry<S::CustomAction>, content_sh
         .min_w(0.0)
         .gap(4.0)
         .child(text(entry.title.clone()).key("toast-title").font(TITLE).color(p.text).wrap().w_full())
-        .children(entry.description.as_ref().map(|desc| text(desc.clone()).key("toast-description").font(DESC).color(p.muted).wrap().w_full()))
+        .children(entry.description.as_ref().map(|desc| text(desc.clone()).key("toast-description").font(desc_font).color(p.muted).wrap().w_full()))
         // The server's words, set apart by a rule as a quotation is, in the text colour: theirs.
         .children(entry.quote.as_ref().map(|q| {
             el().key("toast-quote")
