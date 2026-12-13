@@ -102,6 +102,22 @@ pub(super) fn pass_phase(t: f64, since: f64, period: f64) -> f32 {
     ((t - since) / period).rem_euclid(1.0) as f32
 }
 
+/// First pass of `StatusLane` (packages/session-ui/src/timeline-next/status-line.tsx).
+/// Uncover the letters at the speed of the highlight. The soft edge runs off the last
+/// glyph without consuming any of the space reserved for the heading or hint.
+pub(crate) fn reveal<S: TimelineHost>(s: &S, fades: &super::Fades, words: &str, pair: El) -> El {
+    let edge = opencode_ui::roll::EDGE_X;
+    let band = band_of(s, words);
+    let velocity = (band.x1 - band.x0) / band.period as f32;
+    let secs = ((width(words) + edge) / velocity.abs()).min(0.48);
+    let mask = if velocity < 0.0 {
+        pair.pl(edge).ml(-edge).origin(1.0, 0.5).clip_fade_x_edges(edge, 0.0)
+    } else {
+        pair.pr(edge).mr(-edge).origin(0.0, 0.5).clip_fade_x_edges(0.0, edge)
+    };
+    mask.live_w_frac(fades.pending_gate.smooth_with(rune::Curve::tween(secs, Easing::LINEAR)).rest_with(rune::Anim::INSTANT))
+}
+
 /// The rest of a pass a new label `w` wide interrupted `at` of the way through: the band
 /// carries on from where it was, at its old size, speed and period. Only if that wouldn't
 /// clear the new words before the pass ends does it speed up, just enough to: it never jumps,

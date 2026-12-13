@@ -109,7 +109,7 @@ impl App {
         // The draft's tab becomes the session's, where it stands.
         let draft = self.promote_draft(id, directory);
         if let Some(tok) = draft.as_deref().or(draft_route.as_deref()) {
-            let header_view_run = (!self.narrow() && session_view::TimelineHost::smooth_timeline(self))
+            let header_view_run = session_view::TimelineHost::smooth_timeline(self)
                 .then(|| self.view_runs());
             self.queue.starts.note_launch(id, tok, header_view_run);
         }

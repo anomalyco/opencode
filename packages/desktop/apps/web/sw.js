@@ -7,8 +7,8 @@ const BUILD = '__BUILD__';
 // Fetched when the worker installs: what the first frame needs.
 const SHELL = __SHELL__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
-// lazy math/syntax/mermaid/themes/about assets, diagnostic check (`check.js`), and Wasm.
-const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|check\.js$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
+// lazy math/syntax/mermaid/themes/about assets, and Wasm.
+const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
 const scope = new URL(self.registration.scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
 const WASM_URL = new URL(`app_bg.wasm?v=${BUILD}`, scope);
@@ -90,8 +90,8 @@ self.addEventListener('install', event => {
       if (cached?.ok) await cache.put(url, cached).catch(() => {});
     }));
     // Activate immediately only on first install (no active worker controlling open tabs);
-    // upgrades stay waiting until the user approves reload via `SKIP_WAITING` so an active
-    // session never mixes an older Wasm module with newer lazy assets.
+    // upgrades stay waiting until the user approves reload via `SKIP_WAITING` from the in-app
+    // Update ready toast or titlebar pill so open tabs never mix old Wasm with new lazy assets.
     if (!self.registration.active) {
       await self.skipWaiting();
     }

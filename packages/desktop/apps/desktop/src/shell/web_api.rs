@@ -282,6 +282,16 @@ pub fn dismiss_touch_keyboard(s: &mut App) -> bool {
     );
     changed |= blur_slot(
         s,
+        &crate::servers::connect_screen::CONNECT_SCREEN,
+        |c| c.link.focused || c.url.focused || c.password.is_focused(),
+        |c| {
+            c.link.focused = false;
+            c.url.focused = false;
+            c.password.set_focused(false);
+        },
+    );
+    changed |= blur_slot(
+        s,
         &crate::servers::dialog::DIALOG,
         |d| d.link.focused || d.url.focused || d.name.focused || d.password.is_focused(),
         |d| {

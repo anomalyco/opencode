@@ -3124,7 +3124,7 @@ export type ConfigEntry =
           env_secrets?: boolean
           video_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
           part_rows?: boolean
           image_generate?:
             | boolean
