@@ -437,6 +437,31 @@ it.live("blocks a local plugin before module initialization and honors replaceme
   }),
 )
 
+it.live("names the plugin, entrypoint, and default export shape when a definition does not decode", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    yield* Effect.promise(() =>
+      writeFiles(directory.path, {
+        "no-default/index.ts": "export const plugin = true",
+        "function-default/index.ts": "export default () => {}",
+        "no-id/index.ts": 'export default { async setup() {} }',
+      }),
+    )
+    const modules = yield* PluginModule.make()
+    const loadError = (name: string) =>
+      modules.load({ type: "add", target: path.join(directory.path, name), options: {} }).pipe(Effect.flip)
+
+    const missing = yield* loadError("no-default")
+    expect(missing).toBeInstanceOf(PluginModule.LoadError)
+    expect(missing.message).toStartWith(`Plugin ${path.join(directory.path, "no-default")} (`)
+    expect(missing.message).toContain("index.ts")
+    expect(missing.message).toContain("the module has no default export")
+
+    expect((yield* loadError("function-default")).message).toContain("the default export is a function")
+    expect((yield* loadError("no-id")).message).toContain("the default export is missing an id")
+  }),
+)
+
 it.live("loads a GUI-only package under its package name without running it, and leaves a TUI-only one to the TUI", () =>
   Effect.gen(function* () {
     const directory = yield* tmpdirScoped()

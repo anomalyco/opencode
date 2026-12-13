@@ -74,8 +74,11 @@ function matches(policy: ConfigPolicy.Info, target: string, spec: string) {
   return Wildcard.match(target, policy.resource)
 }
 
+// A source the server loads itself: a local path, or a package it installs and imports.
+type ConfigSource = Extract<Source, { readonly type: "local" | "package" }>
+
 // A local plugin's directory (or legacy standalone file), where clients resolve its other parts.
-export function source(target: string, version?: string): Source {
+export function source(target: string, version?: string): ConfigSource {
   if (path.isAbsolute(target)) return { type: "local", path: target }
   return { type: "package", target, ...(version ? { version } : {}) }
 }
@@ -139,10 +142,11 @@ const load = Effect.fn("PluginModule.load")(function* (
   if (!local && options?.install === false && !found) return { pending: true as const }
   if (!found) return yield* new LoadError({ message: `Plugin entrypoint not found: ${operation.target}` })
   yield* Effect.log({ msg: "loading plugin", id: operation.target, entrypoint: found })
+  const origin = source(operation.target, installed?.version)
   // A package with only a GUI part (and maybe a TUI part) has nothing to run here: its id is its package name, and its
   // other parts load from this listing.
   const server = entrypoint
-    ? yield* loadServer(entrypoint, local ? sources : undefined, installed?.revision)
+    ? yield* loadServer(entrypoint, local ? sources : undefined, installed?.revision, origin)
     : undefined
   const plugin = server?.plugin ?? {
     id: Host.packageID(installed ?? { directory: operation.target }),
@@ -176,7 +180,7 @@ const load = Effect.fn("PluginModule.load")(function* (
       ? { file: entrypoints.gui, revision: Hash.sha256(JSON.stringify([revision, bundle])), options: guiOptions }
       : undefined,
     revision,
-    source: source(operation.target, installed?.version),
+    source: origin,
     effect: (host) => plugin.effect({ ...host, options: operation.options }),
   } satisfies Generation
 })
@@ -185,18 +189,37 @@ const loadServer = Effect.fn("PluginModule.loadServer")(function* (
   entrypoint: string,
   sources: ReturnType<typeof createPluginSources> | undefined,
   revision: string | undefined,
+  origin: ConfigSource,
 ) {
   const loaded = yield* Effect.promise(() =>
     sources ? sources.read(entrypoint) : Host.load(entrypoint).then((module) => ({ module, version: revision })),
   )
   const value = (yield* Schema.decodeUnknownEffect(Module)(loaded.module).pipe(
-    Effect.mapError(
-      (cause) =>
-        new LoadError({
-          message: "Plugin must export a default definition with an id and an effect or setup function.",
-          cause,
-        }),
-    ),
+    Effect.mapError((cause) => new LoadError({ message: describeInvalidModule(origin, entrypoint, loaded), cause })),
   )).default
   return { plugin: "effect" in value ? value : PluginPromise.fromPromise(value), version: loaded.version }
 })
+
+// The decode error only says what the schema wanted. Name the plugin and the default export it did provide, since the
+// configured spec does not show which version npm resolved, and a wrong export shape is otherwise invisible.
+function describeInvalidModule(
+  origin: ConfigSource,
+  entrypoint: string,
+  loaded: { readonly module: unknown; readonly version?: string },
+) {
+  const id = origin.type === "local" ? origin.path : `${origin.target}${loaded.version ? `@${loaded.version}` : ""}`
+  return `Plugin ${id} (${entrypoint}) must export a default definition with an id and an effect or setup function; ${describeDefault(loaded.module)}.`
+}
+
+function describeDefault(module: unknown) {
+  if (typeof module !== "object" || module === null || !("default" in module)) return "the module has no default export"
+  const value = module.default
+  if (typeof value !== "object" || value === null)
+    return `the default export is ${value === null ? "null" : `a ${typeof value}`}`
+  const missing = [
+    !Object.hasOwn(value, "id") && "an id",
+    !Object.hasOwn(value, "effect") && !Object.hasOwn(value, "setup") && "an effect or setup function",
+  ].filter(Boolean)
+  if (missing.length > 0) return `the default export is missing ${missing.join(" and ")}`
+  return "the default export's id, effect and setup are not the expected types"
+}
