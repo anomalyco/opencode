@@ -6,11 +6,11 @@ use opencode_local::cli_config::{CliConfig, Info, Resolved, ThemeMode as ConfigM
 use opencode_local::paths::Paths;
 use opencode_local::storage::Storage;
 use opencode_store::{Data, Options, Unwoken};
-use opencode_ui::dialog::{DialogKeymap, Dialogs, focus_path};
-use opencode_ui::help;
-use opencode_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
-use opencode_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
-use opencode_ui::toast::Toasts;
+use opencode_tui_ui::dialog::{DialogKeymap, Dialogs, focus_path};
+use opencode_tui_ui::help;
+use opencode_tui_ui::keymap::{COMMAND_PALETTE_COMMAND, Keybinds, Slash};
+use opencode_tui_ui::theme::{Effect, ModeSetting, TerminalColors, ThemeMode, ThemeState, ThemeStateOptions};
+use opencode_tui_ui::toast::Toasts;
 use opentui::app::ProxyError;
 use opentui::widget::Textarea;
 
@@ -86,7 +86,6 @@ pub struct Tui {
     pub panels: crate::panel::Panels,
     pub terminals: crate::terminal::Terminals,
     pub client_mcp: crate::client_mcp::ClientMcp,
-    pub composer: crate::composer::Memory,
     /// Rich media: the viewer and the players of inline tiles.
     pub media: crate::media::Media,
     /// The channel feature flags resolve with: the TUI storage channel, or `test` without roots, as TypeScript's test
@@ -489,7 +488,7 @@ impl Drop for Tui {
     }
 }
 
-impl opencode_ui::bind::WeakRef for Tui {
+impl opencode_tui_ui::bind::WeakRef for Tui {
     type Target = Tui;
     fn weak_ref(&self) -> Weak<Tui> {
         self.weak()
@@ -544,7 +543,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     });
     let keymap = Rc::new(DialogKeymap::new(
         keybinds,
-        opencode_ui::keymap::Options {
+        opencode_tui_ui::keymap::Options {
             leader_timeout: deps.config.leader_timeout,
             textarea_enabled: textarea_focused(app, &textarea),
             textarea_run: {
@@ -560,7 +559,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         },
     ));
 
-    opencode_ui::motion::set_running(app, opencode_ui::motion::enabled(deps.config.info.animations));
+    opencode_tui_ui::motion::set_running(app, opencode_tui_ui::motion::enabled(deps.config.info.animations));
     let page = theme.theme().page();
     app.set_theme(app_theme(&page));
     let shell = View::new(app).column().grow(1.0).basis(Length::Auto);
@@ -575,7 +574,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         .height(Length::percent(100.0))
         .visible(false);
     // Before the plugin behaviors' hook, which stays the root's last child.
-    opencode_ui::root::add(app, &plugin_overlays);
+    opencode_tui_ui::root::add(app, &plugin_overlays);
     let local_files = deps.roots.as_ref().map(|roots| crate::local::Files {
         state: roots.paths.state.clone(),
         storage: files.as_ref().and_then(|files| files.storage.clone()),
@@ -618,7 +617,6 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         panels: Default::default(),
         terminals: Default::default(),
         client_mcp: Default::default(),
-        composer: Default::default(),
         media: crate::media::Media::new(media_directory),
         flag_channel,
         flag_overrides,
@@ -819,7 +817,7 @@ fn install_keys(tui: &Rc<Tui>) {
     crate::features::selection::install(tui);
     crate::terminal::install_keys(tui);
     route_keys(tui);
-    tui.layers.borrow_mut().push(opencode_ui::dialog::expire_leader(&tui.app, &tui.keymap));
+    tui.layers.borrow_mut().push(opencode_tui_ui::dialog::expire_leader(&tui.app, &tui.keymap));
 
     tui.keymap.set_first_layer(app_commands());
     // Keep commands globally available to the palette over dialogs; bind their keys in separate layers.
@@ -988,13 +986,13 @@ pub(crate) fn discover_themes(tui: &Tui, prepare: impl FnOnce(&std::path::Path) 
         return;
     };
     let config = files.config.path().parent().unwrap_or(files.config.path()).to_path_buf();
-    let directories = opencode_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
+    let directories = opencode_tui_ui::theme::config_directories(&config, std::path::Path::new(&tui.directory));
     let scan = tui.theme_scans.get() + 1;
     tui.theme_scans.set(scan);
     let (send, scanned) = tokio::sync::oneshot::channel();
     WORKER.get_or_init(|| opencode_local::serial::Serial::new("themes")).run(move || {
         prepare(&config);
-        let _ = send.send(opencode_ui::theme::discover(&directories).ok());
+        let _ = send.send(opencode_tui_ui::theme::discover(&directories).ok());
     });
     tui.app.spawn(
         async move { scanned.await.ok().flatten() },

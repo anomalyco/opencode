@@ -519,8 +519,8 @@ enum Command {
     Theme(usize),
 }
 
-const MODES: [opencode_ui::theme::ThemeMode; 2] =
-    [opencode_ui::theme::ThemeMode::Dark, opencode_ui::theme::ThemeMode::Light];
+const MODES: [opencode_tui_ui::theme::ThemeMode; 2] =
+    [opencode_tui_ui::theme::ThemeMode::Dark, opencode_tui_ui::theme::ThemeMode::Light];
 
 fn apply(harness: &Harness, command: &Command) {
     let tui = &harness.tui;
@@ -537,7 +537,7 @@ fn apply(harness: &Harness, command: &Command) {
         Command::Version => set("version=".into()),
         Command::Animate(on) => set(format!("animate={}", u8::from(*on))),
         Command::Next(next) => pad(|pad| pad.next = *next),
-        Command::Motion(on) => opencode_ui::motion::set_running(&harness.app, *on),
+        Command::Motion(on) => opencode_tui_ui::motion::set_running(&harness.app, *on),
         Command::Resize(width, height) => harness.app.resize(*width, *height),
         Command::Theme(index) => {
             tui.theme.borrow_mut().set_mode(Some(MODES[index % MODES.len()]), false);
@@ -651,7 +651,7 @@ impl Model for Canvases {
 
     fn run(&self, commands: &[Command]) -> Option<Failure> {
         PAD.with(|cell| *cell.borrow_mut() = Pad::default());
-        opencode_ui::motion::set_running(&TestApp::new(1, 1), true);
+        opencode_tui_ui::motion::set_running(&TestApp::new(1, 1), true);
         let baseline = host::ledger();
         let harness = open_tui(80, 24, vec![abi::Plugin { id: ID, setup }.into()]);
         let mut reference = Reference { shown: true, size: (12, 4), motion: true, ..Reference::default() };

@@ -37,6 +37,8 @@ const NARROW: u16 = 60;
 const COST: &str = "session.footer_cost";
 /// The indicator's node, whose hover shows its numbers in words.
 const INDICATOR: &str = "indicator";
+/// What the host answers with the surface a subagent's strip draws on, where the footer mounts on a child.
+pub(crate) const STRIP_SURFACE: &str = "session.child_strip_surface";
 /// The section in the sidebar that shows the usage the indicator would repeat.
 const CONTEXT: &str = "opencode.sidebar.context";
 
@@ -48,21 +50,30 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
     let open = sidebars.clone();
     let hovered = Rc::new(Cell::new(false));
     let tip = hovered.clone();
-    let footer: RefCell<Footer> = RefCell::default();
-    let pies: RefCell<Option<Pies>> = RefCell::default();
+    // Each mount keeps its own footer and pixel rings: a child's strip and a root's prompt can show at once, and
+    // neither may take the other's state or release the other's images.
+    let mounts: Mounts = Rc::default();
+    let ended = mounts.clone();
     let surface = Surface::new("footer", Place::Slot(Placement::append(slot::PROMPT_FOOTER)), move |cx| {
         let (read, surface) = (cx.read, cx.input);
         let glyphs = Glyphs::read(read);
-        let mut pie = |percent, hovered| Pies::sync(&mut pies.borrow_mut(), cx, glyphs, percent, hovered);
-        footer.borrow_mut().render(read, surface, &shown, &open, tip.get(), &mut pie)
+        let mut mounts = mounts.borrow_mut();
+        let (footer, pies) = mounts.entry(cx.mount.clone()).or_default();
+        let mut pie = |percent, hovered| Pies::sync(pies, cx, glyphs, percent, hovered);
+        footer.render(read, surface, &shown, &open, tip.get(), &mut pie)
     })
     .mounts()
     .on({
         let waker = setup.waker();
         move |host, event| {
             match event {
-                Event::Mount { mounted, slot: Some(SlotInput { session_id: Some(session), .. }), .. } => {
-                    goals.mounted(host, session, *mounted);
+                Event::Mount { mount, mounted, slot } => {
+                    if !mounted {
+                        ended.borrow_mut().remove(mount);
+                    }
+                    if let Some(SlotInput { session_id: Some(session), .. }) = slot {
+                        goals.mounted(host, session, *mounted);
+                    }
                 }
                 Event::Hover { node, inside } if node == INDICATOR && hovered.replace(*inside) != *inside => {
                     if let Some(waker) = &waker {
@@ -103,6 +114,9 @@ fn setup(setup: &mut abi::Setup) -> Result<(), String> {
 }
 
 const PROBE: &str = "probe";
+
+/// Each mount's footer and pixel rings.
+type Mounts = Rc<RefCell<HashMap<MountId, (Footer, Option<Pies>)>>>;
 
 /// The sessions whose sidebar sections are mounted, once per mount.
 type Sidebars = Rc<RefCell<Vec<String>>>;
@@ -190,8 +204,7 @@ impl Glyphs {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Keys {
-    child: Option<String>,
-    agents: String,
+    agents: Option<String>,
     commands: Option<String>,
 }
 
@@ -223,7 +236,6 @@ impl Footer {
             self.printed = last.update(read, changed, fresh);
         }
         let last = self.last.as_ref();
-        let live = last.is_some_and(|last| last.scripts + last.running + last.shells > 0);
         let model = Model {
             prompt: input.prompt.unwrap_or(PromptInput { shell: false, show_details: true }),
             width: self.width,
@@ -232,14 +244,15 @@ impl Footer {
             shells: last.map_or(0, |last| last.shells),
             goal: input.session_id.as_deref().and_then(|session| goals.goal(session)),
             usage: self.printed,
-            // A key read costs, and the footer reads them with each change batch; the first child's only while one
-            // runs.
-            keys: Keys {
-                child: live.then(|| read.shortcut("session.child.first")).flatten(),
-                agents: read.shortcut("agent.cycle").unwrap_or_default(),
-                commands: read.shortcut("command.palette.show"),
-            },
-            hints: self.hints,
+            // A key read costs, and the footer reads them with each change batch.
+            keys: Keys { agents: read.shortcut("agent.cycle"), commands: read.shortcut("command.palette.show") },
+            // A read-only child's strip keeps only its numbers; its keys sit beside them.
+            hints: self.hints
+                && !input
+                    .session_id
+                    .as_deref()
+                    .and_then(|session| read.session(session))
+                    .is_some_and(|session| session.info.parent_id.is_some()),
             interactive: read.interactive(),
             home: input.session_id.is_none(),
             sidebar: input.session_id.as_ref().is_some_and(|session| sidebars.borrow().contains(session))
@@ -285,21 +298,24 @@ fn view(model: &Model, session: &str) -> Node {
             .layout(Layout::default().shrink(false));
         return root(false, vec![hint]);
     }
-    let plural =
-        |count: usize, what: &str| (count > 0).then(|| format!("{count} {what}{}", if count == 1 { "" } else { "s" }));
-    let live: Vec<String> =
-        [plural(model.scripts, "script"), plural(model.subagents, "subagent"), plural(model.shells, "shell")]
-            .into_iter()
-            .flatten()
-            .collect();
+    let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+    // One pill for the most pressing live work, which opens the session popup on its tab:
+    // subagents (`⠋ 3 working`), else scripts, else shells. The popup's tabs count the rest.
+    let pill = match (model.subagents, model.scripts, model.shells) {
+        (1.., _, _) => Some((format!("{} working", model.subagents), "subagents")),
+        (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
+        (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),
+        _ => None,
+    };
     // Two spaces part the items, as the row's own gap does.
     let separator = "  ";
-    // The palette hint keeps its place before the indicator does: the indicator gets the room the live items
-    // and the hint leave. The live items keep theirs, and the hint goes only when it cannot fit beside them.
+    // The palette hint keeps its place before the indicator does: the indicator gets the room the pill and the hint
+    // leave. The pill keeps its own, and the hint goes only when it cannot fit beside it.
     // `prompt.hints` off hides both shortcut hints.
     let commands = model.keys.commands.as_ref().filter(|_| model.hints);
     let hint_width = commands.map_or(0, |key| format!("{key} commands").width());
-    let live_width = model.keys.child.as_ref().map_or(0, |key| key.width() + 1) + live.join(separator).width();
+    // The pill: the spinner's cell and the one-cell gap its empty label keeps, then the label.
+    let live_width = pill.as_ref().map_or(0, |(label, _)| 2 + label.width());
     let budget = room(model.width).saturating_sub(if live_width > 0 { live_width + 2 } else { 0 });
     let hint_fits = commands.is_some() && hint_width <= budget;
     let usage_room = if hint_fits { budget.saturating_sub(hint_width + 2) } else { budget };
@@ -316,33 +332,34 @@ fn view(model: &Model, session: &str) -> Node {
             text(vec![span])
         }
     };
-    let busy = model.goal.is_some() || !live.is_empty() || usage;
+    let busy = model.goal.is_some() || pill.is_some() || usage;
     // The agents hint shows while nothing else does, and goes before the palette hint.
-    let agents_width = format!("{} agents", model.keys.agents).width();
-    let agents_fit = hint_fits && agents_width + 2 + hint_width <= budget;
+    let agents = model.keys.agents.as_ref();
+    let agents_width = agents.map_or(0, |key| format!("{key} agents").width());
+    let agents_fit = model.hints && agents_width + commands.map_or(0, |_| hint_width + 2) <= budget;
     let mut children = Vec::new();
     let shrink = !busy || !(details && usage);
     if busy {
         let mut status = Vec::new();
-        if !live.is_empty() {
-            let mut spans: Vec<Span> =
-                model.keys.child.iter().map(|key| Span::new(format!("{key} ")).fg("text.base")).collect();
-            spans.push(Span::new(live.join(separator)));
-            let tab = crate::composer::busy_tab(model.scripts, model.subagents, model.shells);
+        if let Some((label, tab)) = &pill {
+            // The glyph is the host's spinner, in the low frames the host gives this footer (`Host::spinner_frames`). It
+            // turns on the standard cadence while it shows, holds still with the thread's animations switch, and goes
+            // once nothing runs, so an idle footer keeps no timer. Its empty label keeps exactly one cell after the
+            // glyph, the gap before `3 working`. A click opens the popup on the pill's tab; `↓` opens it too.
+            let label = text(vec![Span::new(label.clone())]).fg("text.muted").hover_fg("text.base");
             status.push(
-                text(spans)
-                    .fg("text.muted")
-                    .hover_fg("text.base")
-                    .on_click(Click::command("session.child.first").input(tab)),
+                Node::row(vec![Node::spinner(""), label])
+                    .layout(Layout::default().shrink(false))
+                    .on_click(Click::command("session.child.first").input(*tab)),
             );
         }
         if let Some(goal) = &model.goal {
-            if !live.is_empty() {
+            if pill.is_some() {
                 status.push(text(vec![Span::new(separator).fg("text.muted")]));
             }
             status.push(goal::status(session, goal));
         }
-        let lead = if !live.is_empty() || model.goal.is_some() { separator } else { "" };
+        let lead = if pill.is_some() || model.goal.is_some() { separator } else { "" };
         if details && usage {
             if !lead.is_empty() {
                 status.push(text(vec![Span::new(lead).fg("text.muted")]));
@@ -378,11 +395,11 @@ fn view(model: &Model, session: &str) -> Node {
             }
         }
         children.push(Node::row(status).layout(Layout::default().shrink(shrink).min_width(0)));
-    } else if details && shortcuts && (model.home || agents_fit) {
-        children.push(hint(&model.keys.agents, "agents"));
+    } else if let Some(key) = agents.filter(|_| details && if model.home { shortcuts } else { agents_fit }) {
+        children.push(hint(key, "agents"));
     }
-    if details && shortcuts && (commands.is_some() || model.home) {
-        children.push(hint(commands.map(String::as_str).unwrap_or_default(), "commands"));
+    if let Some(key) = commands.filter(|_| details && shortcuts) {
+        children.push(hint(key, "commands"));
     }
     root(busy && shrink, children)
 }
@@ -555,8 +572,14 @@ impl Pies {
             return (None, Vec::new());
         };
         // OpenTUI clears an image's cell to the terminal's own background; an opaque page colour is drawn into the
-        // ring so the cell matches the text beside it.
-        let page = cx.read.color("background.base").filter(|page| page.a == 255);
+        // ring so the cell matches the text beside it. On a child the footer sits on its strip's surface.
+        let session = cx.input.slot.as_ref().and_then(|slot| slot.session_id.as_deref());
+        let child = session.and_then(|id| cx.read.session(id)).is_some_and(|session| session.info.parent_id.is_some());
+        let page = match child {
+            true => cx.read.setting(STRIP_SURFACE).and_then(|value| abi::Rgba::parse(value.as_str()?)),
+            false => cx.read.color("background.base"),
+        };
+        let page = page.filter(|page| page.a == 255);
         let key = (width, height, colors, page);
         let current = pies.as_ref().is_some_and(|pies| pies.mount == *cx.mount && pies.key == key && !cx.input.full);
         if !current {

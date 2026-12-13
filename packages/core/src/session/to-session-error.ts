@@ -1,4 +1,4 @@
-import { AIError, ToolFailure } from "@opencode/ai/effect"
+import { AIError, ToolFailure, type FinishReason } from "@opencode/ai/effect"
 import { Tool } from "@opencode/schema/tool"
 import { GoRefusal } from "@opencode/schema/go-refusal"
 import { SessionError } from "@opencode/schema/session-error"
@@ -39,6 +39,9 @@ const FREE_USAGE_LIMIT_MESSAGE =
   "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."
 const BUDGET_LIMIT_MESSAGE = "Workspace usage limit reached. Model use is paused until the limit resets."
 const MODEL_BUDGET_LIMIT_MESSAGE = "You've reached the spend limit for this model. Switch models to keep going."
+const CERTIFICATE_HINT =
+  "\n\nIf this certificate is trusted elsewhere, the OpenCode background service may have started before it changed. " +
+  "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
 
 export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof AIError) {
@@ -47,55 +50,29 @@ export function toSessionError(cause: unknown): SessionError.Error {
       return providerError("provider.chatgpt-limit", cause.reason)
     if (cause.reason.body?.includes("subscription_sharing_workplace_individual_usage_limit_exceeded"))
       return providerError("provider.chatgpt-workspace-limit", cause.reason)
-    switch (cause.reason._tag) {
-      case "RateLimit":
-        return providerError("provider.rate-limit", cause.reason)
-      case "Authentication":
-        // OpenCode Console refuses a lapsed, paused or ended Go subscription with 403 and says why in its metadata,
-        // so it reads as Go's standing, not as a credential to replace.
-        if (cause.reason.http?.status === 403) {
-          const refusal = GoRefusal.decode(cause.reason.body)
-          if (refusal?.reason !== undefined && refusal.workspace !== undefined)
-            return providerError("provider.go-access", cause.reason)
-        }
-        return providerError("provider.auth", cause.reason)
-      case "QuotaExceeded":
-        if (cause.reason.body?.includes("FreeUsageLimitError"))
-          return { ...providerError("provider.free-limit", cause.reason), message: FREE_USAGE_LIMIT_MESSAGE }
-        if (cause.reason.body?.includes("BudgetLimitError")) return budgetLimit(cause.reason)
-        if (cause.reason.body?.includes("GoUsageLimitError")) return goLimit(cause.reason)
-        return providerError("provider.quota", cause.reason)
-      case "ContentPolicy":
-        return providerError("provider.content-filter", cause.reason)
-      case "Transport":
-        if (ModelRetry.isUnreachable(cause)) return unreachable(cause.reason)
-        return providerError("provider.transport", cause.reason)
-      case "ProviderInternal":
-        return providerError("provider.internal", cause.reason)
-      case "InvalidProviderOutput":
-        return providerError("provider.invalid-output", cause.reason)
-      case "InvalidRequest":
-        return providerError("provider.invalid-request", cause.reason)
-      case "UnsupportedOperation":
-        return providerError("provider.unsupported-operation", cause.reason)
-      case "UnknownProvider":
-        return providerError("provider.unknown", cause.reason)
-      case "Timeout":
-        return providerError("provider.timeout", cause.reason)
-      // Only `ai.text` fails this way, and sessions don't call it.
-      case "AnswerCutOff":
-        return providerError(
-          cause.reason.stop === "content-filter" ? "provider.content-filter" : "output-limit",
-          cause.reason,
-        )
-      // Only media job results fail this way, and sessions don't read them.
-      case "JobIncomplete":
-        return providerError("provider.invalid-request", cause.reason)
-      default: {
-        const exhaustive: never = cause.reason
-        return exhaustive
-      }
+    const reason = cause.reason
+    // OpenCode Console refuses a lapsed, paused or ended Go subscription with 403 and says why in its metadata, so it
+    // reads as Go's standing, not as a credential to replace.
+    if (reason._tag === "Authentication" && reason.http?.status === 403) {
+      const refusal = GoRefusal.decode(reason.body)
+      if (refusal?.reason !== undefined && refusal.workspace !== undefined)
+        return providerError("provider.go-access", reason)
     }
+    if (reason._tag === "QuotaExceeded") {
+      // Console says the workspace has Go when its free limit refuses a client still on a free model. The refusal is
+      // about which model is selected, not Go's standing, so it gets its own type and a step the client can offer.
+      if (reason.body?.includes("FreeLimitGoActiveError"))
+        return {
+          ...providerError("provider.go-active", reason),
+          message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+        }
+      if (reason.body?.includes("FreeUsageLimitError"))
+        return { ...providerError("provider.free-limit", reason), message: FREE_USAGE_LIMIT_MESSAGE }
+      if (reason.body?.includes("BudgetLimitError")) return budgetLimit(reason)
+      if (reason.body?.includes("GoUsageLimitError")) return goLimit(reason)
+    }
+    if (reason._tag === "Network" && ModelRetry.isUnreachable(cause)) return unreachable(reason)
+    return providerError(legacyNames(reason).type, reason)
   }
   if (cause instanceof Permission.BlockedError) return { type: "permission.rejected", message: cause.message }
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }
@@ -126,6 +103,70 @@ export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof Integration.AuthorizationError) return { type: "provider.auth", message: cause.message }
   return { type: "unknown", message: cause instanceof Error ? cause.message : String(cause) }
 }
+
+/**
+ * The names an `AIError` reason had before each failure kind got its own tag: its reason tag (span `error.type`), its
+ * kind (logs) and its session error type. Session events, spans and logs keep them, since dashboards and alerts query
+ * those values.
+ */
+export function legacyNames(reason: AIError["reason"]): { tag: string; kind: string; type: string } {
+  switch (reason._tag) {
+    case "RateLimit":
+      return { tag: "RateLimit", kind: "rate-limit", type: "provider.rate-limit" }
+    case "QuotaExceeded":
+      return { tag: "QuotaExceeded", kind: "quota-exceeded", type: "provider.quota" }
+    case "ContextOverflow":
+      return { tag: "InvalidRequest", kind: "context-overflow", type: "provider.invalid-request" }
+    case "PayloadTooLarge":
+      return { tag: "InvalidRequest", kind: "payload-too-large", type: "provider.invalid-request" }
+    case "MediaLimit":
+      return { tag: "InvalidRequest", kind: "media-limit", type: "provider.invalid-request" }
+    case "InvalidReasoning":
+      return { tag: "InvalidRequest", kind: "invalid-reasoning", type: "provider.invalid-request" }
+    case "InvalidRequest":
+      return { tag: "InvalidRequest", kind: "invalid-request", type: "provider.invalid-request" }
+    case "Authentication":
+      return { tag: "Authentication", kind: "auth", type: "provider.auth" }
+    case "ContentFilter":
+      return { tag: "ContentPolicy", kind: "content-filter", type: "provider.content-filter" }
+    case "Provider":
+      if (reason.problem === "internal") return { tag: "ProviderInternal", kind: "provider", type: "provider.internal" }
+      if (reason.problem === "unknown") return { tag: "UnknownProvider", kind: "provider", type: "provider.unknown" }
+      return { tag: "InvalidProviderOutput", kind: "provider", type: "provider.invalid-output" }
+    case "InvalidOutput":
+      return { tag: "InvalidProviderOutput", kind: "invalid-output", type: "provider.invalid-output" }
+    // Only a job's poll deadline was a timeout of its own; an HTTP timeout was a transport failure.
+    case "Timeout":
+      if (reason.scope === "poll") return { tag: "Timeout", kind: "timeout", type: "provider.timeout" }
+      return { tag: "Transport", kind: "timeout", type: "provider.transport" }
+    case "Network":
+      return { tag: "Transport", kind: "network", type: "provider.transport" }
+    case "Unsupported":
+      return { tag: "UnsupportedOperation", kind: "unsupported", type: "provider.unsupported-operation" }
+    // Raised while a model is made, before any request, so it reads like any other failure to start.
+    case "ProviderConfiguration":
+      return { tag: "ProviderConfiguration", kind: "provider-configuration", type: "unknown" }
+    // Only calls that need a complete answer (`ai.text`, media) fail this way; sessions use `generate`.
+    case "Incomplete":
+      return { tag: "Incomplete", kind: "incomplete", type: incompleteType[reason.finish.reason] }
+    // Only media job results fail this way, and sessions don't read them.
+    case "JobIncomplete":
+      return { tag: "JobIncomplete", kind: "job-incomplete", type: "provider.invalid-request" }
+    default: {
+      const exhaustive: never = reason
+      return exhaustive
+    }
+  }
+}
+
+const incompleteType = {
+  length: "output-limit",
+  "content-filter": "provider.content-filter",
+  "tool-calls": "provider.invalid-output",
+  error: "provider.unknown",
+  unknown: "provider.invalid-output",
+  stop: "provider.invalid-output",
+} satisfies Record<FinishReason, string>
 
 export function contentFilterError(summary: string, detail: string | undefined): SessionError.Error {
   return { type: "provider.content-filter", message: detail ? `${summary}: ${detail}` : summary }
@@ -159,9 +200,10 @@ function unreachable(reason: AIError["reason"]): SessionError.Error {
 function providerError(type: string, reason: AIError["reason"]): SessionError.Error {
   const status = reason.http?.status
   const retryAfterMs = "retryAfterMs" in reason ? reason.retryAfterMs : undefined
+  const message = Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ?? reason.message
   return {
     type,
-    message: Object.entries(tokenSharingMessages).find(([code]) => reason.body?.includes(code))?.[1] ?? reason.message,
+    message: ModelRetry.isCertificateFailure(reason) ? message + CERTIFICATE_HINT : message,
     ...(status === undefined ? {} : { status }),
     ...(reason.body === undefined ? {} : { response: { body: reason.body } }),
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),

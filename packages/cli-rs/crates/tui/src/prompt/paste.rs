@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 
 use opencode_local::cli_config::PromptPaste;
-use opencode_ui::prompt_input;
-use opencode_ui::prompt_input::paste::{Content, content};
+use opencode_tui_ui::prompt_input;
+use opencode_tui_ui::prompt_input::paste::{Content, content};
 use opentui::input::strip_ansi_sequences;
 use opentui::native::ClipboardOutcome;
 use serde_json::Map;

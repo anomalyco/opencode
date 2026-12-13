@@ -1,0 +1,37 @@
+[package]
+name = "opencode-web"
+version = "0.0.1"
+description = "OpenCode (Rune) in a browser: thin wasm32/WebGPU entry over opencode-desktop"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "opencode_web"
+path = "src/lib.rs"
+crate-type = ["cdylib", "rlib"]
+test = false
+doctest = false
+
+[features]
+# Opt-in zero-backend static WebGPU playground preview (embedded fixture + interactive story).
+playground = ["opencode-desktop/web-preview"]
+# Opt-in live performance monitor panel (`rune-perf-monitor`) on web builds.
+perf-monitor = ["opencode-desktop/perf-monitor"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+opencode-desktop = { path = "../desktop", default-features = false }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-storage = { path = "../../crates/opencode-storage" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+# `jspi` enables JS Promise Integration task fibers (`rune::task::start_runners`, `wait`, `sleep`).
+rune = { workspace = true, features = ["jspi"] }
+rune-kit = { workspace = true, features = ["mermaid"] }
+rune-theme-opencode = { workspace = true, features = ["slim-web-icons"] }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Document", "History", "Location", "Navigator", "PopStateEvent", "UrlSearchParams", "Window", "console"] }
+
+[lints]
+workspace = true

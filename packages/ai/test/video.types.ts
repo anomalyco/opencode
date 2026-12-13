@@ -7,7 +7,7 @@ import {
   ai,
   AI,
   type VideoJob,
-  type VideoModelOptions,
+  type NativeOptionsOf,
   type VideoOptions,
   type VideoRequest,
   type VideoStatus,
@@ -27,7 +27,7 @@ type CustomOptions = {
 
 declare const custom: VideoModel<CustomOptions>
 // @ts-expect-error Extracted model options retain known provider fields.
-const invalidCustomOptions: VideoModelOptions<typeof custom> = { personGeneration: "everyone" }
+const invalidCustomOptions: NativeOptionsOf<typeof custom> = { personGeneration: "everyone" }
 void invalidCustomOptions
 
 ai.video.start({

@@ -1,0 +1,217 @@
+---
+title: "Responses WebSocket"
+description: "Kør OpenAI Responses-ture over én WebSocket på OpenCode Models eller Go, fortsæt med previous_response_id, og afbryd et svar, der kører."
+---
+
+Responses WebSocket holder én forbindelse åben til en samtale i stedet for at sende en ny HTTP-anmodning for hver tur.
+Hver tur er en almindelig Responses-anmodning, så modelrouting, protokoloversættelse, fakturering og forbrug fungerer,
+som de gør på [OpenAI Responses](/console/api/inference#openai-responses)-endpointet. Samtalekonteksten gemmes ikke,
+efter forbindelsen er lukket.
+
+Brug det med en betalt model fra [OpenCode Models](/console/models) eller et [Go](/console/go)-abonnement fra din egen
+klient. Gratis chatmodeller er kun tilgængelige i OpenCode.
+
+## Endpoints
+
+| Modeller        | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+Begge endpoints accepterer de samme frames og headere. Brug en Go-model på Go-URL'en. Se [Go-endpoints](/console/go#endpoints) for Go-model-ID'er.
+
+En fuld frame udelader `previous_response_id` eller sætter den til `null` og starter en ny kontekst. Den første frame på en forbindelse skal være en fuld frame, og en fuld frame kræver en `model`. Et delta indeholder `previous_response_id` og fortsætter det sidste fuldførte svar på forbindelsen. Begge er `response.create`-frames.
+
+## Autentificering
+
+Send en [personlig API-nøgle](/console/api#personal-api-keys) eller en [nøgle til en tjenestekonto](/console/api#service-accounts) som et bearer-token, plus et stabilt session-ID til samtalen.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+Gatewayen bruger session-ID'et til at holde routing- og prompt-cache-affiniteten stabil for samtalen. Det er ikke samtalekonteksten. En ny forbindelse starter uden et checkpoint, også når du genbruger session-ID'et. For at beholde samtalen skal du genoprette forbindelsen og sende en fuld frame, der indeholder det tidligere input.
+
+Handshaket kontrollerer, at begge headere er til stede. En manglende nøgle returnerer HTTP `401`, en manglende session returnerer `400`, og manglende kapacitet returnerer `503`. En nøgle, der er til stede, men ugyldig, passerer handshaket, og dens første tur returnerer derefter en `error`-hændelse med status `401`, hvorefter forbindelsen lukkes.
+
+## Opret forbindelse og send en tur
+
+Installer `ws`, gem eksemplet som `example.mjs`, og kør det med din API-nøgle. Dette er et one-shot-eksempel, der sender én tur og lukker socket'en, når turen slutter.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+Brug det næste afsnit, hvis du vil fortsætte på den samme forbindelse.
+
+<Callout>
+  En `WebSocket` i browseren kan ikke sætte `Authorization` eller `x-opencode-session`. Brug Node med `ws`, Bun eller en
+  anden klient, der kan sætte handshake-headere.
+</Callout>
+
+En modeltur er en `response.create`-frame. Medtag Responses-anmodningsfelterne ved siden af `type`, f.eks. `model`, `input`, `instructions` og `tools`. `response.interrupt` er den eneste anden frametype.
+
+Hver Responses-besked er én JSON-hændelse fra streamet. `response.created` indeholder svar-ID'et, `response.output_text.delta` indeholder tekst, og `response.completed` indeholder det endelige svar med forbrug og pris. En tur slutter med en terminal hændelse, og `[DONE]` sendes ikke.
+
+Socket'en streamer altid og gemmer ikke samtalen, så `stream`, `store`, `background` og `stream_options` ændrer ikke dens adfærd.
+
+`usage` på `response.completed` har de samme omkostningsfelter som et HTTP-svar. Se [Pris](/console/api/inference#cost).
+
+## Fortsæt en samtale
+
+Send et delta, efter at det forrige svar er fuldført. Dets input føjes til forbindelsens checkpoint, som indeholder det tidligere input og det fuldførte svars output. I `response.completed`-handleren i eksemplet ovenfor skal du fjerne `socket.close()` og sende den næste tur med det ID, du netop har modtaget.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` skal angive det sidste svar, der blev fuldført på denne forbindelse. ID'et er `response.id` fra `response.created` eller `response.completed`, f.eks. `resp_ws_...`.
+
+- En fuld frame uden `previous_response_id` starter en ny kontekst. Det tidligere checkpoint forbliver tilgængeligt, hvis den fulde tur fejler.
+- Et delta kan ikke skifte model. Det returnerer `previous_response_not_found` med `param` sat til `model` og lader forbindelsen være åben.
+- Andre felter arves fra checkpointet. `client_metadata` gælder pr. tur og arves aldrig. Send kun det, der ændres. Indlejrede objekter som `text` eller `reasoning` erstatter hele objektet, så send det komplette objekt. For at rydde værktøjer skal du sende `"tools": []`.
+- Et forældet ID, et ID fra en anden forbindelse eller et ID fra et andet svar returnerer `previous_response_not_found` og lader forbindelsen være åben. Send en fuld frame for at starte forfra.
+- En ny socket accepterer aldrig en `previous_response_id`. Start den med en fuld frame.
+- Kun et fuldført svar bliver det næste checkpoint. Fejlede og afbrudte ture efterlader det tidligere checkpoint på plads.
+
+## Afbryd et svar
+
+Send en `response.interrupt`-frame, mens et svar kører. Brug `response.id` fra `response.created`.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+Den første afbrydelse for et svar, der har sendt `response.created` og ikke har nået en terminal hændelse, får `response.interrupt.accepted` og derefter `response.incomplete` med `incomplete_details.reason` sat til `interrupted`. Gentagne afbrydelser og afbrydelser efter en terminal hændelse får kun `response.interrupt.accepted`. Før `response.created` kan den accepterede hændelse indeholde `"response_id": null`.
+
+En afbrydelse stopper leveringen og afregner turen, men lover ikke øjeblikkelig annullering hos udbyderen.
+
+Hvis `response_id` udelades, retter framen sig mod det svar, der er i gang. Med en tur i gang returnerer et andet `response_id` `previous_response_not_found` og holder forbindelsen åben. Uden en tur i gang accepteres framen, uden at der startes en.
+
+## Hold forbindelsen i live
+
+Serveren sender `{"type":"keepalive"}`, når der er gået 25 sekunder uden en anden hændelse i løbet af en tur. Ignorér den. Den har ingen `sequence_number` og ændrer ikke svaret eller dets forbrug.
+
+Vent på `response.completed`, `response.failed` eller `response.incomplete`, før du sender den næste tur. Før den terminale hændelse får en frame en `error`-hændelse med koden `response_in_progress` og stilles ikke i kø.
+
+| Grænse                                    | Værdi       |
+| ----------------------------------------- | ----------- |
+| Første frame                              | 30 sekunder |
+| Inaktiv forbindelse                       | 3 minutter  |
+| Keepalive                                 | 25 sekunder |
+| Kontekst pr. forbindelse                  | 32 MiB      |
+| Output pr. tur                            | 8 MiB       |
+| Største indgående frame                   | 32 MiB      |
+| Ventende frame efter en terminal hændelse | 256 KiB     |
+
+Efter en terminal hændelse kan gatewayen stadig være ved at afslutte den tur. Den næste frame venter i én plads og må højst fylde 256 KiB. En frame over 256 KiB og på højst 32 MiB får `websocket_connection_limit_reached` og stilles ikke i kø. Vent et øjeblik, og send den igen, eller genopret forbindelsen med en fuld frame. En frame over 32 MiB lukker forbindelsen med koden `1009`. Grænsen på 32 MiB for indgående frames gælder stadig, når ingen tur er ved at afslutte.
+
+En inaktiv forbindelse lukkes med koden `1000`. Når socket'en lukkes, kasseres dens kontekst. Der findes ingen `GET /responses/{id}`-rute og ingen gemt samtale at genoptage.
+
+## Fejl
+
+Fejl på forbindelsesniveau er en `error`-hændelse med `code`, `message`, `param`, `status` og et indlejret `error`-objekt med de samme `code`, `message` og `param`. F.eks. returnerer en frame, der sendes, mens et svar kører, denne hændelse.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+En udbyderfejl, efter at streamet er startet, er `response.failed`.
+
+| Hvad der skete                                | Hvad du får                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------------- |
+| Manglende nøgle ved forbindelse               | HTTP `401`                                                                      |
+| Manglende session ved forbindelse             | HTTP `400`                                                                      |
+| Ingen kapacitet ved forbindelse               | HTTP `503`                                                                      |
+| Ugyldig nøgle                                 | `error`-hændelse med status `401`, derefter lukning                             |
+| Udbyderen returnerer `401` eller `403`        | `error`-hændelse med den status, derefter lukning                               |
+| Frame før en terminal hændelse                | `error` med koden `response_in_progress`                                        |
+| Forældet eller forkert `previous_response_id` | `error` med koden `previous_response_not_found`                                 |
+| Model skiftet på et delta                     | `previous_response_not_found` med `param` sat til `model`                       |
+| Ugyldig JSON eller frametype                  | `error`, derefter lukning `1008`                                                |
+| Ingen første frame inden for 30 sekunder      | `error` med koden `websocket_connection_limit_reached`, derefter lukning `1008` |
+| Frame over 32 MiB                             | lukning `1009`                                                                  |
+| Kontekst eller output over budget             | lukning `1009`                                                                  |
+| Delt kapacitet opbrugt                        | lukning `1009`                                                                  |
+| Inaktiv i 3 minutter                          | lukning `1000`                                                                  |
+| Udbyderen fejler midt i streamet              | `response.failed`                                                               |
+
+Forbindelser deler inferens-gatewayens kapacitet. En `503` ved forbindelse eller en `1009` midt i en tur kan komme fra den delte kapacitet, også når denne forbindelse er under sine egne grænser.
+
+Andre afvisninger før streamet beholder forbindelsen og det tidligere checkpoint. En fejlet eller afbrudt tur gemmer ikke noget output.

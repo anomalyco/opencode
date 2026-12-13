@@ -458,12 +458,21 @@ const layer = Layer.effect(
         id: entry.ref.id,
         name: entry.ref.name,
         ...(entry.ref.metadata === undefined ? {} : { metadata: entry.ref.metadata }),
-        methods: entry.methods,
+        methods: offered(entry),
         connections: connections.map((connection) => {
           const status = statuses.get(statusKey(entry.ref.id, connection))
           return status ? { ...connection, status } : connection
         }),
       })
+
+    // An integration that offers a shared sign-in, such as a company identity, offers only that: the identity's token
+    // is what its provider sends. Connections made with its other methods stay listed.
+    const offered = (entry: Entry) => {
+      const shared = entry.methods.filter(
+        (method) => method.type === "oauth" && entry.implementations.get(method.id)?.identity,
+      )
+      return shared.length ? shared : entry.methods
+    }
 
     const authorize = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       effect.pipe(Effect.mapError((cause) => new AuthorizationError({ cause })))

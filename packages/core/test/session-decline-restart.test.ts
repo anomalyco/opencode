@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm"
 import path from "path"
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect"
 import type { ChildProcess } from "effect/process"
-import { AI, LanguageModel } from "@opencode/ai/effect"
+import { AI } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
@@ -35,6 +35,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(tempGlobalLayer)
 
@@ -44,7 +45,7 @@ const model = SessionRunnerModel.node.replace(
     resolve: () =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: "restart",
             provider: "test",
             api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
@@ -75,7 +76,7 @@ const world = Effect.gen(function* () {
     repos: path.join(data, "repos"),
   })
   const database = yield* Layer.build(Database.layer())
-  const llm = yield* Layer.build(TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") }))
+  const llm = yield* Layer.build(TestLLM.layer({ fallback: TestLLM.text("Done", "done") }))
   const project = (yield* tmpdirScoped()).path
   const spawns: ChildProcess.Command[] = []
   // A server: the whole app on the shared pieces, torn down when its scope closes.

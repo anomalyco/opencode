@@ -32,11 +32,11 @@ const rows: ReadonlyArray<readonly [keyof typeof jobs, unknown, string, string]>
   ["video", { status: "pending" }, "running", "JobIncomplete"],
   ["video", { status: "failed", error: { code: "invalid_argument" } }, "failed InvalidRequest", "InvalidRequest"],
   ["video", { status: "expired" }, "expired", "JobIncomplete"],
-  ["video", { status: "warming_up" }, "InvalidProviderOutput", "InvalidProviderOutput"],
-  ["minimax", { task: { id: "job_1" } }, "InvalidProviderOutput", "InvalidProviderOutput"],
-  ["image", { status: "failed" }, "failed ProviderInternal", "ProviderInternal"],
+  ["video", { status: "warming_up" }, "InvalidOutput", "InvalidOutput"],
+  ["minimax", { task: { id: "job_1" } }, "InvalidOutput", "InvalidOutput"],
+  ["image", { status: "failed" }, "failed Provider", "Provider"],
   ["transcription", { id: "job_1", status: "processing" }, "running", "JobIncomplete"],
-  ["transcription", { id: "job_1", status: "error" }, "failed ProviderInternal", "ProviderInternal"],
+  ["transcription", { id: "job_1", status: "error" }, "failed Provider", "Provider"],
 ]
 
 describe("job status and result outcomes", () => {

@@ -1,5 +1,7 @@
 import { gzipSync } from "node:zlib"
 import { describe, expect, setSystemTime, test } from "bun:test"
+import { gen, property } from "@anomaly/tear/pbt"
+import { propTest } from "@anomaly/tear/pbt/bun"
 import { Money } from "@opencode/schema/money"
 import { Effect, Exit, Fiber, Layer, Ref, Scope, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
@@ -8,6 +10,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/util/effect/app-node-platform"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
+import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
@@ -19,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v5:catalog"
+const cacheKey = "models-dev:v7:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -560,41 +563,44 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("prices a mode from its tier's own prices when the tier has no multiplier", () =>
+  it.effect("prices a speed from its tier's own prices when the tier has no multiplier", () =>
     Effect.gen(function* () {
       const flex = { service_tier: { equals: "flex" } }
-      const [acme] = yield* ModelsDev.decodeSnapshot(
-        JSON.stringify({
-          acme: {
-            ...fixture.acme,
-            models: {
-              "acme-1": sourceModel("acme-1", {
-                cost: {
-                  text: {
-                    input: {
-                      price: 2.5,
-                      cache: { read: 0.25 },
-                      overrides: [
-                        { when: { context: { gt: 272000 } }, price: 5, cache: { read: 0.5 } },
-                        { when: flex, price: 1.25, cache: { read: 0.13 } },
-                        { when: { ...flex, context: { gt: 272000 } }, price: 2.5, cache: { read: 0.25 } },
-                      ],
-                    },
-                    output: {
-                      price: 15,
-                      overrides: [
-                        { when: { context: { gt: 272000 } }, price: 22.5 },
-                        { when: flex, price: 7.5 },
-                        { when: { ...flex, context: { gt: 272000 } }, price: 11.25 },
-                      ],
+      const [acme] = ModelsDev.view(
+        yield* ModelsDev.decodeSnapshot(
+          JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                  cost: {
+                    text: {
+                      input: {
+                        price: 2.5,
+                        cache: { read: 0.25 },
+                        overrides: [
+                          { when: { context: { gt: 272000 } }, price: 5, cache: { read: 0.5 } },
+                          { when: flex, price: 1.25, cache: { read: 0.13 } },
+                          { when: { ...flex, context: { gt: 272000 } }, price: 2.5, cache: { read: 0.25 } },
+                        ],
+                      },
+                      output: {
+                        price: 15,
+                        overrides: [
+                          { when: { context: { gt: 272000 } }, price: 22.5 },
+                          { when: flex, price: 7.5 },
+                          { when: { ...flex, context: { gt: 272000 } }, price: 11.25 },
+                        ],
+                      },
                     },
                   },
-                },
-                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
-              }),
+                }),
+              },
             },
-          },
-        }),
+          }),
+        ),
+        true,
       )
       const price = Money.USDPerMillionTokens.make
       const cost = acme?.models.find((item) => item.id === "acme-1-flex")?.cost ?? []
@@ -614,33 +620,323 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("does not price a mode from its tier's prices when the text prices are not per token", () =>
+  it.effect("does not price a speed from its tier's prices when the text prices are not per token", () =>
     Effect.gen(function* () {
+      const [acme] = ModelsDev.view(
+        yield* ModelsDev.decodeSnapshot(
+          JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["flex"] },
+                  cost: {
+                    text: {
+                      input: {
+                        unit: "character",
+                        price: 2,
+                        overrides: [{ when: { service_tier: { equals: "flex" } }, price: 5 }],
+                      },
+                      output: { unit: "character", price: 10 },
+                    },
+                  },
+                }),
+              },
+            },
+          }),
+        ),
+        true,
+      )
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+      expect(model("acme-1")?.cost).toEqual(zeroCost)
+      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+    }),
+  )
+
+  it.effect("marks a model priced below its regular price for a while as a promotion, at its usual price", () =>
+    Effect.gen(function* () {
+      const priced = (multipliers: readonly unknown[]) =>
+        sourceModel("acme-1", { cost: { text: { input: { price: 2 }, output: { price: 10 } }, multipliers } })
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
           acme: {
             ...fixture.acme,
             models: {
-              "acme-1": sourceModel("acme-1", {
-                cost: {
-                  text: {
-                    input: {
-                      unit: "character",
-                      price: 2,
-                      overrides: [{ when: { service_tier: { equals: "flex" } }, price: 5 }],
-                    },
-                    output: { unit: "character", price: 10 },
-                  },
-                },
-                experimental: { modes: { flex: { body: { service_tier: "flex" } } } },
-              }),
+              half: { ...priced([{ when: { date: { lt: "2999-01-01" } }, factor: 0.5 }]), id: "half" },
+              free: { ...priced([{ when: { date: { lte: "2998-12-31" } }, factor: 0 }]), id: "free" },
+              // A price going up later is no promotion now.
+              rising: { ...priced([{ when: { date: { gte: "2999-01-01" } }, factor: 2 }]), id: "rising" },
             },
           },
         }),
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
-      expect(model("acme-1")?.cost).toEqual(zeroCost)
-      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+
+      expect(model("half")?.experimental?.promotion).toEqual({ factor: 0.5, until: "2999-01-01" })
+      expect(model("free")?.experimental?.promotion).toEqual({ factor: 0, until: "2999-01-01" })
+      expect(model("rising")?.experimental).toBeUndefined()
+      // The price stays the base price: the promotion only says what models.dev charges against it.
+      expect(model("half")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(2))
+    }),
+  )
+
+  it.effect("ignores promotion dates that aren't days without failing the catalog", () =>
+    Effect.gen(function* () {
+      const priced = (id: string, lte: string) =>
+        sourceModel(id, {
+          cost: {
+            text: { input: { price: 2 }, output: { price: 10 } },
+            multipliers: [{ when: { date: { lte } }, factor: 0.5 }],
+          },
+        })
+      const other = { ...fixture.acme, id: "other", name: "Other" }
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            invalid: priced("invalid", "not-a-date"),
+            // The last day a Date can hold has no next day.
+            overflow: priced("overflow", "+275760-09-13"),
+            free: priced("free", "2998-12-31"),
+          },
+        },
+        other,
+      })
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify({ other }))
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      const compiled = yield* ModelsDev.decodeSnapshotForCompile(catalog)
+      const acme = snapshots.find((snapshot) => snapshot.info.id === "acme")
+
+      expect(acme?.models.map((model) => [String(model.id), model.experimental?.promotion])).toEqual([
+        ["invalid", undefined],
+        ["overflow", undefined],
+        ["free", { factor: 0.5, until: "2999-01-01" }],
+      ])
+      expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+      expect(compiled.snapshots.map((snapshot) => snapshot.info.id)).toEqual(
+        snapshots.map((snapshot) => snapshot.info.id),
+      )
+    }),
+  )
+
+  it.effect("keeps the v2 providers of a catalog that also lists a v1 provider", () =>
+    Effect.gen(function* () {
+      const [baseline] = yield* ModelsDev.decodeSnapshot(JSON.stringify(fixture))
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          ...fixture,
+          legacy: {
+            id: "legacy",
+            name: "Legacy",
+            env: ["LEGACY_API_KEY"],
+            npm: "@ai-sdk/openai-compatible",
+            api: "https://api.legacy.test/v1",
+            models: { "legacy-1": { id: "legacy-1", name: "Legacy One", release_date: "2026-01-01", tool_call: true } },
+          },
+        }),
+      )
+
+      expect(snapshots.find((snapshot) => snapshot.info.id === "acme")).toEqual(baseline)
+      expect(
+        snapshots.find((snapshot) => snapshot.info.id === "legacy")?.models.map((model) => String(model.id)),
+      ).toEqual(["legacy-1"])
+    }),
+  )
+
+  propTest(
+    "decodes any priced dates and factors without affecting other providers",
+    { seed: 20261211, maxRuns: 100 },
+    () =>
+      property(
+        gen.array(
+          gen.record({
+            key: gen.constantFrom("lt", "lte", "gt", "gte"),
+            day: gen.oneOf(
+              gen.constantFrom("not-a-date", "+275760-09-13", "-271821-04-20", "2026-02-30", "9999-12-31", ""),
+              gen.string({ maxLength: 16 }),
+            ),
+            factor: gen.int({ min: -2, max: 4 }),
+            tier: gen.constantFrom(undefined, "flex", "priority"),
+          }),
+          { minLength: 1, maxLength: 4 },
+        ),
+        (rules) => {
+          const other = { ...fixture.acme, id: "other", name: "Other" }
+          const catalog = JSON.stringify({
+            acme: {
+              ...fixture.acme,
+              models: {
+                "acme-1": sourceModel("acme-1", {
+                  capabilities: {
+                    tools: { supported: true },
+                    reasoning: { supported: false },
+                    service_tier: ["flex", "priority"],
+                  },
+                  cost: {
+                    text: { input: { price: 2 }, output: { price: 10 } },
+                    multipliers: rules.map((rule) => ({
+                      when: {
+                        date: { [rule.key]: rule.day },
+                        ...(rule.tier ? { service_tier: { equals: rule.tier } } : {}),
+                      },
+                      factor: rule.factor,
+                    })),
+                  },
+                  experimental: { modes: { flex: {}, priority: {} } },
+                }),
+              },
+            },
+            other,
+          })
+          const [baseline] = Effect.runSync(ModelsDev.decodeSnapshot(JSON.stringify({ other })))
+          const snapshots = Effect.runSync(ModelsDev.decodeSnapshot(catalog))
+          Effect.runSync(ModelsDev.decodeSnapshotForCompile(catalog))
+          expect(snapshots.find((snapshot) => snapshot.info.id === "acme")?.models.length).toBeGreaterThan(0)
+          expect(snapshots.find((snapshot) => snapshot.info.id === "other")).toEqual(baseline)
+        },
+      ),
+  )
+  it.effect("keeps the ID of a mode the catalog lists for a service tier", () =>
+    Effect.gen(function* () {
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            oci: sourceModel("oci", {
+              capabilities: { tools: { supported: true }, reasoning: { supported: false }, service_tier: ["priority"] },
+              api: {
+                converse: {
+                  base_url: "https://api.acme.test/v1",
+                  sdk: { opencodeai: "@opencode/ai/providers/amazon-bedrock" },
+                },
+              },
+              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
+            }),
+          },
+        },
+      })
+      const ids = (speeds: boolean) =>
+        Effect.map(ModelsDev.decodeSnapshot(catalog), (snapshots) =>
+          ModelsDev.view(snapshots, speeds)[0]?.models.map((item) => String(item.id)),
+        )
+
+      // Saved as "oci-priority" before speeds, still "oci-priority" with them.
+      expect(yield* ids(false)).toEqual(["oci", "oci-priority"])
+      expect(yield* ids(true)).toEqual(["oci", "oci-priority"])
+    }),
+  )
+
+  it.effect("lists each service tier as a model of its own, marked as a speed of the model", () =>
+    Effect.gen(function* () {
+      const api = (protocol: string, opencodeai: string) => ({
+        [protocol]: { base_url: "https://api.acme.test/v1", sdk: { opencodeai } },
+      })
+      const tiers = (input: Record<string, unknown>) => ({
+        capabilities: { tools: { supported: true }, reasoning: { supported: false }, ...input },
+      })
+      const catalog = JSON.stringify({
+        acme: {
+          ...fixture.acme,
+          models: {
+            "acme-1": sourceModel("acme-1", {
+              name: "Acme One",
+              ...tiers({ service_tier: ["ultrafast", "priority", "flex"] }),
+              cost: {
+                text: { input: { price: 2 }, output: { price: 10 } },
+                multipliers: [
+                  { when: { service_tier: { equals: "priority" } }, factor: 2 },
+                  // Only the multiplier whose dates hold today applies.
+                  { when: { service_tier: { equals: "ultrafast" }, date: { lt: "2020-01-01" } }, factor: 3 },
+                  { when: { service_tier: { equals: "ultrafast" }, date: { gte: "2020-01-01" } }, factor: 6 },
+                ],
+              },
+              experimental: {
+                modes: {
+                  // Kept in the catalog for versions that don't read the tiers; the tier takes its place.
+                  fast: { service_tier: "priority", body: { service_tier: "priority" }, headers: { "x-old": "1" } },
+                  pro: { body: { reasoning: { mode: "pro" } } },
+                },
+              },
+            }),
+            // A real model already has the ID the tier would take.
+            "acme-2": sourceModel("acme-2", tiers({ service_tier: ["flex"] })),
+            "acme-2-flex": sourceModel("acme-2-flex"),
+            claude: sourceModel("claude", {
+              ...tiers({ service_tier: ["fast"] }),
+              api: api("messages", "@opencode/ai/providers/anthropic"),
+            }),
+            nova: sourceModel("nova", {
+              ...tiers({ service_tier: ["priority", "ultrafast"] }),
+              api: api("converse", "@opencode/ai/providers/amazon-bedrock"),
+            }),
+            // No tier list: its mode still says how to ask for the speed.
+            kimi: sourceModel("kimi", {
+              experimental: { modes: { priority: { body: { service_tier: "priority" } } } },
+            }),
+          },
+        },
+      })
+      const snapshots = yield* ModelsDev.decodeSnapshot(catalog)
+      // Without speeds the catalog reads as before: modes are models of their own and tiers add nothing.
+      expect(ModelsDev.view(snapshots, false)[0]?.models.some((item) => item.experimental?.speed)).toBe(false)
+      const [acme] = ModelsDev.view(snapshots, true)
+      const model = (id: string) => acme?.models.find((item) => item.id === id)
+      const speed = (base: string, id: string, faster = true) => ({ speed: { base: Model.ID.make(base), id, faster } })
+
+      // Slowest first, whatever order the catalog lists them in. "priority" is the tier known as fast.
+      expect(acme?.models.map((item) => [item.id, item.name, item.experimental?.speed?.id])).toEqual([
+        ["acme-1", "Acme One", undefined],
+        ["acme-1-flex", "Acme One Flex", "flex"],
+        ["acme-1-fast", "Acme One Fast", "fast"],
+        ["acme-1-ultrafast", "Acme One Ultrafast", "ultrafast"],
+        ["acme-1-pro", "Acme One Pro", undefined],
+        ["acme-2", "acme-2", undefined],
+        ["acme-2-flex", "acme-2-flex", undefined],
+        ["claude", "claude", undefined],
+        ["claude-fast", "claude Fast", "fast"],
+        ["nova", "nova", undefined],
+        ["nova-fast", "nova Fast", "fast"],
+        ["nova-ultrafast", "nova Ultrafast", "ultrafast"],
+        ["kimi", "kimi", undefined],
+        ["kimi-priority", "kimi Priority", "priority"],
+      ])
+      expect(model("acme-1-flex")).toMatchObject({
+        modelID: "acme-1",
+        experimental: speed("acme-1", "flex", false),
+        settings: { serviceTier: "flex" },
+        // A tier without a multiplier keeps the base prices.
+        cost: [{ input: 2, output: 10 }],
+      })
+      expect(model("acme-1-fast")).toMatchObject({
+        experimental: speed("acme-1", "fast"),
+        settings: { serviceTier: "priority" },
+        cost: [{ input: 4, output: 20 }],
+      })
+      expect(model("acme-1-fast")?.body).toBeUndefined()
+      expect(model("acme-1-fast")?.headers).toBeUndefined()
+      expect(model("acme-1-ultrafast")?.cost[0]?.input).toBe(Money.USDPerMillionTokens.make(12))
+      expect(model("acme-1-pro")).toMatchObject({ body: { reasoning: { mode: "pro" } } })
+      // The Messages API calls its fast tier a speed, and Converse only names Bedrock's own tiers.
+      expect(model("claude-fast")?.settings).toMatchObject({ speed: "fast" })
+      expect(model("nova-fast")?.settings).toMatchObject({ serviceTier: "priority" })
+      expect(model("nova-ultrafast")?.body).toEqual({ additionalModelRequestFields: { service_tier: "ultrafast" } })
+      expect(model("kimi-priority")).toMatchObject({
+        experimental: speed("kimi", "priority"),
+        body: { service_tier: "priority" },
+      })
+
+      // Without speeds only the modes are models, as before, and nothing is marked.
+      const [plain] = yield* ModelsDev.decodeSnapshot(catalog)
+      expect(plain?.models.map((item) => item.id)).toEqual(
+        ["acme-1", "acme-1-fast", "acme-1-pro", "acme-2", "acme-2-flex", "claude", "nova", "kimi", "kimi-priority"].map(
+          (id) => Model.ID.make(id),
+        ),
+      )
+      expect(plain?.models.some((item) => item.experimental)).toBe(false)
+      expect(plain?.models.find((item) => item.id === "acme-1-fast")).toMatchObject({
+        body: { service_tier: "priority" },
+        headers: { "x-old": "1" },
+      })
     }),
   )
 
@@ -685,6 +981,93 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("keeps google/images as default while routing explicit or sole interactions-images entries", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ModelsDev.decodeSnapshot(
+        JSON.stringify({
+          google: {
+            id: "google",
+            name: "Google",
+            doc: "https://ai.google.dev",
+            env: ["GEMINI_API_KEY"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-3": sourceModel("gemini-nano-banana-3", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+              "gemini-nano-banana-explicit": sourceModel("gemini-nano-banana-explicit", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                recommended_api: "interactions",
+                api: {
+                  images: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/images" },
+                  },
+                  interactions: {
+                    base_url: "https://generativelanguage.googleapis.com/v1beta",
+                    sdk: { opencodeai: "@opencode/ai/providers/google/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+          "google-vertex": {
+            id: "google-vertex",
+            name: "Vertex",
+            doc: "https://cloud.google.com/vertex-ai",
+            env: ["GOOGLE_VERTEX_PROJECT"],
+            models: {
+              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+                type: "image",
+                modalities: { input: ["text", "image/png"], output: ["image/png"] },
+                api: {
+                  interactions: {
+                    base_url:
+                      "https://${GOOGLE_VERTEX_ENDPOINT}/v1beta1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}",
+                    sdk: { opencodeai: "@opencode/ai/providers/google-vertex/interactions-images" },
+                  },
+                },
+              }),
+            },
+          },
+        }),
+      )
+      const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
+      const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
+      expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
+        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
+        [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
+      ])
+      expect(vertex?.models[0]?.package ?? vertex?.info.package).toBe(
+        "@opencode/ai/providers/google-vertex/interactions-images",
+      )
+      expect(vertex?.info.settings?.baseURL).toBeUndefined()
+      expect(vertex?.models[0]?.settings?.baseURL).toBeUndefined()
+    }),
+  )
+
   it.effect("lists realtime models by type, those that answer in speech and call tools also as voice models", () =>
     Effect.gen(function* () {
       const realtime = (id: string, input: Record<string, unknown> = {}) =>
@@ -724,7 +1107,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.effect("keeps embedding models at their embeddings entrypoint and transcription models at their protocol", () =>
+  it.effect("keeps embedding and transcription models at their entrypoints and skips ones this build can't load", () =>
     Effect.gen(function* () {
       const [acme] = yield* ModelsDev.decodeSnapshot(
         JSON.stringify({
@@ -746,7 +1129,17 @@ describe("ModelsDev Service", () => {
                 api: {
                   transcriptions: {
                     base_url: "https://api.acme.test/v1",
-                    sdk: { opencodeai: "@opencode/ai/protocols/openai-transcription" },
+                    sdk: { opencodeai: "@opencode/ai/providers/openai-compatible/transcriptions" },
+                  },
+                },
+              }),
+              // A media-only provider module, not a loadable entrypoint.
+              "transcribe-unloadable": sourceModel("transcribe-unloadable", {
+                type: "transcription",
+                api: {
+                  transcriptions: {
+                    base_url: "https://api.acme.test/v1",
+                    sdk: { opencodeai: "@opencode/ai/providers/elevenlabs" },
                   },
                 },
               }),
@@ -762,7 +1155,7 @@ describe("ModelsDev Service", () => {
       expect(acme?.models.map((item) => [item.id, item.type, item.package])).toEqual([
         ["chat", "chat", undefined],
         ["embed", "embedding", "@opencode/ai/providers/openai-compatible/embeddings"],
-        ["transcribe", "transcription", "@opencode/ai/protocols/openai-transcription"],
+        ["transcribe", "transcription", "@opencode/ai/providers/openai-compatible/transcriptions"],
       ])
     }),
   )
@@ -937,7 +1330,7 @@ describe("ModelsDev Service", () => {
       )
       const [beta] = yield* ModelsDev.Service.use((service) => service.get()).pipe(Effect.provide(layer))
       expect(urls).toEqual([
-        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://mirror.example/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
         "https://mirror.example/api.json",
       ])
       expect(beta?.models.map((model) => model.id)).toEqual([Model.ID.make("beta-1")])
@@ -972,6 +1365,34 @@ describe("ModelsDev Service", () => {
       const final = yield* Ref.get(state)
       expect(final.calls).toEqual([])
     }),
+  )
+
+  it.live("serves the bundled catalog and repairs malformed JSON despite fresh metadata", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const digest = bodyDigest(initialState.body)
+      yield* database.db.run(`INSERT INTO kv VALUES ('${cacheKey}', '{"digest":"\\&"}', 0, 0)`)
+      yield* kv.set(metaKey, { updatedAt: Date.now(), digest, version: "unknown", etag: "old" })
+      const state = yield* Ref.make<MockState>({ ...initialState, etag: "new" })
+      const layer = AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+        KV.node.replace(Layer.succeed(KV.Service, kv)),
+        LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, makeMockClient(state))),
+      ])
+      yield* Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const models = yield* ModelsDev.Service
+        const refreshed = yield* bus
+          .subscribe(ModelsDev.Event.Refreshed)
+          .pipe(Stream.runHead, Effect.forkChild({ startImmediately: true }))
+        expect((yield* models.get()).length).toBeGreaterThan(1)
+        yield* Fiber.join(refreshed)
+        expect(yield* models.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(layer))
+      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined])
+      expect(yield* kv.get(cacheKey)).toMatchObject({ digest, base: expect.any(String) })
+      expect(yield* kv.get(metaKey)).toMatchObject({ digest, etag: "new" })
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([KV.node, Database.node])))),
   )
 
   it.live("get() recovers from a corrupted KV entry by fetching a fresh catalog", () =>
@@ -1020,7 +1441,7 @@ describe("ModelsDev Service", () => {
         Effect.provide(buildLayer(state, cache, { url: "", fetch: true, snapshot: false })),
       )
       expect((yield* Ref.get(state)).calls[0]?.url).toBe(
-        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription&include=openai-codex,openai-chatgpt",
+        "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt",
       )
     }),
   )
@@ -1414,9 +1835,11 @@ describe("ModelsDev Service", () => {
       const state = yield* Ref.make<MockState>({ ...initialState, body: JSON.stringify(fixture2), etag: 'W/"v2"' })
       yield* Effect.gen(function* () {
         const svc = yield* ModelsDev.Service
-        yield* svc.get()
+        yield* svc.get(false)
+        yield* svc.get(true)
         yield* svc.refresh(true)
-        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(true)).toEqual(fixture2Snapshot)
         expect(cache.values.size).toBe(0)
 
         yield* svc.refresh(false)
@@ -1425,7 +1848,7 @@ describe("ModelsDev Service", () => {
         yield* TestClock.adjust("6 minutes")
         yield* Ref.update(state, (s) => ({ ...s, status: 304 }))
         yield* svc.refresh(false)
-        expect(yield* svc.get()).toEqual(fixture2Snapshot)
+        expect(yield* svc.get(false)).toEqual(fixture2Snapshot)
       }).pipe(Effect.provide(buildLayer(state, cache, { fetch: false }, true)))
 
       expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual([undefined, 'W/"v2"'])
@@ -1443,6 +1866,7 @@ describe("ModelsDev Service", () => {
                 tools: { supported: true },
                 reasoning: { supported: false },
                 temperature: true,
+                service_tier: ["priority", "ultrafast"],
               },
               cost: {
                 text: { input: { price: 2 }, output: { price: 10 } },
@@ -1463,12 +1887,22 @@ describe("ModelsDev Service", () => {
       const priceFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
         snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.cost[0]?.input
 
-      const promo = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28")
-      const standard = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-03-01")
-      const fallback = yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-06-01")
-      expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
-      expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
-      expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
+      for (const speeds of [false, true]) {
+        const promo = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28"), speeds)
+        const standard = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-03-01"), speeds)
+        const fallback = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-06-01"), speeds)
+        expect(priceFor(promo)).toBe(Money.USDPerMillionTokens.make(6))
+        expect(priceFor(standard)).toBe(Money.USDPerMillionTokens.make(12))
+        expect(priceFor(fallback)).toBe(Money.USDPerMillionTokens.make(2))
+        // The introductory price is a promotion until the regular one is back.
+        const promotionFor = (snapshots: readonly ModelsDev.Snapshot[]) =>
+          snapshots[0]?.models.find((model) => model.id === "acme-1-ultrafast")?.experimental?.promotion
+        const offered = ModelsDev.view(yield* ModelsDev.decodeCompiledSnapshot(compiled, "2027-02-28"), speeds, true)
+        expect(promotionFor(offered)).toEqual({ factor: 0.5, until: "2027-03-01" })
+        // Without the model_promotions flag no model says it's on offer.
+        expect(promotionFor(promo)).toBeUndefined()
+        expect(promotionFor(standard)).toBeUndefined()
+      }
     }),
   )
 
@@ -1493,7 +1927,7 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
-  it.live("caches gzipped compiled snapshot under v5 without writing v4 keys and is smaller than raw JSON", () =>
+  it.live("caches gzipped compiled snapshot under v7 without writing v6 keys and is smaller than raw JSON", () =>
     Effect.gen(function* () {
       const repeated = {
         acme: {
@@ -1523,8 +1957,8 @@ describe("ModelsDev Service", () => {
       expect(entry.version).toBe("unknown")
       expect(entry.digest).toBe(bodyDigest(raw))
       expect(JSON.stringify(entry).length).toBeLessThan(raw.length / 2)
-      expect(cache.values.has("models-dev:v4:catalog")).toBe(false)
-      expect(cache.values.has("models-dev:v4:catalog:meta")).toBe(false)
+      expect(cache.values.has("models-dev:v6:catalog")).toBe(false)
+      expect(cache.values.has("models-dev:v6:catalog:meta")).toBe(false)
 
       const coldState = yield* Ref.make({ ...initialState, body: "{}" })
       const cold = yield* provided(
@@ -1537,7 +1971,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("evicts v5 entries with a mismatched app version and refetches without ETag", () =>
+  it.live("evicts v7 entries with a mismatched app version and refetches without ETag", () =>
     Effect.gen(function* () {
       const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
       const digest = bodyDigest(JSON.stringify(fixture))

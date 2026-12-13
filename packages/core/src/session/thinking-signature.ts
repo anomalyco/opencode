@@ -1,6 +1,5 @@
 export * as ThinkingSignature from "./thinking-signature.js"
 
-import { LanguageModel } from "@opencode/ai/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Layer } from "effect"
 import type { SessionRunnerModel } from "./runner/model.js"
@@ -28,9 +27,10 @@ const layer = Layer.sync(Service, () => {
         ? resolved
         : {
             ...resolved,
-            model: LanguageModel.update(resolved.model, {
+            model: {
+              ...resolved.model,
               compatibility: { ...resolved.model.compatibility, requireSignature: true },
-            }),
+            },
           },
     reject: (resolved) => {
       rejected.add(key(resolved))

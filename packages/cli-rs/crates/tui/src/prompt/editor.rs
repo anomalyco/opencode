@@ -13,7 +13,7 @@ use opencode_local::jsonl::empty_prompt;
 use opencode_plugin::{abi, slot};
 use opencode_store::SessionStatus;
 use opencode_store::location::Location;
-use opencode_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
+use opencode_tui_ui::motion::{ScannerOptions, ScannerStyle, Spinner, SpinnerColor, scanner_colors, scanner_frames};
 use opentui::input::Keymap;
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -472,7 +472,7 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         .child(&edge);
     let running = View::new(app).margin_edge(Edge::Left, 1).shrink(0.0).visible(false);
     let footer = Text::new(app, "").truncate(true).wrap(WrapMode::None);
-    let staging = super::r#move::Move::new(app, opencode_ui::motion::enabled(tui.config().info.animations));
+    let staging = super::r#move::Move::new(app, opencode_tui_ui::motion::enabled(tui.config().info.animations));
     let editor_file = Text::new(app, "").truncate(true).wrap(WrapMode::None).shrink(1.0);
     let location_box = View::new(app)
         .row()
@@ -582,7 +582,7 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
     let settings = tui.settings.subscribe(bind!(inner, |inner, tui| {
         let cursor = crate::features::system_commands::cursor(&tui.config());
         inner.textarea.cursor_style(cursor.0, cursor.1);
-        inner.staging.set_animations(opencode_ui::motion::enabled(tui.config().info.animations));
+        inner.staging.set_animations(opencode_tui_ui::motion::enabled(tui.config().info.animations));
         inner.relayout(tui, &abi::Changed::everything());
     }));
     inner.layers.borrow_mut().push(settings);
@@ -721,7 +721,7 @@ impl Inner {
     }
 
     pub(crate) fn text_end(&self) -> u32 {
-        opencode_ui::prompt_input::end(&self.textarea)
+        opencode_tui_ui::prompt_input::end(&self.textarea)
     }
 
     pub(crate) fn shown(&self) -> bool {
@@ -846,7 +846,7 @@ impl Inner {
             (Some(catalog), Some(selection)) => {
                 let (model, provider) = catalog.labels(selection.model.as_ref());
                 Display {
-                    agent: Some(opencode_ui::tool_info::titlecase(selection.agent.id.as_str())),
+                    agent: Some(opencode_tui_ui::tool_info::titlecase(selection.agent.id.as_str())),
                     auto: tui.config().permissions == Permissions::Autoaccept,
                     model,
                     provider,
@@ -862,7 +862,7 @@ impl Inner {
         };
         // Tinting produces an opaque border, even when the source token has alpha.
         let border =
-            opencode_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
+            opencode_tui_ui::theme::tint(theme.border.base, highlight, if display.agent.is_some() { 1.0 } else { 0.0 });
         self.frame.border_color(border);
         self.bottom.border_color(border);
         self.metadata.set(&theme, mode, &display, highlight, self.app.size().0);
@@ -888,7 +888,7 @@ impl Inner {
             Vec::new()
         } else {
             let home = opencode_local::paths::home();
-            let directory = opencode_ui::path::abbreviate_home(&self.location(tui).directory, &home);
+            let directory = opencode_tui_ui::path::abbreviate_home(&self.location(tui).directory, &home);
             let branch = catalog.as_ref().and_then(|catalog| catalog.branch.as_ref());
             let label = match branch {
                 Some(branch) => format!("{directory}:{branch}"),
@@ -906,7 +906,7 @@ impl Inner {
             .filter(|_| state != LabelState::None)
             .map(|selection| {
                 let width = (self.app.size().0 / 3).clamp(12, 48) as usize;
-                opencode_ui::select::truncate_middle(&selection.label(), width)
+                opencode_tui_ui::select::truncate_middle(&selection.label(), width)
             })
             .unwrap_or_default();
         let color = if state == LabelState::Pending { theme.accent().step(500) } else { theme.text.muted };
@@ -946,7 +946,7 @@ impl Inner {
             }
             return;
         }
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         let color = if animations { scanner_colors(&scanner(color)) } else { SpinnerColor::from(theme.text.muted) };
         if let Some(spinner) = spinner.as_ref() {
             spinner.set_animations(animations);
@@ -971,6 +971,18 @@ impl Inner {
     }
 
     fn mount_footer(&self, tui: &Tui) {
+        // A subagent's view mounts the footer in its own strip; a second mount for the same session, hidden here,
+        // would only race it.
+        let child = self.session.as_ref().is_some_and(|session| {
+            tui.data.read(|state| state.session(session).is_some_and(|info| info.parent_id.is_some()))
+        });
+        if child {
+            if !self.footer_slots.borrow().1.is_empty() {
+                *self.footer_slots.borrow_mut() = (None, Vec::new());
+                self.footer_row.clear();
+            }
+            return;
+        }
         let input = opencode_plugin::SlotInput {
             session_id: self.session.as_ref().map(|session| session.0.clone()),
             prompt: Some(opencode_plugin::slot::PromptFooter {
@@ -1047,7 +1059,7 @@ impl Inner {
 
 /// Eleven border glyphs (`BorderStyle::chars` order) with the given vertical, bottom-left corner,
 /// and horizontal.
-fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
+pub(crate) fn border_chars(vertical: char, bottom_left: char, horizontal: char) -> [char; 11] {
     [' ', ' ', bottom_left, ' ', horizontal, vertical, ' ', ' ', ' ', ' ', ' ']
 }
 
@@ -1086,7 +1098,7 @@ fn connect_location(inner: &Rc<Inner>) {
     inner.footer.on_hover(bind!(inner, |prompt, _, hovered| {
         prompt.hovered.set(hovered);
         if let Some(tui) = prompt.tui.upgrade() {
-            prompt.footer.mouse_pointer(opencode_ui::click_pointer(prompt.shows_location()));
+            prompt.footer.mouse_pointer(opencode_tui_ui::click_pointer(prompt.shows_location()));
             prompt.refresh(&tui);
         }
     }));
@@ -1205,20 +1217,23 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 true
             })
             .palette()
-            .slash("editor"),
+            .slash("editor")
+            // A read-only child hides its prompt: nothing may edit it unseen.
+            .enabled(when(|prompt, _| prompt.shown())),
             command("prompt.skills", "Skills", "Prompt", |prompt, tui| {
                 crate::dialogs::skill::show(tui, Some(prompt.location(tui)), insert_skill(prompt.this.clone()));
                 true
             })
             .palette()
-            .slash("skills"),
+            .slash("skills")
+            .enabled(when(|prompt, _| prompt.shown())),
             super::r#move::command(inner.this.clone()),
             autocomplete::cd::command(inner.this.clone()),
         ]),
         super::stash::layer(inner),
         // `prompt.images.view` shares its default key with `session.media.view`; the draft's attachments come first.
         KeymapLayer::default().priority(1).bindings(["prompt.queue", "prompt.images.view"]),
-        KeymapLayer::default().bindings([
+        KeymapLayer::default().enabled(when(|prompt, _| prompt.shown())).bindings([
             "prompt.submit",
             "prompt.editor",
             "prompt.editor_context.clear",

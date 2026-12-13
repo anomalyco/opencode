@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test"
 import { installNavMenus, logoFiles } from "../src/index"
 
 let stop: () => void
@@ -13,7 +13,10 @@ beforeEach(() => {
   stop = installNavMenus({ link: (path) => `https://example.test${path}` })
 })
 
-afterEach(() => stop())
+afterEach(() => {
+  stop()
+  jest.useRealTimers()
+})
 
 const logo = () => document.querySelector<HTMLElement>("[data-nav-logo]")!
 const name = () => document.querySelector<HTMLElement>("[data-nav-name]")!
@@ -62,8 +65,14 @@ describe("logo menu", () => {
     logo().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 9 }))
     const menu = menus()[0]!
     const item = items(menu)[1]!
+    const said = new Promise<void>((resolve) =>
+      new MutationObserver((_, observer) => {
+        observer.disconnect()
+        resolve()
+      }).observe(menu.querySelector("[aria-live]")!, { childList: true, characterData: true, subtree: true }),
+    )
     item.click()
-    await Bun.sleep(0)
+    await said
     expect(copied).toEqual([logoFiles[1]!.svg])
     expect(item.querySelector('[data-slot="label"]')!.textContent).toBe("Copied")
     expect(menu.querySelector("[aria-live]")!.textContent).toBe("Copied wordmark SVG, light")
@@ -71,14 +80,17 @@ describe("logo menu", () => {
     if (original) Object.defineProperty(navigator, "clipboard", original)
   })
 
-  test("a long press opens it, and the next tap follows the logo even when the press sent no click", async () => {
+  test("a long press opens it, and the next tap follows the logo even when the press sent no click", () => {
+    jest.useFakeTimers()
     const touch = () =>
       logo().dispatchEvent(
         new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 10, clientY: 10 }),
       )
 
     touch()
-    await Bun.sleep(550)
+    jest.advanceTimersByTime(499)
+    expect(menus()).toHaveLength(0)
+    jest.advanceTimersByTime(1)
     expect(menus()[0]?.getAttribute("data-nav-menu")).toBe("logo")
 
     touch()
@@ -101,11 +113,12 @@ describe("logo menu", () => {
 })
 
 describe("product name", () => {
-  test("stays a plain link with no hover dropdown or touch toggle", async () => {
+  test("stays a plain link with no hover dropdown or touch toggle", () => {
+    jest.useFakeTimers()
     expect(document.querySelector("[data-nav-product-toggle]")).toBeNull()
 
     name().dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }))
-    await Bun.sleep(200)
+    jest.runAllTimers()
     press(name(), "ArrowDown")
 
     expect(menus()).toHaveLength(0)

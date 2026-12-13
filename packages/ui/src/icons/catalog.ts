@@ -422,6 +422,18 @@ const icons = {
     viewBox: "0 0 16 16",
     body: `<path d="M2.5 1.5L2.5 4.5L6.5 8.5V12.5L9.5 14.5V8.5L13.5 4.5V1.5H2.5Z" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>`,
   },
+  bolt: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M9 1.5L3.5 9H7.5L7 14.5L12.5 7H8.5L9 1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,
+  },
+  star: {
+    viewBox: "0 0 16 16",
+    body: `<path d="M8 1.75L9.9 5.64L14.18 6.26L11.09 9.27L11.82 13.52L8 11.51L4.18 13.52L4.91 9.27L1.82 6.26L6.1 5.64L8 1.75Z" stroke="currentColor" stroke-linejoin="round"/>`,
+  },
+  "star-filled": {
+    viewBox: "0 0 16 16",
+    body: `<path d="M8 1.75L9.9 5.64L14.18 6.26L11.09 9.27L11.82 13.52L8 11.51L4.18 13.52L4.91 9.27L1.82 6.26L6.1 5.64L8 1.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>`,
+  },
   "speed-test": {
     viewBox: "0 0 16 16",
     body: `<circle cx="8" cy="10" r="1.75" fill="currentColor"/><path d="M8 10L11.4139 4.63525" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/><path d="M1.57645 11C1.52611 10.674 1.5 10.3401 1.5 10C1.5 6.41015 4.41015 3.5 8 3.5C11.5899 3.5 14.5 6.41015 14.5 10C14.5 10.3401 14.4739 10.674 14.4236 11" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>`,

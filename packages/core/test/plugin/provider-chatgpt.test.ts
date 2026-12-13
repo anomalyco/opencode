@@ -1,15 +1,7 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import {
-  ai,
-  AIError,
-  HttpContext,
-  Message,
-  ProviderInternalError,
-  RateLimitError,
-  UnknownProviderError,
-} from "@opencode/ai/effect"
+import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
@@ -330,7 +322,7 @@ describe("ChatGPTPlugin", () => {
                 response: { error: { code } },
               })
         const cause = new AIError({
-          reason: new RateLimitError({
+          reason: new AIError.RateLimit({
             message: "Rate limit exceeded",
             body,
             ...(source === "http"
@@ -352,7 +344,7 @@ describe("ChatGPTPlugin", () => {
         expect(input.retry).toBe(true)
         expect(yield* decide(input)).toEqual({ retry: false })
 
-        const other = new AIError({ reason: new RateLimitError({ message: "Rate limit exceeded", body: "{}" }) })
+        const other = new AIError({ reason: new AIError.RateLimit({ message: "Rate limit exceeded", body: "{}" }) })
         expect(yield* decide({ ...input, cause: other, error: toSessionError(other) })).toMatchObject({ retry: true })
       }),
     )
@@ -413,9 +405,9 @@ describe("ChatGPTPlugin", () => {
       ] as const
       for (const [code, retry] of cases) {
         // The AI package classifies `*_unavailable` codes as provider failures and leaves the rest unknown.
-        const Reason = code.endsWith("_unavailable") ? ProviderInternalError : UnknownProviderError
         const cause = new AIError({
-          reason: new Reason({
+          reason: new AIError.Provider({
+            problem: code.endsWith("_unavailable") ? "internal" : "unknown",
             message: "Request failed",
             body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),

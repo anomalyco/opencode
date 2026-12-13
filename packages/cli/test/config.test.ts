@@ -117,6 +117,20 @@ test("merges inline CLI config content over the global config", async () => {
   }
 })
 
+test("keeps the last good config during a partial save and applies the next valid edit", async () => {
+  await using directory = await tmpdir()
+  const service = await run(directory.path, Config.Service)
+  const config = { experimental: { "client-mcp": true }, mouse: false }
+  await Bun.write(service.path, JSON.stringify(config))
+  expect(await Effect.runPromise(service.get())).toEqual(config)
+
+  await Bun.write(service.path, '{"experimental":')
+  expect(await Effect.runPromise(service.get())).toEqual(config)
+
+  await Bun.write(service.path, "{}")
+  expect(await Effect.runPromise(service.get())).toEqual({})
+})
+
 test("reads the legacy tabs toggle without rewriting it", async () => {
   await using directory = await tmpdir()
   const file = path.join(directory.path, "cli.json")

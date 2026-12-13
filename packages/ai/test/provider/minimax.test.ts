@@ -3,13 +3,14 @@ import { internal } from "../../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
 import { Headers } from "effect/http"
-import { ai, LanguageModel } from "../../src/effect.js"
+import { ai } from "../../src/effect.js"
 import { MiniMax } from "../../src/providers/minimax.js"
 import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { OpenResponses } from "../../src/protocols/open-responses.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
+import { languageModel } from "../lib/model.js"
 
 describe("MiniMax provider", () => {
   test("composes the baseline Messages and Responses protocols", () => {
@@ -51,7 +52,9 @@ describe("MiniMax provider", () => {
   it.effect("honors explicit auth and custom API bases", () =>
     Effect.gen(function* () {
       const base = MiniMax.minimax({ baseURL: "https://gateway.example/anthropic/v1" }).model("custom-model")
-      const model = LanguageModel.update(base, {
+      const model = languageModel({
+        ...base,
+        auth: undefined,
         api: base.api.with({ auth: Auth.header("x-api-key", "gateway-key") }),
       })
       const request = ai.request({ model, prompt: "Hello" })

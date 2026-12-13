@@ -4,7 +4,7 @@ use opencode_api::generated::{ModelInfo, ModelRef};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::list::Context;
-use opencode_ui::locale::titlecase;
+use opencode_tui_ui::locale::titlecase;
 
 use crate::prelude::*;
 
@@ -42,7 +42,7 @@ impl Notice {
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let child = matches!(&*inner.rendered.borrow(), Some(Line::Completion { child: Some(_), .. }));
-            inner.root.mouse_pointer(opencode_ui::click_pointer(child));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(child));
             inner.hover.set(hovered);
             inner.paint();
         }));
@@ -176,7 +176,14 @@ fn line(message: &SessionMessageInfo, models: &[ModelInfo], width: usize) -> Lin
                 Some(other) => other,
             };
             let mark = if state.as_deref() == Some("completed") { "↳" } else { "!" };
-            let heading = format!("{mark} {actor} {status}");
+            // A subagent's report is one line, `✓ Explore: title` or `✕ Explore: title`.
+            let subagent = source.as_deref() == Some("subagent");
+            let heading = match (subagent, state.as_deref()) {
+                (true, Some("completed") | None) => format!("✓ {actor}"),
+                (true, Some("error")) => format!("✕ {actor}"),
+                (true, _) => format!("■ {actor}"),
+                (false, _) => format!("{mark} {actor} {status}"),
+            };
             let description = if script {
                 meta("jobID").unwrap_or_default()
             } else if shell {
@@ -184,7 +191,9 @@ fn line(message: &SessionMessageInfo, models: &[ModelInfo], width: usize) -> Lin
             } else {
                 text
             };
-            let suffix = truncate_width(&format!(" · {description}"), width.saturating_sub(3 + heading.width()));
+            let separator = if subagent { ": " } else { " · " };
+            let suffix =
+                truncate_width(&format!("{separator}{description}"), width.saturating_sub(3 + heading.width()));
             let child = if source.as_deref() == Some("subagent") { meta("childID") } else { None };
             Line::Completion { heading, suffix, state, child }
         }

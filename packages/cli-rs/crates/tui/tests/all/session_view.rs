@@ -12,7 +12,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_plugin::abi;
 use opencode_tui::{Deps, Tui};
-use opencode_ui::theme::TerminalColors;
+use opencode_tui_ui::theme::TerminalColors;
 use opentui::prelude::*;
 use opentui::testing::TestApp;
 use serde_json::{Value, json};
@@ -642,6 +642,8 @@ fn mount_tall(earlier: usize, prompt: usize, lines: usize, theme: Value) -> Harn
     ]);
     let config = json!({ "animations": false, "theme": theme, "session": { "verbosity": "low" } });
     let h = mount_with(100, "ses_tall", config, routes);
+    // The rows below fill the view exactly at the height a footer with a row under it left them.
+    h.app.resize(100, 29);
     // The terminal's answer to the palette probe, which the system theme is built from.
     let (background, foreground) = (Some("#101018".to_owned()), Some("#e0e0e0".to_owned()));
     let colors =

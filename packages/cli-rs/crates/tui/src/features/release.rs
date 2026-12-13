@@ -3,9 +3,11 @@
 //! What frees a lot reports it here: rows leaving the transcript, a session's messages evicted from the store, the
 //! media viewer closing, a script plugin build. A release then runs once the client is quiet, [`QUIET`] after the
 //! last report and the last key, at most once per [`EVERY`], and only when the allocator holds at least [`FREE`]
-//! free. One takes up to 20 ms, so it waits for keys to stop rather than land in the frame that answers one.
+//! free. One takes up to 20 ms, so it runs on a blocking worker, one at a time. It still waits for keys to stop: it
+//! holds each arena's lock while it walks it.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use opentui::App;
@@ -16,6 +18,9 @@ const FREE: usize = 16 << 20;
 const QUIET: Duration = Duration::from_secs(2);
 /// The least time between two releases.
 const EVERY: Duration = Duration::from_secs(30);
+
+/// Whether a release runs on its worker, which a release due meanwhile skips.
+static RELEASING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The UI thread's releases: whether one is waiting, the last report or key, the last release, and a count.
@@ -67,10 +72,27 @@ fn wait(app: &App, delay: Duration) {
         }
         (state.pending, state.last, state.runs) = (false, Some(now), state.runs + 1);
         STATE.set(state);
-        if opencode_util::memory::free().is_none_or(|free| free >= FREE) {
-            opencode_util::memory::release();
+        if RELEASING.swap(true, Ordering::AcqRel) {
+            return;
         }
+        // The worker owns the flag: a runtime that shuts down drops the task unrun, and that frees it too.
+        let releasing = Releasing;
+        cx.app().runtime().spawn_blocking(move || {
+            let _releasing = releasing;
+            if opencode_util::memory::free().is_none_or(|free| free >= FREE) {
+                opencode_util::memory::release();
+            }
+        });
     });
+}
+
+/// Clears [`RELEASING`] as it drops.
+struct Releasing;
+
+impl Drop for Releasing {
+    fn drop(&mut self) {
+        RELEASING.store(false, Ordering::Release);
+    }
 }
 
 /// How many times a release was due on this thread, whether or not enough was free to run it.

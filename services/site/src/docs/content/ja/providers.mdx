@@ -1,6 +1,6 @@
 ---
 title: "プロバイダー"
-description: "OpenCode を OpenCode Go、ChatGPT、Amazon Bedrock、Google Vertex、GitHub Copilot、Ollama などのモデルプロバイダーに接続するか、カスタムプロバイダーを追加します。"
+description: "OpenCode を OpenCode Go、ChatGPT、Google AI Ultra プラン、Amazon Bedrock、Google Vertex、GitHub Copilot、Ollama などのモデルプロバイダーに接続するか、カスタムプロバイダーを追加します。"
 ---
 
 OpenCode には、[models.dev](https://models.dev) のプロバイダーおよびモデルのカタログが組み込まれています。ほとんどのプロバイダーでは、先にアカウントを接続してからモデルを選択します。
@@ -16,11 +16,11 @@ OpenCode には、[models.dev](https://models.dev) のプロバイダーおよ�
 
 ## Go
 
-[OpenCode Go](/console/go) は、OpenCode チームがテストしたコーディングモデルを使えるプランで、必要に応じて契約できます。[Console](https://opencode.ai/console) で契約し、API キーをコピーして **OpenCode Go** として接続します。
+[OpenCode Go](/console/go) は、OpenCode チームがテストしたコーディングモデルを使えるプランで、必要に応じて契約できます。[Console](https://opencode.ai/console) で契約し、**OpenCode** アカウントを接続します。
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -70,6 +70,12 @@ claude auth login
 
 詳細は [Claude Agent](/claude-agent)を参照してください。
 
+## Google
+
+OpenCode は、Google AI Ultra プランまたは Gemini API キーを使用する Google の Gemini モデルに対応しています。`/connect` を実行し、Google AI Ultra plan を選んで Sign in with Google (AI Ultra) を選択するか、Gemini API key を選んで [Google AI Studio](https://aistudio.google.com/apikey) のキーを貼り付けます。
+
+Google AI Ultra プランでのサインインは試験運用中です。このプランには、ほかの Google アプリの上限とは別に、すべての Gemini モデルで共有する月間利用枠が含まれます。これらのリクエストには Google の [Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) が適用されます。Google は、人によるレビューを含むモデルの改善に使用するため、プロンプト、コード、ツール呼び出し、レスポンスを記録します。Google の有料サービス向けデータ規約が必要な場合は、Gemini API キーを使用してください。ほかのアプリでプランを使用する方法については、[詳細](https://ai.dev/connect)を参照してください。
+
 ## カスタム
 
 API がまだカタログにない場合はプロバイダーを追加します。次の OpenAI 互換の例では、認証情報、ランタイムパッケージ、エンドポイント、最初のモデルをまとめて定義しています。
@@ -97,17 +103,17 @@ API がまだカタログにない場合はプロバイダーを追加します�
 
 `providers` オブジェクトのキーは、`acme/qwen3-coder` のようにモデルの参照で使うプロバイダー ID です。
 
-| フィールド      | 目的                                                                 |
-| --------------- | -------------------------------------------------------------------- |
-| `name`          | 表示名。                                                             |
-| `env`           | 認証情報の取得に使う環境変数名のリスト（確認する順に指定）。 |
-| `package`       | ランタイムのプロバイダーパッケージ。                                 |
-| `canonical`     | カタログの既定値を継承する元となる組み込みプロバイダーの ID。 |
+| フィールド | 目的 |
+| --- | --- |
+| `name` | 表示名。 |
+| `env` | 認証情報の取得に使う環境変数名のリスト（確認する順に指定）。 |
+| `package` | ランタイムのプロバイダーパッケージ。 |
+| `canonical` | カタログの既定値を継承する元となる組み込みプロバイダーの ID。 |
 | `compatibility` | このプロバイダーのすべてのモデルに共通する API 固有の挙動。[互換性](/models#compatibility)を参照してください。 |
-| `settings`      | OpenCode の型付き設定項目と、ランタイムパッケージに渡す JSON オプション。 |
-| `headers`       | リクエストに追加する文字列値の HTTP ヘッダー。                       |
-| `body`          | リクエストボディにマージする JSON フィールド。                       |
-| `models`        | 追加または上書きするモデル。OpenCode のモデル ID をキーにします。   |
+| `settings` | OpenCode の型付き設定項目と、ランタイムパッケージに渡す JSON オプション。 |
+| `headers` | リクエストに追加する文字列値の HTTP ヘッダー。 |
+| `body` | リクエストボディにマージする JSON フィールド。 |
+| `models` | 追加または上書きするモデル。OpenCode のモデル ID をキーにします。 |
 
 ## エンドポイント
 
@@ -175,7 +181,8 @@ API がまだカタログにない場合はプロバイダーを追加します�
 
 ## タイムアウト
 
-HTTP リクエストでは、レスポンスヘッダーを受信するまで最大 5 分、ストリーミング中は次のチャンクを受信するまで最大 15 分待ちます。上限を変更するには、プロバイダーの `settings.headerTimeout` または `settings.chunkTimeout` にミリ秒単位の数値を指定します。上限を無効にするには `false` を指定します。`settings.timeout` では、送信からレスポンスの受信完了までの時間に別途上限を設けられます。この上限にデフォルト値はありません。これらの設定はモデルやバリアント単位ではなく、プロバイダー全体に適用されます。WebSocket では、`chunkTimeout` でフレーム間の待ち時間を制限します。デフォルトは 30 分です。
+HTTP リクエストでは、レスポンスヘッダーを受信するまで最大 5 分（Gemini と DeepSeek のモデルでは 10 分）、ストリーミング中は次のチャンクを受信するまで最大 15 分待ちます。
+上限を変更するには、プロバイダーの `settings.headerTimeout` または `settings.chunkTimeout` にミリ秒単位の数値を指定します。上限を無効にするには `false` を指定します。`settings.timeout` では、送信からレスポンスの受信完了までの時間に別途上限を設けられます。この上限にデフォルト値はありません。これらの設定はモデルやバリアント単位ではなく、プロバイダー全体に適用されます。WebSocket では、`chunkTimeout` でフレーム間の待ち時間を制限します。デフォルトは 30 分です。
 
 ```jsonc title="opencode.jsonc"
 {
@@ -290,23 +297,23 @@ HTTP リクエストでは、レスポンスヘッダーを受信するまで最
 }
 ```
 
-| フィールド      | 目的 |
-| --------------- | --- |
-| `modelID`       | プロバイダーに送信するモデルまたはデプロイメントの ID。 |
-| `name`          | 表示名。 |
-| `family`        | 関連するモデルをグループ化するためのモデルファミリー。 |
-| `type`          | モデルの出力の種類（`chat`、`decision`、`image`、`video`、`realtime`、`embedding`、`transcription`）。デフォルトは `chat` です。セッションで選べるのはチャットモデルだけです。音声で応答するリアルタイムモデルは音声機能で選べますが、`disabled: true` を設定すると候補から外れます。 |
-| `releaseDate`   | `YYYY-MM-DD` または `YYYY-MM` 形式のリリース日。 |
-| `package`       | このモデルで使うランタイムを上書きします。文字起こしモデルでは `@opencode/ai/protocols/openai-transcription` のような文字起こしプロトコルを指定します。リアルタイムモデルは自身の API で音声セッションを開始するため、指定は不要です。 |
-| `settings`      | モデル単位の OpenCode の設定項目と、パッケージ固有の JSON 設定。 |
-| `headers`       | 追加の文字列値のリクエストヘッダー。 |
-| `body`          | 追加の JSON リクエストボディのフィールド。 |
-| `capabilities`  | ツールのサポート、受け付ける入力と出力のメディアタイプ、temperature のサポート、推論の制御。 |
+| フィールド | 目的 |
+| --- | --- |
+| `modelID` | プロバイダーに送信するモデルまたはデプロイメントの ID。 |
+| `name` | 表示名。 |
+| `family` | 関連するモデルをグループ化するためのモデルファミリー。 |
+| `type` | モデルの出力の種類（`chat`、`decision`、`image`、`video`、`realtime`、`embedding`、`transcription`）。デフォルトは `chat` です。セッションで選べるのはチャットモデルだけです。音声で応答するリアルタイムモデルは音声機能で選べますが、`disabled: true` を設定すると候補から外れます。 |
+| `releaseDate` | `YYYY-MM-DD` または `YYYY-MM` 形式のリリース日。 |
+| `package` | このモデルで使うランタイムを上書きします。文字起こしモデルでは `@opencode/ai/protocols/openai-transcription` のような文字起こしプロトコルを指定します。リアルタイムモデルは自身の API で音声セッションを開始するため、指定は不要です。 |
+| `settings` | モデル単位の OpenCode の設定項目と、パッケージ固有の JSON 設定。 |
+| `headers` | 追加の文字列値のリクエストヘッダー。 |
+| `body` | 追加の JSON リクエストボディのフィールド。 |
+| `capabilities` | ツールのサポート、受け付ける入力と出力のメディアタイプ、temperature のサポート、推論の制御。 |
 | `compatibility` | このモデルの API 固有の挙動。プロバイダーの設定を上書きします。[互換性](/models#compatibility)を参照してください。 |
-| `variants`      | 独自の `settings`、`headers`、`body` を持つ名前付きバリアント。 |
-| `cost`          | 100 万トークンあたりの入力、出力、キャッシュの料金（キャッシュ料金は省略可能）。 |
-| `limit`         | コンテキスト、入力、出力のトークン上限。 |
-| `disabled`      | `true` の場合、選択対象からモデルを除外します。 |
+| `variants` | 独自の `settings`、`headers`、`body` を持つ名前付きバリアント。 |
+| `cost` | 100 万トークンあたりの入力、出力、キャッシュの料金（キャッシュ料金は省略可能）。 |
+| `limit` | コンテキスト、入力、出力のトークン上限。 |
+| `disabled` | `true` の場合、選択対象からモデルを除外します。 |
 
 選択、デフォルト、機能、上限、コスト、バリアントについては[モデル](/models)を参照してください。
 
@@ -495,6 +502,31 @@ company.ghe.com
 
 接続するアカウントには Copilot Chat の利用権限が必要です。GitHub から利用資格がないと通知された場合は、Copilot Free に登録するか、組織に 1 人分の Copilot 利用枠を割り当ててもらってから接続し直します。OpenCode はサインイン後と、使用中の Copilot アカウントが切り替わるたびに、そのアカウントの最新のモデル一覧を取得します。
 
+## Kong AI Gateway
+
+[AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) または AI Proxy Advanced プラグインをデフォルトの OpenAI 形式で実行する Kong のルートを OpenCode に指定します。Kong が公開するルートの URL を、`/chat/completions` を付けずに使用してください。`/connect` を実行し、Kong AI Gateway を選択して、ルート URL とキーを入力します。設定または `KONG_BASE_URL` で URL が指定されている場合、URL の入力は省略されます。OpenCode サーバーに `KONG_API_KEY` を提供することもできます。キーは、Kong の [key-auth](https://developer.konghq.com/plugins/key-auth/) プラグインがデフォルトで読み取る `apikey` ヘッダーに入ります。ルートの `key_names` で別のヘッダー名を指定している場合は、キーを保存する代わりに、そのヘッダーを `headers` に設定してください。
+
+Kong にはモデル一覧を返すエンドポイントがありません。モデル一覧を必要とするクライアント向けの Kong のガイドに従い、ルートが `GET <route>/models` に OpenAI のモデル一覧で応答する場合、OpenCode はそれらのモデルを追加し、10 分ごとに更新します。それ以外の場合は、`models` にモデル ID を列挙してください。AI Proxy で 1 つのモデルに固定されたルートには、その ID だけを指定します。`gpt-5.2` や `openai/gpt-5.2` など、models.dev が認識するモデルには、その上限、ツールと画像のサポート、推論の強度が適用されます。設定した値が優先されます。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+コーディングエージェントは大きなリクエストを送信します。Kong 3.9 ではデフォルトが 8 KB であるため、ルートに設定された AI Proxy プラグインの `max_request_body_size` を引き上げてください。これを超えるリクエストは、"request body doesn't contain valid prompts" というエラーで失敗します。
+
+モデル検出では、チャットリクエストと同じ方法で認証します。Kong の OpenID Connect プラグインの背後にあるルートでは、プロバイダーの `identity` に [ID](/enterprise#company-sign-in)のいずれかを設定します。すると `/connect` ではその ID によるサインインだけが提示され、モデル検出とチャットでそのトークンが送信されます。`headers` に指定したトークンも使用できます。たとえば `"Authorization": "Bearer {env:KONG_TOKEN}"` です。会社のサインインを使用する Kong Konnect の AI Gateway については、[AI ゲートウェイ](/enterprise#kong-ai-gateway)を参照してください。
+
 ## Ollama
 
 Ollama を起動し、モデルをプルします。OpenCode は `http://127.0.0.1:11434` を確認し、テキスト生成に対応するモデルを検出して `/models` に追加します。アカウントの接続は不要です。
@@ -541,6 +573,44 @@ OpenCode は、ローカルの LM Studio と vLLM のモデルも自動で検出
 ```
 
 OpenCode は LM Studio の `/api/v1/models` から言語モデルを検出します。vLLM では `/v1/models` を読み取る前に `/health` を確認します。検出時には vLLM のモデルがツールに対応しているか判断できないため、検出されたモデルでは最初からツールが無効になっています。ほかの OpenAI 互換ランタイムを使う場合は、[カスタムプロバイダー](#custom)の手順に従って、対象のモデルを明示的に指定してください。
+
+## Portkey
+
+<Callout type="warning">
+  Portkey のサポートは実験的であり、どのリリースでも変更される可能性があります。開発ビルドでは有効になっています。リリースビルドでは、`"experimental": { "portkey": true }` または `OPENCODE_FLAGS=portkey` で有効にしてください。
+</Callout>
+
+`/connect` を実行して Portkey を選択し、Portkey API キーを入力します。OpenCode は、そのワークスペースの [Model Catalog](https://portkey.ai/docs/product/model-catalog) にあるモデルを、`portkey/@openai-prod/gpt-4o` のような完全な ID で一覧表示します。Portkey Cloud ではゲートウェイ URL を空のままにします。セルフホストまたはハイブリッドのゲートウェイでは、`/v1` の有無を問わず、その URL を入力してください。OpenCode サーバーに `PORTKEY_API_KEY` と `PORTKEY_BASE_URL` を提供するか、設定で指定することもできます。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode はキーを `x-portkey-api-key` とベアラートークンの両方で送信します。モデル検出ではチャットリクエストと同じヘッダーを使って `/v1/models` を読み取るため、`headers` にキーまたは JWT を設定すれば `/connect` は不要です。config または `x-portkey-provider` ヘッダーを指定すると、代わりに Portkey はそのプロバイダー独自のモデルを[一覧表示](https://portkey.ai/docs/api-reference/inference-api/models/models)します。カタログのモデルも維持するには、`"x-portkey-fetch-integrated-models": "true"` を追加します。キーには `models.list` または `completions.write` スコープが必要です。拒否されたキーは、`/connect` で新しいキーが必要なものとして表示されます。
+
+Portkey Enterprise では、ID プロバイダーから取得した JWT をキーとして使用することもできます。`identities` に ID を定義し（[会社のサインイン](/enterprise#company-sign-in)を参照）、その名前をプロバイダーの `identity` に指定して、次のようにトークンを Portkey のヘッダーに入れます。ヘッダーを指定しない場合、トークンはベアラートークンとして送信され、Portkey はこれも読み取ります。モデル検出とチャットでは同じトークンが送信され、`/connect` ではその ID の **Sign in with** だけが提示されます。サインアウト中は、検出されたモデルが非表示になります。
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+Portkey の一覧には上限、機能、価格がないため、OpenCode は models.dev 上の同じモデルからそれらを取得し、認識しているベクトル化、画像、音声のモデルを除外します。models.dev が認識しないモデルではツール呼び出しが有効なままになり、テキストだけを受け付け、デフォルトの上限を使用します。Claude モデルには Anthropic のプロンプトキャッシュのブレークポイントが適用されます。一覧は 10 分ごと、およびキーや設定が変更されたときに更新され、障害中も最後の一覧が保持されます。`models` でモデルを上書きできます。指定した値が優先され、残りは検出結果から取得されます。
 
 ## ゲートウェイ
 
@@ -592,6 +662,62 @@ OpenAI 互換の API を公開していても独自のモデル一覧を持つ�
 }
 ```
 
+## LiteLLM
+
+チームで使用する場合は、すべてのマシンの[システム設定](/config#locations)にプロキシの URL を指定します。LiteLLM だけをプロバイダーとして使用させる場合は、[ポリシー](/policies#providers)も追加してください。
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+各開発者は `/connect` を実行し、LiteLLM を選択して **Sign in with LiteLLM** を選びます。ブラウザーでプロキシのサインインページが開きます。LiteLLM に SSO が設定されている場合は ID プロバイダー、そうでない場合は LiteLLM のユーザー名とパスワードを使用します。サインイン後、チームを選択して承認します。OpenCode はそのユーザーとチームが使用できるモデルを一覧表示し、サインインを自動的に更新するため、キーを貼り付けたり毎日サインインしたりする必要はありません。接続を削除すると、プロキシからもサインアウトします。
+
+代わりに LiteLLM の JWT 認証を通じて会社の ID プロバイダーでサインインさせる方法については、[AI ゲートウェイ](/enterprise#litellm)を参照してください。
+
+ブラウザーでのサインインには LiteLLM v1.99.0 以降が必要です。サインインのキーの有効期間など、プロキシ側の設定については LiteLLM の [CLI sign-in](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) ドキュメントを参照してください。LiteLLM の [SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) は 5 ユーザーまで無料で、それを超える場合は LiteLLM Enterprise ライセンスが必要です。
+
+システム設定がない場合、`/connect` では最初にプロキシ URL の入力を求められます。単一のマシン、CI、または古いプロキシでは、代わりに **LiteLLM API key** を選択して LiteLLM キーを入力します。仮想キーでは、そのキーで呼び出せるモデルだけが一覧表示されます。OpenCode サーバーに `LITELLM_API_KEY`（または `LITELLM_PROXY_API_KEY`）と `LITELLM_BASE_URL`（または `LITELLM_PROXY_URL`）を提供するか、設定で指定することもできます。URL は `/v1` の有無を問わず使用できます。モデル検出ではチャットリクエストと同じ方法で認証します。サインインまたは保存済みのキー、プロバイダーの `env` 変数または `settings.apiKey`、およびプロバイダーに設定された `headers` が使用されます。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode はプロキシの `/v1/model/info` を読み取り、コンテキストと出力の上限、ツール呼び出し、画像と PDF の入力、推論の強度、価格を含むチャットモデルを追加します。ベクトル化、画像、音声、その他の非チャットモデルは除外されます。LiteLLM から対応が報告されない限り、モデルのツールと画像は無効のままです。Claude モデルには Anthropic のプロンプトキャッシュのブレークポイントが適用されます。1 つのモデル名に複数のデプロイメントがある場合、OpenCode はその中で最も小さい上限を使用します。モデル情報を読み取れない可能性があるキーでは、上限だけを取得でき、機能は取得できない `/v1/models` にフォールバックします。キャッシュ価格がない場合、キャッシュされたトークンには入力料金が適用されます。一覧は 10 分ごと、およびキーや設定が変更されたときに更新され、障害中も最後の一覧が保持されます。
+
+検出されたモデルは `models` で上書きできます。指定した値が優先され、残りは LiteLLM から取得されます。LiteLLM は一部の画像モデルの種類を報告しないため、チャットモデルとして表示されたモデルは次のように無効にします。
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## エラー
 
 プロバイダーとモデルのエラーは、通常どの段階で失敗したかを示します。パッケージを変更する前に、サーバープロセスの環境と正確なモデル ID を確認してください。
@@ -605,10 +731,11 @@ OpenAI 互換の API を公開していても独自のモデル一覧を持つ�
 | Vertex が表示されない | プロバイダー設定か対応している環境変数で、特定できるプロジェクトを指定してください。ADC だけではプロバイダーは有効になりません。 |
 | Bedrock が表示されない | プロファイルなど、AWS の認証情報チェーンに対応した認証情報源を設定してください。`AWS_REGION` はリージョンを指定するだけです。 |
 | Ollama にモデルがない | サーバーが `baseURL` から導出したパスで `/api/tags` と `/api/show` を公開していること、`/api/show` が `completion` 機能を報告していることを確認してください。 |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | そのプランを契約している Google Account でサインインするか、[ai.dev/ultra](https://ai.dev/ultra) で確認してください。 |
 | Copilot にモデルがない | アクティブな OAuth アカウントに Copilot Chat へのアクセスがあることを確認してください。モデルの同期に失敗すると `failed to sync GitHub Copilot models` としてログに記録されます。 |
-| `Claude Code is not installed`      | Claude Code をインストールするか、`OPENCODE_CLAUDE_PATH` にそのパスを設定してください。                                          |
-| `Claude Code is not logged in`      | `claude auth login` を実行し、Claude Agent を再度接続してください。`configDir` を使用している場合は、エラーに表示されるそのフォルダ用のコマンドを実行してください。 |
-| `Claude Code ... is too old`        | `claude update` を実行してください。                                                                                              |
+| `Claude Code is not installed` | Claude Code をインストールするか、`OPENCODE_CLAUDE_PATH` にそのパスを設定してください。 |
+| `Claude Code is not logged in` | `claude auth login` を実行し、Claude Agent を再度接続してください。`configDir` を使用している場合は、エラーに表示されるそのフォルダ用のコマンドを実行してください。 |
+| `Claude Code ... is too old` | `claude update` を実行してください。 |
 
 V2 で廃止されたプロバイダー ID を指定すると、エラーに代わりの ID が表示されます。`azure-cognitive-services/<model>` の代わりに `azure/<model>`、`google-vertex-anthropic/<model>` の代わりに `google-vertex/<model>` を使用してください。
 

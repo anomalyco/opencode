@@ -1,10 +1,45 @@
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { Provider } from "../src/provider.js"
+import { Alibaba } from "../src/providers/alibaba.js"
 import { AmazonBedrock } from "../src/providers/amazon-bedrock.js"
 import { Anthropic } from "../src/providers/anthropic.js"
+import { AnthropicCompatible } from "../src/providers/anthropic-compatible.js"
+import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Azure } from "../src/providers/azure.js"
+import { Baseten } from "../src/providers/baseten.js"
+import { BytePlus } from "../src/providers/byteplus.js"
+import { Cartesia } from "../src/providers/cartesia.js"
+import { Cerebras } from "../src/providers/cerebras.js"
+import { CloudflareAIGateway } from "../src/providers/cloudflare-ai-gateway.js"
+import { CloudflareWorkersAI } from "../src/providers/cloudflare-workers-ai.js"
+import { Cohere } from "../src/providers/cohere.js"
+import { Deepgram } from "../src/providers/deepgram.js"
+import { DeepInfra } from "../src/providers/deepinfra.js"
+import { DeepSeek } from "../src/providers/deepseek.js"
+import { DigitalOcean } from "../src/providers/digitalocean.js"
+import { ElevenLabs } from "../src/providers/elevenlabs.js"
+import { Fireworks } from "../src/providers/fireworks.js"
+import { Google } from "../src/providers/google.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
+import { model as googleVertexMessages } from "../src/providers/google-vertex/messages.js"
 import { Groq } from "../src/providers/groq.js"
+import { Meta } from "../src/providers/meta.js"
+import { MiniMax } from "../src/providers/minimax.js"
+import { Mistral } from "../src/providers/mistral.js"
+import { Moonshot } from "../src/providers/moonshot.js"
 import { OpenAI } from "../src/providers/openai.js"
+import { OpenAICompatible } from "../src/providers/openai-compatible.js"
+import { OpenCode } from "../src/providers/opencode.js"
+import { OpenRouter } from "../src/providers/openrouter.js"
+import { TogetherAI } from "../src/providers/togetherai.js"
+import { TypeSafeAI } from "../src/providers/typesafe-ai.js"
+import { Venice } from "../src/providers/venice.js"
+import { VercelAIGateway } from "../src/providers/vercel-ai-gateway.js"
+import { Volcengine } from "../src/providers/volcengine.js"
+import { XAI } from "../src/providers/xai.js"
+import { ZAI } from "../src/providers/zai.js"
+import { ZAICodingPlan } from "../src/providers/zai-coding-plan.js"
+import { Secret } from "../src/secret.js"
 
 type Equal<A, B> = [A, B] extends [B, A] ? true : false
 type Assert<T extends true> = T
@@ -22,6 +57,11 @@ AmazonBedrock.amazonBedrock({ region: "us-west-2", profile: "dev", thinking: { t
 Azure.azure({ resourceName: "resource", apiVersion: "v1", reasoningEffort: "high" })
 OpenAI.openai({ organization: "org", reasoningEffort: "high" })
 Anthropic.anthropic({ authToken: "token", effort: "high" })
+Anthropic.anthropic({ authToken: Secret.make("token") })
+AnthropicCompatible.anthropicCompatible({ baseURL: "https://example.test/v1", authToken: Secret.make("token") })
+AmazonBedrock.amazonBedrock({ apiKey: Secret.make("key"), region: "us-east-1" })
+GoogleVertex.googleVertex({ accessToken: Secret.make("token"), project: "p", location: "us-central1" })
+googleVertexMessages("claude-sonnet-4-6", { accessToken: Secret.make("token"), project: "p", location: "us-central1" })
 
 // Options a provider doesn't declare go in `native`.
 Groq.groq({ native: { custom: true } })
@@ -68,3 +108,47 @@ void (true satisfies BedrockOwn)
 void (true satisfies MantleMessages)
 void (true satisfies MantleEffort)
 void (true satisfies MantleOwn)
+
+// Every provider module exports `Settings` derived from its provider function.
+type AllProviderSettings = [
+  Assert<Equal<Alibaba.Settings, Provider.SettingsOf<typeof Alibaba.alibaba>>>,
+  Assert<Equal<AmazonBedrock.Settings, Provider.SettingsOf<typeof AmazonBedrock.amazonBedrock>>>,
+  Assert<Equal<Anthropic.Settings, Provider.SettingsOf<typeof Anthropic.anthropic>>>,
+  Assert<Equal<AnthropicCompatible.Settings, Provider.SettingsOf<typeof AnthropicCompatible.anthropicCompatible>>>,
+  Assert<Equal<AssemblyAI.Settings, Provider.SettingsOf<typeof AssemblyAI.assemblyai>>>,
+  Assert<Equal<Azure.Settings, Provider.SettingsOf<typeof Azure.azure>>>,
+  Assert<Equal<Baseten.Settings, Provider.SettingsOf<typeof Baseten.baseten>>>,
+  Assert<Equal<BytePlus.Settings, Provider.SettingsOf<typeof BytePlus.byteplus>>>,
+  Assert<Equal<Cartesia.Settings, Provider.SettingsOf<typeof Cartesia.cartesia>>>,
+  Assert<Equal<Cerebras.Settings, Provider.SettingsOf<typeof Cerebras.cerebras>>>,
+  Assert<Equal<CloudflareAIGateway.Settings, Provider.SettingsOf<typeof CloudflareAIGateway.cloudflareAIGateway>>>,
+  Assert<Equal<CloudflareWorkersAI.Settings, Provider.SettingsOf<typeof CloudflareWorkersAI.cloudflareWorkersAI>>>,
+  Assert<Equal<Cohere.Settings, Provider.SettingsOf<typeof Cohere.cohere>>>,
+  Assert<Equal<Deepgram.Settings, Provider.SettingsOf<typeof Deepgram.deepgram>>>,
+  Assert<Equal<DeepInfra.Settings, Provider.SettingsOf<typeof DeepInfra.deepinfra>>>,
+  Assert<Equal<DeepSeek.Settings, Provider.SettingsOf<typeof DeepSeek.deepseek>>>,
+  Assert<Equal<DigitalOcean.Settings, Provider.SettingsOf<typeof DigitalOcean.digitalocean>>>,
+  Assert<Equal<ElevenLabs.Settings, Provider.SettingsOf<typeof ElevenLabs.elevenlabs>>>,
+  Assert<Equal<Fireworks.Settings, Provider.SettingsOf<typeof Fireworks.fireworks>>>,
+  Assert<Equal<Google.Settings, Provider.SettingsOf<typeof Google.google>>>,
+  Assert<Equal<GoogleVertex.Settings, Provider.SettingsOf<typeof GoogleVertex.googleVertex>>>,
+  Assert<Equal<Groq.Settings, Provider.SettingsOf<typeof Groq.groq>>>,
+  Assert<Equal<Meta.Settings, Provider.SettingsOf<typeof Meta.meta>>>,
+  Assert<Equal<MiniMax.Settings, Provider.SettingsOf<typeof MiniMax.minimax>>>,
+  Assert<Equal<Mistral.Settings, Provider.SettingsOf<typeof Mistral.mistral>>>,
+  Assert<Equal<Moonshot.Settings, Provider.SettingsOf<typeof Moonshot.moonshot>>>,
+  Assert<Equal<OpenAI.Settings, Provider.SettingsOf<typeof OpenAI.openai>>>,
+  Assert<Equal<OpenAICompatible.Settings, Provider.SettingsOf<typeof OpenAICompatible.openaiCompatible>>>,
+  Assert<Equal<OpenCode.Settings, Provider.SettingsOf<typeof OpenCode.opencode>>>,
+  Assert<Equal<OpenRouter.Settings, Provider.SettingsOf<typeof OpenRouter.openrouter>>>,
+  Assert<Equal<TogetherAI.Settings, Provider.SettingsOf<typeof TogetherAI.togetherai>>>,
+  Assert<Equal<TypeSafeAI.Settings, Provider.SettingsOf<typeof TypeSafeAI.typesafeAI>>>,
+  Assert<Equal<Venice.Settings, Provider.SettingsOf<typeof Venice.venice>>>,
+  Assert<Equal<VercelAIGateway.Settings, Provider.SettingsOf<typeof VercelAIGateway.vercelAIGateway>>>,
+  Assert<Equal<Volcengine.Settings, Provider.SettingsOf<typeof Volcengine.volcengine>>>,
+  Assert<Equal<XAI.Settings, Provider.SettingsOf<typeof XAI.xai>>>,
+  Assert<Equal<ZAI.Settings, Provider.SettingsOf<typeof ZAI.zai>>>,
+  Assert<Equal<ZAICodingPlan.Settings, Provider.SettingsOf<typeof ZAICodingPlan.zaiCodingPlan>>>,
+]
+
+void (undefined as unknown as AllProviderSettings)
