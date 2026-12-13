@@ -295,7 +295,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   )
 
   /**
-   * Promotes pending input into visible messages and returns the promoted count,
+   * Promotes pending input into visible messages and reports whether a queued prompt started a new turn,
    * or undefined when the runner must first handle a pending control.
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
@@ -385,7 +385,7 @@ export const projectDelivered = Effect.fn("SessionInbox.projectDelivered")(funct
     .get()
     .pipe(Effect.orDie)
   if (!deleted) return yield* Effect.die(new LifecycleConflict({ id: input.id }))
-  return delivered(deleted)
+  return { ...delivered(deleted), delivery: deleted.delivery }
 })
 
 /** A consumed row with its payload as stored, so user file refs reach the message without their blobs. */
@@ -618,13 +618,16 @@ const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: Ses
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
-    if (next._tag !== "Promote") return 0
+    if (next._tag !== "Promote") return { count: 0, queued: false }
     const promoted = yield* publish(db, bus, sessionID, next.items)
-    if (next.items[0].delivery === "steer") return promoted
+    if (next.items[0].delivery === "steer") return { count: promoted, queued: false }
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
+    return {
+      count: promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0),
+      queued: true,
+    }
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -635,7 +638,8 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   scope: Promotable,
 ) {
   const inbox = yield* Service
-  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
+  const result = yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
+  return result?.count
 })
 
 const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>

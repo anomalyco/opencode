@@ -1062,6 +1062,9 @@ export function createData(config: CreateDataInput) {
         return
       }
       case "session.inbox.delivered": {
+        const queued = store.session.pending[event.data.sessionID]?.some(
+          (item) => item.id === event.data.inboxID && item.delivery === "queue",
+        )
         const admitted = result.session.input.has(event.data.sessionID, event.data.inboxID)
         removePending(event.data.sessionID, event.data.inboxID)
         message.update(event.data.sessionID, (draft, index) => {
@@ -1070,6 +1073,8 @@ export function createData(config: CreateDataInput) {
           const existing = draft[position]
           if (!existing || !admitted) return
           existing.time.created = event.created
+          if (queued && (existing.type === "user" || existing.type === "synthetic"))
+            existing.experimental = { queued: true }
           draft.splice(position, 1)
           draft.push(existing)
           message.reindex(draft, index, position)
@@ -1182,6 +1187,7 @@ export function createData(config: CreateDataInput) {
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
+            ...(event.data.experimental && { experimental: event.data.experimental }),
             metadata: event.metadata,
             content: [],
             snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,

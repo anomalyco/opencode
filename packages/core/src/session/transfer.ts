@@ -328,6 +328,7 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
   if (message.type === "assistant")
     return {
       ...message,
+      experimental: undefined,
       metadata: meta,
       content: message.content.map((content) => {
         if (content.type === "text")

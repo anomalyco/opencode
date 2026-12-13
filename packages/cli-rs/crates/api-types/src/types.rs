@@ -1220,6 +1220,11 @@ pub struct SessionMessageLocationSwitched {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageUserExperimental {
+    pub queued: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionMessageUser {
     pub id: SessionMessageID,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1233,6 +1238,8 @@ pub struct SessionMessageUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<PromptSkillAttachment>>,
     pub r#type: tag::User,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageUserExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1245,6 +1252,8 @@ pub struct SessionMessageSynthetic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub r#type: tag::Synthetic,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageUserExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -1357,6 +1366,38 @@ pub struct SessionMessageAssistantTime {
     pub streamed: Option<f64>,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub completed: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageStepContextTurn {
+    pub id: String,
+    pub started: i64,
+    pub state: IndexMap<String, serde_json::Value>,
+}
+
+literal_enum! {
+SessionMessageStepContextMessagesItemType {
+    System => "system",
+    Synthetic => "synthetic",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionMessageStepContextMessagesItem {
+    pub r#type: SessionMessageStepContextMessagesItemType,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageStepContext {
+    pub turn: SessionMessageStepContextTurn,
+    pub messages: Vec<SessionMessageStepContextMessagesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionMessageAssistantExperimental {
+    #[serde(rename = "stepContext")]
+    pub step_context: SessionMessageStepContext,
 }
 
 string_type!(CredentialID, "`Credential.ID`");
@@ -1645,6 +1686,8 @@ pub struct SessionMessageAssistant {
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub time: SessionMessageAssistantTime,
     pub r#type: tag::Assistant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageAssistantExperimental>,
     pub agent: AgentID,
     pub model: ModelRef,
     #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
@@ -4149,6 +4192,8 @@ pub struct SessionStepStartedData {
     pub model: ModelRef,
     #[serde(rename = "credentialID", default, skip_serializing_if = "Option::is_none")]
     pub credential_id: Option<CredentialID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionMessageAssistantExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<SnapshotID>,
     pub started: i64,

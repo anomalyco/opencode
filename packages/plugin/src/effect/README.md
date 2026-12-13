@@ -125,6 +125,23 @@ yield *
   )
 ```
 
+Use `experimental.step` to append hidden context before a primary model step. The hook is experimental.
+Unlike `context`, these messages are recorded with the assistant step and replayed in order. Use `system` for
+trusted instructions and `synthetic` for ordinary context. They never enter the inbox or request another step.
+Retries reuse the contribution. A replacement window or a restart before the step commits can prepare again,
+so keep the hook side-effect free. Steers and compaction keep the same turn. Use your plugin ID as a key in
+`event.turn.state` for small JSON values that should survive a resumed turn. The state is stored on assistant
+messages under `experimental.stepContext`; do not put secrets there. Contributions replay on the same provider
+and model, even if the effort changes.
+
+```ts
+yield* ctx.session.hook("experimental.step", (event) =>
+  Effect.sync(() => {
+    event.messages.push({ type: "system", text: new Date(event.step.started).toISOString() })
+  }),
+)
+```
+
 When a Session finishes model work with no pending input, the `experimental.idle` hook runs just before it goes idle.
 It is experimental: its name and shape may still change. It does not run after interruption, failure, or control-only
 work such as a manual compaction. Input the hook admits runs in the same execution instead of the Session going idle,

@@ -37,6 +37,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { StepContext } from "./step-context.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -103,6 +104,9 @@ const layer = Layer.effect(
       yield* plugins.awaitActivation
       yield* settleStaleCompactions(sessionID)
       yield* settleStaleToolCalls(sessionID)
+      // Only a handoff or a recovered execution can inherit a turn across drains.
+      const prior = at._tag === "Continue" ? yield* SessionHistory.continuedTurn(db, sessionID) : undefined
+      let turn = yield* StepContext.start(prior)
 
       const advanceToStep = Effect.fn("SessionRunner.advanceToStep")(() =>
         Effect.uninterruptibleMask((restore) =>
@@ -224,11 +228,12 @@ const layer = Layer.effect(
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
-                  if (promoted > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
+                  if (promoted.count > 0 && !selected.session.parentID && SessionTitle.isUntitled(selected.session))
                     yield* FiberMap.run(titles, sessionID, title.generate(sessionID), {
                       onlyIfMissing: true,
                     })
-                  if (promoted > 0) step = 1
+                  if (promoted.count > 0) step = 1
+                  if (promoted.queued) turn = yield* StepContext.start()
                   return { _tag: "Ready" as const, context: yield* loadContext(selected) }
                 }),
               )
@@ -241,7 +246,7 @@ const layer = Layer.effect(
       while (true) {
         const next = yield* advanceToStep()
         if (next._tag !== "Ready") return next
-        const continuing = yield* runStep(next.context, step, input.interruption, input.stopReason)
+        const continuing = yield* runStep(next.context, step, turn, input.interruption, input.stopReason)
         step++
         at = continuing ? { _tag: "Continue", step } : { _tag: "BetweenTurns" }
         entering = false
@@ -277,12 +282,16 @@ const layer = Layer.effect(
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
       step: number,
+      turn: StepContext.Turn,
       interruption: DrainInput["interruption"],
       stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
+      // undefined: not prepared. null: the hooks contributed nothing, including on a retry.
+      let contribution: StepContext.Stored | null | undefined
+      let route = first.model.ref
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
@@ -297,10 +306,28 @@ const layer = Layer.effect(
             Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
           ))
         initial = undefined
-        const estimate = SessionCompaction.estimatePrompt(loaded)
+        const model = loaded.model.ref
+        const changed =
+          route.id !== model.id || route.providerID !== model.providerID || route.variant !== model.variant
+        const existing =
+          (changed || contribution) &&
+          loaded.messages.findLast((m) => m.id === assistantMessageID && m.type === "assistant")
+        if (changed) {
+          // A provider change during backoff must not relabel the earlier assistant and its instructions.
+          if (existing) yield* settleAssistant(sessionID, assistantMessageID)
+          assistantMessageID = SessionMessage.ID.create()
+          route = model
+          contribution = undefined
+        }
+        if (contribution === undefined)
+          contribution = yield* StepContext.prepare(hooks, loaded, turn, assistantMessageID)
+        const replayed = !changed && existing && existing.type === "assistant" && existing.experimental?.stepContext
+        const extra = contribution && !replayed ? StepContext.render(contribution) : []
+        const estimate = SessionCompaction.estimatePrompt(loaded, extra)
         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
+          contribution = undefined
           mediaLimits.clearSession(sessionID)
           assistantMessageID = SessionMessage.ID.create()
           continue
@@ -320,6 +347,7 @@ const layer = Layer.effect(
           messages: loaded.messages,
           attachmentPaths: loaded.attachmentPaths,
         })
+        transcript.messages.push(...extra)
         const prepared = yield* context.request
           .primary({
             session: loaded.session,
@@ -362,6 +390,7 @@ const layer = Layer.effect(
             handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
             assistantMessageID,
+            stepContext: contribution ?? undefined,
             agent: loaded.agent.id,
             model: loaded.model,
             prepared: {
@@ -411,6 +440,7 @@ const layer = Layer.effect(
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
+            if (contribution) Object.assign(turn, contribution.turn)
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
@@ -419,6 +449,8 @@ const layer = Layer.effect(
             return outcome.needsContinuation
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
+            // Retry is returned only after Step.Started committed, unlike a rejected overflow attempt.
+            if (contribution) Object.assign(turn, contribution.turn)
             retryAttempt = outcome.decision.attempt
             yield* retry
               .wait({
@@ -433,9 +465,14 @@ const layer = Layer.effect(
                     : settleAssistant(sessionID, assistantMessageID),
                 ),
               )
-            if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
+            if (outcome.freshAssistant) {
+              assistantMessageID = SessionMessage.ID.create()
+              // The partial assistant already records the contribution; keep its state, not a second copy of the messages.
+              if (contribution) contribution = { ...contribution, messages: [] }
+            }
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
+            if (contribution) Object.assign(turn, contribution.turn)
             // The current response is included. User input or any other finish breaks the streak.
             const recent = yield* db
               .select({
@@ -465,8 +502,10 @@ const layer = Layer.effect(
             if (outcome.needsContinuation) return true
             yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
             assistantMessageID = SessionMessage.ID.create()
+            contribution = undefined
           }),
           Compacted: Effect.fnUntraced(function* () {
+            contribution = undefined
             recoverOverflow = false
             mediaLimits.clearSession(sessionID)
             assistantMessageID = SessionMessage.ID.create()

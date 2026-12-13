@@ -12,6 +12,7 @@ import { ToolOutput } from "../../tool-output.js"
 import { QuestionTool } from "../../tool/plugin/question.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
+import type { StepContext } from "./step-context.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
@@ -45,6 +46,7 @@ interface Input {
   /** Whether a daemon ticket or, with `full_codemode`, a Code Mode handoff is in flight. */
   readonly handoffPrepared?: () => boolean
   readonly sessionID: SessionSchema.ID
+  readonly stepContext?: StepContext.Stored
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
@@ -99,6 +101,7 @@ export const make = Effect.gen(function* () {
     const publisher = createStreamEventPublisher(bus, {
       sessionID: input.sessionID,
       assistantMessageID: input.assistantMessageID,
+      stepContext: input.stepContext,
       agent: input.agent,
       model: input.model.ref,
       credentialID: input.model.credentialID,

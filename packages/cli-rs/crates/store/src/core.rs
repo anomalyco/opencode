@@ -454,6 +454,7 @@ impl State {
                 let row = SessionMessageSynthetic {
                     id: crate::messages::from_event(&event.id),
                     r#type: tag::Synthetic,
+                    experimental: None,
                     text: event.data.text.clone(),
                     description: event.data.description.clone(),
                     metadata: event.data.metadata.clone(),

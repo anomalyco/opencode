@@ -8,7 +8,7 @@ import { Location } from "./location.js"
 import { Model } from "./model.js"
 import { Project } from "./project.js"
 import { Attachment, Prompt } from "./prompt.js"
-import { DateTimeUtcFromMillis, PositiveInt, RelativePath, statics } from "./schema.js"
+import { DateTimeUtcFromMillis, NonNegativeInt, PositiveInt, RelativePath, statics } from "./schema.js"
 import { ascending } from "./identifier.js"
 import { Shell as ShellSchema } from "./shell.js"
 import { FinishReason } from "./llm.js"
@@ -74,6 +74,9 @@ export const LocationSwitched = Schema.Struct({
   }).pipe(optional),
 }).annotate({ identifier: "Session.Message.LocationSwitched" })
 
+/** A queued delivery starts a new turn even without an intervening idle marker. */
+const delivery = Schema.Struct({ queued: Schema.Literal(true) }).pipe(optional)
+
 export interface User extends Schema.Schema.Type<typeof User> {}
 export const User = Schema.Struct({
   ...Base,
@@ -83,6 +86,7 @@ export const User = Schema.Struct({
   agents: Prompt.fields.agents,
   skills: Prompt.fields.skills,
   type: Schema.tag("user"),
+  experimental: delivery,
 }).annotate({ identifier: "Session.Message.User" })
 
 /** A {@link User} whose files may stay on the server, for clients that opt into `experimental-media-uri`. */
@@ -98,6 +102,7 @@ export const Synthetic = Schema.Struct({
   text: Schema.String,
   description: Schema.String.pipe(optional),
   type: Schema.tag("synthetic"),
+  experimental: delivery,
 }).annotate({ identifier: "Session.Message.Synthetic" })
 
 export interface System extends Schema.Schema.Type<typeof System> {}
@@ -222,10 +227,18 @@ export const AssistantRetry = Schema.Struct({
   error: SessionError.Error,
 }).annotate({ identifier: "Session.Message.Assistant.Retry" })
 
+/** Hidden context committed together with the model step that consumed it. */
+export const StepContext = Schema.Struct({
+  turn: Schema.Struct({ id: Schema.String, started: NonNegativeInt, state: Schema.Record(Schema.String, Schema.Json) }),
+  messages: Schema.Array(Schema.Struct({ type: Schema.Literals(["system", "synthetic"]), text: Schema.String })),
+}).annotate({ identifier: "Session.Message.StepContext" })
+export type StepContext = typeof StepContext.Type
+
 export interface Assistant extends Schema.Schema.Type<typeof Assistant> {}
 export const Assistant = Schema.Struct({
   ...Base,
   type: Schema.tag("assistant"),
+  experimental: Schema.Struct({ stepContext: StepContext }).pipe(optional),
   agent: Agent.ID,
   model: Model.Ref,
   /** The stored credential that served the step. Unset for an environment key or an identity token. */

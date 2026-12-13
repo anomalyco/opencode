@@ -1104,6 +1104,7 @@ function projectSession(
             id: input.id,
             type: "user",
             metadata: input.payload.metadata,
+            ...(input.delivery === "queue" && { experimental: { queued: true as const } }),
             text: input.payload.text,
             files: input.payload.files,
             agents: input.payload.agents,
@@ -1117,6 +1118,7 @@ function projectSession(
             text: input.payload.text,
             description: input.payload.description,
             metadata: input.payload.metadata,
+            ...(input.delivery === "queue" && { experimental: { queued: true as const } }),
             time,
           })
       })

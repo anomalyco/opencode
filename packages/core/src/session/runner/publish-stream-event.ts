@@ -10,6 +10,7 @@ import { Effect, Fiber, Iterable } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { Bus } from "../../bus.js"
 import { SessionEvent } from "../event.js"
+import type { StepContext } from "./step-context.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionError } from "@opencode/schema/session-error"
@@ -30,6 +31,7 @@ type Input = {
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
   readonly started: number
+  readonly stepContext?: StepContext.Stored
   readonly assistantMessageID: SessionMessage.ID
 }
 
@@ -148,6 +150,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       snapshot,
       started: input.started,
+      ...(input.stepContext && { experimental: { stepContext: input.stepContext } }),
     })
     return assistantMessageID
   })

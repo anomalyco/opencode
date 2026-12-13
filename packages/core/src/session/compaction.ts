@@ -1190,7 +1190,7 @@ const total = (estimate: Estimate) => estimate.measured + estimate.estimated
 export const estimateContext = (context: SessionContext.Loaded) => total(estimatePrompt(context))
 
 /** The size of the prompt `context` sends. */
-export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
+export const estimatePrompt = (context: SessionContext.Loaded, extra: readonly Message[] = []): Estimate => {
   const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
   const anchor = context.messages[anchorIndex]
   const base = transcript(context, context.messages.slice(Math.max(0, anchorIndex)))
@@ -1206,7 +1206,13 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
     ),
   )
   // The anchor's usage covers its own output, but not its local tool results, which the provider never saw.
-  const unmeasured = sent.filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
+  // The provider measured the anchor's step context with its input. Only the next step's additions are new.
+  const measured =
+    anchor?.type === "assistant" && anchor.model.id === context.model.ref.id
+      ? (anchor.experimental?.stepContext.messages.length ?? 0)
+      : 0
+  const unmeasured = sent.slice(measured).filter((message) => message.role !== "assistant" || message.id !== anchor?.id)
+  unmeasured.push(...extra)
 
   if (anchor?.type !== "assistant" || !anchor.tokens)
     return {

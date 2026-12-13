@@ -840,6 +840,7 @@ impl State {
             agent: data.agent.clone(),
             model: data.model.clone(),
             credential_id: data.credential_id.clone(),
+            experimental: data.experimental.clone(),
             metadata: event.metadata.clone(),
             time: SessionMessageAssistantTime { created: started, ..Default::default() },
             ..Default::default()

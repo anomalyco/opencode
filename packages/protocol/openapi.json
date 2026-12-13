@@ -29375,6 +29375,16 @@
             "type": "string",
             "enum": ["assistant"]
           },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "stepContext": {
+                "$ref": "#/components/schemas/Session.Message.StepContext"
+              }
+            },
+            "required": ["stepContext"],
+            "additionalProperties": false
+          },
           "agent": {
             "$ref": "#/components/schemas/Agent.ID"
           },
@@ -30005,6 +30015,48 @@
         "required": ["id", "time", "type", "skill", "name", "text"],
         "additionalProperties": false
       },
+      "Session.Message.StepContext": {
+        "type": "object",
+        "properties": {
+          "turn": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "started": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "state": {
+                "type": "object"
+              }
+            },
+            "required": ["id", "started", "state"],
+            "additionalProperties": false
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": ["system", "synthetic"]
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": ["type", "text"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["turn", "messages"],
+        "additionalProperties": false
+      },
       "Session.Message.Synthetic": {
         "type": "object",
         "properties": {
@@ -30033,6 +30085,17 @@
           "type": {
             "type": "string",
             "enum": ["synthetic"]
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "queued": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["queued"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "time", "text", "type"],
@@ -30207,6 +30270,17 @@
           "type": {
             "type": "string",
             "enum": ["user"]
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "queued": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["queued"],
+            "additionalProperties": false
           }
         },
         "required": ["id", "time", "text", "type"],
@@ -36341,6 +36415,16 @@
               },
               "credentialID": {
                 "$ref": "#/components/schemas/Credential.ID"
+              },
+              "experimental": {
+                "type": "object",
+                "properties": {
+                  "stepContext": {
+                    "$ref": "#/components/schemas/Session.Message.StepContext"
+                  }
+                },
+                "required": ["stepContext"],
+                "additionalProperties": false
               },
               "snapshot": {
                 "$ref": "#/components/schemas/Snapshot.ID"

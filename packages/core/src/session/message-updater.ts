@@ -260,6 +260,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             agent: event.data.agent,
             model: event.data.model,
             credentialID: event.data.credentialID,
+            ...(event.data.experimental && { experimental: event.data.experimental }),
             metadata: event.metadata,
             time: { created: DateTime.makeUnsafe(event.data.started) },
             content: [],

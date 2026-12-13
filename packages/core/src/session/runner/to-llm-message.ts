@@ -20,6 +20,7 @@ import { Mime } from "../../mime.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
+import { StepContext } from "./step-context.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
@@ -391,8 +392,14 @@ function toLLMMessage(
           content: `The following shell command was executed by the user:\n\nCommand:\n${message.command}\n\nOutput:\n${message.output?.output ?? ""}`,
         }),
       ]
-    case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+    case "assistant": {
+      const context =
+        message.model.providerID === model.providerID && message.model.id === model.id
+          ? message.experimental?.stepContext
+          : undefined
+      const reply = assistant(message, model, metadataKey, credentialID)
+      return context ? [...StepContext.render(context), ...reply] : reply
+    }
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [

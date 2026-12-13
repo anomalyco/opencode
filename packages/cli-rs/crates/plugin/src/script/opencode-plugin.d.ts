@@ -3662,6 +3662,9 @@ declare module "opencode:plugin" {
       completed?: number
     }
     type: "assistant"
+    experimental?: {
+      stepContext: SessionMessageStepContext
+    }
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
@@ -3838,6 +3841,18 @@ declare module "opencode:plugin" {
     text: string
   }
 
+  export type SessionMessageStepContext = {
+    turn: {
+      id: string
+      started: number
+      state: Record<string, unknown>
+    }
+    messages: Array<{
+      type: "system" | "synthetic"
+      text: string
+    }>
+  }
+
   export type SessionMessageSynthetic = {
     id: SessionMessageID
     metadata?: Record<string, unknown>
@@ -3847,6 +3862,9 @@ declare module "opencode:plugin" {
     text: string
     description?: string
     type: "synthetic"
+    experimental?: {
+      queued: true
+    }
   }
 
   export type SessionMessageSystem = {
@@ -3898,6 +3916,9 @@ declare module "opencode:plugin" {
     agents?: PromptAgentAttachment[]
     skills?: PromptSkillAttachment[]
     type: "user"
+    experimental?: {
+      queued: true
+    }
   }
 
   export type SessionMessagesResponse = {
@@ -4110,6 +4131,9 @@ declare module "opencode:plugin" {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    experimental?: {
+      stepContext: SessionMessageStepContext
+    }
     snapshot?: SnapshotID
     started: number
   }>

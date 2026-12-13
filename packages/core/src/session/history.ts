@@ -438,6 +438,32 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
   return yield* decodeMessageRows(db, rows)
 })
 
+/** On restart a queued prompt may already be visible without its first assistant. Never cross that boundary. */
+export const continuedTurn = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const row = yield* db
+    .select({ type: SessionMessageTable.type, data: SessionMessageTable.data })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        or(
+          inArray(SessionMessageTable.type, ["assistant", "idle"]),
+          and(
+            inArray(SessionMessageTable.type, ["user", "synthetic"]),
+            sql`json_extract(${SessionMessageTable.data}, '$.experimental.queued') = 1`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  if (row?.type !== "assistant" || !("experimental" in row.data)) return
+  const context = row.data.experimental
+  return context && "stepContext" in context ? context.stepContext.turn : undefined
+})
+
 /** The id and text of the session's first user message. */
 export const firstUserMessage = Effect.fn("SessionHistory.firstUserMessage")(function* (
   db: DatabaseService,

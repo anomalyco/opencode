@@ -138,6 +138,7 @@ pub fn row(item: &SessionInboxInfo) -> Option<SessionMessageInfo> {
             agents: item.payload.agents.clone(),
             skills: item.payload.skills.clone(),
             metadata: item.payload.metadata.clone(),
+            experimental: None,
             time: item.time.clone(),
         }),
         SessionInboxInfo::Synthetic(item) => SessionMessageInfo::Synthetic(SessionMessageSynthetic {
@@ -146,6 +147,7 @@ pub fn row(item: &SessionInboxInfo) -> Option<SessionMessageInfo> {
             text: item.payload.text.clone(),
             description: item.payload.description.clone(),
             metadata: item.payload.metadata.clone(),
+            experimental: None,
             time: item.time.clone(),
         }),
         _ => return None,
@@ -237,7 +239,9 @@ impl State {
             || self.transcript(session).is_some_and(|transcript| transcript.contains(inbox));
         // An admitted row a window short of the tail dropped shows again once delivered, at the tail. An evicted
         // transcript reads it with the rest.
-        let row = self.pending(session).iter().find(|item| item.id() == inbox).and_then(row);
+        let pending = self.pending(session).iter().find(|item| item.id() == inbox);
+        let queued = pending.and_then(SessionInboxInfo::delivery) == Some(&SessionInboxDelivery::Queue);
+        let row = pending.and_then(row);
         if let Some(row) = row.filter(|_| admitted && self.follows(session) && !self.beyond_tail(session))
             && !self.transcript(session).is_some_and(|transcript| transcript.contains(inbox))
         {
@@ -251,6 +255,14 @@ impl State {
             && let Some(item) = transcript.get_mut(inbox)
         {
             item.set_created(event.created);
+            if queued {
+                let delivery = Some(SessionMessageUserExperimental { queued: true });
+                match item {
+                    SessionMessageInfo::User(user) => user.experimental = delivery,
+                    SessionMessageInfo::Synthetic(synthetic) => synthetic.experimental = delivery,
+                    _ => {}
+                }
+            }
             if let Some(position) = transcript.move_last(inbox) {
                 record.shrink_anchor(position);
             }

@@ -106,6 +106,11 @@ export type SessionInboxCompactionPayload = {}
 
 export type ShellID = string
 
+export type SessionMessageStepContext = {
+  turn: { id: string; started: number; state: { [x: string]: JsonValue } }
+  messages: Array<{ type: "system" | "synthetic"; text: string }>
+}
+
 export type CredentialID = string
 
 export type SessionMessageNative = { [x: string]: JsonValue }
@@ -586,6 +591,7 @@ export type SessionMessageSynthetic = {
   text: string
   description?: string
   type: "synthetic"
+  experimental?: { queued: true }
 }
 
 export type SessionMessageSystem = {
@@ -1488,6 +1494,7 @@ export type SessionMessageUser = {
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
   type: "user"
+  experimental?: { queued: true }
 }
 
 export type SessionInboxUserPayload1 = {
@@ -1796,6 +1803,7 @@ export type SessionStepStarted = {
     agent: AgentID
     model: ModelRef
     credentialID?: CredentialID
+    experimental?: { stepContext: SessionMessageStepContext }
     snapshot?: SnapshotID
     started: number
   }
@@ -3312,6 +3320,7 @@ export type SessionMessageAssistant = {
   metadata?: { [x: string]: JsonValue }
   time: { created: number; firstToken?: number; streamed?: number; completed?: number }
   type: "assistant"
+  experimental?: { stepContext: SessionMessageStepContext }
   agent: AgentID
   model: ModelRef
   credentialID?: CredentialID

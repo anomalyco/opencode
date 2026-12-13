@@ -2766,6 +2766,197 @@ describe("SessionRunnerLLM", () => {
     yield* s.runPrompt("Fourth")
   })
 
+  scenario(
+    "an external step hook persists hidden context once across retry, replay and tools without extra work",
+    function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const calls: string[] = []
+      yield* PluginPromise.fromPromise({
+        id: "test.step",
+        async setup(ctx) {
+          await ctx.session.hook("experimental.step", (event) => {
+            calls.push(event.turn.id)
+            const count = Number(event.turn.state["test.step"] ?? 0) + 1
+            event.turn.state["test.step"] = count
+            event.messages.push({ type: "system", text: "rule " + count }, { type: "synthetic", text: "note " + count })
+          })
+        },
+      }).effect(
+        host({ session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) } }),
+      )
+      yield* s.llm.push(
+        Stream.fail(rateLimited(5000)),
+        TestLLM.toolCall("call", "echo", { text: "one" }),
+        TestLLM.text("done", "done"),
+      )
+      const scheduled = yield* subscribeRetries(s)
+      const run = yield* s.runPrompt("start").pipe(Effect.forkChild)
+      yield* Queue.take(scheduled)
+      yield* TestClock.adjust("5 seconds")
+      yield* Fiber.join(run)
+      expect(s.requests).toHaveLength(3)
+      expect(calls).toEqual([calls[0], calls[0]])
+      expect(s.requests[1].messages).toEqual(s.requests[0].messages)
+      expect(systemTexts(s.requests[2])).toEqual(["rule 1", "rule 2"])
+      expect(userTexts(s.requests[2])).toEqual(["start", "note 1", "note 2"])
+      expect((yield* s.context).map((m) => m.type)).toEqual(["user", "assistant", "assistant"])
+      expect(yield* s.inbox).toEqual([])
+      yield* replaySessionProjection(sessionID)
+      yield* s.runPrompt("new")
+      expect(calls[2]).not.toBe(calls[0])
+      expect(systemTexts(s.requests[3])).toEqual(["rule 1", "rule 2", "rule 1"])
+    },
+  )
+
+  scenario("step contributions survive a resumed drain across compaction but not a queued turn", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const ticks: string[] = []
+    yield* s.llm.push(TestLLM.text("before", "reply"), TestLLM.text("after", "reply2"), TestLLM.text("last", "reply3"))
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        ticks.push(event.turn.id)
+        event.messages.push({
+          type: "system",
+          text: `${event.compactionID ? "after" : "before"}:${event.turn.state.tick ?? "new"}`,
+        })
+        event.turn.state.tick = event.step.started
+      }),
+    )
+    yield* s.runPrompt("one")
+    yield* s.bus.publish(SessionEvent.Execution.Interrupted, { sessionID, reason: "shutdown" })
+    yield* TestClock.adjust("2 hours")
+    yield* s.bus.publish(SessionEvent.Compaction.Ended, {
+      sessionID,
+      reason: "manual",
+      model: { providerID: Provider.ID.make(s.currentModel.provider), id: ID.make(s.currentModel.id) },
+      text: "summary",
+    })
+    yield* replaySessionProjection(sessionID)
+    const runner = yield* SessionRunner.Service
+    yield* s.session.prompt({ sessionID, text: "next", delivery: "queue", resume: false })
+    yield* runner.drain({ sessionID, at: { _tag: "Continue", step: 1 } })
+    expect(ticks).toHaveLength(3)
+    expect(ticks[1]).toBe(ticks[0])
+    expect(ticks[2]).not.toBe(ticks[0])
+    expect(systemTexts(s.requests[1])).toEqual(["after:0"])
+    expect(systemTexts(s.requests[2])).toEqual(["after:0", "after:new"])
+  })
+
+  scenario("a rejected model request does not let a step contribution create a new wake", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        event.messages.push({ type: "synthetic", text: "context" })
+      }),
+    )
+    yield* s.llm.push(Stream.fail(invalidRequest()))
+    yield* s.runPrompt("test").pipe(Effect.flip)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.inbox).toEqual([])
+    expect(yield* recordedEventTypes(sessionID)).not.toContain("session.synthetic.1")
+  })
+
+  scenario(
+    "steering during a final response keeps the turn, but a queued prompt delivered just before restart does not",
+    function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const turns: string[] = []
+      yield* hooks.register("session", "experimental.step", (event) =>
+        Effect.sync(() => {
+          turns.push(event.turn.id)
+          event.messages.push({ type: "system", text: String(event.turn.state.count ?? "fresh") })
+          event.turn.state.count = 1
+        }),
+      )
+      yield* s.admit("start")
+      const gate = yield* s.llm.gate()
+      yield* s.llm.push(TestLLM.text("followup", "reply"))
+      const run = yield* s.resume.pipe(Effect.forkChild)
+      yield* gate.started
+      yield* s.admit("steer")
+      yield* gate.release
+      yield* Fiber.join(run)
+      expect(turns).toEqual([turns[0], turns[0]])
+      yield* s.session.prompt({ sessionID, text: "queued", delivery: "queue", resume: false })
+      yield* s.sessionInbox.promote(sessionID, "input")
+      yield* replaySessionProjection(sessionID)
+      const runner = yield* SessionRunner.Service
+      yield* runner.drain({ sessionID, at: { _tag: "Continue", step: 1 } })
+      expect(turns[2]).not.toBe(turns[0])
+      expect(systemTexts(s.requests[2]).at(-1)).toBe("fresh")
+    },
+  )
+
+  scenario("a step hook discards uncommitted state when overflow replaces the window", function* (s) {
+    yield* setupOverflowRecovery(s)
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        if (event.turn.state.sent) return
+        event.turn.state.sent = true
+        event.messages.push({ type: "system", text: "once per turn" })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.failAfter(contextOverflow("too long")),
+      TestLLM.text("## Objective\n- summarize", "summary"),
+      TestLLM.text("done", "reply"),
+    )
+    yield* s.runPrompt("continue")
+    expect(s.requests.map((request) => systemTexts(request).filter((t) => t === "once per turn").length)).toEqual([
+      1, 0, 1,
+    ])
+  })
+
+  scenario("a model switch during step hook retry cannot relabel the interrupted assistant", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        event.messages.push({ type: "system", text: "only for " + event.model.id })
+      }),
+    )
+    yield* s.llm.push(Stream.fail(rateLimited(5000)), TestLLM.text("ok", "retry"), TestLLM.text("again", "after"))
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.runPrompt("test").pipe(Effect.forkChild)
+    yield* Queue.take(scheduled)
+    yield* s.bus.publish(SessionEvent.ModelSelected, {
+      sessionID,
+      model: { providerID: Provider.ID.make("fake"), id: ID.make("replacement") },
+    })
+    yield* TestClock.adjust("5 seconds")
+    yield* Fiber.join(run)
+    yield* s.runPrompt("next")
+    expect(systemTexts(s.requests[0])).toEqual(["only for fake-model"])
+    expect(systemTexts(s.requests[1])).toEqual(["only for replacement"])
+    expect(systemTexts(s.requests[2])).toEqual(["only for replacement", "only for replacement"])
+    expect(requireAssistant(yield* s.context).model.id).toBe(ID.make("fake-model"))
+  })
+
+  scenario("step hook state survives an intervening provider without replaying its instructions there", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* hooks.register(
+      "session",
+      "experimental.step",
+      (event) =>
+        Effect.sync(() => {
+          event.messages.push({ type: "system", text: event.turn.state.counter ? "continued" : "initial" })
+          event.turn.state.counter = true
+        }),
+      { providerID: Provider.ID.make("fake") },
+    )
+    const runner = yield* SessionRunner.Service
+    const resume = runner.drain({ sessionID, at: { _tag: "Continue", step: 1 } })
+    yield* s.llm.push(TestLLM.text("first", "one"), TestLLM.text("second", "two"), TestLLM.text("third", "three"))
+    yield* s.runPrompt("begin")
+    s.currentModel = openai({ apiKey: "test" }).model("gpt-5")
+    yield* resume
+    expect(systemTexts(s.requests[1])).toEqual([])
+    yield* replaySessionProjection(sessionID)
+    s.currentModel = model
+    yield* resume
+    expect(systemTexts(s.requests[2])).toEqual(["initial", "continued"])
+  })
+
   scenario("records a same-model effort switch as a cache-preserving effort update", function* (s) {
     s.currentModel = languageModel({
       id: "claude-opus-5",
